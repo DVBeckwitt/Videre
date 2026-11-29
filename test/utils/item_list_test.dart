@@ -1,5 +1,7 @@
 import 'dart:async';
 import 'package:clipious/network/nerdvpn_access.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/videos/models/video.dart';
 
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/states/item_list.dart';
@@ -52,6 +54,50 @@ class _FilteredPages extends _Pages {
 }
 
 void main() {
+  test('public feed status separates disabled, denied, limited and bad data',
+      () async {
+    final cases = <(Object, ItemListErrors)>[
+      (
+        InvidiousServiceError('disabled',
+            statusCode: 403,
+            errorCode: 'Administrator has disabled this endpoint.'),
+        ItemListErrors.feedDisabled
+      ),
+      (
+        InvidiousServiceError('forbidden', statusCode: 403),
+        ItemListErrors.feedAccessDenied
+      ),
+      (
+        InvidiousServiceError('sign in', statusCode: 401),
+        ItemListErrors.feedAccessDenied
+      ),
+      (
+        InvidiousServiceError('wait', statusCode: 429),
+        ItemListErrors.feedRateLimited
+      ),
+      (
+        const NerdVpnAccessRequired('waiting'),
+        ItemListErrors.nerdVpnApprovalPending
+      ),
+      (
+        InvidiousServiceError('bad data', statusCode: 200),
+        ItemListErrors.feedInvalid
+      ),
+      (
+        InvidiousServiceError('busy', statusCode: 503),
+        ItemListErrors.couldNotFetchItems
+      ),
+    ];
+    for (final (error, expected) in cases) {
+      final feed = PublicVideoFeedList(PublicVideoFeed.popular)
+        ..serviceCall = () async => throw error;
+      final cubit = ItemListCubit<Video>(ItemListState(itemList: feed));
+      final result = await cubit.stream.firstWhere((state) => !state.loading);
+      expect(result.error, expected);
+      await cubit.close();
+    }
+  });
+
   test('pending approval is retained until a successful explicit retry',
       () async {
     final pages = _Pages()

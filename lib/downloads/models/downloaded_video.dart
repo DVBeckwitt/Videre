@@ -21,6 +21,24 @@ part 'downloaded_video.freezed.dart';
 
 part 'downloaded_video.g.dart';
 
+/// Safe failure details for saved jobs. Never persist request URLs or headers.
+enum DownloadFailureReason {
+  metadata,
+  formats,
+  transfer,
+  unexpectedMedia,
+  incompleteMedia,
+  invalidRange,
+  connection,
+  origin,
+  encoding,
+  sponsorEdit,
+  save,
+}
+
+int? downloadHttpStatus(Object? value) =>
+    value is int && value >= 400 && value <= 599 ? value : null;
+
 /// The default profile keeps the original, unscoped download directory.
 List<String> privateDownloadFolderSegments(String profileId) {
   if (!DownloadedVideo.isSafeFileId(profileId)) {
@@ -162,8 +180,14 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
       @_SponsorSegmentConverter()
       @Default([])
       List<SponsorSegment> sponsorSegments,
+      // Older downloads stored a hash of the retained intervals here.
+      // Keep it verbatim because saved playback fingerprints include this value.
+      String? sponsorEditSignature,
       @Default(false) bool downloadComplete,
       @Default(false) bool downloadFailed,
+      @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
+      DownloadFailureReason? downloadFailureReason,
+      @JsonKey(fromJson: downloadHttpStatus) int? downloadFailureHttpStatus,
       @Default(false) bool authenticationRequired,
       @Default(false) bool storageFailed,
       String? folderUri,
@@ -184,6 +208,46 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
 
   const DownloadedVideo._();
 
+  static const _editedOutputPrefix = 'v2:sha256:';
+  static final _editedOutputHash = RegExp(r'^[0-9a-f]{64}$');
+
+  static String editedOutputSignature(String sha256Digest) =>
+      '$_editedOutputPrefix$sha256Digest';
+
+  /// Only versioned markers identify file bytes. Older edits may carry an
+  /// independent output digest in their rendition provenance.
+  String? get verifiedEditedSha256 {
+    final marker = sponsorEditSignature;
+    if (marker == null) return null;
+    if (marker.startsWith(_editedOutputPrefix)) {
+      final digest = marker.substring(_editedOutputPrefix.length);
+      if (_editedOutputHash.stringMatch(digest) == digest) return digest;
+    }
+    return playbackProvenance?.sha256;
+  }
+
+  /// A physically shortened file uses a different timeline than its video.
+  bool get sponsorSegmentsRemoved => sponsorEditSignature != null;
+
+  bool conflictsWithSponsorChoice(bool remove) {
+    if (!audioOnly) return false;
+    if (downloadComplete && !remove) return sponsorSegmentsRemoved;
+    // A checked lookup can legitimately yield a full recording with no marks.
+    return (sponsorSegmentsRemoved ||
+            musicPolicy?.removeSponsorSegments == true) !=
+        remove;
+  }
+
+  bool get canRetryWithoutSponsorBlock =>
+      audioOnly &&
+      !downloadComplete &&
+      downloadFailed &&
+      downloadFailureReason == DownloadFailureReason.sponsorEdit &&
+      musicPolicy?.removeSponsorSegments == true;
+
+  List<SponsorSegment> get playbackSponsorSegments =>
+      sponsorSegmentsRemoved ? const [] : sponsorSegments;
+
   factory DownloadedVideo.fromJson(Map<String, Object?> json) =>
       _$DownloadedVideoFromJson(json);
 
@@ -200,10 +264,12 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
       folderUri == other.folderUri &&
       storageUri == other.storageUri &&
       musicFormat == other.musicFormat &&
+      musicPolicy == other.musicPolicy &&
       container == other.container &&
       quality == other.quality &&
       audioTrackId == other.audioTrackId &&
       captionLabel == other.captionLabel &&
+      sponsorEditSignature == other.sponsorEditSignature &&
       playbackProvenance == other.playbackProvenance;
 
   /// Older releases kept the pending edit in the completed slot.

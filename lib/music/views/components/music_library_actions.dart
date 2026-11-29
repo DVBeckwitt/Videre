@@ -84,6 +84,7 @@ typedef _MusicDownloadAdmission = ({
   int adopted,
   int existing,
   int videoConflicts,
+  int sponsorConflicts,
   bool requestNotifications,
 });
 
@@ -313,6 +314,7 @@ class MusicLibrarySession {
       bool Function()? canStart}) async {
     _requireCurrent();
     var admitted = 0, queued = 0, adopted = 0, existing = 0, conflicts = 0;
+    var sponsorConflicts = 0;
     var requestNotifications = false;
     _MusicDownloadAdmission result() => (
           admitted: admitted,
@@ -320,6 +322,7 @@ class MusicLibrarySession {
           adopted: adopted,
           existing: existing,
           videoConflicts: conflicts,
+          sponsorConflicts: sponsorConflicts,
           requestNotifications: requestNotifications,
         );
     if (isTv) return result();
@@ -346,6 +349,10 @@ class MusicLibrarySession {
           video: video);
       _requireCurrent();
       final latest = _playlistOwner.getDownloadByVideoId(video.videoId);
+      if (latest?.conflictsWithSponsorChoice(policy.removeSponsorSegments) ==
+          true) {
+        sponsorConflicts++;
+      }
       if (added) admitted++;
       if (before == null && added) {
         queued++;
@@ -2257,7 +2264,6 @@ class MusicLibraryActions extends StatefulWidget {
 
   static Future<int> download(BuildContext context, List<Video> videos,
       {bool inPlayer = false, bool Function()? canDownload}) async {
-    final externalVideo = videos.singleOrNull;
     videos = videos.where((v) => !isLocalMusicPlaybackId(v.videoId)).toList();
     if (isTv || videos.isEmpty) return 0;
     final session = MusicLibrarySession(context.read<AppCubit>());
@@ -2265,10 +2271,7 @@ class MusicLibraryActions extends StatefulWidget {
     final locals = AppLocalizations.of(context)!;
     try {
       final options = await DownloadModalSheet.showPlaylistOptions(context,
-          musicAudioOnly: true,
-          inPlayer: inPlayer,
-          externalVideo: externalVideo,
-          canDownload: () => session.isCurrent && canDownload?.call() != false);
+          musicAudioOnly: true, inPlayer: inPlayer);
       if (options == null ||
           !context.mounted ||
           !session.isCurrent ||
@@ -2293,6 +2296,8 @@ class MusicLibraryActions extends StatefulWidget {
             locals.musicDownloadAudioAddedToLibrary(result.adopted),
           if (result.videoConflicts > 0)
             locals.musicDownloadVideoConflicts(result.videoConflicts),
+          if (result.sponsorConflicts > 0)
+            locals.downloadExistingSponsorChoice(result.sponsorConflicts),
         ];
         if (messages.isEmpty) {
           messages.add(result.existing > 0

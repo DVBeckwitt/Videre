@@ -255,16 +255,20 @@ void main() {
         database.saveSetting(SettingsValue(
             playbackSessionSetting, session.encode(androidResumption: source)));
 
-    Future<void> seedOfflineDuplicate(bool Function() available) async {
-      await database.upsertDownload(_download);
+    Future<void> seedOfflineDuplicate(bool Function() available,
+        {DownloadedVideo file = _download,
+        bool Function(String?)? checkDigest}) async {
+      await database.upsertDownload(file);
       final messenger =
           TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
       const channel = MethodChannel('videre/download_storage');
       messenger.setMockMethodCallHandler(channel, (call) async {
         expect(call.method, 'probeMusicFiles');
-        return available()
+        final row = (call.arguments['files'] as List).single as Map;
+        return available() &&
+                (checkDigest?.call(row['expectedSha256'] as String?) ?? true)
             ? {
-                _download.videoId: {'identity': _proof, 'byteLength': 15},
+                file.videoId: {'identity': _proof, 'byteLength': 15},
               }
             : <String, Object>{};
       });
@@ -272,6 +276,12 @@ void main() {
       await save(
           PlaybackSession(
             offlineIds: const ['saved', 'saved#2'],
+            offlineFingerprints: file.sponsorSegmentsRemoved
+                ? {
+                    for (final id in ['saved', 'saved#2'])
+                      id: musicDownloadFingerprint(file),
+                  }
+                : const {},
             currentId: 'saved#2',
             seconds: _position.inSeconds,
             positionMilliseconds: _position.inMilliseconds,
@@ -280,7 +290,7 @@ void main() {
             played: const ['saved'],
           ),
           AndroidMusicResumption('saved#2', AndroidMusicResumeSource.download,
-              musicDownloadFileFingerprint(_download, _proof)!));
+              musicDownloadFileFingerprint(file, _proof)!));
     }
 
     test('browsing and ordinary startup leave the exact saved item dormant',
@@ -443,6 +453,38 @@ void main() {
       expect(controller.state.currentQueueId, 'saved#2');
       expect(controller.state.playedVideos, ['saved']);
       expect(foregroundRequests, 1);
+    });
+
+    test(
+        'system Play rejects changed edited bytes under the same descriptor stamp',
+        () async {
+      final digest = 'a' * 64;
+      final verified = <String>[];
+      await seedOfflineDuplicate(() => true,
+          file: _download.copyWith(
+              sponsorEditSignature: 'v2:sha256:$digest',
+              lengthSeconds: 56), checkDigest: (expected) {
+        if (expected == null) return true;
+        verified.add(expected);
+        return false;
+      });
+      final controller = player();
+      expect((await controller.androidRecentMusic())?.title, 'Saved song');
+      expect(
+          await controller.resumeMusicFromAndroid(() async => true), isFalse);
+      expect(verified, contains(digest));
+      expect(controller.state.hasVideo, isFalse);
+    });
+
+    test('a legacy cut-list hash cannot restore Android system playback',
+        () async {
+      await seedOfflineDuplicate(() => true,
+          file: _download.copyWith(sponsorEditSignature: 'a' * 64));
+      final controller = player();
+      expect(await controller.androidRecentMusic(), isNull);
+      expect(
+          await controller.resumeMusicFromAndroid(() async => true), isFalse);
+      expect(controller.state.position, Duration.zero);
     });
 
     test('missing offline bytes leave the saved occurrence dormant', () async {

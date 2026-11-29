@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io';
 
 import 'package:clipious/service.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
@@ -77,6 +78,33 @@ void main() {
     expect(segments.single.segment, [0.0, 253.179]);
   });
 
+  test('SponsorBlock follows only redirects on its own HTTPS origin', () async {
+    final requests = <Uri>[];
+    var leaveOrigin = false;
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      expect(request.headers.containsKey('cookie'), isFalse);
+      expect(request.headers.containsKey('authorization'), isFalse);
+      if (request.url.path == '/api/skipSegments') {
+        return http.Response('', 302, headers: {
+          'location': leaveOrigin
+              ? 'https://www.youtube.com/watch?v=example'
+              : '/segments?videoID=example'
+        });
+      }
+      return http.Response('[]', 200);
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client);
+    expect(await api.fetchSponsorSegments('example', []), isEmpty);
+    expect(requests.map((r) => r.path), ['/api/skipSegments', '/segments']);
+    leaveOrigin = true;
+    requests.clear();
+    await expectLater(api.fetchSponsorSegments('example', []),
+        throwsA(isA<http.ClientException>()));
+    expect(requests.map((r) => r.host), ['sponsor.ajay.app']);
+  });
+
   test('malformed and unsupported entries preserve valid sibling segments',
       () async {
     final client = MockClient((_) async => http.Response(
@@ -123,16 +151,36 @@ void main() {
     ]);
   });
 
-  for (final status in [404, 503]) {
-    test('SponsorBlock HTTP $status leaves playback without segments',
+  for (final (status, body) in [(200, '[]'), (404, 'Not Found')]) {
+    test('download lookup accepts HTTP $status with no segments', () async {
+      final client = MockClient((_) async => http.Response(body, status));
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      expect(await api.fetchSponsorSegments('example', []), isEmpty);
+    });
+  }
+
+  for (final status in [204, 429, 503]) {
+    test('HTTP $status fails download lookup while playback continues',
         () async {
       final client = MockClient((_) async => http.Response('', status));
       addTearDown(client.close);
+      final api = Service(httpClient: client);
+      await expectLater(api.fetchSponsorSegments('example', []),
+          throwsA(isA<HttpException>()));
+      expect(await api.getSponsorSegments('example', []), isEmpty);
+    });
+  }
 
-      expect(
-          await Service(httpClient: client)
-              .getSponsorSegments('example', [SponsorSegmentType.sponsor]),
-          isEmpty);
+  for (final body in ['', '<html>error</html>', '{}', '[null]']) {
+    test('an unreadable response ($body) fails only the download lookup',
+        () async {
+      final client = MockClient((_) async => http.Response(body, 200));
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      await expectLater(api.fetchSponsorSegments('example', []),
+          throwsA(isA<FormatException>()));
+      expect(await api.getSponsorSegments('example', []), isEmpty);
     });
   }
 
@@ -142,9 +190,9 @@ void main() {
         MockClient((_) async => throw http.ClientException('offline'));
     addTearDown(client.close);
 
-    expect(
-        await Service(httpClient: client)
-            .getSponsorSegments('example', [SponsorSegmentType.sponsor]),
-        isEmpty);
+    final api = Service(httpClient: client);
+    await expectLater(api.fetchSponsorSegments('example', []),
+        throwsA(isA<http.ClientException>()));
+    expect(await api.getSponsorSegments('example', []), isEmpty);
   });
 }

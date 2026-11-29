@@ -3,8 +3,8 @@ import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
+import 'package:clipious/downloads/views/components/download_failure_label.dart';
 import 'package:clipious/downloads/views/components/download_retry_time.dart';
-import 'package:clipious/downloads/views/components/ytdlnis_download_action.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart';
 import 'package:clipious/globals.dart';
@@ -29,7 +29,7 @@ class PlaylistDownloadOptions {
       this.musicPolicy = const MusicOfflinePolicy()});
 }
 
-class DownloadModalSheet extends StatelessWidget {
+class DownloadModalSheet extends StatefulWidget {
   final Video video;
   final Function()? onDownload;
   final Function(bool isDownloadStarted)? onDownloadStarted;
@@ -62,8 +62,6 @@ class DownloadModalSheet extends StatelessWidget {
       BuildContext context,
       {bool musicAudioOnly = false,
       bool inPlayer = false,
-      Video? externalVideo,
-      bool Function()? canDownload,
       MusicOfflinePolicy initialMusicPolicy =
           const MusicOfflinePolicy()}) async {
     final source = db;
@@ -77,8 +75,6 @@ class DownloadModalSheet extends StatelessWidget {
           final sheet = _PlaylistDownloadSheet(
               musicAudioOnly: musicAudioOnly,
               inPlayer: inPlayer,
-              externalVideo: externalVideo,
-              canDownload: canDownload,
               initialMusicPolicy: initialMusicPolicy);
           return inPlayer
               ? PlayerModalBackHandler(priority: 5, child: sheet)
@@ -97,7 +93,14 @@ class DownloadModalSheet extends StatelessWidget {
     return previous?.accountId == current?.accountId ? options : null;
   }
 
-  Future<void> downloadVideo(
+  @override
+  State<DownloadModalSheet> createState() => _DownloadModalSheetState();
+}
+
+class _DownloadModalSheetState extends State<DownloadModalSheet> {
+  var _audioPolicy = const MusicOfflinePolicy();
+
+  Future<void> _downloadVideo(
       BuildContext context, DownloadModalSheetState state) async {
     final manager = context.read<DownloadManagerCubit>();
     final locals = AppLocalizations.of(context)!;
@@ -105,19 +108,33 @@ class DownloadModalSheet extends StatelessWidget {
         !context.mounted) {
       return;
     }
-    onDownload?.call();
+    final videoId = widget.video.videoId;
+    final source = db;
+    final owner = source.forProfile(source.profileId);
+    final onDownloadStarted = widget.onDownloadStarted;
+    widget.onDownload?.call();
     Navigator.of(context).pop();
     try {
-      final added = await manager.addDownload(video.videoId,
+      final added = await manager.addDownload(videoId,
           audioOnly: state.audioOnly,
+          musicPolicy: state.audioOnly ? _audioPolicy : null,
           quality: state.quality,
           container: state.container,
           audioTrackId: state.audioTrackId,
           captionLabel: state.captionLabel);
-      scaffoldKey.currentState?.showSnackBar(SnackBar(
-          content: Text(added
-              ? locals.videoDownloadStarted
-              : locals.videoAlreadyDownloaded)));
+      if (identical(source, db) && db.profileId == owner.profileId) {
+        final existing = owner.getDownloadByVideoId(videoId);
+        final conflict = state.audioOnly &&
+            existing?.conflictsWithSponsorChoice(
+                    _audioPolicy.removeSponsorSegments) ==
+                true;
+        scaffoldKey.currentState?.showSnackBar(SnackBar(
+            content: Text(conflict
+                ? locals.downloadExistingSponsorChoice(1)
+                : added
+                    ? locals.videoDownloadStarted
+                    : locals.videoAlreadyDownloaded)));
+      }
       onDownloadStarted?.call(added);
     } catch (_) {
       scaffoldKey.currentState
@@ -130,8 +147,8 @@ class DownloadModalSheet extends StatelessWidget {
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     return BlocProvider(
-      create: (_) =>
-          DownloadModalSheetCubit(const DownloadModalSheetState(), video),
+      create: (_) => DownloadModalSheetCubit(
+          const DownloadModalSheetState(), widget.video),
       child: BlocBuilder<DownloadModalSheetCubit, DownloadModalSheetState>(
           builder: (context, state) {
         final cubit = context.read<DownloadModalSheetCubit>();
@@ -140,15 +157,7 @@ class DownloadModalSheet extends StatelessWidget {
           Navigator.of(context).pop();
         }
 
-        Widget sheet(List<Widget> children) => _SheetBody(children: [
-              ...children,
-              if (cubit.canHandOffDownload)
-                YtdlnisDownloadAction(
-                    key: const ValueKey('video-ytdlnis-download'),
-                    video: video,
-                    audioOnly: state.audioOnly,
-                    canDownload: () => cubit.canHandOffDownload),
-            ]);
+        Widget sheet(List<Widget> children) => _SheetBody(children: children);
 
         if (state.loading) {
           if (state.retryAt != null) {
@@ -174,7 +183,10 @@ class DownloadModalSheet extends StatelessWidget {
                         crossAxisAlignment: CrossAxisAlignment.stretch,
                         children: [
                           Text(waitUntil == null
-                              ? locals.itemlistErrorGeneric
+                              ? downloadFailureMessage(
+                                  locals,
+                                  cubit.failure?.reason,
+                                  cubit.failure?.httpStatus)
                               : locals.downloadRetryAfter(waitUntil)),
                           FilledButton.icon(
                               autofocus: true,
@@ -195,6 +207,10 @@ class DownloadModalSheet extends StatelessWidget {
               title: Text(locals.videoDownloadAudioOnly),
               value: state.audioOnly,
               onChanged: !cubit.canSelectVideo ? null : cubit.setAudioOnly),
+          if (state.audioOnly)
+            _SponsorBlockDownloadChoice(
+                policy: _audioPolicy,
+                onChanged: (policy) => setState(() => _audioPolicy = policy)),
           _ContainerChoice(
               value: state.container,
               audioOnly: state.audioOnly,
@@ -247,7 +263,7 @@ class DownloadModalSheet extends StatelessWidget {
               alignment: Alignment.centerRight,
               child: IconButton.filledTonal(
                   tooltip: locals.download,
-                  onPressed: () => downloadVideo(context, state),
+                  onPressed: () => _downloadVideo(context, state),
                   icon: const Icon(Icons.download))),
         ]);
       }),
@@ -315,6 +331,26 @@ Widget _downloadOptionLabel(BuildContext context, Widget child,
           : PlayerModalBackHandler(priority: 6, child: child));
 }
 
+class _SponsorBlockDownloadChoice extends StatelessWidget {
+  final MusicOfflinePolicy policy;
+  final ValueChanged<MusicOfflinePolicy> onChanged;
+
+  const _SponsorBlockDownloadChoice(
+      {required this.policy, required this.onChanged});
+
+  @override
+  Widget build(BuildContext context) => CheckboxListTile(
+        contentPadding: EdgeInsets.zero,
+        title: Text(AppLocalizations.of(context)!
+            .musicDownloadExportRemoveSponsorSegments),
+        value: policy.removeSponsorSegments,
+        onChanged: (value) {
+          if (value == null) return;
+          onChanged(policy.copyWith(removeSponsorSegments: value));
+        },
+      );
+}
+
 class MusicOfflinePolicyFields extends StatelessWidget {
   final MusicOfflinePolicy policy;
   final ValueChanged<MusicOfflinePolicy> onChanged;
@@ -338,8 +374,7 @@ class MusicOfflinePolicyFields extends StatelessWidget {
             value: policy.quality,
             onChanged: (quality) {
               if (quality == null) return;
-              onChanged(MusicOfflinePolicy(
-                  quality: quality, wifiOnly: policy.wifiOnly));
+              onChanged(policy.copyWith(quality: quality));
             },
             items: [
               DropdownMenuItem(
@@ -359,8 +394,9 @@ class MusicOfflinePolicyFields extends StatelessWidget {
             title: Text(locals.downloadsWifiOnly),
             subtitle: Text(locals.musicOfflineWifiHelp),
             value: policy.wifiOnly,
-            onChanged: (wifiOnly) => onChanged(MusicOfflinePolicy(
-                quality: policy.quality, wifiOnly: wifiOnly))),
+            onChanged: (wifiOnly) =>
+                onChanged(policy.copyWith(wifiOnly: wifiOnly))),
+        _SponsorBlockDownloadChoice(policy: policy, onChanged: onChanged),
       ],
     );
   }
@@ -416,15 +452,11 @@ class _ContainerChoice extends StatelessWidget {
 class _PlaylistDownloadSheet extends StatefulWidget {
   final bool musicAudioOnly;
   final bool inPlayer;
-  final Video? externalVideo;
-  final bool Function()? canDownload;
   final MusicOfflinePolicy initialMusicPolicy;
 
   const _PlaylistDownloadSheet(
       {required this.musicAudioOnly,
       required this.inPlayer,
-      this.externalVideo,
-      this.canDownload,
       required this.initialMusicPolicy});
 
   @override
@@ -453,12 +485,17 @@ class _PlaylistDownloadSheetState extends State<_PlaylistDownloadSheet> {
             policy: _musicPolicy,
             onChanged: (policy) => setState(() => _musicPolicy = policy),
             inPlayer: widget.inPlayer),
-      ] else
+      ] else ...[
         SwitchListTile(
             contentPadding: EdgeInsets.zero,
             title: Text(locals.videoDownloadAudioOnly),
             value: _audioOnly,
             onChanged: (value) => setState(() => _audioOnly = value)),
+        if (_audioOnly)
+          _SponsorBlockDownloadChoice(
+              policy: _musicPolicy,
+              onChanged: (policy) => setState(() => _musicPolicy = policy)),
+      ],
       _ContainerChoice(
           value: _container,
           audioOnly: _audioOnly,
@@ -496,9 +533,6 @@ class _PlaylistDownloadSheetState extends State<_PlaylistDownloadSheet> {
               musicPolicy: _musicPolicy)),
           icon: const Icon(Icons.download),
           label: Text(locals.download)),
-      if (widget.externalVideo case final video?)
-        YtdlnisDownloadAction(
-            video: video, audioOnly: true, canDownload: widget.canDownload),
     ]);
   }
 }

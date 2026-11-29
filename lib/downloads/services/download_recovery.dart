@@ -7,7 +7,9 @@ import 'package:dio/dio.dart';
 
 import '../../globals.dart';
 import '../../network/network_proxy.dart';
+import '../../network/instance_redirect_refused.dart';
 import '../../network/nerdvpn_origin.dart';
+import '../../player/media_source.dart';
 import '../../player/models/backend_playback.dart';
 import '../../service.dart';
 import '../../settings/models/db/server.dart';
@@ -86,6 +88,7 @@ class DownloadRecovery {
   /// A server cooldown applies to every download backend on the same origin.
   Future<T> run<T>(Future<T> Function(BackendPlayback route) operation,
       {void Function(DateTime? retryAt)? onWaiting,
+      bool Function()? selectNextAudioRendition,
       Future<void> Function()? onTransportFailure}) async {
     final cooldowns = _cooldowns[_client] ??= {};
     cooldowns.removeWhere((_, deadline) => !deadline.isAfter(DateTime.now()));
@@ -167,7 +170,17 @@ class DownloadRecovery {
           await _wait(Duration(seconds: attempt), onWaiting);
           continue;
         }
-        final alternateAllowed = isBackendRetryable(failure) ||
+        final refusedRedirect = error is InstanceRedirectRefused ||
+            (error is DioException && error.error is InstanceRedirectRefused);
+        // A missing or off-instance media file can have a usable alternative
+        // on this extractor. Never change renditions to retry an access denial.
+        if ((refusedRedirect ||
+                const {404, 410}.contains(response?.statusCode)) &&
+            selectNextAudioRendition?.call() == true) {
+          continue;
+        }
+        final alternateAllowed = refusedRedirect ||
+            isBackendRetryable(failure) ||
             error is DownloadFormatsUnavailable ||
             _transportFailure(error);
         final alternate = alternateAllowed ? _route.next() : null;
@@ -182,9 +195,10 @@ class DownloadRecovery {
         if (failure is InvidiousServiceError && isUnavailableBackend(failure)) {
           rethrow;
         }
-        final refreshSameRoute =
-            (alternateAllowed && error is! DownloadFormatsUnavailable) ||
-                error is SocketException;
+        final refreshSameRoute = (alternateAllowed &&
+                !refusedRedirect &&
+                error is! DownloadFormatsUnavailable) ||
+            error is SocketException;
         if (!refreshSameRoute || _route.retryIndex > 0) rethrow;
         await _wait(Duration(seconds: attempt), onWaiting);
       }
@@ -209,13 +223,23 @@ class DownloadRecovery {
   // A signed URL can expire during a long transfer. Renew metadata once on
   // the same route when the URL itself confirms expiry. Access denials for
   // current URLs never authorize another backend.
-  static bool _expiredMediaUrl(Object error) {
+  bool _expiredMediaUrl(Object error) {
     if (error is! DioException ||
         !const {403, 410}.contains(error.response?.statusCode)) {
       return false;
     }
-    final expires =
-        int.tryParse(error.requestOptions.uri.queryParameters['expire'] ?? '');
+    // Same-instance redirects may replace the signed media URL. Only the URL
+    // that actually returned the refusal can establish that a renewal is due.
+    final uri = error.response!.realUri;
+    if (validatedMediaUrl(uri.toString(), _route.server) == null) return false;
+    final String? expiry;
+    try {
+      expiry = uri.queryParametersAll['expire']?.singleOrNull;
+    } on FormatException {
+      return false;
+    }
+    if (expiry == null || !RegExp(r'^\d+$').hasMatch(expiry)) return false;
+    final expires = int.tryParse(expiry);
     return expires != null &&
         expires > 0 &&
         expires <= DateTime.now().millisecondsSinceEpoch ~/ 1000;
@@ -237,6 +261,10 @@ class DownloadRecovery {
   }
 
   static bool _transportFailure(Object error) {
+    if (error is InstanceRedirectRefused ||
+        (error is DioException && error.error is InstanceRedirectRefused)) {
+      return false;
+    }
     if (error is HttpException) return true;
     if (error is! DioException) return false;
     return const {

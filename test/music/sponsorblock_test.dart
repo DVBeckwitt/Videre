@@ -51,7 +51,7 @@ class _SponsorPlayer extends TestPlayerCubit {
       isPlaying: true,
       position: Duration.zero));
 
-  void seedOffline(List<SponsorSegment> segments) {
+  void seedOffline(List<SponsorSegment> segments, {String? editSignature}) {
     final download = DownloadedVideo(
         videoId: song.videoId,
         title: 'Song',
@@ -60,6 +60,7 @@ class _SponsorPlayer extends TestPlayerCubit {
         audioOnly: true,
         downloadComplete: true,
         musicMetadata: song.musicMetadata,
+        sponsorEditSignature: editSignature,
         sponsorSegments: segments);
     emit(state.copyWith(
         currentlyPlaying: null,
@@ -326,6 +327,17 @@ void main() {
     await player.onProgress(const Duration(seconds: 2));
     expect(player.state.position, const Duration(seconds: 2));
     expect(player.state.isPlaying, isTrue);
+    expect(source.requests, isEmpty);
+  });
+
+  test('an edited download cannot apply original intervals a second time',
+      () async {
+    player.seedOffline([segment(1, 5)], editSignature: 'edited');
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 2));
+    expect(player.state.hasEditedDownloadTimeline, isTrue);
+    expect(player.state.sponsorSegments, isEmpty);
+    expect(player.state.position, const Duration(seconds: 2));
     expect(source.requests, isEmpty);
   });
 }

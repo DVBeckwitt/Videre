@@ -1734,6 +1734,54 @@ void main() {
       expect(calls, 1);
     });
 
+    for (final endpoint in ['popular', 'trending']) {
+      test('$endpoint keeps valid feed entries in order around malformed ones',
+          () async {
+        var requested = false;
+        final client = MockClient((request) async {
+          expect(request.url.path, '/api/v1/$endpoint');
+          if (requested) return http.Response('[{"videoId":"fresh"}]', 200);
+          requested = true;
+          return http.Response(
+              jsonEncode([
+                {'videoId': 'first'},
+                {
+                  'videoId': 'bad-thumbnail',
+                  'videoThumbnails': [null]
+                },
+                null,
+                {'title': 'Deleted'},
+                {'videoId': '   '},
+                {'videoId': 'first', 'title': 'Repeated upload'},
+                {'videoId': 'last'},
+              ]),
+              200);
+        });
+        addTearDown(client.close);
+        final api = Service(httpClient: client);
+        final load = endpoint == 'popular' ? api.getPopular : api.getTrending;
+        expect((await load()).map((v) => v.videoId), ['first', 'last']);
+        expect((await load()).single.videoId, 'fresh',
+            reason:
+                'Refreshing a partial feed must request the corrected list');
+      });
+
+      test('$endpoint distinguishes empty, invalid, and recoverable responses',
+          () async {
+        final responses = ['[]', '[null]', '{}', '[{"videoId":"recovered"}]'];
+        final client =
+            MockClient((_) async => http.Response(responses.removeAt(0), 200));
+        addTearDown(client.close);
+        final api = Service(httpClient: client);
+        final load = endpoint == 'popular' ? api.getPopular : api.getTrending;
+        expect(await load(), isEmpty);
+        for (var i = 0; i < 2; i++) {
+          await expectLater(load(), throwsA(isA<InvidiousServiceError>()));
+        }
+        expect((await load()).single.videoId, 'recovered');
+      });
+    }
+
     for (final endpoint in ['popular', 'trending', 'search']) {
       testWidgets(
           'concurrent $endpoint requests share work and decode separately',

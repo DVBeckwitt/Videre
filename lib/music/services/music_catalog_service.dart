@@ -140,6 +140,11 @@ abstract class MusicCatalogService {
     ]);
   }
 
+  /// Online Songs search restricted to uploads categorized as Music.
+  Future<MusicCatalogSearchPage> searchVerifiedSongsPage(String query, int page,
+          {bool Function()? isCurrent}) async =>
+      throw const MusicCatalogUnsupported();
+
   Future<List<MusicTrack>> getTrendingSongs() async =>
       throw const MusicCatalogUnsupported();
 
@@ -223,7 +228,9 @@ abstract class MusicCatalogService {
       throw const MusicCatalogUnsupported();
 
   Future<MusicArtistUploads> getArtistUploadsPage(String id,
-          {String? continuation, bool Function()? isCurrent}) async =>
+          {String? continuation,
+          List<MusicTrack>? topicRecentUploads,
+          bool Function()? isCurrent}) async =>
       continuation == null
           ? MusicArtistUploads(
               songs: await getArtistUploads(id, isCurrent: isCurrent))

@@ -6,6 +6,7 @@ import '../utils/request_cookies.dart';
 import '../settings/models/db/server.dart';
 import 'gateway_context.dart';
 import 'gateway_session_bridge.dart';
+import 'instance_redirect_refused.dart';
 import 'media_companion.dart';
 import 'nerdvpn_access.dart';
 
@@ -612,8 +613,7 @@ class _GatewayExchange {
       throw const HttpException('Invalid HTTP redirect.');
     }
     if (!_allows(target)) {
-      throw const HttpException(
-          'Redirects must stay on the selected Invidious instance.');
+      throw const InstanceRedirectRefused();
     }
     if (!followLoops && visited.contains(target)) {
       throw RedirectException('HTTP redirect loop.', List.of(redirects));

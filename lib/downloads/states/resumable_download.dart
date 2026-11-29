@@ -7,6 +7,41 @@ class DownloadSizeLimitExceeded extends FormatException {
       : super('The download exceeds the allowed size');
 }
 
+class UnexpectedDownloadMedia extends FormatException {
+  final int? statusCode;
+  final String mediaKind;
+
+  UnexpectedDownloadMedia(this.statusCode, String? contentType)
+      : mediaKind =
+            switch (contentType?.split(';').first.trim().toLowerCase()) {
+          null || '' => 'missing',
+          'text/html' => 'html',
+          'application/json' => 'json',
+          'text/plain' => 'text',
+          _ => 'other',
+        },
+        super('The download response is not supported media');
+}
+
+class InvalidDownloadRange extends FormatException {
+  final int? statusCode, expected, received;
+
+  const InvalidDownloadRange(this.statusCode, {this.expected, this.received})
+      : super('Invalid download byte range');
+}
+
+class RejectedDownloadRange extends HttpException {
+  const RejectedDownloadRange() : super('Server rejected the download range');
+}
+
+class IncompleteDownload extends HttpException {
+  final int? statusCode, expected;
+  final int received;
+
+  const IncompleteDownload(this.statusCode, this.expected, this.received)
+      : super('Incomplete download');
+}
+
 /// The validated size and offset for an upcoming response.
 typedef DownloadTransferSize = ({
   int? totalBytes,
@@ -105,8 +140,8 @@ Future<void> downloadResumable(Dio dio, String url, String path,
         !acceptsContentType(
             response.headers.value(HttpHeaders.contentTypeHeader))) {
       await body.stream.listen(null).cancel();
-      throw const FormatException(
-          'The download response is not supported media');
+      throw UnexpectedDownloadMedia(response.statusCode,
+          response.headers.value(HttpHeaders.contentTypeHeader));
     }
     final range = response.headers.value(HttpHeaders.contentRangeHeader) ?? '';
     if (response.statusCode == 416) {
@@ -122,7 +157,7 @@ Future<void> downloadResumable(Dio dio, String url, String path,
       // Keep the old bytes until an accepted replacement passes preflight.
       offset = 0;
       if (++rejectedRanges >= 2) {
-        throw const HttpException('Server rejected the download range');
+        throw const RejectedDownloadRange();
       }
       continue;
     }
@@ -131,18 +166,20 @@ Future<void> downloadResumable(Dio dio, String url, String path,
     int? responseEnd;
     if (response.statusCode == 206) {
       final match = RegExp(r'^bytes (\d+)-(\d+)/(\d+|\*)$').firstMatch(range);
-      final start = match == null ? null : int.parse(match[1]!);
-      final end = match == null ? null : int.parse(match[2]!);
+      final start = match == null ? null : int.tryParse(match[1]!);
+      final end = match == null ? null : int.tryParse(match[2]!);
       final size = match == null ? null : int.tryParse(match[3]!);
       if (start != offset ||
           end == null ||
           end < offset ||
+          (match?[3] != '*' && size == null) ||
           (size != null && end >= size) ||
           (knownSize != null && end >= knownSize) ||
           (knownSize != null && size != null && knownSize != size)) {
         await body.stream.listen(null).cancel();
         await file.writeAsBytes([]);
-        throw const FormatException('Invalid download byte range');
+        throw InvalidDownloadRange(response.statusCode,
+            expected: knownSize, received: size);
       }
       knownSize ??= size;
       total = knownSize ?? -1;
@@ -192,7 +229,8 @@ Future<void> downloadResumable(Dio dio, String url, String path,
             (total > 0 && count + chunk.length > total)) {
           // Do not let a malformed response become a reusable "complete" file.
           await output.truncate(offset);
-          throw const FormatException('Download exceeded its byte range');
+          throw InvalidDownloadRange(response.statusCode,
+              expected: responseEnd ?? total, received: count + chunk.length);
         }
         await output.writeFrom(chunk);
         count += chunk.length;
@@ -203,7 +241,8 @@ Future<void> downloadResumable(Dio dio, String url, String path,
           (responseEnd != null
               ? count != responseEnd
               : total > 0 && count != total)) {
-        throw const HttpException('Incomplete download');
+        throw IncompleteDownload(response.statusCode,
+            responseEnd ?? (total > 0 ? total : null), count);
       }
       await output.flush();
     } finally {

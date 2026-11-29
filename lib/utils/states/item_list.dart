@@ -14,7 +14,38 @@ enum ItemListErrors {
   none,
   couldNotFetchItems,
   invalidScope,
-  nerdVpnApprovalPending
+  nerdVpnApprovalPending,
+  feedDisabled,
+  feedAccessDenied,
+  feedRateLimited,
+  feedInvalid
+}
+
+ItemListErrors _publicFeedError(Object err) {
+  if (err is NerdVpnAccessRequired) {
+    return switch (err.state) {
+      'rateLimited' => ItemListErrors.feedRateLimited,
+      'missing' ||
+      'signInRequired' ||
+      'disabled' ||
+      'denied' =>
+        ItemListErrors.feedAccessDenied,
+      _ => ItemListErrors.couldNotFetchItems,
+    };
+  }
+  if (err is FormatException) return ItemListErrors.feedInvalid;
+  if (err is! InvidiousServiceError) return ItemListErrors.couldNotFetchItems;
+  if (err.statusCode == 403 &&
+      err.errorCode == 'Administrator has disabled this endpoint.') {
+    return ItemListErrors.feedDisabled;
+  }
+  return switch (err.statusCode) {
+    401 || 403 => ItemListErrors.feedAccessDenied,
+    429 => ItemListErrors.feedRateLimited,
+    final status? when status >= 200 && status < 300 =>
+      ItemListErrors.feedInvalid,
+    _ => ItemListErrors.couldNotFetchItems,
+  };
 }
 
 class ItemListCubit<T> extends Cubit<ItemListState<T>> {
@@ -127,6 +158,8 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
       late ItemListErrors error;
       if (err is NerdVpnAccessRequired && err.state == 'waiting') {
         error = ItemListErrors.nerdVpnApprovalPending;
+      } else if (state.itemList is PublicVideoFeedList) {
+        error = _publicFeedError(err);
       } else if (err is InvidiousServiceError &&
           err.message == "Invalid scope") {
         error = ItemListErrors.invalidScope;

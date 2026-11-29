@@ -1282,7 +1282,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   }
 
   void _failPlayback(Object error,
-      {Duration? position, bool retryExhausted = false}) {
+      {Duration? position,
+      bool retryExhausted = false,
+      bool temporaryStreamFailure = false}) {
     if (isClosed || _terminalErrorSent) return;
     _terminalErrorSent = true;
     _abRepeat.detach();
@@ -1333,7 +1335,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 (error is _NoAdmittedAudioOrigin ||
                     (error is PlayerException && error.mediaOriginBlocked))
             ? PlaybackFailureReason.separateMediaHost
-            : null));
+            : temporaryStreamFailure
+                ? PlaybackFailureReason.temporaryStreamFailure
+                : null));
     emit(state.copyWith(error: 'Audio playback failed', loading: false));
   }
 
@@ -1588,6 +1592,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     var failureFromDownload = firstError != null && _usingDownloadedSource;
     var reconnectDisabled = false;
     var retryExhausted = false;
+    var eligibleBackupFailure = false;
     if (queueId != null && active()) {
       player.reportMusicContentAdvisory(
           queueId: queueId, generation: parentGeneration, advisory: null);
@@ -1651,6 +1656,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 route?.isInstanceFallback != true &&
                 (failure is _AudioPlaybackStall ||
                     _transientAudioOpenFailure(failure))) {
+              eligibleBackupFailure = true;
               instanceFallback = await player
                   .tryPlaybackInstanceFallback(source, isCurrent: active);
             }
@@ -1927,20 +1933,23 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 audioLength:
                     Duration(seconds: replacement.lengthSeconds ?? 0)));
           }
-          if (entry != null && fingerprint != null) {
-            final saved = readyMusicDownload(database, entry.videoId,
-                fingerprint: fingerprint);
+          final editedPin = editedDownloadSourcePin(mountedSource);
+          final selectedPin = editedPin ?? fingerprint;
+          if (entry != null && selectedPin != null) {
+            final lookup =
+                editedPin == null ? readyMusicDownload : readyAudioDownload;
+            final saved =
+                lookup(database, entry.videoId, fingerprint: selectedPin);
             if (!identical(database, db) || saved == null) {
               throw StateError('Saved Music download changed');
             }
-            if (pinnedMusicDownloadFileProof(fingerprint) case final proof?) {
+            if (pinnedMusicDownloadFileProof(selectedPin) case final proof?) {
               // Native setup may outlast a delete, replacement, or grant.
-              final available = await DownloadStorage().musicFileProof(saved);
+              final available = await DownloadStorage().audioFileProof(saved);
               if (!active()) return false;
               if (!identical(database, db) ||
                   available != proof ||
-                  readyMusicDownload(database, entry.videoId,
-                          fingerprint: fingerprint) ==
+                  lookup(database, entry.videoId, fingerprint: selectedPin) ==
                       null) {
                 throw StateError(
                     'Saved Music file is unavailable or was replaced');
@@ -1984,6 +1993,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 video: video,
                 offlineVideo: offlineVideo,
                 usingSavedDownload: _usingDownloadedSource,
+                editedDownloadPin: editedPin,
                 savedDownloadSha256:
                     download is Map ? download['sha256'] as String? : null);
           }
@@ -2049,7 +2059,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       if (active()) {
         _failPlayback(error,
             position: reconnectDisabled ? _pendingSeek ?? startAt : null,
-            retryExhausted: retryExhausted);
+            retryExhausted: retryExhausted,
+            temporaryStreamFailure: !failureFromDownload &&
+                (isBackendRetryable(error) ||
+                    eligibleBackupFailure &&
+                        (error is _AudioPlaybackStall ||
+                            _transientAudioOpenFailure(error))));
       }
     } finally {
       if (_loadingGeneration == generation) _loadingGeneration = null;
@@ -2193,7 +2208,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 seconds: offline
                     ? state.offlineVideo!.lengthSeconds
                     : (state.video!.lengthSeconds ?? 0));
-    startAt ??= _resumePosition(videoId, audioLength.inSeconds);
+    if (!player.state.hasEditedDownloadTimeline) {
+      startAt ??= _resumePosition(videoId, audioLength.inSeconds);
+    }
     emit(state.copyWith(
         audioPosition: Duration.zero,
         audioLength: audioLength,

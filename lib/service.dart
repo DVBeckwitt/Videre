@@ -91,8 +91,7 @@ const urlGetChannelVideos = '/api/v1/channels/:id/videos';
 const urlGetChannelSearch = '/api/v1/channels/:id/search';
 const urlGetChannelStreams = '/api/v1/channels/:id/streams';
 const urlGetChannelShorts = '/api/v1/channels/:id/shorts';
-const urlGetSponsorSegments =
-    'https://sponsor.ajay.app/api/skipSegments?videoID=:id';
+const urlGetSponsorSegments = 'https://sponsor.ajay.app/api/skipSegments';
 const urlGetDeArrow = 'https://sponsor.ajay.app/api/branding?videoID=:id';
 const urlGetUserPlaylists = '/api/v1/auth/playlists';
 const urlGetUserPlaylist = '/api/v1/auth/playlists/:id';
@@ -147,11 +146,11 @@ class Service {
   final log = Logger('Service');
   final Client httpClient;
   final bool _usesDefaultTransport;
-  late final Client _instanceHttpClient =
+  late final Client _sameOriginClient =
       OriginScopedHttpClient(httpClient, sameOriginOnly: true);
   Client _instanceReader(Future<void> Function()? beforeRedirect) =>
       beforeRedirect == null
-          ? _instanceHttpClient
+          ? _sameOriginClient
           : OriginScopedHttpClient(httpClient,
               sameOriginOnly: true, beforeRedirect: beforeRedirect);
   late final dashManifestResolver = DashManifestResolver(httpClient);
@@ -689,7 +688,7 @@ class Service {
       if (!current()) return null;
       final get = http.Request('GET', request.uri)..followRedirects = false;
       get.headers.addAll(request.headers);
-      final response = await _instanceHttpClient
+      final response = await _sameOriginClient
           .send(get)
           .then(Response.fromStream)
           .timeout(const Duration(seconds: 15));
@@ -1692,7 +1691,7 @@ class Service {
       _checkCaptionScope(sharedPlaybackCurrent);
       final get = http.Request('GET', request.uri)..followRedirects = false;
       get.headers.addAll(request.headers);
-      final response = await _instanceHttpClient.send(get);
+      final response = await _sameOriginClient.send(get);
       final retryAfter = _retryAfter(response);
       final retryAfterIsInvalid =
           response.headers.containsKey('retry-after') && retryAfter == null;
@@ -1967,7 +1966,7 @@ class Service {
       String url = '$serverUrl/login?type=invidious';
       var map = {'email': username, 'password': password};
 
-      final response = await _instanceHttpClient.post(Uri.parse(url),
+      final response = await _sameOriginClient.post(Uri.parse(url),
           body: map, headers: headers);
       if (response.statusCode == 302 &&
           response.headers.containsKey('set-cookie')) {
@@ -2222,36 +2221,34 @@ class Service {
     }
   }
 
-  Future<List<Video>> getTrending({String? type}) async {
+  Future<List<Video>> _getPublicVideoFeed(String endpoint,
+      {Map<String, String>? query}) async {
     final revision = _sessionRevision;
-    String countryCode = db.getSettings(browsingCountry)?.value ?? 'US';
-    // parse.queryParameters['region'] = countryCode;
-    Map<String, String>? query = {'region': countryCode};
-
-    if (type != null) {
-      query.putIfAbsent('type', () => type);
+    final req = await buildRequest(endpoint, query: query);
+    final response = await _get(req, cache: true);
+    final data = handleResponse(response);
+    if (data is! List) {
+      throw InvidiousServiceError('Expected a list of feed videos',
+          statusCode: response.statusCode);
     }
-
-    var req = await buildRequest(urlGetTrending, query: query);
-    final response = await _get(req, cache: true);
-
-    Iterable i = handleResponse(response);
-    var list = List<Video>.from(i.map((e) => Video.fromJson(e)));
-    _cacheBrowse(req, response, list, revision);
-    list = (await postProcessVideos(list));
-    return list;
+    final videos = Video.parseFeedRows(data);
+    if (data.isNotEmpty && videos.isEmpty) {
+      throw InvidiousServiceError('The feed contained no readable videos',
+          statusCode: response.statusCode);
+    }
+    if (videos.length == data.length) {
+      _cacheBrowse(req, response, videos, revision);
+    }
+    return postProcessVideos(videos);
   }
 
-  Future<List<Video>> getPopular() async {
-    final revision = _sessionRevision;
-    var req = await buildRequest(urlGetPopular);
-    final response = await _get(req, cache: true);
-    Iterable i = handleResponse(response);
-    var list = List<Video>.from(i.map((e) => Video.fromJson(e)));
-    _cacheBrowse(req, response, list, revision);
-    list = (await postProcessVideos(list)).cast();
-    return list;
-  }
+  Future<List<Video>> getTrending({String? type}) =>
+      _getPublicVideoFeed(urlGetTrending, query: {
+        'region': db.getSettings(browsingCountry)?.value ?? 'US',
+        if (type != null) 'type': type,
+      });
+
+  Future<List<Video>> getPopular() => _getPublicVideoFeed(urlGetPopular);
 
   Future<SearchResults> search(String query,
           {SearchType? type,
@@ -2430,7 +2427,7 @@ class Service {
       if (channelId != null) {
         return VideosWithContinuation.fromJson(data).videos.take(20).toList();
       }
-      final feed = UserFeed.fromJson(data);
+      final feed = UserFeed.fromInstance(data);
       return [...?feed.notifications, ...?feed.videos];
     }
 
@@ -2465,7 +2462,7 @@ class Service {
     final response =
         await _get(req, beforeRequest: beforeRequest == null ? null : check);
     await check();
-    var feed = UserFeed.fromJson(handleResponse(response));
+    var feed = UserFeed.fromInstance(handleResponse(response));
     feed.videos = (await postProcessVideos(feed.videos ?? [])).cast();
     await check();
     feed.notifications =
@@ -2494,29 +2491,47 @@ class Service {
   Future<List<SponsorSegment>> getSponsorSegments(
       String videoId, List<SponsorSegmentType> categories) async {
     try {
-      String url = urlGetSponsorSegments.replaceAll(":id", videoId);
-
-      if (categories.isNotEmpty) {
-        url +=
-            '&categories=[${categories.map((e) => '"${e.segmentName}"').join(",")}]';
-      }
-
-      log.info('Calling $url');
-      final response = await httpClient.get(Uri.parse(url));
-      final Iterable entries = handleResponse(response);
-      final segments = <SponsorSegment>[];
-      for (final entry in entries) {
-        if (entry is! Map<String, dynamic>) continue;
-        try {
-          segments.add(SponsorSegment.fromJson(entry));
-        } catch (_) {
-          // Keep usable segments if one entry is malformed or unsupported.
-        }
-      }
-      return segments;
-    } catch (err) {
+      return await fetchSponsorSegments(videoId, categories);
+    } catch (_) {
       return [];
     }
+  }
+
+  /// A download needs to distinguish a missing recording from a failed lookup.
+  Future<List<SponsorSegment>> fetchSponsorSegments(
+      String videoId, List<SponsorSegmentType> categories) async {
+    final uri = Uri.parse(urlGetSponsorSegments).replace(queryParameters: {
+      'videoID': videoId,
+      if (categories.isNotEmpty)
+        'categories': jsonEncode(categories.map((e) => e.segmentName).toList()),
+    });
+    final response = await _sameOriginClient.get(uri);
+    if (response.statusCode == 404) return [];
+    if (response.statusCode != 200) {
+      throw HttpException('SponsorBlock returned HTTP ${response.statusCode}');
+    }
+    final Object? entries;
+    try {
+      entries = jsonDecode(utf8.decode(response.bodyBytes));
+    } on FormatException {
+      throw const FormatException('SponsorBlock returned malformed JSON');
+    }
+    if (entries is! List) {
+      throw const FormatException('Expected a list of SponsorBlock segments');
+    }
+    final segments = <SponsorSegment>[];
+    for (final entry in entries) {
+      if (entry is! Map<String, dynamic>) continue;
+      try {
+        segments.add(SponsorSegment.fromJson(entry));
+      } catch (_) {
+        // Keep usable segments if one entry is malformed or unsupported.
+      }
+    }
+    if (entries.isNotEmpty && segments.isEmpty) {
+      throw const FormatException('Could not read any SponsorBlock segments');
+    }
+    return segments;
   }
 
   Future<DeArrow?> getDeArrow(String videoId) async {
@@ -2831,8 +2846,8 @@ class Service {
         serverOverride: route.server);
     await route.check(req.server ?? route.server);
     final response = subscribe
-        ? await _instanceHttpClient.post(req.uri, headers: req.headers)
-        : await _instanceHttpClient.delete(req.uri, headers: req.headers);
+        ? await _sameOriginClient.post(req.uri, headers: req.headers)
+        : await _sameOriginClient.delete(req.uri, headers: req.headers);
     handleResponse(response);
     await invalidateStoredSubscriptionRecommendations(route.owner);
     await route.check(req.server ?? route.server);
@@ -3658,7 +3673,7 @@ class Service {
       'privacy': privacy,
     };
 
-    final response = await _instanceHttpClient.post(req.uri,
+    final response = await _sameOriginClient.post(req.uri,
         headers: req.headers, body: jsonEncode(body));
     Map<String, dynamic> playlist = handleResponse(response);
     return playlist['playlistId'] as String;
@@ -3813,7 +3828,7 @@ class Service {
       'videoId': videoId,
     };
 
-    final response = await _instanceHttpClient.post(req.uri,
+    final response = await _sameOriginClient.post(req.uri,
         headers: req.headers, body: jsonEncode(body));
     handleResponse(response);
   }
@@ -3833,7 +3848,7 @@ class Service {
             serverOverride ?? await owner.getCurrentlySelectedServer());
 
     final response =
-        await _instanceHttpClient.delete(req.uri, headers: req.headers);
+        await _sameOriginClient.delete(req.uri, headers: req.headers);
     handleResponse(response);
   }
 
@@ -3887,7 +3902,7 @@ class Service {
             serverOverride ?? await owner.getCurrentlySelectedServer());
 
     final response =
-        await _instanceHttpClient.delete(req.uri, headers: req.headers);
+        await _sameOriginClient.delete(req.uri, headers: req.headers);
     handleResponse(response);
   }
 
@@ -4127,9 +4142,9 @@ class Service {
                     forceJson: true,
                     serverOverride: server);
                 final response = present
-                    ? await _instanceHttpClient.post(req.uri,
+                    ? await _sameOriginClient.post(req.uri,
                         headers: req.headers)
-                    : await _instanceHttpClient.delete(req.uri,
+                    : await _sameOriginClient.delete(req.uri,
                         headers: req.headers);
                 handleResponse(response);
               },
@@ -4155,7 +4170,7 @@ class Service {
       final req = await buildRequest(urlGetClearHistory,
           authenticated: true, forceJson: true, serverOverride: account);
       final response =
-          await _instanceHttpClient.delete(req.uri, headers: req.headers);
+          await _sameOriginClient.delete(req.uri, headers: req.headers);
       handleResponse(response);
     }
 
@@ -4175,7 +4190,7 @@ class Service {
           forceJson: true,
           serverOverride: account);
       final response =
-          await _instanceHttpClient.delete(req.uri, headers: req.headers);
+          await _sameOriginClient.delete(req.uri, headers: req.headers);
       handleResponse(response);
     }
 
@@ -4190,7 +4205,7 @@ class Service {
         pathParams: {':id': videoId}, authenticated: true, forceJson: true);
 
     final response =
-        await _instanceHttpClient.post(req.uri, headers: req.headers);
+        await _sameOriginClient.post(req.uri, headers: req.headers);
     handleResponse(response);
   }
 
@@ -4245,20 +4260,23 @@ class Service {
           enrichResults: enrichResults);
 
   Future<Playlist> getMusicPlaylistPage(String playlistId, int page,
-          Server server, Future<void> Function() beforeRequest) =>
+          Server server, Future<void> Function() beforeRequest,
+          {void Function(List<Video>)? onSourceVideos}) =>
       _getPublicPlaylists(playlistId,
           page: page,
           saveLastSeen: false,
           serverOverride: server,
           enrichResults: false,
-          beforeRequest: beforeRequest);
+          beforeRequest: beforeRequest,
+          onSourceVideos: onSourceVideos);
 
   Future<Playlist> _getPublicPlaylists(String playlistId,
       {int? page,
       required bool saveLastSeen,
       Server? serverOverride,
       required bool enrichResults,
-      Future<void> Function()? beforeRequest}) async {
+      Future<void> Function()? beforeRequest,
+      void Function(List<Video>)? onSourceVideos}) async {
     if (playlistId.startsWith('local:')) {
       return getUserPlaylist(playlistId, serverOverride: serverOverride);
     }
@@ -4276,6 +4294,7 @@ class Service {
       playlist = playlist.copyWith(authordId: authorId);
     }
     var oldLength = playlist.videos.length;
+    onSourceVideos?.call(playlist.videos);
     final videos =
         await postProcessVideos(playlist.videos, enrichResults: enrichResults);
     playlist = playlist.copyWith(

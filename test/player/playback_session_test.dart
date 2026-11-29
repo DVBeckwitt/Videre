@@ -3955,6 +3955,98 @@ void main() {
       expect(db.getVideoProgress('a'), 1);
     });
 
+    for (final isMusic in [false, true]) {
+      test('saved positions follow the physical audio edit (Music: $isMusic)',
+          () async {
+        final original = DownloadedVideo(
+            videoId: 'edited-song',
+            title: 'Song',
+            audioOnly: true,
+            lengthSeconds: 100,
+            quality: 'audio',
+            downloadComplete: true,
+            musicMetadata: isMusic
+                ? const MusicMetadata(title: 'Song', artist: 'Artist')
+                : null);
+        player.seedDownload(original);
+        await player.saveProgress(35);
+        final marker = 'v2:sha256:${'a' * 64}';
+        final edited =
+            original.copyWith(lengthSeconds: 75, sponsorEditSignature: marker);
+        await db.upsertDownload(edited);
+        player.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = MediaHandler(player);
+        await player.playOfflineVideos([edited]);
+        expect(player.state.position, Duration.zero);
+        await player.onProgress(const Duration(seconds: 19));
+        await waitForSavedPosition(19, videoId: edited.videoId);
+        final wire = db.getSettings(playbackSessionSetting)!.value;
+        expect(PlaybackSession.decode(wire)!.offlineFingerprints,
+            {edited.videoId: musicDownloadFingerprint(edited)});
+        expect(db.getVideoProgress(edited.videoId), 0.35);
+        await player.close();
+
+        player = _SessionPlayer(PlayerState.init(null), settings);
+        player.restoreSession();
+        expect(player.state.offlineVideos.single.sponsorEditSignature, marker);
+        expect(player.state.startAt, const Duration(seconds: 19));
+        await db.upsertDownload(
+            edited.copyWith(sponsorEditSignature: 'v2:sha256:${'b' * 64}'));
+        await expectLater(
+            resolveAudioPlaybackSources(
+                video: null,
+                offlineVideo: edited,
+                sessionId: 'edited-audio',
+                isCurrent: () => true),
+            throwsStateError);
+        await db.saveSetting(SettingsValue(playbackSessionSetting, wire));
+        player.restoreSession();
+        expect(player.state.offlineVideos, isEmpty);
+      });
+    }
+
+    for (final explicit in [true, false]) {
+      test(
+          'an unverified legacy audio edit keeps its queue and resets its offset (explicit=$explicit)',
+          () async {
+        final file = DownloadedVideo(
+            videoId: 'legacy-cut',
+            title: 'Song',
+            audioOnly: true,
+            quality: 'audio',
+            lengthSeconds: 75,
+            downloadComplete: true,
+            musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+            sponsorEditSignature: 'a' * 64);
+        await db.upsertDownload(file);
+        final pin = musicDownloadFingerprint(file);
+        final saved = PlaybackSession(
+            currentId: file.videoId,
+            seconds: 19,
+            audio: true,
+            offlineIds: explicit ? const [] : [file.videoId],
+            offlineFingerprints: explicit ? const {} : {file.videoId: pin},
+            videos: explicit
+                ? [
+                    Video(
+                        videoId: file.videoId,
+                        explicitMusicDownload: pin,
+                        musicMetadata: file.musicMetadata)
+                  ]
+                : const []);
+        await db
+            .saveSetting(SettingsValue(playbackSessionSetting, saved.encode()));
+        player.restoreSession();
+        expect(player.state.position, Duration.zero);
+        expect(player.state.startAt, Duration.zero);
+        expect(
+            explicit
+                ? player.state.videos.single.videoId
+                : player.state.offlineVideos.single.videoId,
+            file.videoId);
+      });
+    }
+
     test(
         'manual unwatched survives progress and session callbacks from old playback',
         () async {

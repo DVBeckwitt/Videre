@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import '../../app/states/app.dart';
+import '../../downloads/models/download_formats.dart';
 import '../../downloads/models/downloaded_video.dart';
 import '../../downloads/services/download_playback_source.dart';
 import '../../downloads/services/download_storage.dart';
@@ -60,20 +61,43 @@ Future<String?> verifyOfflineMusicDownload({
     if (song != null) {
       final server = session.server;
       if (server == null) return null;
-      final prepared = await prepareDownloadedPlaybackVideo(
-        database: database,
-        video: song,
-        audioOnly: true,
-        server: server,
-        isCurrent: current,
-      );
-      final admitted = admittedMusicDownload(prepared);
-      if (!current() ||
-          admitted == null ||
-          musicDownloadFingerprint(admitted) != fingerprint) {
-        return null;
+      if (file.sponsorSegmentsRemoved) {
+        // Offline-only lists pin the edited file explicitly. Never install it
+        // as a replacement stream at a position on the uncut recording.
+        if (!provenance.matchesScope(
+            server: server, contentId: song.videoId, audioOnly: true)) {
+          return null;
+        }
+        if (song.adaptiveFormats?.isNotEmpty == true) {
+          final audio = DownloadFormats(song.adaptiveFormats)
+              .audioFor(provenance.container);
+          if (audio == null ||
+              !provenance.matchesSelection(
+                  video: song,
+                  server: server,
+                  audioOnly: true,
+                  container: provenance.container,
+                  audio: audio)) {
+            return null;
+          }
+        }
+        route = BackendPlayback(server);
+      } else {
+        final prepared = await prepareDownloadedPlaybackVideo(
+          database: database,
+          video: song,
+          audioOnly: true,
+          server: server,
+          isCurrent: current,
+        );
+        final admitted = admittedMusicDownload(prepared);
+        if (!current() ||
+            admitted == null ||
+            musicDownloadFingerprint(admitted) != fingerprint) {
+          return null;
+        }
+        route = prepared!.playbackConnection;
       }
-      route = prepared!.playbackConnection;
     }
     final proof = await _checkFile(file, current);
     if (!current() ||
@@ -153,7 +177,11 @@ Future<List<Video?>> resolveOfflineMusicCollection({
         }
         final pin = verifiedDownloads[key];
         if (pin != null) {
-          resolved[index] = video.copyWith(explicitMusicDownload: pin);
+          resolved[index] = video.copyWith(
+              explicitMusicDownload: pin,
+              lengthSeconds: file.sponsorSegmentsRemoved
+                  ? file.lengthSeconds
+                  : video.lengthSeconds);
           continue;
         }
       }

@@ -1,6 +1,4 @@
 import 'package:clipious/videos/models/video.dart';
-import 'package:clipious/downloads/services/ytdlnis_download.dart';
-import 'package:clipious/downloads/views/components/ytdlnis_download_action.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -142,17 +140,6 @@ class VideoModalSheet extends StatelessWidget {
                 ),
               ],
             ),
-            if (YtdlnisDownload.canOpen(video))
-              Padding(
-                padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    const Divider(height: 1),
-                    YtdlnisDownloadAction(video: video, audioOnly: false),
-                  ],
-                ),
-              ),
           ],
         ),
       ),

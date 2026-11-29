@@ -48,8 +48,14 @@ _DownloadedVideo _$DownloadedVideoFromJson(Map<String, dynamic> json) =>
                   .fromJson(e as Map<String, dynamic>))
               .toList() ??
           const [],
+      sponsorEditSignature: json['sponsorEditSignature'] as String?,
       downloadComplete: json['downloadComplete'] as bool? ?? false,
       downloadFailed: json['downloadFailed'] as bool? ?? false,
+      downloadFailureReason: $enumDecodeNullable(
+          _$DownloadFailureReasonEnumMap, json['downloadFailureReason'],
+          unknownValue: JsonKey.nullForUndefinedEnumValue),
+      downloadFailureHttpStatus:
+          downloadHttpStatus(json['downloadFailureHttpStatus']),
       authenticationRequired: json['authenticationRequired'] as bool? ?? false,
       storageFailed: json['storageFailed'] as bool? ?? false,
       folderUri: json['folderUri'] as String?,
@@ -89,8 +95,12 @@ Map<String, dynamic> _$DownloadedVideoToJson(_DownloadedVideo instance) =>
       'sponsorSegments': instance.sponsorSegments
           .map(const _SponsorSegmentConverter().toJson)
           .toList(),
+      'sponsorEditSignature': instance.sponsorEditSignature,
       'downloadComplete': instance.downloadComplete,
       'downloadFailed': instance.downloadFailed,
+      'downloadFailureReason':
+          _$DownloadFailureReasonEnumMap[instance.downloadFailureReason],
+      'downloadFailureHttpStatus': instance.downloadFailureHttpStatus,
       'authenticationRequired': instance.authenticationRequired,
       'storageFailed': instance.storageFailed,
       'folderUri': instance.folderUri,
@@ -113,6 +123,20 @@ Map<String, dynamic> _$DownloadedVideoToJson(_DownloadedVideo instance) =>
       'lengthSeconds': instance.lengthSeconds,
       'quality': instance.quality,
     };
+
+const _$DownloadFailureReasonEnumMap = {
+  DownloadFailureReason.metadata: 'metadata',
+  DownloadFailureReason.formats: 'formats',
+  DownloadFailureReason.transfer: 'transfer',
+  DownloadFailureReason.unexpectedMedia: 'unexpectedMedia',
+  DownloadFailureReason.incompleteMedia: 'incompleteMedia',
+  DownloadFailureReason.invalidRange: 'invalidRange',
+  DownloadFailureReason.connection: 'connection',
+  DownloadFailureReason.origin: 'origin',
+  DownloadFailureReason.encoding: 'encoding',
+  DownloadFailureReason.sponsorEdit: 'sponsorEdit',
+  DownloadFailureReason.save: 'save',
+};
 
 const _$DownloadContainerEnumMap = {
   DownloadContainer.webm: 'webm',

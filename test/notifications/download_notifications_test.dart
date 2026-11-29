@@ -27,16 +27,21 @@ const _target = (
 const _otherTicket = '22345678-1234-4abc-8def-123456789abc';
 
 DownloadManagerState _state(DownloadedVideo job,
-        {int? count, int? bytesPerSecond, bool paused = false}) =>
+        {int? count,
+        int total = 1000,
+        DownloadPhase phase = DownloadPhase.transferring,
+        int? bytesPerSecond,
+        bool paused = false}) =>
     DownloadManagerState(
       videos: [job],
       pausedVideoIds: paused ? {job.videoId} : const {},
       downloadProgresses: {
         if (count != null)
-          job.videoId:
-              DownloadProgress(CancelToken(), bytesPerSecond: bytesPerSecond)
-                ..count = count
-                ..total = 1000,
+          job.videoId: DownloadProgress(CancelToken(),
+              bytesPerSecond: bytesPerSecond,
+              phase: phase,
+              count: count,
+              total: total),
       },
     );
 
@@ -138,6 +143,30 @@ void main() {
     notifications.observe(_state(_job), 'default');
     await notifications.idle;
     expect(cancelled, [_target]);
+  });
+
+  test(
+      'unknown transfers show received bytes and immediately switch to file preparation',
+      () async {
+    final locals = lookupAppLocalizations(const Locale('en'));
+    for (final (phase, count) in [
+      (DownloadPhase.preparing, 0),
+      (DownloadPhase.transferring, 1100),
+      (DownloadPhase.finishing, 0),
+    ]) {
+      notifications.observe(
+          _state(_job, count: count, total: 0, phase: phase), 'default');
+      await notifications.idle;
+    }
+    expect(published.map((notice) => notice.percent), [null, null, null]);
+    expect(
+        published
+            .map((notice) => downloadNotificationContent(notice, locals).body),
+        [
+          locals.downloadPreparing,
+          'Downloading · 1.1 KB',
+          locals.downloadFinishing
+        ]);
   });
 
   test('does not report old results, automatic jobs, or other profiles',

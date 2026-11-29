@@ -7,6 +7,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../app/states/app.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/motion.dart';
 import '../../models/db/server.dart';
@@ -68,7 +69,7 @@ class SavedAccountSetting extends StatelessWidget {
           ? automaticChoice
           : null;
 
-  Future<void> _choose(BuildContext context) async {
+  Future<void> choose(BuildContext context, {bool fromPlayer = false}) async {
     final locals = AppLocalizations.of(context)!;
     final app = context.read<AppCubit?>();
     final sessionRevision = app?.state.sessionRevision;
@@ -92,29 +93,32 @@ class SavedAccountSetting extends StatelessWidget {
         context: context,
         animationStyle: AppMotion.dialogStyle(context),
         useRootNavigator: false,
-        builder: (context) => SimpleDialog(
-          title: Text(title),
-          children: [
-            if (help case final description?)
-              Padding(
-                padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
-                child: Text(description),
-              ),
-            for (final (id, label) in [
-              ('', defaultLabel),
-              if (automatic != null) (automatic.id, automatic.label),
-              for (final account in accounts)
-                (_id(owner, account), _label(account, locals)),
-            ])
-              SimpleDialogOption(
-                onPressed: () => Navigator.of(context).pop(id),
-                child: Row(children: [
-                  Expanded(child: Text(label)),
-                  if (id == initial) const Icon(Icons.check),
-                ]),
-              ),
-          ],
-        ),
+        builder: (context) {
+          final dialog = SimpleDialog(
+            title: Text(title),
+            children: [
+              if (help case final description?)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(24, 0, 24, 12),
+                  child: Text(description),
+                ),
+              for (final (id, label) in [
+                ('', defaultLabel),
+                if (automatic != null) (automatic.id, automatic.label),
+                for (final account in accounts)
+                  (_id(owner, account), _label(account, locals)),
+              ])
+                SimpleDialogOption(
+                  onPressed: () => Navigator.of(context).pop(id),
+                  child: Row(children: [
+                    Expanded(child: Text(label)),
+                    if (id == initial) const Icon(Icons.check),
+                  ]),
+                ),
+            ],
+          );
+          return fromPlayer ? PlayerModalBackHandler(child: dialog) : dialog;
+        },
       );
       if (!context.mounted ||
           !current() ||
@@ -164,7 +168,7 @@ class SavedAccountSetting extends StatelessWidget {
                       session?.globalLoading == true ||
                       session?.sessionRecoveryRequired == true
                   ? null
-                  : () => _choose(context),
+                  : () => choose(context),
             );
           },
         );

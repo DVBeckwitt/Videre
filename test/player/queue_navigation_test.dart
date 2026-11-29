@@ -2464,6 +2464,22 @@ void main() {
         expect(player.musicSelectionFailureRevision.value, failure + 1);
       });
 
+      test('only a retryable remote selection failure offers a playback backup',
+          () async {
+        final original = player.state.currentlyPlaying;
+        for (final eligible in [true, false]) {
+          final id = eligible ? 'retryable' : 'terminal';
+          final selecting = player.playVideo([song(id)], audio: true);
+          await until(() => preparer.requests.containsKey(id));
+          preparer.requests[id]!.completeError(ManualMusicSourceFailure(
+              'stream open failed',
+              canTryInstanceFallback: eligible));
+          await selecting;
+          expect(player.canConfigureMusicSelectionBackup, eligible);
+          expect(player.state.currentlyPlaying, same(original));
+        }
+      });
+
       test('a song tap resets shuffle only after its selection commits',
           () async {
         await settings.setShuffle(true);

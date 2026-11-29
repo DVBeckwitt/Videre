@@ -156,6 +156,105 @@ void main() {
     await db.close();
   });
 
+  test('Music only verifies the selected instance and preserves raw progress',
+      () async {
+    final first = _discoveryId(1);
+    final second = _discoveryId(2);
+    final third = _discoveryId(3);
+    final fourth = _discoveryId(4);
+    respond = (request) async {
+      final url = request.url;
+      expect(url.origin, 'https://invidious.example');
+      if (url.path == '/api/v1/search') {
+        expect(url.queryParameters['type'], 'video');
+        return _json(
+            url.queryParameters['page'] == '1'
+                ? [_song(id: first), _song(id: second)]
+                : [
+                    {'type': 'video', 'videoId': third},
+                    _song(id: fourth),
+                    _song(id: third),
+                  ],
+            request);
+      }
+      return switch (url.pathSegments.last) {
+        final id when id == first =>
+          _json(_discoveryVideo(1, genre: 'Entertainment'), request),
+        final id when id == second =>
+          _json(_discoveryVideo(2, genre: null), request),
+        final id when id == third => _json(_discoveryVideo(3), request),
+        final id when id == fourth => _json(_discoveryVideo(7), request),
+        _ => throw StateError('Unexpected request path: ${url.path}'),
+      };
+    };
+
+    final broad =
+        await catalog.searchPage('query', MusicCatalogSearchType.songs, 1);
+    expect(broad.hits.map((hit) => hit.id), [first, second]);
+    expect(requests, hasLength(1));
+
+    final pageOne = await catalog.searchVerifiedSongsPage('query', 1);
+    expect(pageOne.rawCount, 2);
+    expect(pageOne.rawKeys, broad.rawKeys);
+    expect(pageOne.hits, isEmpty);
+
+    final pageTwo = await catalog.searchVerifiedSongsPage('query', 2);
+    expect(pageTwo.rawCount, 3);
+    expect(pageTwo.rawKeys, [
+      MusicCatalogSearchHit.keyFor(MusicCatalogSearchType.songs, third),
+      MusicCatalogSearchHit.keyFor(MusicCatalogSearchType.songs, fourth),
+      MusicCatalogSearchHit.keyFor(MusicCatalogSearchType.songs, third),
+    ]);
+    expect(pageTwo.hits.map((hit) => hit.id), [third]);
+    expect(requests.where((request) => request.url.path.endsWith('/$third')),
+        hasLength(1));
+  });
+
+  test('Music only rejects a detail redirect away from the selected instance',
+      () async {
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([_song()], request);
+      }
+      return http.Response('', 302, request: request, headers: {
+        'location': 'https://www.youtube.com/watch?v=$_songId',
+      });
+    };
+
+    await expectLater(catalog.searchVerifiedSongsPage('query', 1),
+        throwsA(isA<http.ClientException>()));
+    expect(requests.map((request) => request.url.origin),
+        everyElement('https://invidious.example'));
+    expect(requests.map((request) => request.url.path),
+        ['/api/v1/search', '/api/v1/videos/$_songId']);
+  });
+
+  test('Music only propagates a rate limit and stops scheduling batch lookups',
+      () async {
+    final ids = List.generate(4, _discoveryId);
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json(ids.map((id) => _song(id: id)).toList(), request);
+      }
+      if (request.url.path.endsWith('/${ids.first}')) {
+        return http.Response('{"error":"Slow down."}', 429,
+            request: request,
+            headers: {
+              'content-type': 'application/json',
+              'retry-after': '3600',
+            });
+      }
+      return _json(_discoveryVideo(1), request);
+    };
+
+    await expectLater(catalog.searchVerifiedSongsPage('query', 1),
+        throwsA(isA<InvidiousServiceError>()));
+    expect(
+        requests.where(
+            (request) => ids.skip(2).contains(request.url.pathSegments.last)),
+        isEmpty);
+  });
+
   test('the production catalog defaults to Invidious', () {
     expect(musicCatalogService, isA<InvidiousMusicCatalogService>());
   });

@@ -239,6 +239,7 @@ void main() {
     for (final download in [
       null,
       saved.copyWith(playbackProvenance: null),
+      saved.copyWith(sponsorEditSignature: 'edited'),
       saved.copyWith(downloadComplete: false),
       saved.copyWith(storageFailed: true),
     ]) {
@@ -491,6 +492,7 @@ void main() {
     for (final saved in <DownloadedVideo?>[
       null,
       valid.copyWith(playbackProvenance: null),
+      valid.copyWith(sponsorEditSignature: 'edited'),
       valid.copyWith(downloadComplete: false),
       valid.copyWith(downloadFailed: true),
       valid.copyWith(storageFailed: true),

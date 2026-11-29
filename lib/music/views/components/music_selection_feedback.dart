@@ -1,8 +1,11 @@
+import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/states/player.dart';
+import '../../../settings/views/components/profile_picker.dart';
 
 /// Shows a failed song selection above both the browsing route and the player.
 /// The expanded phone player sits over the Navigator's page Scaffolds, while
@@ -20,10 +23,56 @@ class MusicSelectionFeedback extends StatefulWidget {
 class _MusicSelectionFeedbackState extends State<MusicSelectionFeedback> {
   ValueNotifier<int>? _failures;
   OverlayEntry? _notice;
+  Timer? _dismiss;
 
   void _show() {
     _removeNotice();
-    final message = AppLocalizations.of(context)!.musicPlaybackError;
+    final locals = AppLocalizations.of(context)!;
+    final player = context.read<PlayerCubit>();
+    final message = locals.musicPlaybackError;
+    if (player.canConfigureMusicSelectionBackup) {
+      final app = player.settings.appCubit;
+      final session = app.state.sessionRevision;
+      final profile = app.state.profileId;
+      final entry = OverlayEntry(
+          builder: (_) => Positioned(
+                left: 0,
+                right: 0,
+                bottom: 0,
+                child: SafeArea(
+                    top: false,
+                    child: Semantics(
+                      liveRegion: true,
+                      child: MaterialBanner(
+                        content: Text(message),
+                        actions: [
+                          TextButton(
+                            onPressed: () {
+                              _removeNotice();
+                              if (!app.isClosed &&
+                                  app.state.sessionRevision == session &&
+                                  app.state.profileId == profile) {
+                                unawaited(showPlaybackBackupSetting(context));
+                              }
+                            },
+                            child: Text(locals.playbackBackupInstance),
+                          ),
+                          IconButton(
+                              onPressed: _removeNotice,
+                              icon: const Icon(Icons.close),
+                              tooltip: MaterialLocalizations.of(context)
+                                  .closeButtonLabel),
+                        ],
+                      ),
+                    )),
+              ));
+      _notice = entry;
+      Overlay.of(context, rootOverlay: true).insert(entry);
+      if (!MediaQuery.accessibleNavigationOf(context)) {
+        _dismiss = Timer(const Duration(seconds: 8), _removeNotice);
+      }
+      return;
+    }
     var shown = false;
     late final OverlayEntry entry;
     entry = OverlayEntry(
@@ -56,6 +105,8 @@ class _MusicSelectionFeedbackState extends State<MusicSelectionFeedback> {
   }
 
   void _removeNotice() {
+    _dismiss?.cancel();
+    _dismiss = null;
     final entry = _notice;
     _notice = null;
     entry?.remove();

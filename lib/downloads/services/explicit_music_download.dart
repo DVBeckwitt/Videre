@@ -23,6 +23,9 @@ String musicDownloadFingerprint(DownloadedVideo file) => sha256
       file.quality,
       file.audioTrackId,
       file.playbackProvenance?.toJson(),
+      // Existing sessions keep their fingerprint for the full recording. A
+      // different physical edit cannot resume at the previous file's time.
+      if (file.sponsorEditSignature != null) file.sponsorEditSignature,
     ])))
     .toString();
 
@@ -50,6 +53,14 @@ String? pinnedMusicDownloadFileProof(String value) =>
 
 DownloadedVideo? readyMusicDownload(IDbClient database, String id,
     {String? fingerprint}) {
+  final file = readyAudioDownload(database, id, fingerprint: fingerprint);
+  return file?.musicMetadata?.title.trim().isNotEmpty == true ? file : null;
+}
+
+/// Watch audio can be downloaded without catalog metadata. It uses the same
+/// identity and completion rules when restoring its edited timeline.
+DownloadedVideo? readyAudioDownload(IDbClient database, String id,
+    {String? fingerprint}) {
   if (!DownloadedVideo.isSafeFileId(id)) return null;
   final DownloadedVideo? file;
   try {
@@ -61,7 +72,6 @@ DownloadedVideo? readyMusicDownload(IDbClient database, String id,
       file.videoId != id ||
       file.profileId != database.profileId ||
       !file.audioOnly ||
-      file.musicMetadata?.title.trim().isNotEmpty != true ||
       !file.downloadComplete ||
       file.downloadFailed ||
       file.storageFailed ||

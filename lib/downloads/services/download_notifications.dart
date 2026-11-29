@@ -4,10 +4,8 @@ import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
-import 'package:clipious/utils/pretty_bytes.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
-import 'package:intl/intl.dart';
 import 'package:logging/logging.dart';
 
 const downloadNotificationChannelKey = 'music-downloads';
@@ -32,7 +30,9 @@ typedef DownloadNotificationSnapshot = ({
   DownloadNotificationTarget target,
   String title,
   DownloadNotificationStatus status,
+  DownloadPhase? phase,
   int? percent,
+  int? receivedBytes,
   int? bytesPerSecond,
 });
 
@@ -183,23 +183,28 @@ class DownloadNotifications {
           target: target,
           title: job.title,
           status: status,
+          phase: null,
           percent: null,
+          receivedBytes: null,
           bytesPerSecond: null,
         );
       } else {
         final sample = progress!;
-        final fraction = sample.total > 0 ? sample.count / sample.total : 0.0;
         final rate = sample.bytesPerSecond;
         entry.desired = (
           target: target,
           title: job.title,
           status: status,
-          percent: (fraction * 100).round().clamp(0, 100).toInt(),
+          phase: sample.phase,
+          percent: sample.percent,
+          receivedBytes: sample.total > 0 ? null : sample.count,
           bytesPerSecond: rate != null && rate > 0 ? rate : null,
         );
         final now = _elapsed?.call() ?? _clock.elapsed;
         final lastUpdate = entry.lastProgressUpdate;
         if (lastUpdate != null &&
+            previous?.phase == sample.phase &&
+            (previous?.percent == null) == (sample.percent == null) &&
             now - lastUpdate < const Duration(seconds: 1)) {
           continue;
         }
@@ -294,16 +299,12 @@ NotificationContent downloadNotificationContent(
   final active = status == DownloadNotificationStatus.downloading;
   final retry = status != DownloadNotificationStatus.complete && !active;
   final percent = snapshot.percent;
-  final rate = snapshot.bytesPerSecond;
   final text = switch (status) {
-    DownloadNotificationStatus.downloading => [
-        locals.downloadNotificationDownloading,
-        if (percent != null)
-          locals.downloadNotificationProgress(
-              NumberFormat.decimalPattern(locals.localeName).format(percent)),
-        if (rate != null)
-          locals.downloadNotificationRate(prettyBytes(rate.toDouble())),
-      ].join(' · '),
+    DownloadNotificationStatus.downloading => downloadProgressText(
+        locals, snapshot.phase!,
+        percent: percent,
+        receivedBytes: snapshot.receivedBytes,
+        bytesPerSecond: snapshot.bytesPerSecond),
     DownloadNotificationStatus.complete => locals.downloadNotificationComplete,
     DownloadNotificationStatus.failed => locals.downloadNotificationFailed,
     DownloadNotificationStatus.signInRequired => locals.downloadSignInRequired,

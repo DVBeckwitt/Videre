@@ -205,7 +205,11 @@ _PlayingLyricsSong? _activeSong(PlayerCubit player) {
     generation: player.backendPlaybackGeneration,
     occurrence: state.currentQueueId,
     videoId: videoId,
-    durationSeconds: video?.lengthSeconds ?? offline?.lengthSeconds,
+    // Provider metadata describes the original recording. A physical cut
+    // changes its duration and its lyric timestamps.
+    durationSeconds: state.hasEditedDownloadTimeline
+        ? null
+        : video?.lengthSeconds ?? offline?.lengthSeconds,
     storageUri: offline?.storageUri,
     title: track.title,
     artist: track.artist,

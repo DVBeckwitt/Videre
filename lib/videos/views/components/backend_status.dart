@@ -28,6 +28,7 @@ class VideoBackendStatus extends StatelessWidget {
           BackendRetryNotice(
             backendName: request!.label,
             alternativeIndex: request.retryIndex,
+            alternativeLimit: request.backendRetryLimit,
           ),
         if (!state.loadingVideo &&
             state.error.isNotEmpty &&

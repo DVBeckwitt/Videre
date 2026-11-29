@@ -3,6 +3,7 @@ import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/community_video_filter.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/community_browse.dart';
+import 'package:clipious/videos/views/components/public_feed_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/utils/states/item_list.dart';
@@ -49,6 +50,15 @@ class TvHorizontalItemList<T> extends StatelessWidget {
             items: items,
             match: communityMatch,
             builder: (context, items, hiddenNotice) {
+              if (state.itemList case PublicVideoFeedList(:final feed)
+                  when !state.loading &&
+                      state.items.isEmpty &&
+                      hiddenNotice == null) {
+                return PublicFeedStatus(
+                    feed: feed,
+                    error: state.error,
+                    onRetry: cubit.refreshItems);
+              }
               final canLoadMore = (state.itemList is SubscriptionVideoList ||
                       hasLocallyHiddenVideos ||
                       hiddenNotice != null) &&

@@ -105,6 +105,7 @@ class _SnapshotLoader extends Fake implements PlaylistLoadSession {
 class _Downloads extends Cubit<DownloadManagerState>
     implements DownloadManagerCubit {
   final queued = <List<String>>[];
+  MusicOfflinePolicy? queuedAudioPolicy;
 
   _Downloads() : super(const DownloadManagerState());
 
@@ -118,6 +119,7 @@ class _Downloads extends Cubit<DownloadManagerState>
       String? captionLabel,
       Map<String, Video> videosById = const {}}) async {
     queued.add(videoIds.toList());
+    if (audioOnly) queuedAudioPolicy = musicPolicy;
     return videoIds.length;
   }
 
@@ -466,6 +468,14 @@ void main() {
         const PlaylistViewScreen(playlist: _playlist, canDeleteVideos: false)
             .downloadPlaylist(context);
     await tester.pumpAndSettle();
+    expect(find.text('Remove SponsorBlock segments'), findsNothing);
+    await tester.tap(find.text('Audio only'));
+    await tester.pumpAndSettle();
+    final sponsorChoice =
+        find.widgetWithText(CheckboxListTile, 'Remove SponsorBlock segments');
+    expect(tester.widget<CheckboxListTile>(sponsorChoice).value, isTrue);
+    await tester.tap(sponsorChoice);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Download'));
     await tester.pumpAndSettle();
     await downloading;
@@ -473,6 +483,7 @@ void main() {
     expect(downloads.queued, [
       ['repeated']
     ]);
+    expect(downloads.queuedAudioPolicy?.removeSponsorSegments, isFalse);
     expect(tester.takeException(), isNull);
   });
 

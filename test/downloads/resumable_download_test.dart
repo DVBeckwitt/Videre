@@ -1,6 +1,9 @@
 import 'dart:io';
 
+import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/services/download_failure.dart';
 import 'package:clipious/downloads/states/resumable_download.dart';
+import 'package:clipious/network/instance_redirect_refused.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -44,6 +47,44 @@ void main() {
           expectedSize: size,
           checkCapacity: checkCapacity,
           onProgress: onProgress);
+
+  test(
+      'connection diagnostics exclude credentials and preserve access failures',
+      () {
+    final request = RequestOptions(
+        path: 'https://instance.invalid/secret?token=do-not-log',
+        headers: {HttpHeaders.authorizationHeader: 'do-not-log'});
+    final interrupted = DioException(
+        requestOptions: request,
+        type: DioExceptionType.connectionError,
+        message: 'do-not-log',
+        error: const SocketException('do-not-log',
+            osError: OSError('do-not-log', 54)));
+    final failure =
+        describeDownloadFailure(interrupted, DownloadFailureReason.transfer);
+    expect(failure.reason, DownloadFailureReason.connection);
+    expect(failure.diagnostic,
+        'cause=SocketException dio=connectionError http=none socketCode=54');
+    expect(
+        describeDownloadFailure(interrupted, DownloadFailureReason.metadata)
+            .reason,
+        DownloadFailureReason.metadata);
+    final blocked = DioException(
+        requestOptions: request, error: const InstanceRedirectRefused());
+    expect(
+        describeDownloadFailure(blocked, DownloadFailureReason.transfer).reason,
+        DownloadFailureReason.origin);
+    final denied = DioException(
+        requestOptions: request,
+        type: DioExceptionType.badResponse,
+        response: Response(
+            requestOptions: request, statusCode: 403, data: 'do-not-log'));
+    expect(describeDownloadFailure(denied, DownloadFailureReason.transfer), (
+      reason: DownloadFailureReason.transfer,
+      httpStatus: 403,
+      diagnostic: 'cause=DioException dio=badResponse http=403'
+    ));
+  });
 
   test('clearnet downloads retain working redirects', () async {
     var requests = 0;
@@ -93,7 +134,8 @@ void main() {
   test('optional content-type check rejects an error page before writing it',
       () async {
     respond = (request) async {
-      request.response.headers.contentType = ContentType.html;
+      request.response.headers.set(HttpHeaders.contentTypeHeader,
+          'text/html; private-parameter=do-not-log');
       request.response.add(content);
       await request.response.close();
     };
@@ -102,7 +144,15 @@ void main() {
             identity: 'media',
             cancelToken: CancelToken(),
             acceptsContentType: (type) => type?.startsWith('audio/') == true),
-        throwsFormatException);
+        throwsA(isA<UnexpectedDownloadMedia>().having(
+            (error) =>
+                describeDownloadFailure(error, DownloadFailureReason.transfer),
+            'safe observed response',
+            (
+              reason: DownloadFailureReason.unexpectedMedia,
+              httpStatus: null,
+              diagnostic: 'cause=UnexpectedDownloadMedia http=200 content=html'
+            ))));
     expect(await File(path).exists(), isFalse);
   });
 
@@ -301,7 +351,18 @@ void main() {
       request.response.add(content.sublist(4, 6));
       await request.response.close();
     };
-    await expectLater(download(), throwsA(isA<HttpException>()));
+    await expectLater(
+        download(),
+        throwsA(isA<IncompleteDownload>().having(
+            (error) =>
+                describeDownloadFailure(error, DownloadFailureReason.transfer),
+            'safe observed response',
+            (
+              reason: DownloadFailureReason.incompleteMedia,
+              httpStatus: null,
+              diagnostic:
+                  'cause=IncompleteDownload http=206 expectedBytes=8 receivedBytes=6'
+            ))));
     expect(await File(path).readAsBytes(), content.take(6).toList());
   });
 
@@ -327,6 +388,24 @@ void main() {
     };
     await download(size: null);
     expect(await File(path).readAsBytes(), content);
+  });
+
+  test('repeated range rejections report the actual HTTP status', () async {
+    respond = (request) async {
+      request.response.statusCode = 416;
+      await request.response.close();
+    };
+    await expectLater(
+        download(),
+        throwsA(isA<RejectedDownloadRange>().having(
+            (error) =>
+                describeDownloadFailure(error, DownloadFailureReason.transfer),
+            'safe observed response',
+            (
+              reason: DownloadFailureReason.invalidRange,
+              httpStatus: 416,
+              diagnostic: 'cause=RejectedDownloadRange http=416'
+            ))));
   });
 
   test('416 for a stale partial retries once without Range', () async {
@@ -384,7 +463,14 @@ void main() {
       request.response.add(content);
       await request.response.close();
     };
-    await expectLater(download(), throwsFormatException);
+    await expectLater(
+        download(),
+        throwsA(isA<InvalidDownloadRange>().having(
+            (error) =>
+                describeDownloadFailure(error, DownloadFailureReason.transfer)
+                    .reason,
+            'reason',
+            DownloadFailureReason.invalidRange)));
     expect(await File(path).length(), 0);
   });
 

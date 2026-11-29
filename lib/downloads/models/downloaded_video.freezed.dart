@@ -32,9 +32,15 @@ mixin _$DownloadedVideo {
   @_MusicMetadataConverter()
   MusicMetadata? get musicMetadata;
   @_SponsorSegmentConverter()
-  List<SponsorSegment> get sponsorSegments;
+  List<SponsorSegment>
+      get sponsorSegments; // SHA-256 of the verified, physically shortened audio file.
+  String? get sponsorEditSignature;
   bool get downloadComplete;
   bool get downloadFailed;
+  @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
+  DownloadFailureReason? get downloadFailureReason;
+  @JsonKey(fromJson: downloadHttpStatus)
+  int? get downloadFailureHttpStatus;
   bool get authenticationRequired;
   bool get storageFailed;
   String? get folderUri;
@@ -92,10 +98,17 @@ mixin _$DownloadedVideo {
                 other.musicMetadata == musicMetadata) &&
             const DeepCollectionEquality()
                 .equals(other.sponsorSegments, sponsorSegments) &&
+            (identical(other.sponsorEditSignature, sponsorEditSignature) ||
+                other.sponsorEditSignature == sponsorEditSignature) &&
             (identical(other.downloadComplete, downloadComplete) ||
                 other.downloadComplete == downloadComplete) &&
             (identical(other.downloadFailed, downloadFailed) ||
                 other.downloadFailed == downloadFailed) &&
+            (identical(other.downloadFailureReason, downloadFailureReason) ||
+                other.downloadFailureReason == downloadFailureReason) &&
+            (identical(other.downloadFailureHttpStatus,
+                    downloadFailureHttpStatus) ||
+                other.downloadFailureHttpStatus == downloadFailureHttpStatus) &&
             (identical(other.authenticationRequired, authenticationRequired) ||
                 other.authenticationRequired == authenticationRequired) &&
             (identical(other.storageFailed, storageFailed) ||
@@ -145,8 +158,11 @@ mixin _$DownloadedVideo {
         authorUrl,
         musicMetadata,
         const DeepCollectionEquality().hash(sponsorSegments),
+        sponsorEditSignature,
         downloadComplete,
         downloadFailed,
+        downloadFailureReason,
+        downloadFailureHttpStatus,
         authenticationRequired,
         storageFailed,
         folderUri,
@@ -167,7 +183,7 @@ mixin _$DownloadedVideo {
 
   @override
   String toString() {
-    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
+    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
   }
 }
 
@@ -191,8 +207,12 @@ abstract mixin class $DownloadedVideoCopyWith<$Res> {
       String? authorUrl,
       @_MusicMetadataConverter() MusicMetadata? musicMetadata,
       @_SponsorSegmentConverter() List<SponsorSegment> sponsorSegments,
+      String? sponsorEditSignature,
       bool downloadComplete,
       bool downloadFailed,
+      @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
+      DownloadFailureReason? downloadFailureReason,
+      @JsonKey(fromJson: downloadHttpStatus) int? downloadFailureHttpStatus,
       bool authenticationRequired,
       bool storageFailed,
       String? folderUri,
@@ -236,8 +256,11 @@ class _$DownloadedVideoCopyWithImpl<$Res>
     Object? authorUrl = freezed,
     Object? musicMetadata = freezed,
     Object? sponsorSegments = null,
+    Object? sponsorEditSignature = freezed,
     Object? downloadComplete = null,
     Object? downloadFailed = null,
+    Object? downloadFailureReason = freezed,
+    Object? downloadFailureHttpStatus = freezed,
     Object? authenticationRequired = null,
     Object? storageFailed = null,
     Object? folderUri = freezed,
@@ -300,6 +323,10 @@ class _$DownloadedVideoCopyWithImpl<$Res>
           ? _self.sponsorSegments
           : sponsorSegments // ignore: cast_nullable_to_non_nullable
               as List<SponsorSegment>,
+      sponsorEditSignature: freezed == sponsorEditSignature
+          ? _self.sponsorEditSignature
+          : sponsorEditSignature // ignore: cast_nullable_to_non_nullable
+              as String?,
       downloadComplete: null == downloadComplete
           ? _self.downloadComplete
           : downloadComplete // ignore: cast_nullable_to_non_nullable
@@ -308,6 +335,14 @@ class _$DownloadedVideoCopyWithImpl<$Res>
           ? _self.downloadFailed
           : downloadFailed // ignore: cast_nullable_to_non_nullable
               as bool,
+      downloadFailureReason: freezed == downloadFailureReason
+          ? _self.downloadFailureReason
+          : downloadFailureReason // ignore: cast_nullable_to_non_nullable
+              as DownloadFailureReason?,
+      downloadFailureHttpStatus: freezed == downloadFailureHttpStatus
+          ? _self.downloadFailureHttpStatus
+          : downloadFailureHttpStatus // ignore: cast_nullable_to_non_nullable
+              as int?,
       authenticationRequired: null == authenticationRequired
           ? _self.authenticationRequired
           : authenticationRequired // ignore: cast_nullable_to_non_nullable
@@ -393,8 +428,12 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
       @_MusicMetadataConverter() this.musicMetadata,
       @_SponsorSegmentConverter()
       final List<SponsorSegment> sponsorSegments = const [],
+      this.sponsorEditSignature,
       this.downloadComplete = false,
       this.downloadFailed = false,
+      @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
+      this.downloadFailureReason,
+      @JsonKey(fromJson: downloadHttpStatus) this.downloadFailureHttpStatus,
       this.authenticationRequired = false,
       this.storageFailed = false,
       this.folderUri,
@@ -454,12 +493,21 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
     return EqualUnmodifiableListView(_sponsorSegments);
   }
 
+// SHA-256 of the verified, physically shortened audio file.
+  @override
+  final String? sponsorEditSignature;
   @override
   @JsonKey()
   final bool downloadComplete;
   @override
   @JsonKey()
   final bool downloadFailed;
+  @override
+  @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
+  final DownloadFailureReason? downloadFailureReason;
+  @override
+  @JsonKey(fromJson: downloadHttpStatus)
+  final int? downloadFailureHttpStatus;
   @override
   @JsonKey()
   final bool authenticationRequired;
@@ -540,10 +588,17 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
                 other.musicMetadata == musicMetadata) &&
             const DeepCollectionEquality()
                 .equals(other._sponsorSegments, _sponsorSegments) &&
+            (identical(other.sponsorEditSignature, sponsorEditSignature) ||
+                other.sponsorEditSignature == sponsorEditSignature) &&
             (identical(other.downloadComplete, downloadComplete) ||
                 other.downloadComplete == downloadComplete) &&
             (identical(other.downloadFailed, downloadFailed) ||
                 other.downloadFailed == downloadFailed) &&
+            (identical(other.downloadFailureReason, downloadFailureReason) ||
+                other.downloadFailureReason == downloadFailureReason) &&
+            (identical(other.downloadFailureHttpStatus,
+                    downloadFailureHttpStatus) ||
+                other.downloadFailureHttpStatus == downloadFailureHttpStatus) &&
             (identical(other.authenticationRequired, authenticationRequired) ||
                 other.authenticationRequired == authenticationRequired) &&
             (identical(other.storageFailed, storageFailed) ||
@@ -593,8 +648,11 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
         authorUrl,
         musicMetadata,
         const DeepCollectionEquality().hash(_sponsorSegments),
+        sponsorEditSignature,
         downloadComplete,
         downloadFailed,
+        downloadFailureReason,
+        downloadFailureHttpStatus,
         authenticationRequired,
         storageFailed,
         folderUri,
@@ -615,7 +673,7 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
 
   @override
   String toString() {
-    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
+    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
   }
 }
 
@@ -641,8 +699,12 @@ abstract mixin class _$DownloadedVideoCopyWith<$Res>
       String? authorUrl,
       @_MusicMetadataConverter() MusicMetadata? musicMetadata,
       @_SponsorSegmentConverter() List<SponsorSegment> sponsorSegments,
+      String? sponsorEditSignature,
       bool downloadComplete,
       bool downloadFailed,
+      @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
+      DownloadFailureReason? downloadFailureReason,
+      @JsonKey(fromJson: downloadHttpStatus) int? downloadFailureHttpStatus,
       bool authenticationRequired,
       bool storageFailed,
       String? folderUri,
@@ -686,8 +748,11 @@ class __$DownloadedVideoCopyWithImpl<$Res>
     Object? authorUrl = freezed,
     Object? musicMetadata = freezed,
     Object? sponsorSegments = null,
+    Object? sponsorEditSignature = freezed,
     Object? downloadComplete = null,
     Object? downloadFailed = null,
+    Object? downloadFailureReason = freezed,
+    Object? downloadFailureHttpStatus = freezed,
     Object? authenticationRequired = null,
     Object? storageFailed = null,
     Object? folderUri = freezed,
@@ -750,6 +815,10 @@ class __$DownloadedVideoCopyWithImpl<$Res>
           ? _self._sponsorSegments
           : sponsorSegments // ignore: cast_nullable_to_non_nullable
               as List<SponsorSegment>,
+      sponsorEditSignature: freezed == sponsorEditSignature
+          ? _self.sponsorEditSignature
+          : sponsorEditSignature // ignore: cast_nullable_to_non_nullable
+              as String?,
       downloadComplete: null == downloadComplete
           ? _self.downloadComplete
           : downloadComplete // ignore: cast_nullable_to_non_nullable
@@ -758,6 +827,14 @@ class __$DownloadedVideoCopyWithImpl<$Res>
           ? _self.downloadFailed
           : downloadFailed // ignore: cast_nullable_to_non_nullable
               as bool,
+      downloadFailureReason: freezed == downloadFailureReason
+          ? _self.downloadFailureReason
+          : downloadFailureReason // ignore: cast_nullable_to_non_nullable
+              as DownloadFailureReason?,
+      downloadFailureHttpStatus: freezed == downloadFailureHttpStatus
+          ? _self.downloadFailureHttpStatus
+          : downloadFailureHttpStatus // ignore: cast_nullable_to_non_nullable
+              as int?,
       authenticationRequired: null == authenticationRequired
           ? _self.authenticationRequired
           : authenticationRequired // ignore: cast_nullable_to_non_nullable

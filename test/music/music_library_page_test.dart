@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/services/explicit_music_download.dart';
 import 'package:clipious/downloads/models/music_playlist_offline.dart';
@@ -113,11 +114,16 @@ class _Downloads extends Cubit<DownloadManagerState>
   _Downloads(super.initialState);
 
   final capturedApprovals = <_DeletionApproval>[];
+  final fullRetries = <DownloadedVideo>[];
   final removalRequests = <MusicDownloadDeletionApproval>[];
   int? removalResult;
 
   @override
   DateTime? retryAtFor(DownloadedVideo video) => null;
+
+  @override
+  Future<void> retryWithoutSponsorBlock(DownloadedVideo video) async =>
+      fullRetries.add(video);
 
   @override
   Listenable get playlistOfflineChanges => kAlwaysCompleteAnimation;
@@ -135,8 +141,9 @@ class _Downloads extends Cubit<DownloadManagerState>
   void replaceVideos(List<DownloadedVideo> videos) =>
       emit(state.copyWith(videos: videos));
 
-  void setTransferring(String? id) => emit(state.copyWith(downloadProgresses: {
-        if (id != null) id: DownloadProgress(CancelToken()),
+  void setTransferring(String? id, [DownloadProgress? sample]) =>
+      emit(state.copyWith(downloadProgresses: {
+        if (id != null) id: sample ?? DownloadProgress(CancelToken()),
       }));
 
   @override
@@ -4477,6 +4484,29 @@ void main() {
   }
 
   testWidgets(
+      'Music offers the full-audio retry only for a failed SponsorBlock edit',
+      (tester) async {
+    final failed =
+        downloadedSong('failed00001', 'Failed edit', 'Artist', complete: false)
+            .copyWith(
+                downloadFailed: true,
+                downloadFailureReason: DownloadFailureReason.sponsorEdit,
+                musicPolicy: const MusicOfflinePolicy());
+    final manager = _Downloads(DownloadManagerState(videos: [failed]));
+    await showDownloads(tester, manager);
+    expect(find.byTooltip('Retry'), findsOneWidget);
+    await tester.tap(find.text('Retry without SponsorBlock'));
+    await tester.pumpAndSettle();
+    expect(manager.fullRetries, [failed]);
+    manager.replaceVideos([
+      failed.copyWith(downloadFailureReason: DownloadFailureReason.transfer)
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Retry without SponsorBlock'), findsNothing);
+    expect(find.byTooltip('Retry'), findsOneWidget);
+  });
+
+  testWidgets(
       'Downloads collection actions cancel on Android Back and are hidden during selection',
       (tester) async {
     final pending =
@@ -5119,7 +5149,10 @@ void main() {
         downloadedSong('paused00001', 'Third Étude', 'Lúcia', complete: false);
     final failed =
         downloadedSong('failed00001', 'Fourth Étude', 'Lúcia', complete: false)
-            .copyWith(downloadFailed: true);
+            .copyWith(
+                downloadFailed: true,
+                downloadFailureReason: DownloadFailureReason.transfer,
+                downloadFailureHttpStatus: 503);
     final tail = downloadedSong('ending00001', 'Last Étude', 'Hélène');
     final foreign = ready.copyWith(profileId: 'other', videoId: 'foreign0001');
     final nonMusic = ready.copyWith(videoId: 'video000001', audioOnly: false);
@@ -5160,7 +5193,10 @@ void main() {
     for (final (item, label) in [
       (queued, 'Queued'),
       (paused, 'Paused'),
-      (failed, 'Download failed, tap to retry')
+      (
+        failed,
+        'The media transfer from the selected instance failed. (HTTP 503)'
+      )
     ]) {
       expect(find.descendant(of: row(item), matching: find.text(label)),
           findsOneWidget);
@@ -5188,6 +5224,49 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.offline, [tail, completed, lead, ready]);
     expect(player.start, 1);
+  });
+
+  testWidgets('Music Downloads shows active stages and indeterminate transfers',
+      (tester) async {
+    final job = downloadedSong('downloading', 'An unfinished song', 'Artist',
+        complete: false);
+    final manager = _Downloads(DownloadManagerState(videos: [job]));
+    await showDownloads(tester, manager);
+    final token = CancelToken();
+    final row = find.byKey(ValueKey((job.profileId, job.videoId)));
+    expect(row, findsOneWidget);
+    for (final (sample, label, fraction) in [
+      (
+        DownloadProgress(token, phase: DownloadPhase.preparing),
+        'Loading download details',
+        null
+      ),
+      (DownloadProgress(token, count: 1100), 'Downloading · 1.1 KB', null),
+      (
+        DownloadProgress(token, count: 1500, total: 3000),
+        'Downloading · 50%',
+        0.5
+      ),
+      (
+        DownloadProgress(token, phase: DownloadPhase.finishing),
+        'Preparing the saved file',
+        null
+      ),
+    ]) {
+      manager.setTransferring(job.videoId, sample);
+      await tester.pump();
+      await tester.pump();
+      expect(
+          find.descendant(of: row, matching: find.text(label)), findsOneWidget);
+      expect(
+          tester
+              .widget<LinearProgressIndicator>(find.descendant(
+                  of: row, matching: find.byType(LinearProgressIndicator)))
+              .value,
+          fraction);
+    }
+    manager.setTransferring(null);
+    await tester.pumpAndSettle();
   });
 
   testWidgets(

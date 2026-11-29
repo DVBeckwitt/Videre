@@ -1,4 +1,7 @@
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/videos/models/format_stream.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
@@ -28,6 +31,56 @@ AdaptiveFormat _audio(String id,
             AudioTrack(id: id, displayName: id, audioIsDefault: isDefault));
 
 void main() {
+  test('AAC declared by a MIME codec works without the optional encoding', () {
+    final audio = _audio('en', mp4: true)
+      ..encoding = null
+      ..type = 'audio/mp4; codecs="mp4a.40.2"';
+    expect(DownloadContainer.forAudio(audio), DownloadContainer.mp4);
+    audio.type = 'audio/mp4; codecs="mp4a.40.34"';
+    expect(DownloadContainer.forAudio(audio), isNull);
+    audio.type = 'audio/mp4; codecs="mp4a.40.2"';
+    audio.encoding = 'ec-3';
+    expect(DownloadContainer.forAudio(audio), isNull);
+  });
+
+  test('progressive fallback admits default MP4 audio on the saved instance',
+      () {
+    const server = Server(url: 'https://instance.example');
+    FormatStream stream(String path,
+            {String itag = '18',
+            String type = 'video/mp4',
+            AudioTrack? track}) =>
+        FormatStream(
+            path, itag, type, 'medium', 'mp4', 'h264', '360p', '360p', null,
+            audioTrack: track);
+    final accepted = stream(
+        'https://instance.example/videoplayback?clen=18&sig=one%2Btwo',
+        itag: 'other',
+        type: 'video/mp4; codecs="avc1.42001E, mp4a.40.2"');
+    final metadata = Video(videoId: 'recording', formatStreams: [
+      stream('https://elsewhere.example/audio'),
+      stream('https://instance.example/legacy', itag: '22'),
+      stream('https://instance.example/video',
+          type: 'video/mp4; codecs="avc1.42"'),
+      stream('https://instance.example/spanish',
+          track: const AudioTrack(id: 'es', displayName: 'Spanish')),
+      accepted,
+    ]);
+    expect(progressiveDownloadAudio(metadata, server),
+        (url: accepted.url, size: 18));
+    expect(progressiveDownloadAudio(metadata.copyWith(liveNow: true), server),
+        isNull);
+    expect(
+        progressiveDownloadAudio(metadata.copyWith(isUpcoming: true), server),
+        isNull);
+    expect(
+        progressiveDownloadAudio(
+            metadata.copyWith(
+                formatStreams: metadata.formatStreams!.take(4).toList()),
+            server),
+        isNull);
+  });
+
   test(
       'download response types allow generic bytes and compatible container labels',
       () {
@@ -139,6 +192,14 @@ void main() {
     expect(old.extension, 'webm');
     expect(old.audioTrackId, isNull);
     expect(old.captionLabel, isNull);
+    expect(old.downloadFailureReason, isNull);
+    expect(old.downloadFailureHttpStatus, isNull);
+    final unknownFailure = DownloadedVideo.fromJson({
+      ...old.toJson(),
+      'downloadFailureReason': 'futureError',
+      'downloadFailureHttpStatus': 707,
+    });
+    expect(unknownFailure, old);
     final selected = old.copyWith(
         container: DownloadContainer.mp4,
         audioTrackId: 'es',

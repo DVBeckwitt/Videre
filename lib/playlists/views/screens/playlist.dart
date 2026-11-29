@@ -95,16 +95,32 @@ class PlaylistViewScreen extends StatelessWidget {
         for (final video in state.playlist.videos)
           if (!video.filterHide) video.videoId: video,
       };
+      final owner = db.forProfile(db.profileId);
       final count = await context.read<DownloadManagerCubit>().addDownloads(
           videos.keys,
           quality: options.quality,
           audioOnly: options.audioOnly,
+          musicPolicy: options.audioOnly ? options.musicPolicy : null,
           container: options.container,
           videosById: videos);
-      if (context.mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content:
-                Text('${locals.downloadQueued}: ${locals.nVideos(count)}')));
+      if (context.mounted &&
+          cubit.canPlayEntries &&
+          db.profileId == owner.profileId) {
+        final conflicts = options.audioOnly
+            ? videos.keys
+                .where((id) =>
+                    owner.getDownloadByVideoId(id)?.conflictsWithSponsorChoice(
+                        options.musicPolicy.removeSponsorSegments) ==
+                    true)
+                .length
+            : 0;
+        final message = [
+          if (count > 0 || conflicts == 0)
+            '${locals.downloadQueued}: ${locals.nVideos(count)}',
+          if (conflicts > 0) locals.downloadExistingSponsorChoice(conflicts),
+        ].join(' ');
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(message)));
       }
     } catch (error) {
       if (context.mounted) {

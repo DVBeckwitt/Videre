@@ -158,7 +158,7 @@ void main() {
 
   testWidgets('recovery reports attempt count, readiness and playback outcome',
       (tester) async {
-    final first = BackendPlayback(server).next()!;
+    final first = BackendPlayback(server, backendRetries: 4).next()!;
     BackendRecovery recovery(BackendRecoveryPhase phase,
             {BackendPlayback? request}) =>
         BackendRecovery(
@@ -173,7 +173,7 @@ void main() {
 
     await render(recovery(BackendRecoveryPhase.trying));
     expect(find.text('Trying Backend 2…'), findsOneWidget);
-    expect(find.text('Alternative 1 of 2'), findsOneWidget);
+    expect(find.text('Alternative 1 of 4'), findsOneWidget);
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.text('Playback resumed'), findsNothing);
 

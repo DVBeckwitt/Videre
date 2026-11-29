@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../downloads/models/music_offline_policy.dart';
+import '../../../downloads/models/music_playlist_offline.dart';
 import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
@@ -63,8 +64,24 @@ class _MusicPlaylistOfflineState extends State<MusicPlaylistOffline> {
           ),
         );
         if (choice != null && mounted && isCurrent()) {
-          await manager.setPlaylistKeptOffline(playlistId, true,
+          final saved = await manager.setPlaylistKeptOffline(playlistId, true,
               policy: choice);
+          if (saved && mounted && isCurrent()) {
+            final conflicts = playlistOfflineSongs(widget.playlist)
+                .keys
+                .where((id) =>
+                    database
+                        .getDownloadByVideoId(id)
+                        ?.conflictsWithSponsorChoice(
+                            choice.removeSponsorSegments) ==
+                    true)
+                .length;
+            if (conflicts > 0) {
+              ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                  content:
+                      Text(locals.downloadExistingSponsorChoice(conflicts))));
+            }
+          }
         }
       } else if (keepOffline == false) {
         final confirmed = await showDialog<bool>(

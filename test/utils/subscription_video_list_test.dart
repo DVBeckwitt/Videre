@@ -24,6 +24,9 @@ class _OfflineSubscriptionService extends Service {
   bool failNextFeed = false;
   bool repeatFirstLocalUpload = false;
   bool failNextChannel = false;
+  String? failedChannel;
+  final channelRequests = <(String, String?)>[];
+  final accountResponses = <Map<String, dynamic>>[];
   final onlineCounts = <int, int>{1: 1};
 
   @override
@@ -40,6 +43,9 @@ class _OfflineSubscriptionService extends Service {
       failNextFeed = false;
       throw StateError('Subscription instance unavailable');
     }
+    if (accountResponses.isNotEmpty) {
+      return UserFeed.fromInstance(accountResponses.removeAt(0));
+    }
     return UserFeed([], [
       if (repeatFirstLocalUpload) const Video(videoId: 'video-1'),
       for (var i = 0; i < (onlineCounts[requestedPage] ?? 0); i++)
@@ -55,9 +61,10 @@ class _OfflineSubscriptionService extends Service {
     Server? serverOverride,
     ChannelSortBy sortBy = ChannelSortBy.newest,
   }) async {
+    channelRequests.add((channelId, continuation));
     continuations.add(continuation);
     uploadAccounts.add(serverOverride?.accountId);
-    if (failNextChannel) {
+    if (failNextChannel || failedChannel == channelId) {
       failNextChannel = false;
       throw StateError('offline');
     }
@@ -257,6 +264,69 @@ void main() {
     final list = SubscriptionVideoList();
     expect(await list.getItems(), isEmpty);
     expect(list.getHasMore(), isFalse);
+  });
+
+  test('one failed channel leaves other local subscription uploads usable',
+      () async {
+    await db.addOfflineSubscription(const OfflineSubscription(
+        channelId: 'UC456', channelName: 'Second channel'));
+    fakeService.failedChannel = 'UC123';
+    final list = SubscriptionVideoList();
+    expect((await list.getItems()).map((v) => v.authorUrl), ['/channel/UC456']);
+    expect(list.getHasMore(), isTrue);
+    fakeService.failedChannel = null;
+    await list.getMoreItems();
+    await list.getMoreItems();
+    expect(
+        fakeService.channelRequests
+            .where((r) => r.$1 == 'UC123')
+            .map((r) => r.$2),
+        [null, null, 'next-page']);
+    expect(
+        fakeService.channelRequests
+            .where((r) => r.$1 == 'UC456')
+            .map((r) => r.$2),
+        [null, 'next-page']);
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('mixed account-feed rows preserve the next page and valid videos',
+      () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    fakeService.accountResponses.addAll([
+      {
+        'notifications': [null],
+        'videos': [
+          for (var i = 0; i < 49; i++) {'videoId': 'recording'},
+        ],
+      },
+      {
+        'notifications': [
+          {'videoId': 'later'}
+        ],
+        'videos': [],
+      },
+    ]);
+    final list = SubscriptionVideoList();
+    expect((await list.getItems()).map((v) => v.videoId), ['recording']);
+    expect(list.getHasMore(), isTrue);
+    expect((await list.getMoreItems()).map((v) => v.videoId), ['later']);
+    expect(list.getHasMore(), isFalse);
+    expect(fakeService.feedPages, [1, 2]);
+  });
+
+  test('account feeds distinguish empty lists from invalid payloads', () {
+    expect(UserFeed.fromInstance({'videos': []}).receivedCount, 0);
+    for (final data in [
+      {},
+      {
+        'videos': [null]
+      },
+      {'videos': [], 'notifications': {}},
+    ]) {
+      expect(() => UserFeed.fromInstance(data), throwsFormatException);
+    }
   });
 
   test('offline continuation does not refetch an exhausted online page',

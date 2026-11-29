@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
+import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/services/explicit_music_download.dart';
 import 'package:clipious/player/models/playback_cache_identity.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
@@ -86,6 +88,48 @@ bool _matches(DownloadPlaybackProvenance provenance,
         videoFormat: video ?? (audioOnly ? null : _video()));
 
 void main() {
+  test(
+      'a stored legacy edited song keeps its session key and uses only independent output proof',
+      () {
+    final timingHash = 'b' * 64;
+    final previous = <String, Object?>{
+      'profileId': 'default',
+      'accountId': 'account-a',
+      'videoId': 'legacy-audio',
+      'title': 'Saved recording',
+      'audioOnly': true,
+      'musicFormat': 'mp3',
+      'container': 'webm',
+      'quality': 'highest-audio',
+      'downloadComplete': true,
+      'lengthSeconds': 431,
+      'sponsorEditSignature': timingHash,
+    };
+    final bare = DownloadedVideo.fromJson(previous);
+    expect(bare.sponsorSegmentsRemoved, isTrue);
+    expect(bare.verifiedEditedSha256, isNull);
+    expect(bare.toJson()['sponsorEditSignature'], timingHash);
+    expect(musicDownloadFingerprint(bare),
+        'f6c7489f9bee5a96f0b0af72a453f90632cde293ca13bda73732452a11dd2ecb');
+
+    final output = _provenance(
+        server: const Server(url: 'https://inv.example', id: 'account-a'),
+        content: _content(id: 'legacy-audio'))!;
+    final withProof = DownloadedVideo.fromJson({
+      ...previous,
+      'playbackProvenance': output.toJson(),
+    });
+    expect(withProof.verifiedEditedSha256, output.sha256);
+    expect(withProof.sponsorEditSignature, timingHash);
+
+    final next = bare.copyWith(
+        sponsorEditSignature: DownloadedVideo.editedOutputSignature(_hash));
+    expect(next.verifiedEditedSha256, _hash);
+    expect(DownloadedVideo.fromJson(next.toJson()).verifiedEditedSha256, _hash);
+    expect(
+        musicDownloadFingerprint(next), isNot(musicDownloadFingerprint(bare)));
+  });
+
   test('completed audio file round trips with an exact selection and digest',
       () {
     final provenance = _provenance()!;

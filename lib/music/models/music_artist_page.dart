@@ -7,6 +7,10 @@ class MusicArtistPage {
   final MusicArtist artist;
   final String? description;
   final List<MusicTrack> songs;
+
+  /// A Topic profile may have recent uploads even without a working Videos tab.
+  /// Null for profiles without an identified Topic origin.
+  final List<MusicTrack>? topicRecentUploads;
   final bool loadsUploadsSeparately;
   final List<MusicAlbum> albums;
   final List<MusicAlbum> singles;
@@ -15,6 +19,7 @@ class MusicArtistPage {
     required this.artist,
     this.description,
     this.songs = const [],
+    this.topicRecentUploads,
     this.loadsUploadsSeparately = false,
     this.albums = const [],
     this.singles = const [],
@@ -39,9 +44,20 @@ class MusicArtistChoiceRequired implements Exception {
 class MusicArtistUploads {
   final List<MusicTrack> songs;
   final String? continuation;
+  final bool recent;
+  final bool topicUploadsUnavailable;
+  final MusicArtistUploadsLoader? loadMorePlaylist;
 
-  const MusicArtistUploads({this.songs = const [], this.continuation});
+  const MusicArtistUploads(
+      {this.songs = const [],
+      this.continuation,
+      this.recent = false,
+      this.topicUploadsUnavailable = false,
+      this.loadMorePlaylist});
 }
+
+typedef MusicArtistUploadsLoader = Future<MusicArtistUploads> Function(
+    bool Function() isCurrent);
 
 /// A page of public release playlists from the artist's channel.
 class MusicArtistReleases {

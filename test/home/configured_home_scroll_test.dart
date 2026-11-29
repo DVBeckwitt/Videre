@@ -10,6 +10,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
@@ -44,6 +45,35 @@ class _Feeds extends Service {
   @override
   Future<void> syncHistory() async {
     syncs++;
+  }
+}
+
+class _RecoveringPublicFeeds extends Service {
+  int popularRequests = 0;
+  int trendingRequests = 0;
+
+  @override
+  Future<List<Video>> getPopular() async {
+    popularRequests++;
+    if (popularRequests == 1) {
+      const reason = 'Administrator has disabled this endpoint.';
+      throw InvidiousServiceError(reason, statusCode: 403, errorCode: reason);
+    }
+    if (popularRequests == 2) return [];
+    return const [
+      Video(videoId: 'popular0001', title: 'Popular again', author: 'Creator')
+    ];
+  }
+
+  @override
+  Future<List<Video>> getTrending({String? type}) async {
+    trendingRequests++;
+    if (trendingRequests == 2) {
+      throw InvidiousServiceError('Busy', statusCode: 503);
+    }
+    return const [
+      Video(videoId: 'trending001', title: 'Trending now', author: 'Creator')
+    ];
   }
 }
 
@@ -85,7 +115,119 @@ class _SubscriptionFeed extends Service {
   }
 }
 
+Future<void> _pumpConfiguredHome(
+    WidgetTester tester, Service feeds, HomeLayout layout,
+    {Server? server,
+    bool continueWatching = false,
+    Size viewport = const Size(360, 480)}) async {
+  late TestAppCubit app;
+  late TestSettingsCubit settings;
+  late TestPlayerCubit player;
+  await tester.runAsync(() async {
+    db = await SembastSqfDb.createInMemory();
+    if (server != null) await db.upsertServer(server);
+    service = feeds;
+    await db.upsertHomeLayout(layout);
+    app = TestAppCubit(AppState(0, null, layout));
+    app.intentDataStreamSubscription =
+        const Stream<void>.empty().listen((_) {});
+    await app.initState();
+    settings = TestSettingsCubit(SettingsState.init(), app);
+    await settings.setHomeTabsLayout(HomeTabsLayout(
+        enabledOrder: [HomeTabsLayout.yourFeeds],
+        continueWatching: continueWatching));
+    player = TestPlayerCubit(PlayerState.init(null), settings);
+  });
+  addTearDown(() async {
+    RecommendationService.forProfile(db, db.profileId).dispose();
+    await player.close();
+    await settings.close();
+    await app.close();
+    await db.close();
+  });
+  tester.view.physicalSize = viewport;
+  tester.view.devicePixelRatio = 1;
+  addTearDown(tester.view.resetPhysicalSize);
+  addTearDown(tester.view.resetDevicePixelRatio);
+  await tester.pumpWidget(MultiBlocProvider(
+    providers: [
+      BlocProvider<AppCubit>.value(value: app),
+      BlocProvider<SettingsCubit>.value(value: settings),
+      BlocProvider<PlayerCubit>.value(value: player),
+    ],
+    child: const MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(body: HomeView()),
+    ),
+  ));
+  await tester.pumpAndSettle();
+}
+
 void main() {
+  test('saved phone feed layouts skip unsupported and repeated sources', () {
+    final layout = HomeLayout.fromJson({
+      'showBigSource': true,
+      'dbBigSource': 'home',
+      'dbSmallSources': [
+        'unknown',
+        'popular',
+        'home',
+        'history',
+        'popular',
+        'search'
+      ],
+    });
+    expect(layout.bigSource, HomeDataSource.trending);
+    expect(
+        layout.smallSources, [HomeDataSource.popular, HomeDataSource.history]);
+    layout.dbSmallSources = [];
+    expect(layout.smallSources, isEmpty);
+  });
+
+  testWidgets('Popular recovers independently of Trending on Your feeds',
+      (tester) async {
+    final feeds = _RecoveringPublicFeeds();
+    await _pumpConfiguredHome(tester, feeds, HomeLayout(),
+        viewport: const Size(390, 800));
+
+    final disabled =
+        find.text('The administrator has disabled Popular on this instance.');
+    final empty = find.text('There are no videos to show in Popular.');
+    final trending = find.text('Trending now').hitTestable();
+    expect(disabled, findsOneWidget);
+    expect(trending, findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(disabled, findsNothing);
+    expect(empty, findsOneWidget);
+    expect(trending, findsOneWidget);
+
+    await tester.tap(find.widgetWithText(TextButton, 'Refresh'));
+    await tester.pumpAndSettle();
+    expect(empty, findsNothing);
+    expect(find.text('Popular again').hitTestable(), findsOneWidget);
+    expect(trending, findsOneWidget);
+    expect(feeds.popularRequests, 3);
+    expect(feeds.trendingRequests, 1);
+
+    final refresh = tester.widget<RefreshIndicator>(find
+        .ancestor(of: trending, matching: find.byType(RefreshIndicator))
+        .first);
+    await refresh.onRefresh();
+    await tester.pumpAndSettle();
+    expect(trending, findsOneWidget);
+    expect(find.text('Trending is temporarily unavailable. Try again later.'),
+        findsOneWidget);
+    await tester.tap(find.widgetWithText(SnackBarAction, 'Retry'));
+    await tester.pumpAndSettle();
+    expect(trending, findsOneWidget);
+    expect(feeds.trendingRequests, 3);
+    expect(feeds.popularRequests, 3);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
       'subscription page and position survive Continue watching updates',
       (tester) async {
@@ -94,48 +236,10 @@ void main() {
       ..showBigSource = true
       ..bigSource = HomeDataSource.subscription
       ..smallSources = [HomeDataSource.popular];
-    late TestAppCubit app;
-    late TestSettingsCubit settings;
-    late TestPlayerCubit player;
-    await tester.runAsync(() async {
-      db = await SembastSqfDb.createInMemory();
-      await db.upsertServer(const Server(
-          url: 'https://subscriptions.example', authToken: 'fixture'));
-      service = feeds;
-      await db.upsertHomeLayout(layout);
-      app = TestAppCubit(AppState(0, null, layout));
-      app.intentDataStreamSubscription =
-          const Stream<void>.empty().listen((_) {});
-      await app.initState();
-      settings = TestSettingsCubit(SettingsState.init(), app);
-      await settings.setHomeTabsLayout(HomeTabsLayout(
-          enabledOrder: [HomeTabsLayout.yourFeeds], continueWatching: true));
-      player = TestPlayerCubit(PlayerState.init(null), settings);
-    });
-    addTearDown(() async {
-      RecommendationService.forProfile(db, db.profileId).dispose();
-      await player.close();
-      await settings.close();
-      await app.close();
-      await db.close();
-    });
-    tester.view.physicalSize = const Size(360, 480);
-    tester.view.devicePixelRatio = 1;
-    addTearDown(tester.view.resetPhysicalSize);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    await tester.pumpWidget(MultiBlocProvider(
-      providers: [
-        BlocProvider<AppCubit>.value(value: app),
-        BlocProvider<SettingsCubit>.value(value: settings),
-        BlocProvider<PlayerCubit>.value(value: player),
-      ],
-      child: const MaterialApp(
-        localizationsDelegates: AppLocalizations.localizationsDelegates,
-        supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(body: HomeView()),
-      ),
-    ));
-    await tester.pumpAndSettle();
+    await _pumpConfiguredHome(tester, feeds, layout,
+        server: const Server(
+            url: 'https://subscriptions.example', authToken: 'fixture'),
+        continueWatching: true);
     final subscriptionGrid = find.byWidgetPredicate((widget) =>
         widget is GridView && widget.scrollDirection == Axis.vertical);
     final popularGrid = find.descendant(

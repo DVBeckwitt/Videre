@@ -35,6 +35,15 @@ class ContentLink {
 
   static final _videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
   static final _channelId = RegExp(r'^UC[A-Za-z0-9_-]{22}$');
+  static const _channelTabs = {
+    'videos',
+    'shorts',
+    'streams',
+    'playlists',
+    'releases',
+    'featured',
+    'about',
+  };
   static final _playlistId =
       RegExp(r'^(?:PL|OLAK5uy_|RD|UU|LL|FL)[A-Za-z0-9_-]+$');
   static final _musicPlaylistId =
@@ -217,15 +226,7 @@ class ContentLink {
           host,
           depth + 1);
     }
-    final channelParts = parts.length == 3 &&
-            const {
-              'videos',
-              'shorts',
-              'streams',
-              'playlists',
-              'featured',
-              'about'
-            }.contains(parts.last)
+    final channelParts = parts.length == 3 && _channelTabs.contains(parts.last)
         ? parts.sublist(0, 2)
         : parts;
     if (channelParts.length == 2 &&
@@ -261,15 +262,7 @@ class ContentLink {
     final alias = parts.isNotEmpty &&
             parts.first.startsWith('@') &&
             (parts.length == 1 ||
-                (parts.length == 2 &&
-                    const {
-                      'videos',
-                      'shorts',
-                      'streams',
-                      'playlists',
-                      'featured',
-                      'about'
-                    }.contains(parts.last)))
+                (parts.length == 2 && _channelTabs.contains(parts.last)))
         ? [parts.first]
         : channelParts.length == 2 &&
                 const {'c', 'user'}.contains(channelParts.first)

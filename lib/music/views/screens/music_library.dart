@@ -4,9 +4,11 @@ import 'dart:math' as math;
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/utils/motion.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/views/components/download_retry_time.dart';
 import 'package:clipious/downloads/views/components/downloaded_video.dart';
+import 'package:clipious/downloads/views/components/download_failure_label.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
@@ -3129,15 +3131,17 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           return library.catalogArtistByline(
               video.musicMetadata!.artist, video.musicMetadata!.artistCredits);
         }
-        if (video.authenticationRequired) return locals.downloadSignInRequired;
-        if (video.storageFailed) return locals.downloadFolderError;
-        if (video.downloadFailed) return locals.videoFailedDownloadRetry;
+        if (video.authenticationRequired ||
+            video.storageFailed ||
+            video.downloadFailed) {
+          return downloadFailureLabel(video, locals);
+        }
         if (paused) return locals.downloadPaused;
         if (progress?.retryAt != null) return locals.downloadRetryWaiting;
         if (waitingForSpace) return locals.downloadsWaitingForSpace;
         if (waitingForWifi) return locals.downloadsWaitingForWifi;
         if (waitingForNetwork) return locals.downloadsWaitingForNetwork;
-        return locals.downloadQueued;
+        return progress?.label(locals) ?? locals.downloadQueued;
       }
 
       Widget queueActions() {
@@ -3236,6 +3240,19 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
               : null,
           child: tile,
         ),
+        if (selected == null && video.canRetryWithoutSponsorBlock)
+          DownloadRetryAvailability(
+            retryAt: context.read<DownloadManagerCubit>().retryAtFor(video),
+            builder: (_, waitUntil) => TextButton(
+              onPressed: waitUntil == null
+                  ? () => _downloadAction(video,
+                      (manager) => manager.retryWithoutSponsorBlock(video))
+                  : null,
+              child: Text(waitUntil == null
+                  ? locals.downloadRetryWithoutSponsorBlock
+                  : locals.downloadRetryAfter(waitUntil)),
+            ),
+          ),
         if (!video.downloadComplete &&
             progress != null &&
             progress.retryAt == null &&
@@ -3243,9 +3260,10 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
             !waitingForSpace &&
             !waitingForWifi &&
             !waitingForNetwork)
-          LinearProgressIndicator(
-              value:
-                  progress.total > 0 ? progress.count / progress.total : null),
+          ExcludeSemantics(
+            child: MotionLoadingIndicator(
+                child: LinearProgressIndicator(value: progress.fraction)),
+          ),
       ]);
     },
         childCount: videos.length,

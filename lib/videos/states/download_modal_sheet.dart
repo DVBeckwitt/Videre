@@ -2,6 +2,8 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/services/download_failure.dart';
 import 'package:clipious/downloads/services/download_recovery.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
@@ -26,8 +28,10 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
   final _token = CancelToken();
   DownloadRecovery? _loadedRecovery;
   bool _pending = false;
-  bool _restrictedHandoff = false;
   Video? _metadata;
+  bool _hasProgressiveAudio = false;
+  DownloadFailureDetails? _failure;
+  DownloadFailureDetails? get failure => _failure;
 
   DownloadModalSheetCubit(super.initialState, this.video) {
     _source = db;
@@ -46,8 +50,6 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
   bool _isCurrentAccount(Server account) =>
       _current && _owner.getAccount(account.accountId)?.inUse == true;
 
-  bool get canHandOffDownload => _current && !_restrictedHandoff;
-
   Future<bool> canStartDownload() async {
     try {
       if (!_isCurrentAccount(await _account)) return false;
@@ -64,6 +66,8 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
     if (_pending || !_current) return;
     _pending = true;
     _loadedRecovery = null;
+    _failure = null;
+    var stage = DownloadFailureReason.metadata;
     emit(state.copyWith(loading: true, failed: false, retryAt: null));
     Server? account;
     try {
@@ -78,20 +82,18 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
         recovery.checkCurrent();
       }
 
-      final (vid, audioTrackDiscoveryFailed) =
+      final (vid, audioTrackDiscoveryFailed, hasProgressiveAudio) =
           await recovery.run((route) async {
+        stage = DownloadFailureReason.metadata;
         checkSelected();
         var vid = await _client.getDownloadVideo(video.videoId,
             route: route, checkCurrent: checkSelected);
         checkSelected();
-        if (vid.videoId == video.videoId &&
-            vid.hasRestrictedDownloadVisibility) {
-          _restrictedHandoff = true;
-        }
+        stage = DownloadFailureReason.formats;
         vid = vid.copyWith(
             adaptiveFormats: vid.adaptiveFormats
-                ?.where(
-                    (format) => downloadMediaUrl(format, route.server) != null)
+                ?.where((format) =>
+                    downloadMediaUrl(format.url, route.server) != null)
                 .toList());
         var discoveryFailed = false;
         try {
@@ -113,10 +115,14 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
           discoveryFailed = true;
         }
         checkSelected();
-        if (DownloadFormats(vid.adaptiveFormats).audioContainer == null) {
+        final hasAdaptiveAudio =
+            DownloadFormats(vid.adaptiveFormats).audioContainer != null;
+        final hasProgressiveAudio = !hasAdaptiveAudio &&
+            progressiveDownloadAudio(vid, route.server) != null;
+        if (!hasAdaptiveAudio && !hasProgressiveAudio) {
           throw const DownloadFormatsUnavailable();
         }
-        return (vid, discoveryFailed);
+        return (vid, discoveryFailed, hasProgressiveAudio);
       }, onWaiting: (retryAt) {
         if (_isCurrentAccount(selected)) emit(state.copyWith(retryAt: retryAt));
       });
@@ -124,6 +130,7 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
       _loadedRecovery = recovery;
 
       _metadata = vid;
+      _hasProgressiveAudio = hasProgressiveAudio;
       final formats = DownloadFormats(vid.adaptiveFormats);
       final qualities = formats.videoOptions();
       emit(state.copyWith(
@@ -139,6 +146,7 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
       _refreshFormats();
     } catch (error) {
       if (_current && (account == null || _isCurrentAccount(account))) {
+        _failure = describeDownloadFailure(error, stage);
         emit(state.copyWith(
             loading: false,
             failed: true,
@@ -215,12 +223,14 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
     final formats = DownloadFormats(_metadata?.adaptiveFormats,
         audioTrackId: state.audioTrackId);
     final audioOnly = state.audioOnly || formats.videoOptions().isEmpty;
-    final containers = DownloadContainer.values
-        .where((container) =>
-            formats.audioFor(container) != null &&
-            (audioOnly ||
-                formats.videoOptions(container: container).isNotEmpty))
-        .toList();
+    final containers = _hasProgressiveAudio
+        ? [DownloadContainer.mp4]
+        : DownloadContainer.values
+            .where((container) =>
+                formats.audioFor(container) != null &&
+                (audioOnly ||
+                    formats.videoOptions(container: container).isNotEmpty))
+            .toList();
     final container =
         containers.contains(state.container) ? state.container : null;
     final qualities = formats.videoOptions(container: container);
@@ -232,7 +242,7 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
         availableContainers: containers,
         availableQualities: qualities,
         quality: selected?.qualityLabel ?? state.quality,
-        failed: formats.audioContainer == null));
+        failed: formats.audioContainer == null && !_hasProgressiveAudio));
   }
 
   void setQuality(String? quality) {

@@ -130,7 +130,7 @@ class _ProfileStarterArtistsState extends State<_ProfileStarterArtists> {
     final id = artist.catalogId;
     context.router.push(id == null
         ? MusicRoute(initialQuery: artist.name)
-        : MusicRoute(artistId: id));
+        : MusicRoute(artistId: id, artistName: artist.name));
   }
 
   @override

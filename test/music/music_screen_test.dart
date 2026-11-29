@@ -102,10 +102,13 @@ class _SavedPlaylistPages extends Service {
 
   @override
   Future<Playlist> getMusicPlaylistPage(String playlistId, int page,
-      Server server, Future<void> Function() beforeRequest) async {
+      Server server, Future<void> Function() beforeRequest,
+      {void Function(List<Video>)? onSourceVideos}) async {
     await beforeRequest();
     pages.add(page);
-    return reply(playlistId, page);
+    final playlist = await reply(playlistId, page);
+    onSourceVideos?.call(playlist.videos);
+    return playlist;
   }
 }
 
@@ -165,6 +168,22 @@ class _Catalog extends MusicCatalogService {
     void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
     Completer<MusicCatalogSearchPage> response,
   })>[];
+  final verifiedPageRequests = <({
+    String query,
+    int page,
+    bool Function()? isCurrent,
+    Completer<MusicCatalogSearchPage> response,
+  })>[];
+
+  @override
+  Future<MusicCatalogSearchPage> searchVerifiedSongsPage(String query, int page,
+      {bool Function()? isCurrent}) {
+    final response = Completer<MusicCatalogSearchPage>();
+    verifiedPageRequests.add(
+        (query: query, page: page, isCurrent: isCurrent, response: response));
+    return response.future;
+  }
+
   bool paginate = false;
   final responses = <Completer<List<MusicTrack>>>[];
   List<MusicArtist> artistResults = const [artist];
@@ -314,10 +333,14 @@ class _Catalog extends MusicCatalogService {
 
   @override
   Future<MusicArtistUploads> getArtistUploadsPage(String id,
-      {String? continuation, bool Function()? isCurrent}) async {
+      {String? continuation,
+      List<MusicTrack>? topicRecentUploads,
+      bool Function()? isCurrent}) async {
     if (uploadPages.isEmpty) {
       return super.getArtistUploadsPage(id,
-          continuation: continuation, isCurrent: isCurrent);
+          continuation: continuation,
+          topicRecentUploads: topicRecentUploads,
+          isCurrent: isCurrent);
     }
     uploadPageRequests.add(continuation);
     return uploadPages[continuation] ?? const MusicArtistUploads();
@@ -2202,6 +2225,62 @@ void main() {
     expect(retry, findsNothing);
   });
 
+  testWidgets(
+      'Music only paginates empty results and can return to broad search',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    final chip = find.widgetWithText(FilterChip, 'Music only');
+    expect(tester.widget<FilterChip>(chip).selected, isFalse);
+    expect(find.text('Invidious search'), findsOneWidget);
+    await search(tester, 'filtered');
+    final unfiltered = catalog.pageRequests.single;
+    await tester.tap(chip);
+    await tester.pump();
+    expect(unfiltered.isCurrent!(), isFalse);
+    unfiltered.response.complete(_page(const [MusicCatalogSongHit(first)]));
+
+    final opening = catalog.verifiedPageRequests.single;
+    expect(opening.query, 'filtered');
+    expect(opening.page, 1);
+    opening.response.complete(_page(const [], rawKeys: ['id-on-first-page']));
+    await tester.pumpAndSettle();
+    expect(find.text('First song'), findsNothing);
+    expect(find.text('No matches categorized as Music on this page.'),
+        findsOneWidget);
+    final loadMore = find.widgetWithText(TextButton, 'Load more');
+    await tester.ensureVisible(loadMore);
+    await tester.tap(loadMore);
+    await tester.pump();
+    final secondPage = catalog.verifiedPageRequests.last;
+    expect(secondPage.page, 2);
+    secondPage.response.completeError(
+        InvidiousServiceError('Too many requests', statusCode: 429));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('This instance is receiving too many requests'),
+        findsOneWidget);
+    expect(find.text('No matches categorized as Music on this page.'),
+        findsNothing);
+    final retry = find.widgetWithText(TextButton, 'Retry');
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pump();
+    final retried = catalog.verifiedPageRequests.last;
+    expect(retried.page, 2);
+    retried.response.complete(_page(const [MusicCatalogSongHit(second)]));
+    await tester.pumpAndSettle();
+    expect(find.text('Second song'), findsOneWidget);
+
+    await tester.tap(chip);
+    await tester.pump();
+    final broadAgain = catalog.pageRequests.last;
+    expect(broadAgain.page, 1);
+    broadAgain.response.complete(_page(const [MusicCatalogSongHit(first)]));
+    await tester.pumpAndSettle();
+    expect(find.text('First song'), findsOneWidget);
+    expect(find.text('Second song'), findsNothing);
+  });
+
   testWidgets('Online pagination retries in place and ends on a repeated page',
       (tester) async {
     catalog.paginate = true;
@@ -3182,6 +3261,18 @@ void main() {
     expect(route.takeInitialPlaybackHandoff(), isFalse);
   });
 
+  testWidgets('a temporary song-link failure offers the backup setting',
+      (tester) async {
+    await configureSongLinkBackup(tester);
+    await tester.runAsync(() => PlaybackInstanceFallback.save(db, null));
+    await show(tester, screen: MusicScreen(videoId: first.videoId));
+    catalog.song
+        .completeError(InvidiousServiceError('Unavailable', statusCode: 503));
+    await tester.pumpAndSettle();
+    expect(find.text('Playback backup instance').hitTestable(), findsOneWidget);
+    expect(find.text('Retry').hitTestable(), findsOneWidget);
+  });
+
   for (final code in [401, 429]) {
     testWidgets('song link keeps HTTP $code on the selected account',
         (tester) async {
@@ -3192,6 +3283,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(api.requests, isEmpty);
       expect(player.calls, isEmpty);
+      expect(find.text('Playback backup instance'), findsNothing);
     });
   }
 
@@ -4613,6 +4705,37 @@ void main() {
     expect(find.text(first.title), findsOneWidget);
   });
 
+  testWidgets(
+      'Topic with an empty popular list shows recent uploads and releases',
+      (tester) async {
+    const release = MusicCollection(id: 'OLAK5uy_release', title: 'A release');
+    const topic =
+        MusicArtist(id: 'UC1234567890123456789012', name: 'Artist - Topic');
+    catalog.pendingArtist = Completer<MusicArtistPage>()
+      ..complete(const MusicArtistPage(
+        artist: topic,
+        loadsUploadsSeparately: true,
+        topicRecentUploads: [first],
+      ));
+    catalog.releasePages[null] = const MusicArtistReleases(releases: [release]);
+    catalog.uploadPages[null] =
+        const MusicArtistUploads(songs: [first], recent: true);
+    await show(tester, screen: MusicScreen(artistId: topic.id));
+    await tester.pumpAndSettle();
+    expect(find.text(release.title), findsOneWidget);
+    final recent = find.text('Recent uploads');
+    await tester.ensureVisible(recent);
+    expect(recent, findsOneWidget);
+    expect(find.text('Popular uploads'), findsNothing);
+    expect(find.text('No uploads found for this channel.'), findsNothing);
+    expect(find.text(first.title), findsOneWidget);
+    final play = find.byKey(const ValueKey('music-play-artist-songs'));
+    await tester.ensureVisible(play);
+    await tester.tap(play);
+    await tester.pumpAndSettle();
+    expect(player.calls.single.videos.single.videoId, first.videoId);
+  });
+
   testWidgets('artist saved songs match catalog identity rather than names',
       (tester) async {
     const identity = 'UCabcdefghijklmnopqrstuv';
@@ -4658,6 +4781,60 @@ void main() {
     expect(catalog.uploadArtistIds, [identity]);
   });
 
+  testWidgets(
+      'unavailable Topic uploads offer song search and preserve the profile on Back',
+      (tester) async {
+    const topic = MusicArtist(
+        id: 'UCONGElgDdV3FXSX-x7gBN4A', name: 'Daniel Rosenfeld - Topic');
+    const release = MusicCollection(id: 'OLAK5uy_release', title: 'A release');
+    catalog.pendingArtist = Completer<MusicArtistPage>()
+      ..complete(const MusicArtistPage(
+          artist: topic, loadsUploadsSeparately: true, topicRecentUploads: []));
+    catalog.uploadPages[null] =
+        const MusicArtistUploads(topicUploadsUnavailable: true);
+    catalog.releasePages[null] = const MusicArtistReleases(releases: [release]);
+    await show(tester, screen: MusicScreen(artistId: topic.id));
+    await tester.pumpAndSettle();
+    expect(catalog.searches, isEmpty);
+    expect(catalog.verifiedPageRequests, isEmpty);
+    expect(find.text(release.title), findsOneWidget);
+    expect(
+        find.text(
+            'This instance has no uploads available for this Topic channel.'),
+        findsOneWidget);
+    expect(
+        find.text('Could not load music. Check your connection and try again.'),
+        findsNothing);
+    final search = find.byKey(const ValueKey('music-search-topic-songs'));
+    await tester.ensureVisible(search);
+    await tester.tap(search);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(catalog.searches, isEmpty);
+    final opening = catalog.verifiedPageRequests.single;
+    expect((opening.query, opening.page), ('Daniel Rosenfeld', 1));
+    final musicOnly = find.widgetWithText(FilterChip, 'Music only');
+    expect(tester.widget<FilterChip>(musicOnly).selected, isTrue);
+    opening.response.complete(_page(const [], rawKeys: ['songs:interview01']));
+    await tester.pumpAndSettle();
+    final loadMore = find.widgetWithText(TextButton, 'Load more');
+    await tester.ensureVisible(loadMore);
+    await tester.tap(loadMore);
+    await tester.pump();
+    final next = catalog.verifiedPageRequests.last;
+    expect((next.query, next.page), ('Daniel Rosenfeld', 2));
+    expect(catalog.searches, isEmpty);
+    next.response.complete(_page(const [MusicCatalogSongHit(first)]));
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(catalog.artistOverviewRequests, [(topic.id, null)]);
+    expect(find.text(topic.name), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-retry-artist-uploads')),
+        findsOneWidget);
+  });
+
   testWidgets('artist uploads page without repeating songs or continuations',
       (tester) async {
     catalog.pendingArtist = Completer<MusicArtistPage>()
@@ -4682,6 +4859,44 @@ void main() {
     expect(find.text(first.title), findsOneWidget);
     expect(find.text(second.title), findsOneWidget);
     expect(more, findsNothing);
+  });
+
+  testWidgets(
+      'Topic playlist Load more retains songs and retries the same page',
+      (tester) async {
+    catalog.pendingArtist = Completer<MusicArtistPage>()
+      ..complete(const MusicArtistPage(
+          artist: artist,
+          loadsUploadsSeparately: true,
+          topicRecentUploads: []));
+    var attempts = 0;
+    catalog.uploadPages[null] = MusicArtistUploads(
+      songs: const [first],
+      recent: true,
+      loadMorePlaylist: (current) async {
+        expect(current(), isTrue);
+        if (++attempts == 1) throw StateError('Offline');
+        return const MusicArtistUploads(songs: [first, second], recent: true);
+      },
+    );
+    await show(tester, screen: const MusicScreen(artistId: 'UCartist'));
+    await tester.pumpAndSettle();
+    expect(attempts, 0);
+    final more = find.byKey(const ValueKey('music-more-artist-uploads'));
+    await tester.ensureVisible(more);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+    final retry = find.byKey(const ValueKey('music-retry-artist-uploads'));
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+    expect(find.text(second.title), findsOneWidget);
+    expect(find.text('Recent uploads'), findsOneWidget);
+    expect(more, findsNothing);
+    expect(catalog.uploadPageRequests, [null]);
+    expect(attempts, 2);
   });
 
   for (final cancel in [false, true]) {

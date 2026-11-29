@@ -6,7 +6,7 @@ class MediaEvent<T> {
   const MediaEvent({this.type, required this.state, this.value});
 }
 
-enum PlaybackFailureReason { separateMediaHost }
+enum PlaybackFailureReason { separateMediaHost, temporaryStreamFailure }
 
 enum MediaEventType {
   aspectRatioChanged,

@@ -13,6 +13,7 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 
 import '../../../videos/views/components/compact_video.dart';
+import 'download_failure_label.dart';
 import 'download_retry_time.dart';
 
 bool _canExportOriginal(DownloadedVideo video) =>
@@ -22,7 +23,7 @@ bool _canExportMusic(DownloadedVideo video) =>
     video.downloadComplete &&
     video.audioOnly &&
     video.musicMetadata != null &&
-    (_canExportOriginal(video) || video.sponsorSegments.isNotEmpty);
+    (_canExportOriginal(video) || video.playbackSponsorSegments.isNotEmpty);
 
 class DownloadedVideoView extends StatelessWidget {
   final DownloadedVideo video;
@@ -126,13 +127,29 @@ class DownloadedVideoView extends StatelessWidget {
             ListTile(
               leading: const Icon(Icons.refresh),
               title: Text(locals.retry),
-              subtitle: video.authenticationRequired
-                  ? Text(locals.downloadSignInRequired)
-                  : null,
+              subtitle: Text(downloadFailureLabel(video, locals)),
               onTap: () {
                 Navigator.of(ctx).pop();
                 cubit.retryDownload(video);
               },
+            ),
+          if (video.canRetryWithoutSponsorBlock)
+            DownloadRetryAvailability(
+              retryAt: cubit.retryAtFor(video),
+              builder: (_, waitUntil) => ListTile(
+                enabled: waitUntil == null,
+                leading: const Icon(Icons.audio_file_outlined),
+                title: Text(locals.downloadRetryWithoutSponsorBlock),
+                subtitle: waitUntil == null
+                    ? null
+                    : Text(locals.downloadRetryAfter(waitUntil)),
+                onTap: waitUntil == null
+                    ? () {
+                        Navigator.of(ctx).pop();
+                        cubit.retryWithoutSponsorBlock(video);
+                      }
+                    : null,
+              ),
             ),
           if (_canExportMusic(video))
             BlocProvider.value(
@@ -196,13 +213,11 @@ class DownloadedVideoView extends StatelessWidget {
     final pending = !video.downloadComplete && !video.downloadFailed;
     Widget label(String text) =>
         Text(text, style: Theme.of(context).textTheme.bodySmall);
-    Widget? status;
-    if (video.authenticationRequired) {
-      status = label(locals.downloadSignInRequired);
-    } else if (video.storageFailed) {
-      status = label(locals.downloadFolderError);
-    } else if (video.downloadFailed) {
-      status = label(locals.videoFailedDownloadRetry);
+    final Widget status;
+    if (video.authenticationRequired ||
+        video.storageFailed ||
+        video.downloadFailed) {
+      status = label(downloadFailureLabel(video, locals));
     } else if (paused) {
       status = DownloadRetryAvailability(
         retryAt: cubit.retryAtFor(video),
@@ -220,6 +235,8 @@ class DownloadedVideoView extends StatelessWidget {
       status = label(locals.downloadsWaitingForNetwork);
     } else if (progress == null) {
       status = label(locals.downloadQueued);
+    } else {
+      status = label(progress.label(locals));
     }
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -267,12 +284,12 @@ class DownloadedVideoView extends StatelessWidget {
                 SizedBox(
                   width: 20,
                   height: 20,
-                  child: MotionLoadingIndicator(
-                    child: CircularProgressIndicator(
-                      strokeWidth: 2,
-                      value: progress.count == 0
-                          ? null
-                          : progress.count / progress.total,
+                  child: ExcludeSemantics(
+                    child: MotionLoadingIndicator(
+                      child: CircularProgressIndicator(
+                        strokeWidth: 2,
+                        value: progress.fraction,
+                      ),
                     ),
                   ),
                 ),
@@ -285,7 +302,7 @@ class DownloadedVideoView extends StatelessWidget {
             ],
           ),
         ),
-        if (!video.downloadComplete && status != null)
+        if (!video.downloadComplete)
           Padding(
             padding: const EdgeInsets.only(bottom: 12),
             child: status,
@@ -402,7 +419,7 @@ class _MusicDownloadExportActionState extends State<MusicDownloadExportAction> {
     String? message;
     try {
       final originalAvailable = _canExportOriginal(video);
-      final edited = video.sponsorSegments.isEmpty
+      final edited = video.playbackSponsorSegments.isEmpty
           ? false
           : await _chooseExport(locals, originalAvailable);
       if (edited == null || !mounted || !sameDownload()) return;

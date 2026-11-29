@@ -245,14 +245,14 @@ class _TvHomeContentState extends State<_TvHomeContent> {
   void openPopular(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
     AutoRouter.of(context).push(TvGridRoute(
-        paginatedVideoList: SingleEndpointList(service.getPopular),
+        paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.popular),
         title: locals.popular));
   }
 
   void openTrending(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
     AutoRouter.of(context).push(TvGridRoute(
-        paginatedVideoList: SingleEndpointList(service.getTrending),
+        paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.trending),
         title: locals.trending));
   }
 

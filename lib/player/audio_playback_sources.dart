@@ -28,6 +28,11 @@ import 'models/watch_audio_track.dart';
 
 typedef LocalMusicSourceTag = ({String occurrenceId, ReplayGain? replayGain});
 
+String? editedDownloadSourcePin(AudioSource? source) => switch (source) {
+      ProgressiveAudioSource(tag: (:final String editedPin)) => editedPin,
+      _ => null,
+    };
+
 /// The same ordered, admitted renditions are used for playback and preloading.
 typedef AudioPlaybackSources = ({
   List<AudioSource> sources,
@@ -77,6 +82,9 @@ bool _sameAudioSource(AudioSource? first, AudioSource? next) {
     return false;
   }
   if (first is ProgressiveAudioSource && next is ProgressiveAudioSource) {
+    if (editedDownloadSourcePin(first) != editedDownloadSourcePin(next)) {
+      return false;
+    }
     final firstCached = first.playbackCache?['cachedMusic'] as Map?;
     final nextCached = next.playbackCache?['cachedMusic'] as Map?;
     if (firstCached != null || nextCached != null) {
@@ -120,27 +128,35 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     final identity = cached.source(server, video!.videoId);
     if (identity == null) throw StateError('Cached song is unavailable');
     sources.add(ProgressiveAudioSource(cached.uri, playbackCache: identity));
-  } else if (entry != null && fingerprint != null) {
+  } else if (entry != null &&
+      (fingerprint != null || offlineVideo?.sponsorSegmentsRemoved == true)) {
     if (!isCurrent()) return null;
     final database = db;
     if (offlineVideo != null && offlineVideo.profileId != database.profileId) {
       throw StateError('Saved Music download belongs to another profile');
     }
     final id = entry.videoId;
-    final saved = readyMusicDownload(database, id, fingerprint: fingerprint);
+    final selected = fingerprint ?? musicDownloadFingerprint(offlineVideo!);
+    final lookup =
+        fingerprint == null ? readyAudioDownload : readyMusicDownload;
+    final saved = lookup(database, id, fingerprint: selected);
     if (saved == null) throw StateError('Saved Music download unavailable');
-    final proof = pinnedMusicDownloadFileProof(fingerprint);
-    if (proof != null) {
-      final available = await DownloadStorage()
-          .musicFileProof(saved, verifyCompletion: verifyPinnedCompletion);
+    final proof = pinnedMusicDownloadFileProof(selected);
+    String? editedPin;
+    if (proof != null || saved.sponsorSegmentsRemoved) {
+      final available = await DownloadStorage().audioFileProof(saved,
+          verifyCompletion: verifyPinnedCompletion || proof == null);
       if (!isCurrent() || !identical(database, db)) return null;
-      if (available != proof) {
+      if (available == null || (proof != null && available != proof)) {
         throw StateError('Saved Music file is unavailable or was replaced');
+      }
+      if (saved.sponsorSegmentsRemoved) {
+        editedPin = musicDownloadFileFingerprint(saved, available);
       }
     }
     final path = await saved.effectivePath;
     if (!isCurrent() || !identical(database, db)) return null;
-    if (readyMusicDownload(database, id, fingerprint: fingerprint) == null) {
+    if (lookup(database, id, fingerprint: selected) == null) {
       throw StateError('Saved Music download changed');
     }
     final uri = saved.storageUri == null ? Uri.file(path) : Uri.tryParse(path);
@@ -151,7 +167,8 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     }
     // A document's name can resemble a streaming manifest. Always open the
     // selected file as a single progressive audio source.
-    sources.add(ProgressiveAudioSource(uri));
+    sources.add(ProgressiveAudioSource(uri,
+        tag: editedPin == null ? null : (editedPin: editedPin)));
   } else if (isLocalMusicPlaybackId(entry?.videoId)) {
     if (!isCurrent()) return null;
     final id = entry!.videoId;
@@ -182,11 +199,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     // The local library can rename a managed document while this queue still
     // holds the previous provider URI. Resolve the current owned download on
     // the next decoder open, leaving the mounted audio descriptor alone.
-    final managed = offlineVideo.storageUri != null &&
-            offlineVideo.profileId == db.profileId
+    final managed = offlineVideo.profileId == db.profileId
         ? db.getDownloadByVideoId(offlineVideo.videoId)
         : null;
-    final path = managed != null &&
+    if (managed != null &&
+        managed.sponsorEditSignature != offlineVideo.sponsorEditSignature) {
+      throw StateError('Saved audio was replaced with a different edit');
+    }
+    final path = offlineVideo.storageUri != null &&
+            managed != null &&
             managed.downloadComplete &&
             managed.storageUri != null &&
             managed.profileId == offlineVideo.profileId &&

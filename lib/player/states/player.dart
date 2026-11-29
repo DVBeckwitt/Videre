@@ -153,6 +153,14 @@ const stepMultiplier = 1.15;
 
 const maxInt = -1 >>> 1;
 
+bool _hasEditedDownloadTimeline(Video? video, DownloadedVideo? file) {
+  final pinned = video?.playbackSourceId;
+  return file?.sponsorSegmentsRemoved == true ||
+      (video?.explicitMusicDownload != null &&
+          pinned is DownloadedVideo &&
+          pinned.sponsorSegmentsRemoved);
+}
+
 var log = Logger('MiniPlayerController');
 
 enum PlayerRepeat { noRepeat, repeatAll, repeatOne }
@@ -807,6 +815,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       isCommittingMusicSelection &&
       identical(_committingMusicSelection?.command, command);
   final musicSelectionFailureRevision = ValueNotifier<int>(0);
+  int? _musicSelectionBackupRevision;
+  bool get canConfigureMusicSelectionBackup =>
+      _musicSelectionBackupRevision == musicSelectionFailureRevision.value;
+
+  static bool supportsPlaybackBackup(IdedVideo? entry) =>
+      entry is Video &&
+      entry.explicitMusicDownload == null &&
+      !entry.downloadPlaybackOnly &&
+      !isLocalMusicPlaybackId(entry.videoId) &&
+      CachedMusicPlayback.of(entry) == null &&
+      (entry.backendPlayback ?? entry.playbackConnection)?.manualSelection !=
+          true;
   bool _playbackInterrupted = false;
   AudioInterruptionType? _audioInterruptionType;
   bool _videoFocusActivationRequired = false;
@@ -881,7 +901,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     required Listenable sourceChanges,
   }) {
     if (isClosed || _isDisposing || !mayRead()) return;
-    if (lyrics == null || lyrics.kind != MusicLyricsKind.synced) {
+    if (lyrics == null ||
+        lyrics.kind != MusicLyricsKind.synced ||
+        state.hasEditedDownloadTimeline) {
       _clearResolvedMusicLyrics();
       _musicLyricsWidget?.refresh();
       return;
@@ -2103,10 +2125,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         for (final entry in snapshot.offlineVideos)
           if (entry.explicitMusicDownload case final fingerprint?)
             playbackQueueId(entry): fingerprint
-          else if (namedQueueId != null &&
-              !isLocalMusicPlaybackId(entry.videoId) &&
-              entry.audioOnly &&
-              entry.musicMetadata != null)
+          else if ((snapshot.isAudio && entry.sponsorSegmentsRemoved) ||
+              (namedQueueId != null &&
+                  !isLocalMusicPlaybackId(entry.videoId) &&
+                  entry.audioOnly &&
+                  entry.musicMetadata != null))
             playbackQueueId(entry): musicDownloadFingerprint(entry),
       },
       currentId: queueId,
@@ -2167,14 +2190,36 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     // Keep the player hidden until Resume is pressed; restoring must be silent.
     _requestedBackendVideoId = null;
     _clearBackendProgress();
-    emit(_installSessionQueue(state, saved, offline).copyWith(
+    final position = _savedTimelinePosition(saved);
+    emit(_installSessionQueue(state, saved, offline, position).copyWith(
       backendRecovery: null,
       currentlyPlaying: null,
       requestedBackend: null,
       offlineCurrentlyPlaying: null,
-      position: saved.position,
+      position: position,
       isHidden: true,
     ));
+  }
+
+  Duration _savedTimelinePosition(PlaybackSession saved) {
+    final position = saved.position;
+    if (!saved.audio || position == Duration.zero) return position;
+    DownloadedVideo? file;
+    if (saved.currentSavedDownloadId case final id?) {
+      file = _profileDatabase.getDownloadByVideoId(id);
+    } else {
+      final video = saved.videos
+          .where((entry) => playbackQueueId(entry) == saved.currentId)
+          .firstOrNull;
+      if (video != null) file = _explicitDownload(video);
+    }
+    // A legacy cut-list fingerprint identifies the intended edit but cannot
+    // prove the bytes presently behind this URI. It can be played from zero.
+    return file != null &&
+            file.sponsorSegmentsRemoved &&
+            file.verifiedEditedSha256 == null
+        ? Duration.zero
+        : position;
   }
 
   List<DownloadedVideo> _sessionOfflineEntries(
@@ -2186,13 +2231,24 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               if (sourceId == null) return null;
               final fingerprint = saved.offlineFingerprints[id];
               if (fingerprint != null) {
-                return readyMusicDownload(_profileDatabase, sourceId,
-                        fingerprint: fingerprint)
-                    ?.copyWith(
-                        queueEntryId: id == sourceId ? null : id,
-                        explicitMusicDownload: fingerprint);
+                final file = readyAudioDownload(_profileDatabase, sourceId,
+                    fingerprint: fingerprint);
+                if (file == null) return null;
+                final music =
+                    file.musicMetadata?.title.trim().isNotEmpty == true;
+                if (!music && !file.sponsorSegmentsRemoved) return null;
+                return file.copyWith(
+                    queueEntryId: id == sourceId ? null : id,
+                    explicitMusicDownload: music ? fingerprint : null);
               }
               final download = _profileDatabase.getDownloadByVideoId(sourceId);
+              // A legacy checkpoint's offset was recorded on the full file.
+              if (download?.sponsorSegmentsRemoved == true &&
+                  download?.verifiedEditedSha256 != null &&
+                  id == saved.currentId &&
+                  saved.position > Duration.zero) {
+                return null;
+              }
               return id == sourceId
                   ? download
                   : download?.copyWith(queueEntryId: id);
@@ -2226,8 +2282,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           .where((v) => isLocalMusicPlaybackId(v.videoId) || v.downloadComplete)
           .toList();
 
-  PlayerState _installSessionQueue(
-      PlayerState base, PlaybackSession saved, List<DownloadedVideo> offline) {
+  PlayerState _installSessionQueue(PlayerState base, PlaybackSession saved,
+      List<DownloadedVideo> offline, Duration position) {
     final videos = saved.videos
         .where((video) =>
             !isLocalMusicPlaybackId(video.videoId) ||
@@ -2243,7 +2299,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         offlineVideos: offline,
         playedVideos: saved.played.where(ids.contains).toList(),
         playQueue: ListQueue.from(saved.next.where(ids.contains)),
-        startAt: saved.position,
+        startAt: position,
         isAudio: saved.audio,
         musicQueueShuffled: saved.musicQueueShuffled);
   }
@@ -2407,10 +2463,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
 
       final shouldPrepare = !systemResume && _canPrepareMusicSelection;
+      final position = _savedTimelinePosition(saved);
       final fromMusic =
           saved.musicHistoryEntries?.contains(saved.currentId) ?? true;
       final prepared = shouldPrepare
-          ? await _prepareMusicSelection(entry, saved.position,
+          ? await _prepareMusicSelection(entry, position,
               fromMusic: fromMusic, exactStartAt: true, canCommit: allowed)
           : null;
       if (!current() || (shouldPrepare && prepared == null)) {
@@ -2424,7 +2481,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                   audio: true,
                   active: current,
                   onPrepared: (source) =>
-                      sponsors = source.download.sponsorSegments)
+                      sponsors = source.download.playbackSponsorSegments)
               : null);
       await _playerReady;
       bool sourceStillAvailable() {
@@ -2452,7 +2509,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       unawaited(_saveSession(state));
       var installed = false;
       await _switchToVideo(entry,
-          startAt: saved.position,
+          startAt: position,
           playing: playing,
           preparedMusic: prepared,
           resolvedVideo: resolved,
@@ -2469,7 +2526,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         _bindRestoredSession(saved, deviceAccepted, reloadPlaylist: true);
         onCommit?.call();
         installed = true;
-        return _installSessionQueue(base, saved, offline).copyWith(
+        return _installSessionQueue(base, saved, offline, position).copyWith(
             isClosing: false,
             isHidden: systemResume ? false : base.isHidden,
             isMini: systemResume ? true : base.isMini,
@@ -2576,7 +2633,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           loader: _restoredPlaylistLoader(reference, sourceEntries));
     }
     showBigPlayer();
-    await _switchToVideo(current, startAt: saved.position);
+    await _switchToVideo(current, startAt: _savedTimelinePosition(saved));
   }
 
   Future<void> playRemoteVideo(String videoId, int position, bool playing,
@@ -2700,12 +2757,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         identical(NetworkProxy.instance.config, proxy) &&
         isCurrent();
     if (!current() ||
-        video.explicitMusicDownload != null ||
-        video.downloadPlaybackOnly ||
-        CachedMusicPlayback.of(video) != null ||
-        isLocalMusicPlaybackId(video.videoId) ||
+        !supportsPlaybackBackup(video) ||
         route?.isInstanceFallback == true ||
-        video.backendPlayback?.manualSelection == true ||
         PlaybackInstanceFallback.preference(database) == null ||
         !reserve(video)) {
       return null;
@@ -4509,6 +4562,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             .where((video) => playbackQueueId(video) == state.currentQueueId)
             .firstOrNull ??
         state.currentlyPlaying;
+    // The session pins this position to the edited file. Shared Watch progress
+    // belongs to the original recording and uses its original timestamps.
+    if (state.hasEditedDownloadTimeline) {
+      if (entry != null && length > 0) {
+        await _savePlaylistCheckpoint(entry,
+            generation: playlistGeneration,
+            watchRevision: _watchRevision,
+            entries: entries,
+            audio: audio,
+            completed: timeInSeconds >= length);
+      }
+      return;
+    }
     if (videoId != null && length > 0) {
       int currentPosition = timeInSeconds;
       // saving progress
@@ -5616,6 +5682,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final library = LocalMusicLibrary.instance;
     final localSelection = library.selectionId;
     var triedInstanceFallback = false;
+    var retryableStreamFailure = false;
     bool reserveInstanceFallback(Video _) {
       if (triedInstanceFallback) return false;
       triedInstanceFallback = true;
@@ -5644,13 +5711,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             active: current,
             reserveInstanceFallback: reserveInstanceFallback,
             onPrepared: (source) {
-          savedSponsors = source.download.sponsorSegments;
+          savedSponsors = source.download.playbackSponsorSegments;
         });
         if (!current() || resolved == null) return null;
         entry = resolved;
         if (resolved.explicitMusicDownload != null) {
           savedSponsors =
-              _explicitDownload(resolved)?.sponsorSegments ?? const [];
+              _explicitDownload(resolved)?.playbackSponsorSegments ?? const [];
         }
       } else if (entry is DownloadedVideo) {
         if (entry.profileId != database.profileId) {
@@ -5662,7 +5729,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           entry = localMusicPlaybackEntry(track, database.profileId,
               occurrenceId: entry.videoId);
         }
-        savedSponsors = entry.sponsorSegments;
+        savedSponsors = entry.playbackSponsorSegments;
       }
       final length = entry is Video
           ? entry.lengthSeconds
@@ -5691,6 +5758,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           : Duration(milliseconds: skip.last);
       var skipDownload = false;
       while (current()) {
+        retryableStreamFailure = false;
         try {
           if (!await preparer.prepareMusicSelection(entry, position, current,
                   skipDownload: skipDownload) ||
@@ -5718,6 +5786,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           );
         } on ManualMusicSourceFailure catch (failure) {
           final failed = entry;
+          retryableStreamFailure = failure.canTryInstanceFallback;
           if (failed is! Video ||
               isLocalMusicPlaybackId(failed.videoId) ||
               failed.explicitMusicDownload != null ||
@@ -5743,12 +5812,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         }
       }
     } catch (error) {
+      retryableStreamFailure = isBackendRetryable(error);
       if (current()) {
         log.fine('Could not prepare selected song (${error.runtimeType})');
       }
     }
     if (current()) {
       _abandonMusicSelection();
+      if (retryableStreamFailure && supportsPlaybackBackup(entry)) {
+        _musicSelectionBackupRevision = musicSelectionFailureRevision.value + 1;
+      }
       musicSelectionFailureRevision.value++;
     }
     return null;
@@ -6044,6 +6117,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   bool _localWatchHistory(Video? video, DownloadedVideo? offline) =>
       CachedMusicPlayback.of(video) != null ||
+      _hasEditedDownloadTimeline(video, offline) ||
       (video?.explicitMusicDownload ?? offline?.explicitMusicDownload) != null;
 
   Video _withoutInstanceFallback(Video video) => video.copyWith(
@@ -6109,6 +6183,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           title: saved.musicMetadata!.title,
           author: saved.musicMetadata!.artist,
           musicMetadata: saved.musicMetadata,
+          playbackSourceId:
+              saved.sponsorSegmentsRemoved ? saved : video.playbackSourceId,
           lengthSeconds: saved.lengthSeconds);
     }
     if (backendRequest == null && !retainOnFailure) {
@@ -6316,9 +6392,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     // loading. It never delays source setup, even on a failed connection.
     final sponsorPreparation = switch (video) {
       _ when device => Future.value(const <SponsorSegment>[]),
-      DownloadedVideo() => Future.value(video.sponsorSegments),
+      DownloadedVideo() => Future.value(video.playbackSponsorSegments),
       Video(explicitMusicDownload: String()) => Future.value(
-          _explicitDownload(video)?.sponsorSegments ??
+          _explicitDownload(video)?.playbackSponsorSegments ??
               const <SponsorSegment>[]),
       Video(playbackSourceId: CachedMusicPlayback()) =>
         Future.value(const <SponsorSegment>[]),
@@ -6405,7 +6481,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                 active: active,
                 retainOnFailure: retainOnFailure,
                 backendRequest: backendRequest, onPrepared: (source) {
-              savedSponsorSegments = source.download.sponsorSegments;
+              savedSponsorSegments = source.download.playbackSponsorSegments;
             }, onBackendRequest: (request) {
               _recordBackendRequest(video.videoId, request);
               if (request.retryIndex > 0 || request.manualSelection) {
@@ -6455,8 +6531,15 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         return;
       }
       if (stagedQueue) _clearMusicHandoff();
-      final progress =
-          device ? 0.0 : _profileDatabase.getVideoProgress(video.videoId);
+      final edited =
+          _hasEditedDownloadTimeline(currentlyPlaying, offlineCurrentlyPlaying);
+      if (edited) {
+        preparedSponsorSegments = const [];
+        savedSponsorSegments = const [];
+      }
+      final progress = device || edited
+          ? 0.0
+          : _profileDatabase.getVideoProgress(video.videoId);
       var resumeAt = startAt ??
           Duration(seconds: progress < 0.9 ? (length * progress).floor() : 0);
       final preparedIntervals = _sponsorIntervals(
@@ -6465,7 +6548,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final initialSegments = preparedIntervals.isNotEmpty
           ? preparedIntervals
           : _sponsorIntervals(
-              offlineCurrentlyPlaying?.sponsorSegments ?? savedSponsorSegments,
+              offlineCurrentlyPlaying?.playbackSponsorSegments ??
+                  savedSponsorSegments,
               _enabledSponsorTypes,
               videoLength: length);
       final initialSkip = initialSegments
@@ -6639,7 +6723,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                 retainOnFailure ? state.position : startAt ?? state.position,
             startAt:
                 retainOnFailure ? state.position : startAt ?? state.startAt));
-        setEvent(const MediaEvent(state: MediaState.error));
+        setEvent(MediaEvent(
+            state: MediaState.error,
+            value: supportsPlaybackBackup(video) && isBackendRetryable(err)
+                ? PlaybackFailureReason.temporaryStreamFailure
+                : null));
         return;
       }
       if (state.videos.length == 1) {
@@ -9235,6 +9323,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       requested.container == saved.container &&
       requested.quality == saved.quality &&
       requested.audioTrackId == saved.audioTrackId &&
+      requested.sponsorEditSignature == saved.sponsorEditSignature &&
       requested.playbackProvenance == saved.playbackProvenance;
 
   DownloadedVideo? _readySavedDownload(String id) {
@@ -9787,9 +9876,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     List<SponsorSegment> segments = [];
     if (videoId != null && types.isNotEmpty) {
       if (offline != null) {
-        segments = offline.sponsorSegments;
+        segments = offline.playbackSponsorSegments;
       } else if (online != null && online.explicitMusicDownload != null) {
-        segments = _explicitDownload(online)?.sponsorSegments ?? const [];
+        segments =
+            _explicitDownload(online)?.playbackSponsorSegments ?? const [];
       } else if (CachedMusicPlayback.of(online) == null) {
         segments =
             await ((listEquals(types, preparedTypes) ? prepared : null) ??
@@ -10656,6 +10746,9 @@ sealed class PlayerState with _$PlayerState {
 
   bool get hasVideo =>
       currentlyPlaying != null || offlineCurrentlyPlaying != null;
+
+  bool get hasEditedDownloadTimeline =>
+      _hasEditedDownloadTimeline(currentlyPlaying, offlineCurrentlyPlaying);
 
   bool get hasQueue => offlineVideos.length > 1 || videos.length > 1;
 

@@ -4,6 +4,7 @@ import 'dart:ui' show PointerDeviceKind;
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
+import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/services/download_mux.dart';
 import 'package:clipious/downloads/views/components/download_folder.dart';
@@ -127,6 +128,10 @@ class _Downloads extends Cubit<DownloadManagerState>
   @override
   Future<void> retryDownload(DownloadedVideo video) async =>
       actions.add('resume');
+
+  @override
+  Future<void> retryWithoutSponsorBlock(DownloadedVideo video) async =>
+      actions.add('full');
 
   @override
   Future<void> useDefaultFolder({bool audioOnly = false}) async {
@@ -372,6 +377,62 @@ void main() {
   });
 
   final export = find.byKey(ValueKey('export-music-${_song.videoId}'));
+  for (final (reason, message) in [
+    (
+      DownloadFailureReason.unexpectedMedia,
+      'The selected instance returned a response that Videre could not read as media.'
+    ),
+    (
+      DownloadFailureReason.incompleteMedia,
+      'The media transfer ended before Videre received the entire file.'
+    ),
+    (
+      DownloadFailureReason.invalidRange,
+      'The selected instance returned an invalid byte range for the media file.'
+    ),
+    (
+      DownloadFailureReason.connection,
+      'Could not connect to the selected instance or keep the connection open.'
+    ),
+  ]) {
+    testWidgets(
+        'Watch shows the saved ${reason.name} media failure without an HTTP status',
+        (tester) async {
+      final failed = _song.copyWith(
+          downloadComplete: false,
+          downloadFailed: true,
+          downloadFailureReason: reason);
+      final saved = failed.toJson();
+      expect(saved['downloadFailureReason'], reason.name);
+      final restored = DownloadedVideo.fromJson(saved);
+      expect(restored.downloadFailureReason, reason);
+      expect(restored.toJson(), saved);
+      final locals = await openSheet(tester, restored, mountRow: false);
+      expect(find.text(message), findsOneWidget);
+      expect(find.text(locals.retry), findsOneWidget);
+    });
+  }
+
+  testWidgets(
+      'Watch offers a separate full-audio retry after a SponsorBlock failure',
+      (tester) async {
+    final failed = _song.copyWith(
+        downloadComplete: false,
+        downloadFailed: true,
+        downloadFailureReason: DownloadFailureReason.sponsorEdit,
+        musicPolicy: const MusicOfflinePolicy());
+    final locals = await openSheet(tester, failed);
+    expect(find.text(locals.retry), findsOneWidget);
+    await tester.tap(find.text(locals.downloadRetryWithoutSponsorBlock));
+    await tester.pumpAndSettle();
+    expect(downloads.actions, ['full']);
+    await openSheet(tester,
+        failed.copyWith(downloadFailureReason: DownloadFailureReason.transfer));
+    expect(find.text(locals.downloadRetryWithoutSponsorBlock), findsNothing);
+    await tester.tap(find.text(locals.retry));
+    await tester.pumpAndSettle();
+    expect(downloads.actions, ['full', 'resume']);
+  });
   testWidgets(
       'a short download cooldown shows automatic retry and permits pause',
       (tester) async {

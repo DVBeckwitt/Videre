@@ -1,3 +1,5 @@
+import 'dart:io';
+
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
@@ -7,9 +9,11 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:dio/dio.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
   const download = DownloadedVideo(
     videoId: 'id',
     title: 'Video title',
@@ -231,6 +235,54 @@ void main() {
   });
 
   test(
+      'editing raw Watch audio preserves its WebM or M4A container and timeline',
+      () {
+    final edit = SponsorAudioEdit(
+        sourceDuration: const Duration(seconds: 4),
+        categories: {
+          SponsorSegmentType.sponsor
+        },
+        segments: [
+          SponsorSegment('skip', [1, 2], SponsorSegmentType.sponsor)
+        ]);
+    for (final (container, demuxer, muxer, codec, encoder) in [
+      (DownloadContainer.webm, 'matroska', 'webm', 'opus', 'libopus'),
+      (DownloadContainer.mp4, 'mov', 'ipod', 'aac', 'aac'),
+    ]) {
+      final video = download.copyWith(container: container);
+      final output = '/tmp/download.${video.extension}';
+      final args = musicMuxArguments(
+          input: '/tmp/source.audio.part',
+          output: output,
+          video: video,
+          edit: edit);
+      expect(
+          args,
+          containsAllInOrder([
+            '-protocol_whitelist',
+            'file',
+            '-f',
+            demuxer,
+            '-i',
+            '/tmp/source.audio.part',
+            '-map',
+            '[edited]',
+            '-c:a',
+            encoder,
+            '-f',
+            muxer,
+            output
+          ]));
+      final info = (duration: edit.duration, codec: codec, streamCount: 1);
+      expect(edit.matchesDownloadOutput(info, video), isTrue);
+      expect(
+          edit.matchesDownloadOutput(
+              (duration: edit.duration, codec: 'mp3', streamCount: 1), video),
+          isFalse);
+    }
+  });
+
+  test(
       'SponsorBlock rejects empty edits and avoids splitting one retained span',
       () {
     SponsorAudioEdit create(List<double> range) => SponsorAudioEdit(
@@ -263,5 +315,82 @@ void main() {
     final token = CancelToken()..cancel();
     await expectLater(
         runDownloadMux([], token), throwsA(same(token.cancelError)));
+  });
+
+  test('probe measures the audio track of mixed MP4 and durationless WebM',
+      () async {
+    const channel = MethodChannel('flutter.arthenica.com/ffmpeg_kit');
+    const events = MethodChannel('flutter.arthenica.com/ffmpeg_kit_event');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final temporary =
+        await Directory.systemTemp.createTemp('audio-probe-test-');
+    addTearDown(() => temporary.delete(recursive: true));
+    final input =
+        await File('${temporary.path}/input.audio.part').writeAsBytes([1]);
+    var mixedMp4 = true;
+    List<String>? scan;
+    File? progress;
+    messenger.setMockMethodCallHandler(events, (_) async => null);
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      switch (call.method) {
+        case 'mediaInformationSession':
+          return {'sessionId': 1};
+        case 'getMediaInformation':
+          return {
+            'format': {if (mixedMp4) 'duration': '6.000000'},
+            'streams': [
+              if (mixedMp4) {'codec_type': 'video', 'codec_name': 'h264'},
+              {
+                'codec_type': 'audio',
+                'codec_name': mixedMp4 ? 'aac' : 'opus',
+                if (mixedMp4) 'duration': '3.000000',
+              }
+            ],
+          };
+        case 'ffmpegSession':
+          scan = List<String>.from(call.arguments['arguments'] as List);
+          return {'sessionId': 2};
+        case 'ffmpegSessionExecute':
+          final args = scan!;
+          progress = File(args[args.indexOf('-progress') + 1]);
+          await progress!.writeAsString(
+              'out_time_us=0\nprogress=continue\nout_time_us=6013979\nprogress=end\n');
+          return null;
+        case 'abstractSessionGetReturnCode':
+          return 0;
+        default:
+          return null;
+      }
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(events, null);
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    final mp4 = await probeAudioExport(input.path,
+        download.copyWith(container: DownloadContainer.mp4), CancelToken());
+    expect(mp4.duration, const Duration(seconds: 3));
+    expect(scan, isNull);
+    mixedMp4 = false;
+    final webm = await probeAudioExport(input.path,
+        download.copyWith(container: DownloadContainer.webm), CancelToken());
+    expect(webm.duration, const Duration(microseconds: 6013979));
+    expect(
+        scan,
+        containsAllInOrder([
+          '-protocol_whitelist',
+          'file',
+          '-f',
+          'matroska',
+          '-i',
+          input.path,
+          '-map',
+          '0:a:0',
+          '-af',
+          'asetpts=PTS-STARTPTS',
+          '-f',
+          'null'
+        ]));
+    expect(await progress!.exists(), isFalse);
   });
 }

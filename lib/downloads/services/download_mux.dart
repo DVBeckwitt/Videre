@@ -25,8 +25,20 @@ String _inputDemuxer(DownloadedVideo video, MusicDownloadFormat? inputFormat) =>
 
 typedef _AudioRange = ({int start, int end});
 
+// Watch audio keeps its selected stream container. Music uses the format the
+// user chose for the library, which can differ from the downloaded stream.
+MusicDownloadFormat _editedAudioFormat(DownloadedVideo video) =>
+    video.musicFormat ??
+    (video.container == DownloadContainer.mp4
+        ? MusicDownloadFormat.m4a
+        : MusicDownloadFormat.opus);
+
 class NoSponsorAudioSegments implements Exception {
   const NoSponsorAudioSegments();
+}
+
+class DownloadSponsorEditFailed implements Exception {
+  const DownloadSponsorEditFailed();
 }
 
 /// Retained spans on the actual local audio timeline, in microseconds.
@@ -118,11 +130,55 @@ class SponsorAudioEdit {
         info.duration > Duration.zero &&
         (info.duration - duration).abs() <= const Duration(milliseconds: 150);
   }
+
+  bool matchesDownloadOutput(AudioExportInfo info, DownloadedVideo video) =>
+      matchesOutput(info, _editedAudioFormat(video));
 }
 
 typedef AudioExportInfo = ({Duration duration, String codec, int streamCount});
 typedef AudioExportProbe = Future<AudioExportInfo> Function(
     String input, DownloadedVideo audio, CancelToken token);
+
+Future<double?> _scanAudioDuration(
+    String input, String demuxer, CancelToken token) async {
+  // Streaming WebM can omit both durations. Measure the selected audio on the
+  // same zero-based timeline as the edit, without keeping decoded audio.
+  final temporary = await Directory.systemTemp.createTemp('videre-audio-time-');
+  final progress = File(path.join(temporary.path, 'progress'));
+  try {
+    await runDownloadMux([
+      '-v',
+      'error',
+      '-stats_period',
+      '3600',
+      '-progress',
+      progress.path,
+      '-protocol_whitelist',
+      'file',
+      '-f',
+      demuxer,
+      '-i',
+      input,
+      '-map',
+      '0:a:0',
+      '-af',
+      'asetpts=PTS-STARTPTS',
+      '-f',
+      'null',
+      '-'
+    ], token);
+    final lines = await progress.readAsLines();
+    if (lines.lastOrNull != 'progress=end') return null;
+    const field = 'out_time_us=';
+    final time =
+        lines.reversed.where((line) => line.startsWith(field)).firstOrNull;
+    final micros =
+        time == null ? null : int.tryParse(time.substring(field.length));
+    return micros == null ? null : micros / Duration.microsecondsPerSecond;
+  } finally {
+    await temporary.delete(recursive: true);
+  }
+}
 
 Future<AudioExportInfo> probeAudioExport(
     String input, DownloadedVideo audio, CancelToken token) async {
@@ -130,6 +186,7 @@ Future<AudioExportInfo> probeAudioExport(
   if (await File(input).length() <= 0) {
     throw const FormatException('Empty audio export file');
   }
+  final demuxer = _inputDemuxer(audio, audio.musicFormat);
   final session = await FFprobeKit.getMediaInformationFromCommandArguments([
     '-v',
     'error',
@@ -140,25 +197,34 @@ Future<AudioExportInfo> probeAudioExport(
     '-protocol_whitelist',
     'file',
     '-f',
-    _inputDemuxer(audio, audio.musicFormat),
+    demuxer,
     '-i',
     input,
   ]);
   if (token.isCancelled) throw token.cancelError!;
   final parsed = session.getMediaInformation();
-  final duration = double.tryParse(parsed?.getDuration() ?? '');
   final streams = parsed?.getStreams() ?? const [];
-  final codec = streams
-      .where((stream) => stream.getType() == 'audio')
-      .firstOrNull
-      ?.getCodec();
+  final track =
+      streams.where((stream) => stream.getType() == 'audio').firstOrNull;
+  final codec = track?.getCodec();
   if (!((await session.getReturnCode())?.isValueSuccess() ?? false) ||
-      duration == null ||
-      !duration.isFinite ||
-      duration <= 0 ||
-      duration > const Duration(days: 7).inSeconds ||
       codec == null ||
       codec.isEmpty) {
+    throw const FormatException('Could not verify the local audio file');
+  }
+  // A progressive MP4 can contain a longer video track. The container's
+  // duration then overstates how much audio can be retained after cutting.
+  var duration = double.tryParse(track?.getStringProperty('duration') ?? '');
+  if ((duration == null || duration == 0) && streams.length == 1) {
+    duration = double.tryParse(parsed?.getDuration() ?? '');
+  }
+  if (duration == null || duration == 0) {
+    duration = await _scanAudioDuration(input, demuxer, token);
+  }
+  if (duration == null ||
+      !duration.isFinite ||
+      duration <= 0 ||
+      duration > const Duration(days: 7).inSeconds) {
     throw const FormatException('Could not verify the local audio file');
   }
   return (
@@ -182,7 +248,12 @@ List<String> musicMuxArguments({
     throw ArgumentError('Music export needs a separate output file');
   }
   final demuxer = _inputDemuxer(video, inputFormat);
-  final format = video.musicFormat ?? MusicDownloadFormat.mp3;
+  final format = edit == null
+      ? video.musicFormat ?? MusicDownloadFormat.mp3
+      : _editedAudioFormat(video);
+  final plainWebm = edit != null &&
+      video.musicFormat == null &&
+      format == MusicDownloadFormat.opus;
   final codec = sourceCodec?.trim().toLowerCase() ??
       switch (demuxer) {
         'mp3' => 'mp3',
@@ -258,7 +329,7 @@ List<String> musicMuxArguments({
     '-f',
     switch (format) {
       MusicDownloadFormat.mp3 => 'mp3',
-      MusicDownloadFormat.opus => 'opus',
+      MusicDownloadFormat.opus => plainWebm ? 'webm' : 'opus',
       MusicDownloadFormat.m4a => 'ipod',
     },
     output,

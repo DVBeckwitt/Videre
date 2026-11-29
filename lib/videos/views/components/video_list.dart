@@ -15,6 +15,7 @@ import '../../../downloads/models/downloaded_video.dart';
 import '../../../utils/models/paginated_list.dart';
 import 'community_browse.dart';
 import 'compact_video.dart';
+import 'public_feed_status.dart';
 
 const smallVideoAspectRatio = 0.76;
 const smallVideoViewHeight = 140.0;
@@ -67,7 +68,25 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
     return BlocProvider(
       create: (context) =>
           ItemListCubit<T>(ItemListState<T>(itemList: paginatedVideoList)),
-      child: BlocBuilder<ItemListCubit<T>, ItemListState<T>>(
+      child: BlocConsumer<ItemListCubit<T>, ItemListState<T>>(
+        listenWhen: (previous, next) =>
+            previous.loading &&
+            !next.loading &&
+            next.error != ItemListErrors.none &&
+            next.items.isNotEmpty &&
+            next.itemList is PublicVideoFeedList,
+        listener: (context, state) {
+          if (!TickerMode.of(context)) return;
+          if (state.itemList case PublicVideoFeedList(:final feed)) {
+            final cubit = context.read<ItemListCubit<T>>();
+            ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+              content:
+                  Text(PublicFeedStatus.message(locals, feed, state.error)),
+              action: SnackBarAction(
+                  label: locals.retry, onPressed: cubit.retryItems),
+            ));
+          }
+        },
         builder: (context, state) {
           var cubit = context.read<ItemListCubit<T>>();
           final subscriptionFeed = state.itemList is SubscriptionVideoList;
@@ -88,6 +107,15 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                     item is Video ? videoCommunityMatches(item) : const []
                 : null,
             builder: (context, items, hiddenNotice) {
+              if (state.itemList case PublicVideoFeedList(:final feed)
+                  when !state.loading &&
+                      state.items.isEmpty &&
+                      hiddenNotice == null) {
+                return PublicFeedStatus(
+                    feed: feed,
+                    error: state.error,
+                    onRetry: cubit.refreshItems);
+              }
               final canLoadMore = (subscriptionFeed ||
                       hasLocallyHiddenVideos ||
                       hiddenNotice != null) &&
@@ -167,6 +195,11 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                                           : null,
                                     };
                                     return GridView(
+                                      physics: !small &&
+                                              state.itemList
+                                                  is PublicVideoFeedList
+                                          ? const AlwaysScrollableScrollPhysics()
+                                          : null,
                                       controller: nestedScroll
                                           ? null
                                           : cubit.scrollController,

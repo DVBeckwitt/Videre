@@ -473,6 +473,36 @@ void main() {
     expect(router.pushes, 4);
   });
 
+  test('pasted Music releases tabs open the artist on the selected instance',
+      () async {
+    const artistId = 'UC_kRDKYrUlrbtrSiyu5Tflg';
+    app.selectForLinkDisplay(await db.getCurrentlySelectedServer());
+    appRouter.dispose();
+    final router = _RecordingRouter();
+    appRouter = router;
+    await app.submitPastedAppLink(
+        'https://music.youtube.com/channel/$artistId/releases',
+        music: true);
+    _expectMusicArgs((router.pushed! as MusicRoute).args!, 'artist', artistId);
+    await app.submitPastedAppLink(
+        'https://instance.example/channel/$artistId/releases',
+        music: true);
+    _expectMusicArgs((router.pushed! as MusicRoute).args!, 'artist', artistId);
+    final resolver = _DeferredResolver();
+    service = resolver;
+    final opening = app.submitPastedAppLink(
+        'https://music.youtube.com/@example/releases',
+        music: true);
+    await Future<void>.delayed(Duration.zero);
+    final request = resolver.requests.single;
+    expect(request.server.url, 'https://instance.example');
+    request.reply.complete(
+        ContentLink.fromResolution(request.link, {'browseId': artistId}));
+    await opening;
+    _expectMusicArgs((router.pushed! as MusicRoute).args!, 'artist', artistId);
+    expect(router.pushes, 3);
+  });
+
   test('an instance saved by another profile requires an explicit choice',
       () async {
     final other = await db.createProfile('Other listener');

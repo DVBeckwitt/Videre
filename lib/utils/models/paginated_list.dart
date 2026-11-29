@@ -1,4 +1,3 @@
-import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/content_filter/community_models.dart';
 import 'package:clipious/utils/extensions/list_unique.dart';
 import 'package:clipious/utils/models/item_with_continuation.dart';
@@ -111,6 +110,17 @@ class SingleEndpointList<T> extends PaginatedList<T> {
   }
 }
 
+enum PublicVideoFeed { popular, trending }
+
+class PublicVideoFeedList extends SingleEndpointList<Video> {
+  final PublicVideoFeed feed;
+
+  PublicVideoFeedList(this.feed)
+      : super(feed == PublicVideoFeed.popular
+            ? service.getPopular
+            : service.getTrending);
+}
+
 /// List of videos with no service calls, just a plain list
 /// sounds too simple to use this but it is to have a standard component to handle item lists
 class FixedItemList<T> extends PaginatedList<T> {
@@ -158,7 +168,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   bool hasMoreOnline = true;
   bool _retryOnlinePage = false;
   Set<String> _seenVideoIds = {};
-  Map<String, String> continuations = {};
+  Map<String, String?> continuations = {};
 
   SubscriptionVideoList({this.channelFilter});
 
@@ -248,7 +258,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
             beforeRequest: check);
         videos.addAll(feed.notifications ?? []);
         videos.addAll(feed.videos ?? []);
-        nextHasMoreOnline = videos.length >= maxResults;
+        nextHasMoreOnline = (feed.receivedCount ?? videos.length) >= maxResults;
       } on _SubscriptionFeedChanged {
         rethrow;
       } catch (error, stack) {
@@ -256,39 +266,46 @@ class SubscriptionVideoList extends PaginatedList<Video> {
         remoteStack = stack;
       }
     }
-    final futures =
-        <Future<({String channelId, VideosWithContinuation response})>>[];
+    final channels = <Future<List<Video>>>[];
+    final nextContinuations = <String, String?>{};
+    Object? channelError;
+    StackTrace? channelStack;
 
     for (final offlineSub in offlineSubs) {
       if (playback == null) break;
       final continuation = continuations[offlineSub.channelId];
-      if (continuation == _done) continue;
-
-      Future<({String channelId, VideosWithContinuation response})>
-          loadVideos() async {
-        final response = await api.getChannelVideos(
-          offlineSub.channelId,
-          continuation,
-          serverOverride: playback,
-        );
-        return (channelId: offlineSub.channelId, response: response);
+      if (continuation == _done) {
+        nextContinuations[offlineSub.channelId] = _done;
+        continue;
       }
 
-      futures.add(loadVideos());
-    }
-
-    final nextContinuations = Map<String, String>.from(continuations);
-    if (futures.isNotEmpty) {
-      final offlineSubVideos = await Future.wait(futures);
-      for (final result in offlineSubVideos) {
-        videos.addAll(result.response.videos.map((video) =>
-            _channelId(video) == null
-                ? video.copyWith(authorId: result.channelId)
-                : video));
-        nextContinuations[result.channelId] =
-            result.response.continuation ?? _done;
+      Future<List<Video>> loadVideos() async {
+        final id = offlineSub.channelId;
+        try {
+          final response = await api.getChannelVideos(id, continuation,
+              serverOverride: playback);
+          nextContinuations[id] = response.continuation ?? _done;
+          return [
+            for (final video in response.videos)
+              _channelId(video) == null ? video.copyWith(authorId: id) : video
+          ];
+        } catch (error, stack) {
+          channelError ??= error;
+          channelStack ??= stack;
+          // A failed first page also needs an entry so Load more can retry it.
+          nextContinuations[id] = continuation;
+          return [];
+        }
       }
+
+      channels.add(loadVideos());
     }
+    final localUploads = (await Future.wait(channels)).expand((page) => page);
+    if (channelError != null && localUploads.isEmpty) {
+      // Keep all cursors intact if none of the requested channels supplied a row.
+      Error.throwWithStackTrace(channelError!, channelStack!);
+    }
+    videos.addAll(localUploads);
 
     videos = videos.unique(
       (element) => element.videoId,

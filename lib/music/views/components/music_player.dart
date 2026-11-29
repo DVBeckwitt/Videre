@@ -60,6 +60,7 @@ import 'music_player_artwork.dart';
 import 'music_player_background.dart';
 import 'music_player_scrubber.dart';
 import 'music_playback_artwork.dart';
+import 'music_playback_backup_button.dart';
 import 'music_playing_device_artists.dart';
 import 'music_playing_source.dart';
 import 'music_saved_queues.dart';
@@ -716,12 +717,23 @@ class _MusicPlayerState extends State<MusicPlayer>
                                           locals, player.playbackFailureReason,
                                           music: true),
                                       textAlign: TextAlign.center),
-                                  TextButton.icon(
-                                    onPressed: state.hasVideo
-                                        ? player.retryCurrentVideo
-                                        : null,
-                                    icon: const Icon(Icons.refresh),
-                                    label: Text(locals.retry),
+                                  Wrap(
+                                    alignment: WrapAlignment.center,
+                                    children: [
+                                      TextButton.icon(
+                                        onPressed: state.hasVideo
+                                            ? player.retryCurrentVideo
+                                            : null,
+                                        icon: const Icon(Icons.refresh),
+                                        label: Text(locals.retry),
+                                      ),
+                                      if (player.playbackFailureReason ==
+                                              PlaybackFailureReason
+                                                  .temporaryStreamFailure &&
+                                          PlayerCubit.supportsPlaybackBackup(
+                                              video))
+                                        const MusicPlaybackBackupButton(),
+                                    ],
                                   ),
                                 ],
                                 _progress(context, player, state,

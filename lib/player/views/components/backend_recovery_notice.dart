@@ -36,6 +36,7 @@ class BackendRecoveryNotice extends StatelessWidget {
           backendName:
               recovery.label.isEmpty ? locals.backendDefault : recovery.label,
           alternativeIndex: recovery.alternativeIndex,
+          alternativeLimit: recovery.request.backendRetryLimit,
           compact: compact);
     }
     final ready = recovery.phase == BackendRecoveryPhase.ready;

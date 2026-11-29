@@ -280,6 +280,7 @@ abstract class IDbClient {
       (expected.accountId == null || expected.accountId == current.accountId) &&
       expected.quality == current.quality &&
       expected.musicFormat == current.musicFormat &&
+      expected.musicPolicy == current.musicPolicy &&
       expected.audioTrackId == current.audioTrackId &&
       expected.folderUri == current.folderUri;
 

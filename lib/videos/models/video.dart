@@ -162,6 +162,25 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   factory Video.fromJson(Map<String, Object?> json) =>
       _restoreMusicArtwork(_$VideoFromJson(json));
 
+  /// Feed cards use the video ID as their widget key. Keep the first readable
+  /// occurrence and let incomplete rows fail independently.
+  static List<Video> parseFeedRows(List<dynamic> rows) {
+    final videos = <Video>[];
+    final ids = <String>{};
+    for (final row in rows) {
+      if (row is! Map<String, dynamic>) continue;
+      try {
+        final video = Video.fromJson(row);
+        if (video.videoId.trim().isNotEmpty && ids.add(video.videoId)) {
+          videos.add(video);
+        }
+      } on TypeError {
+        continue;
+      }
+    }
+    return videos;
+  }
+
   static Video _restoreMusicArtwork(Video video) {
     final music = video.musicMetadata;
     if (music == null) return video;

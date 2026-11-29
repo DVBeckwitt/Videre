@@ -30,6 +30,7 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
     required DownloadedVideo? offlineVideo,
     required bool usingSavedDownload,
     String? savedDownloadSha256,
+    String? editedDownloadPin,
   }) {
     if (!_canResumeFromAndroid ||
         state.isClosing ||
@@ -82,6 +83,19 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
                   file.accountId != connection.preferredServer.accountId ||
                   savedDownloadSha256 == null ||
                   savedDownloadSha256 != file.playbackProvenance?.sha256))) {
+        return;
+      }
+      if (file.sponsorSegmentsRemoved) {
+        // The decoder already checked the digest and re-probed its descriptor
+        // after native setup. Keep that exact file for the system Play card.
+        if (file.verifiedEditedSha256 != null &&
+            editedDownloadPin != null &&
+            readyMusicDownload(_profileDatabase, id,
+                    fingerprint: editedDownloadPin) !=
+                null) {
+          record(AndroidMusicResumption(occurrence,
+              AndroidMusicResumeSource.download, editedDownloadPin));
+        }
         return;
       }
       unawaited(() async {
@@ -180,10 +194,18 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
             .where((video) => playbackQueueId(video) == checkpoint.currentId)
             .firstOrNull
             ?.videoId;
-    return id == null
+    final file = id == null
         ? null
         : readyMusicDownload(_profileDatabase, id,
             fingerprint: source.identity);
+    // Early builds saved the cut times even when output hashing was unavailable.
+    // Their timing hash cannot establish which bytes own a system seek position.
+    if (file != null &&
+        file.sponsorSegmentsRemoved &&
+        file.verifiedEditedSha256 == null) {
+      return null;
+    }
+    return file;
   }
 
   Future<LocalMusicTrack?> _androidResumeDeviceTrack(
@@ -330,7 +352,8 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
           case AndroidMusicResumeSource.download:
             final file = _androidResumeFile(checkpoint);
             if (file == null ||
-                await DownloadStorage().musicFileProof(file) !=
+                await DownloadStorage().musicFileProof(file,
+                        verifyCompletion: file.sponsorSegmentsRemoved) !=
                     pinnedMusicDownloadFileProof(source.identity) ||
                 !current()) {
               return null;
@@ -338,8 +361,14 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
             return switch (entry) {
               Video() => (
                   entry: entry,
-                  resolved:
-                      entry.copyWith(explicitMusicDownload: source.identity)
+                  resolved: entry.copyWith(
+                      explicitMusicDownload: source.identity,
+                      lengthSeconds: file.sponsorSegmentsRemoved
+                          ? file.lengthSeconds
+                          : entry.lengthSeconds,
+                      playbackSourceId: file.sponsorSegmentsRemoved
+                          ? file
+                          : entry.playbackSourceId)
                 ),
               DownloadedVideo() => (
                   entry: entry.copyWith(explicitMusicDownload: source.identity),

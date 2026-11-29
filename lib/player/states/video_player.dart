@@ -1580,7 +1580,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       final isWatch = offline
           ? newState.offlineVideo!.musicMetadata == null
           : newState.video!.musicMetadata == null;
-      final localPlayback = WatchLocalSubtitles.supported && isWatch
+      final localPlayback = WatchLocalSubtitles.supported &&
+              isWatch &&
+              !player.state.hasEditedDownloadTimeline
           ? (
               owner: (profileId: db.profileId, videoId: idedVideo.videoId),
               occurrence: player.playbackPositionGeneration,
@@ -1610,7 +1612,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       _playbackSpeed = tuning.speed;
       newState = newState.copyWith(bufferPosition: Duration.zero);
 
-      if (startAt == null) {
+      if (startAt == null && !player.state.hasEditedDownloadTimeline) {
         final progress = db.getVideoProgress(idedVideo.videoId);
         if (progress > 0 && progress < 0.90) {
           startAt = Duration(

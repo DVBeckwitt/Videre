@@ -4,6 +4,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/subscription_management/view/components/subscription_feed_groups.dart';
 import 'package:clipious/videos/models/community_video_filter.dart';
 import 'package:clipious/videos/views/components/community_browse.dart';
+import 'package:clipious/videos/views/components/public_feed_status.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
@@ -80,7 +81,15 @@ class TvGridScreen extends StatelessWidget {
                   ],
                 ),
                 if (filters != null) filters,
-                if (state.error == ItemListErrors.nerdVpnApprovalPending)
+                if (feed is PublicVideoFeedList &&
+                    !state.loading &&
+                    state.items.isEmpty &&
+                    hiddenNotice == null)
+                  PublicFeedStatus(
+                      feed: feed.feed,
+                      error: state.error,
+                      onRetry: cubit.refreshItems)
+                else if (state.error == ItemListErrors.nerdVpnApprovalPending)
                   Padding(
                     padding: const EdgeInsets.symmetric(vertical: 8),
                     child: Text(locals.nerdVpnAccessPendingShort),

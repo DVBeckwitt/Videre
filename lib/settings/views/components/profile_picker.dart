@@ -13,6 +13,65 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'saved_account_setting.dart';
 
+String _backupLabel(
+    Server account, AppLocalizations locals, List<PersonProfile> profiles) {
+  final label = savedAccountLabel(account, locals);
+  if (account.profileId == db.profileId) return label;
+  final profile =
+      profiles.where((item) => item.id == account.profileId).firstOrNull;
+  return locals.playbackBackupSharedChoice(
+      profile?.name ?? locals.profiles, label);
+}
+
+SavedAccountSetting _playbackBackupSetting(
+        AppLocalizations locals, List<PersonProfile> profiles,
+        {bool enabled = true}) =>
+    SavedAccountSetting(
+      key: const ValueKey('playback-backup-instance-setting'),
+      title: locals.playbackBackupInstance,
+      defaultLabel: locals.playbackBackupInstanceOff,
+      unavailableLabel: locals.playbackBackupInstanceUnavailable,
+      help: locals.playbackBackupInstanceHelp,
+      automaticChoice: (
+        id: PlaybackInstanceFallback.bestSaved,
+        label: locals.playbackBackupInstanceBest,
+      ),
+      icon: Icons.swap_horiz,
+      revision: PlaybackInstanceFallback.revision,
+      preference: PlaybackInstanceFallback.preference,
+      choices: PlaybackInstanceFallback.backupChoices,
+      choiceId: PlaybackInstanceFallback.choiceId,
+      choiceLabel: (account, locals) => _backupLabel(account, locals, profiles),
+      save: PlaybackInstanceFallback.save,
+      enabled: enabled,
+    );
+
+Future<void> showPlaybackBackupSetting(BuildContext context) async {
+  final owner = db;
+  final app = context.read<AppCubit>();
+  final session = app.state;
+  bool current() =>
+      !app.isClosed &&
+      identical(db, owner) &&
+      app.state.profileId == session.profileId &&
+      app.state.sessionRevision == session.sessionRevision &&
+      !app.state.globalLoading &&
+      !app.state.sessionRecoveryRequired;
+  final List<PersonProfile> profiles;
+  try {
+    profiles = await owner.getProfiles();
+  } catch (_) {
+    if (context.mounted && current()) {
+      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+          content: Text(AppLocalizations.of(context)!.itemlistErrorGeneric)));
+    }
+    return;
+  }
+  if (!context.mounted || !current()) return;
+  await _playbackBackupSetting(AppLocalizations.of(context)!, profiles)
+      .choose(context, fromPlayer: true);
+}
+
 Future<void> showProfilePicker(BuildContext context) {
   final app = context.read<AppCubit>();
   return showDialog<void>(
@@ -247,15 +306,6 @@ class _ProfilePickerState extends State<ProfilePicker> {
     await _run(() => app.deleteProfile(profile.id));
   }
 
-  String _backupLabel(Server account, AppLocalizations locals) {
-    final label = savedAccountLabel(account, locals);
-    if (account.profileId == db.profileId) return label;
-    final profile =
-        _profiles.where((item) => item.id == account.profileId).firstOrNull;
-    return locals.playbackBackupSharedChoice(
-        profile?.name ?? locals.profiles, label);
-  }
-
   Widget _reliabilityRow(String title, String outcome,
           {bool backend = false}) =>
       ListTile(
@@ -320,7 +370,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [
                     for (final account in accounts) ...[
-                      _reliabilityRow(_backupLabel(account, locals),
+                      _reliabilityRow(_backupLabel(account, locals, _profiles),
                           label(PlaybackReliability.account(owner, account))),
                       for (final (index, backend)
                           in (account.backendSelector?.options ?? []).indexed)
@@ -429,25 +479,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
                 ),
               if (_accounts.isNotEmpty) ...[
                 const Divider(),
-                SavedAccountSetting(
-                  key: const ValueKey('playback-backup-instance-setting'),
-                  title: locals.playbackBackupInstance,
-                  defaultLabel: locals.playbackBackupInstanceOff,
-                  unavailableLabel: locals.playbackBackupInstanceUnavailable,
-                  help: locals.playbackBackupInstanceHelp,
-                  automaticChoice: (
-                    id: PlaybackInstanceFallback.bestSaved,
-                    label: locals.playbackBackupInstanceBest,
-                  ),
-                  icon: Icons.swap_horiz,
-                  revision: PlaybackInstanceFallback.revision,
-                  preference: PlaybackInstanceFallback.preference,
-                  choices: PlaybackInstanceFallback.backupChoices,
-                  choiceId: PlaybackInstanceFallback.choiceId,
-                  choiceLabel: _backupLabel,
-                  save: PlaybackInstanceFallback.save,
-                  enabled: !_busy,
-                ),
+                _playbackBackupSetting(locals, _profiles, enabled: !_busy),
                 ValueListenableBuilder<int>(
                   valueListenable: PlaybackInstanceFallback.revision,
                   builder: (context, _, __) {

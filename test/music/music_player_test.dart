@@ -56,6 +56,7 @@ import 'package:clipious/music/views/components/music_word_timed_lyric_line.dart
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
@@ -177,6 +178,9 @@ class _QueueDownloads extends DownloadManagerCubit {
 
 class _Player extends TestPlayerCubit {
   int nextCalls = 0;
+  bool offerBackupOnSelectionFailure = false;
+  @override
+  bool get canConfigureMusicSelectionBackup => offerBackupOnSelectionFailure;
   int previousCalls = 0;
   Zone? transportZone;
   Zone? seekZone;
@@ -585,11 +589,83 @@ void main() {
     await tester.pump();
     expect(find.text(locals.playbackSeparateMediaHost), findsOneWidget);
     expect(find.text(locals.retry), findsOneWidget);
+    expect(find.text(locals.playbackBackupInstance), findsNothing);
     player.setEvent(const MediaEvent(state: MediaState.error));
     await tester.pump();
     await tester.pump();
     expect(find.text(locals.playbackSeparateMediaHost), findsNothing);
     expect(find.text(locals.musicPlaybackError), findsOneWidget);
+    expect(find.text(locals.playbackBackupInstance), findsNothing);
+  });
+
+  testWidgets('online playback failures open the profile backup setting',
+      (tester) async {
+    const primary = Server(id: 'primary', url: 'https://primary.example');
+    const backup = Server(id: 'backup', url: 'https://backup.example');
+    await tester.runAsync(() async {
+      await db.upsertServer(primary);
+      await db.upsertServer(backup);
+      await db.useServer(primary);
+    });
+    await pump(tester);
+    player.setEvent(const MediaEvent(
+        state: MediaState.error,
+        value: PlaybackFailureReason.temporaryStreamFailure));
+    await tester.pumpAndSettle();
+    final action = find.text('Playback backup instance');
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    final choice = find.text(backup.url);
+    for (var i = 0; i < 10 && choice.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.text('Best saved instance'), findsOneWidget);
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    for (var i = 0;
+        i < 10 && PlaybackInstanceFallback.preference(db) == null;
+        i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump();
+    }
+    expect(PlaybackInstanceFallback.preference(db), backup.accountId);
+    expect((await tester.runAsync(db.getCurrentlySelectedServer))!.accountId,
+        primary.accountId);
+
+    await player.seed(player.state
+        .copyWith(currentlyPlaying: song.copyWith(downloadPlaybackOnly: true)));
+    await tester.pumpAndSettle();
+    expect(find.text('Retry'), findsOneWidget);
+    expect(action, findsNothing);
+  });
+
+  testWidgets(
+      'a failed streaming selection offers backup without blocking the page',
+      (tester) async {
+    var taps = 0;
+    await pump(tester,
+        child: MusicSelectionFeedback(
+            child: Center(
+                child: TextButton(
+                    onPressed: () => taps++,
+                    child: const Text('Artist page')))));
+    player.offerBackupOnSelectionFailure = true;
+    player.musicSelectionFailureRevision.value++;
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Artist page'));
+    expect(taps, 1);
+    final action = find.text('Playback backup instance');
+    expect(action.hitTestable(), findsOneWidget);
+    await tester.tap(action);
+    for (var i = 0;
+        i < 10 && find.byType(SimpleDialog).evaluate().isEmpty;
+        i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(SimpleDialog), findsOneWidget);
+    expect(player.state.currentlyPlaying, song);
   });
 
   testWidgets('a failed song selection reports above the visible player route',
@@ -2848,6 +2924,34 @@ void main() {
     expect(find.text('No lyrics available for this track'), findsOneWidget);
     expect(lookups, 1);
     await pressAndroidBack(tester);
+  });
+
+  testWidgets('a physically edited download shows original lyrics as text',
+      (tester) async {
+    await tester.runAsync(() => setLrclibEnabled(true));
+    await pump(tester,
+        child: MusicPlayer(lyricsLoader: (_, duration, __) async {
+      expect(duration, isNull);
+      return const MusicLyrics.synced([
+        (start: Duration(seconds: 2), text: 'Original timed line'),
+      ]);
+    }));
+    await player.seed(player.state.copyWith(
+        currentlyPlaying: null,
+        offlineCurrentlyPlaying: DownloadedVideo(
+            videoId: song.videoId,
+            title: 'Song',
+            quality: 'Audio',
+            audioOnly: true,
+            sponsorEditSignature: 'cut',
+            lengthSeconds: 45,
+            musicMetadata: song.musicMetadata)));
+    await tester.pumpAndSettle();
+    await tap(tester, 'music-player-lyrics');
+    await tester.pumpAndSettle();
+    expect(find.text('Original timed line'), findsOneWidget);
+    expect(find.widgetWithText(ListTile, 'Original timed line'), findsNothing);
+    expect(player.currentMusicLyric.value, isNull);
   });
 
   testWidgets('Inline lyrics follow the song and keep transport in reach',

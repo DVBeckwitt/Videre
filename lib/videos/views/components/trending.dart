@@ -1,6 +1,5 @@
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
-import 'package:clipious/globals.dart';
 import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart';
 
 import '../../../main.dart';
@@ -29,7 +28,7 @@ class TrendingState extends State<Trending> {
       child: isTv
           ? TvHorizontalVideoList(
               onItemFocus: widget.onItemFocus,
-              paginatedVideoList: SingleEndpointList(service.getTrending),
+              paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.trending),
             )
           : Column(
               children: [
@@ -37,7 +36,8 @@ class TrendingState extends State<Trending> {
                   child: VideoList(
                     communityBrowse: true,
                     animateDownload: true,
-                    paginatedVideoList: SingleEndpointList(service.getTrending),
+                    paginatedVideoList:
+                        PublicVideoFeedList(PublicVideoFeed.trending),
                   ),
                 ),
               ],

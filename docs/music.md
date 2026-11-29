@@ -12,8 +12,10 @@ to focus Music Search. The keyboard temporarily hides the rows, which return
 when it closes. From a video tab, the app-wide **Search** opens video search.
 In phone Music Search, choose **Online** or **Library** above the results.
 Choose **Songs**, **Albums**, **Artists**, or **Playlists** to narrow either
-source. Online searches the selected Invidious instance. It shows albums
-that the instance indexes as public release playlists, and verifies artist
+source. Online searches the selected Invidious instance. Under **Songs**,
+turn on **Music only** to show results the instance categorizes as Music.
+Use **Load more** if a page has no matches. Online search shows albums
+that the instance indexes as public release playlists and verifies artist
 identities against that instance. Library searches the active profile’s
 saved music, Music playlists, playable completed Music downloads, and
 authorized device tracks and groups. You can search this Library metadata
@@ -103,8 +105,8 @@ profile. Discovery checks each candidate's detailed metadata and only shows
 videos categorized as Music.
 Live, upcoming, missing-category, and unrelated results are excluded. This uses
 the instance's upload categories; it cannot independently verify the audio or
-correct an uploader's inaccurate category. Explicit Search skips this category
-check.
+correct an uploader's inaccurate category. Online Songs search applies this
+check when **Music only** is enabled.
 
 General Discover and each of up to three saved-artist selections inspect at
 most eight unique candidates and return up to six tracks. Explore checks up to
@@ -177,9 +179,18 @@ Search **Songs**, **Channels**, or **Playlists** through Invidious. Songs use
 the server's video search; Channels use channel search and show that channel's
 popular uploads. When the selected instance offers release playlists for the
 channel, the artist page shows **Releases** above the uploads. Select a release
-to open its public playlist. Channel and instance coverage vary. Public
-playlists retain the server's track order. Selecting a song starts from the beginning; **Resume listening**
-continues the saved Music session at its saved position.
+to open its public playlist. When the instance confirms a Topic channel,
+Videre can show its uploads and releases even if the channel details are
+unavailable. If its popular uploads are empty or unavailable, **Recent uploads**
+shows recordings from the channel overview or its uploads playlist when the
+instance supplies matching channel IDs. Use **Load more** when another playlist
+page is available. If the instance has no uploads available for a Topic
+channel, **Search music by artist name** opens a Music-only search on the same
+instance. Back returns to the original channel.
+
+Public playlists retain the server's track order. Selecting a song starts from
+the beginning. **Resume listening** continues the saved Music session at its
+saved position.
 
 Public playlists, including `OLAK5uy_` IDs, use Invidious's standard playlist
 endpoint. Saved mixes with `RD` IDs use its standard mixes endpoint.
@@ -418,6 +429,12 @@ The Wi-Fi preference, retry, and profile ownership rules apply. TV does not
 offer downloads.
 
 Music downloads select the highest available compatible audio bitrate by default.
+If a stream disappears or redirects off the selected instance, Videre can try
+another stream for the same audio track on that instance. Automatic format
+selection can also extract audio from a compatible combined MP4. A download
+keeps the account and instance where you started it. The playback backup
+instance setting applies to streaming.
+
 Under **Settings → YT Music**, choose **MP3** (the default), **Opus (Best quality)**,
 or **M4A (AAC)** for the saved file. Opus preserves an Opus source in an Ogg file.
 M4A preserves an AAC source. Videre writes the available song title, artist
@@ -430,11 +447,6 @@ choose a shared folder when prompted. Under **Settings → Download folders**,
 **Audio downloads** can use private app storage or a chosen folder independently
 of **Video downloads**. Changes apply to new downloads. To share an existing
 private song, open **Downloads** and choose **Export a copy of this song**.
-
-On Android, a single YouTube song or video can also use **Download with
-YTDLnis**. Videre sends the YouTube video link to the installed YTDLnis app,
-which uses its own network and download settings. To play the exported file
-in Videre, include its folder in **On this device**.
 
 **Music → Library → On this device** combines playable Music downloads from
 the active profile with audio indexed from your device. Private downloads can
@@ -684,10 +696,18 @@ Music shows a brief **Sponsor skipped** notice after a skip.
 Category changes take effect when a track is loaded again. Unknown songs or
 unavailable SponsorBlock data play normally.
 
-New Music downloads save available segment data for the categories enabled at
-download time. Offline playback applies your current choices to that saved data,
-without a network request. Previously downloaded songs need to be downloaded
-again to acquire segment data, including any category enabled after downloading.
+**Remove SponsorBlock segments** is checked by default in audio download
+dialogs. Videre looks up the enabled categories and removes matching sections
+on the device before saving the audio. A successful lookup with no matching
+sections saves the full recording. Clear the checkbox to save the full
+recording from the start. If the lookup or edit fails, **Retry** keeps the
+original choice. **Retry without SponsorBlock** saves the full recording and
+reuses compatible audio already on the device.
+
+Full Music downloads can still save segment data for offline skipping.
+Previously downloaded songs need to be downloaded again to get segment data
+for categories that were unavailable or disabled at the time. To download a
+different edition of an existing song, first remove its download.
 
 In **Downloads → Export a copy of this song**, choose **Export edited copy**
 and tap **Export**. Videre saves a separate audio file using saved SponsorBlock
@@ -702,6 +722,11 @@ and authentication layer. NerdVPN API-key access and protected-server gateway
 sessions follow the same rules as Videos. Missing access or a failed request
 does not switch to YouTube Music. Responses and playlist pagination are rejected
 after a profile, account, backend, server, or proxy change.
+
+Music and Watch share the profile's streaming recovery settings. Under
+**Profiles**, choose the alternate backend retry limit and, optionally, a
+**Playback backup instance**. Eligible Music playback errors also offer a
+shortcut to this setting. Choosing a backup keeps the primary account selected.
 
 YouTube Music artwork uses the Invidious image proxy. Music discovery, playback,
 downloads, and notifications can use the selected instance for these images.

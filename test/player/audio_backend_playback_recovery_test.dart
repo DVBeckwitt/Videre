@@ -632,6 +632,88 @@ void main() {
           musicMetadata: file.musicMetadata,
           explicitMusicDownload: musicDownloadFingerprint(file));
 
+  for (final music in [true, false]) {
+    test(
+        'edited audio verifies its output bytes and prepared descriptor (Music=$music)',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final digest = 'c' * 64;
+      var diskDigest = digest;
+      var stamp = 'a' * 64;
+      final file = explicitFile.copyWith(
+          folderUri: 'content://documents/tree/music',
+          musicMetadata: music ? explicitFile.musicMetadata : null,
+          sponsorEditSignature: 'v2:sha256:$digest');
+      await db.upsertDownload(file);
+      const storage = MethodChannel('videre/download_storage');
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        expect(call.method, 'probeMusicFiles');
+        final row = (call.arguments['files'] as List).single as Map;
+        expect(row['expectedSha256'], digest);
+        return diskDigest == row['expectedSha256']
+            ? {
+                file.videoId: {'identity': stamp, 'byteLength': 42},
+              }
+            : {};
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      Future<AudioPlaybackSources?> resolve() => resolveAudioPlaybackSources(
+          video: music ? explicitSong(file) : null,
+          offlineVideo: music ? null : file,
+          sessionId: 'edited',
+          isCurrent: () => true);
+      final first = (await resolve())!;
+      final source = first.sources.single as ProgressiveAudioSource;
+      expect(source.uri.toString(), file.storageUri);
+      expect(editedDownloadSourcePin(source),
+          musicDownloadFileFingerprint(file, stamp));
+      stamp = 'b' * 64;
+      final next = (await resolve())!;
+      expect(samePreparedAudioSource(first, next), isFalse);
+      diskDigest = 'd' * 64;
+      await expectLater(resolve(), throwsStateError);
+    });
+  }
+
+  for (final hasProvenance in [true, false]) {
+    test(
+        'explicit legacy edits use only a recorded output digest (provenance=$hasProvenance)',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final song = await savedAudio();
+      final source = db.getDownloadByVideoId(song.videoId)!;
+      final cutListHash = 'f' * 64;
+      final legacy = source.copyWith(
+          musicMetadata: explicitFile.musicMetadata,
+          folderUri: 'content://documents/tree/music',
+          storageUri: explicitFile.storageUri,
+          sponsorEditSignature: cutListHash,
+          playbackProvenance: hasProvenance ? source.playbackProvenance : null);
+      await db.upsertDownload(legacy);
+      const storage = MethodChannel('videre/download_storage');
+      final digests = <String?>[];
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        final row = (call.arguments['files'] as List).single as Map;
+        digests.add(row['expectedSha256'] as String?);
+        return {
+          legacy.videoId: {'identity': 'a' * 64, 'byteLength': 4}
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      final plan = await resolveAudioPlaybackSources(
+          video: explicitSong(legacy),
+          offlineVideo: null,
+          sessionId: 'legacy-edit',
+          isCurrent: () => true);
+      expect((plan!.sources.single as ProgressiveAudioSource).uri.toString(),
+          legacy.storageUri);
+      expect(
+          digests, [hasProvenance ? source.playbackProvenance!.sha256 : null]);
+    });
+  }
+
   for (final document in [true, false]) {
     test(
         'explicit Music download resolves one progressive file without an account (SAF=$document)',
@@ -1264,6 +1346,8 @@ void main() {
       expect(retryService.retryCalls, 0);
       expect(native.sources, hasLength(1));
       expect(audio.state.error, isNotNull);
+      expect(player.playbackFailureReason,
+          isNot(PlaybackFailureReason.temporaryStreamFailure));
       expect(native.nativePlaying, isFalse);
     });
   }
@@ -2958,8 +3042,12 @@ void main() {
     expect(audio.state.video!.backendPlayback!.retries, 2);
     expect(native.sources, hasLength(3));
     expect(native.playCalls, 0);
-    expect(player.events.where((event) => event.state == MediaState.error),
-        hasLength(1));
+    expect(
+        player.events
+            .where((event) => event.state == MediaState.error)
+            .single
+            .value,
+        PlaybackFailureReason.temporaryStreamFailure);
   });
   for (final changed in ['headers', 'credentials', 'server', 'proxy']) {
     test('stale backend $changed snapshot is rejected before native setup',

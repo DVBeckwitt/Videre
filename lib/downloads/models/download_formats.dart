@@ -2,17 +2,57 @@ import 'package:clipious/player/media_source.dart';
 import 'package:clipious/player/models/video_quality.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/format_stream.dart';
+import 'package:clipious/videos/models/video.dart';
 
 import 'music_offline_policy.dart';
 
 /// Stored in the download job's quality field for Music's audio-only action.
 const highestAudioDownloadQuality = 'highest-audio';
 
-String? downloadMediaUrl(AdaptiveFormat format, Server server) {
-  final parsed = parseMediaUrl(format.url);
+String? downloadMediaUrl(String source, Server server) {
+  final parsed = parseMediaUrl(source);
   return parsed == null
       ? null
       : validatedMediaUrl(proxyMediaUrl(parsed, server), server);
+}
+
+final _codecParameter = RegExp(
+    r'(?:^|;)\s*codecs\s*=\s*(?:"([^"]*)"|([^;]*))(?=\s*(?:;|$))',
+    caseSensitive: false);
+final _aacCodec = RegExp(r'^(?:aac|mp4a\.40\.(?:1|2|3|4|5|17|23|29|39))$');
+
+List<String> _declaredCodecs(String type) {
+  final parameter = _codecParameter.firstMatch(type);
+  final value = parameter?.group(1) ?? parameter?.group(2);
+  return value == null
+      ? []
+      : value.toLowerCase().split(',').map((codec) => codec.trim()).toList();
+}
+
+/// A progressive MP4 can supply default audio when an instance has no separate
+/// audio. Only a completed recording is suitable for local audio extraction.
+({String url, int? size})? progressiveDownloadAudio(
+    Video video, Server server) {
+  if (video.liveNow == true || video.isUpcoming == true) return null;
+  for (final stream in video.formatStreams ?? const <FormatStream>[]) {
+    if (stream.isLegacyHd720 ||
+        stream.audioTrack?.audioIsDefault == false ||
+        stream.type.split(';').first.trim().toLowerCase() != 'video/mp4') {
+      continue;
+    }
+    final codecs = _declaredCodecs(stream.type);
+    // Invidious itag 18 is a combined AVC/AAC stream. Other renditions need
+    // an explicit AAC codec; video-only MP4 is not an audio fallback.
+    final hasAacAudio =
+        codecs.isEmpty ? stream.itag == '18' : codecs.any(_aacCodec.hasMatch);
+    if (!hasAacAudio) continue;
+    final url = downloadMediaUrl(stream.url, server);
+    if (url == null) continue;
+    final size = int.tryParse(Uri.parse(url).queryParameters['clen'] ?? '');
+    return (url: url, size: size != null && size > 0 ? size : null);
+  }
+  return null;
 }
 
 enum DownloadContainer {
@@ -46,12 +86,17 @@ enum DownloadContainer {
         _ => null,
       };
 
-  static DownloadContainer? forAudio(AdaptiveFormat format) =>
-      switch ((_mimeType(format), format.encoding?.toLowerCase())) {
-        ('audio/webm', _) => webm,
-        ('audio/mp4', 'aac') => mp4,
-        _ => null,
-      };
+  static DownloadContainer? forAudio(AdaptiveFormat format) {
+    final mime = _mimeType(format);
+    if (mime == 'audio/webm') return webm;
+    if (mime != 'audio/mp4') return null;
+    final encoding = format.encoding?.trim().toLowerCase();
+    if (encoding != null && encoding.isNotEmpty) {
+      return _aacCodec.hasMatch(encoding) ? mp4 : null;
+    }
+    final codecs = _declaredCodecs(format.type);
+    return codecs.length == 1 && _aacCodec.hasMatch(codecs.single) ? mp4 : null;
+  }
 
   static String _mimeType(AdaptiveFormat format) =>
       format.type.split(';').first.trim().toLowerCase();
@@ -64,7 +109,9 @@ class DownloadFormats {
   final int? _targetAudioBitrate;
 
   DownloadFormats(List<AdaptiveFormat>? formats,
-      {String? audioTrackId, MusicOfflineQuality? musicQuality})
+      {String? audioTrackId,
+      MusicOfflineQuality? musicQuality,
+      Set<String> unavailableAudioItags = const {}})
       : _formats = formats ?? const [],
         _targetAudioBitrate = musicQuality?.targetBitrate {
     final tracks = audioTracks;
@@ -77,7 +124,11 @@ class DownloadFormats {
                 tracks.firstOrNull?.id);
     for (final format in _formats) {
       final container = DownloadContainer.forAudio(format);
-      if (container == null || format.audioTrack?.id != selected) continue;
+      if (container == null ||
+          format.audioTrack?.id != selected ||
+          unavailableAudioItags.contains(format.itag)) {
+        continue;
+      }
       final current = _audio[container];
       if (current == null || _prefersAudio(format, current)) {
         _audio[container] = format;

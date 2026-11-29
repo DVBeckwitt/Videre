@@ -1,6 +1,5 @@
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
-import 'package:clipious/globals.dart';
 
 import '../../../main.dart';
 import '../../../utils/models/paginated_list.dart';
@@ -18,13 +17,13 @@ class Popular extends StatelessWidget {
       color: Theme.of(context).colorScheme.surface,
       child: isTv
           ? TvHorizontalVideoList(
-              paginatedVideoList: SingleEndpointList(service.getPopular),
+              paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.popular),
               onItemFocus: onItemFocus,
             )
           : VideoList(
               communityBrowse: true,
               animateDownload: true,
-              paginatedVideoList: SingleEndpointList(service.getPopular),
+              paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.popular),
             ),
     );
   }

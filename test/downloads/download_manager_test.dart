@@ -22,6 +22,7 @@ import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
@@ -33,6 +34,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/caption.dart';
+import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/db/dearrow_cache.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -139,6 +141,11 @@ class _DownloadService extends Service {
 
   @override
   Future<List<SponsorSegment>> getSponsorSegments(
+          String videoId, List<SponsorSegmentType> categories) =>
+      sponsors?.call(videoId, categories) ?? Future.value([]);
+
+  @override
+  Future<List<SponsorSegment>> fetchSponsorSegments(
           String videoId, List<SponsorSegmentType> categories) =>
       sponsors?.call(videoId, categories) ?? Future.value([]);
 }
@@ -2278,6 +2285,110 @@ void main() {
     });
   }
 
+  for (final (music, missingAdaptive) in [
+    (false, false),
+    (true, false),
+    (true, true)
+  ]) {
+    test(
+        'extracts only audio from the selected instance progressive MP4 (Music=$music, unavailable adaptive=$missingAdaptive)',
+        () async {
+      final requests = <String>[];
+      mediaServer!.listen((request) async {
+        requests.add(request.uri.path);
+        if (request.uri.path == '/unavailable') {
+          request.response.statusCode = HttpStatus.gone;
+        } else {
+          request.response.headers.contentType = ContentType('video', 'mp4');
+          request.response.add([1, 2, 3, 4]);
+        }
+        await request.response.close();
+      });
+      final origin = 'http://127.0.0.1:${mediaServer!.port}';
+      final remote = Video(
+          videoId: video.videoId,
+          dashUrl: '$origin/manifest',
+          adaptiveFormats: [
+            if (missingAdaptive)
+              AdaptiveFormat(null, '128000', null, '$origin/unavailable', '251',
+                  'audio/webm', '4', '1', '', 'webm', 'opus', null, null)
+          ],
+          formatStreams: [
+            FormatStream('$origin/combined', '18', 'video/mp4', 'medium', 'mp4',
+                'h264', '360p', '360p', null),
+          ]);
+      final manifestRequests = <Uri>[];
+      service = _DownloadService((_) async => remote,
+          httpClient: MockClient((request) async {
+        manifestRequests.add(request.url);
+        return http.Response('No DASH manifest', 404, request: request);
+      }));
+
+      const mux = MethodChannel('flutter.arthenica.com/ffmpeg_kit');
+      const events = MethodChannel('flutter.arthenica.com/ffmpeg_kit_event');
+      late List<String> args;
+      messenger.setMockMethodCallHandler(events, (_) async => null);
+      messenger.setMockMethodCallHandler(mux, (call) async {
+        switch (call.method) {
+          case 'ffmpegSession':
+            args = List<String>.from(call.arguments['arguments'] as List);
+            return {'sessionId': 1};
+          case 'ffmpegSessionExecute':
+            await File(args.last).writeAsBytes([9, 8]);
+            return null;
+          case 'abstractSessionGetReturnCode':
+            return 0;
+          default:
+            return null;
+        }
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(events, null);
+        messenger.setMockMethodCallHandler(mux, null);
+      });
+      await manager.deleteVideo(video);
+      await manager.usePrivateFolder(audioOnly: true);
+      await manager.addDownload(video.videoId,
+          audioOnly: true,
+          quality: music ? highestAudioDownloadQuality : '720p',
+          musicPolicy: const MusicOfflinePolicy(removeSponsorSegments: false),
+          video: music
+              ? remote.copyWith(
+                  musicMetadata:
+                      const MusicMetadata(title: 'Song', artist: 'Artist'))
+              : null);
+      await manager.setWifiOnly(false);
+      await waitFor((state) =>
+          state.videos.single.downloadComplete ||
+          state.videos.single.downloadFailed);
+      final completed = manager.state.videos.single;
+      expect(completed.downloadComplete, isTrue);
+      expect(completed.extension, music ? 'mp3' : 'm4a');
+      expect(completed.playbackProvenance, isNull);
+      if (missingAdaptive) {
+        expect(manifestRequests, isEmpty);
+      } else {
+        expect(manifestRequests.single.origin, origin);
+        expect(manifestRequests.single.queryParameters['local'], 'true');
+      }
+      expect(requests, [if (missingAdaptive) '/unavailable', '/combined']);
+      expect(
+          args,
+          containsAllInOrder([
+            '-protocol_whitelist',
+            'file',
+            '-f',
+            'mov',
+            '-i',
+            '-map',
+            '0:a:0',
+            '-c:a',
+            music ? 'libmp3lame' : 'copy'
+          ]));
+      expect(await File(await completed.effectivePath).readAsBytes(), [9, 8]);
+    });
+  }
+
   test('default audio discovered only in DASH remains downloadable', () async {
     final paths = <String>[];
     mediaServer!.listen((request) async {
@@ -2419,7 +2530,88 @@ void main() {
     await waitFor((state) => state.videos.single.downloadFailed);
     expect(requests, 0);
     expect(manager.state.videos.single.downloadComplete, isFalse);
+    expect(manager.state.videos.single.downloadFailureReason,
+        DownloadFailureReason.formats);
   });
+
+  test('failed metadata persists only the failure stage and HTTP status',
+      () async {
+    service = _DownloadService((_) async => throw InvidiousServiceError(
+        'upstream-detail-not-for-storage',
+        statusCode: 404));
+    await manager.setWifiOnly(false);
+    await waitFor((state) => state.videos.single.downloadFailed);
+    await manager.close();
+    await openManager();
+    final saved = manager.state.videos.single;
+    expect(saved.downloadFailureReason, DownloadFailureReason.metadata);
+    expect(saved.downloadFailureHttpStatus, 404);
+    expect(saved.toJson().toString(),
+        isNot(contains('upstream-detail-not-for-storage')));
+  });
+
+  for (final knownSize in [true, false]) {
+    test(
+        'audio transfer reports received bytes and file preparation, known size: $knownSize',
+        () async {
+      final finishTransfer = Completer<void>();
+      final phases = <DownloadPhase>[];
+      final listener = manager.stream.listen((state) {
+        final progress = state.downloadProgresses[video.videoId];
+        if (progress != null && phases.lastOrNull != progress.phase) {
+          phases.add(progress.phase);
+        }
+      });
+      final job = video.copyWith(audioOnly: true);
+      await db.upsertDownload(job);
+      mediaServer!.listen((request) async {
+        request.response.bufferOutput = false;
+        if (knownSize) request.response.contentLength = 8;
+        request.response.add([1, 2, 3, 4]);
+        await request.response.flush();
+        await finishTransfer.future;
+        request.response.add([5, 6, 7, 8]);
+        await request.response.close();
+      });
+      service =
+          _DownloadService((id) async => Video(videoId: id, adaptiveFormats: [
+                AdaptiveFormat(
+                    null,
+                    '128000',
+                    null,
+                    'http://127.0.0.1:${mediaServer!.port}/audio',
+                    '251',
+                    'audio/webm',
+                    knownSize ? '8' : '',
+                    '1',
+                    '',
+                    'webm',
+                    'opus',
+                    null,
+                    null),
+              ]));
+      try {
+        await manager.setWifiOnly(false);
+        await waitFor(
+            (state) => state.downloadProgresses[job.videoId]?.count == 4);
+        final sample = manager.state.downloadProgresses[job.videoId]!;
+        expect(sample.phase, DownloadPhase.transferring);
+        expect(sample.percent, knownSize ? 50 : null);
+        expect(sample.total, knownSize ? 8 : 0);
+      } finally {
+        finishTransfer.complete();
+      }
+      await waitFor((state) =>
+          state.videos.single.downloadComplete &&
+          state.downloadProgresses.isEmpty);
+      await listener.cancel();
+      expect(phases, [
+        DownloadPhase.preparing,
+        DownloadPhase.transferring,
+        DownloadPhase.finishing
+      ]);
+    });
+  }
 
   test('missing selected subtitle fails without discarding the requested track',
       () async {
@@ -3211,15 +3403,22 @@ void main() {
   test('retry clears failure on the saved job without restoring stale metadata',
       () async {
     final failed = video.copyWith(
-        title: 'Resolved title', downloadFailed: true, audioOnly: true);
+        title: 'Resolved title',
+        downloadFailed: true,
+        audioOnly: true,
+        downloadFailureReason: DownloadFailureReason.transfer,
+        downloadFailureHttpStatus: 503);
     await db.upsertDownload(failed);
     manager.setVideos();
 
     await manager.retryDownload(video);
 
-    expect(db.getDownloadByVideoId(video.videoId),
-        failed.copyWith(downloadFailed: false));
-    expect(manager.state.videos.single, failed.copyWith(downloadFailed: false));
+    final expected = failed.copyWith(
+        downloadFailed: false,
+        downloadFailureReason: null,
+        downloadFailureHttpStatus: null);
+    expect(db.getDownloadByVideoId(video.videoId), expected);
+    expect(manager.state.videos.single, expected);
   });
 
   test('batch queues unique jobs and skips existing videos', () async {
@@ -3288,6 +3487,215 @@ void main() {
     expect(downloaded.title, remote.title);
     expect(downloaded.author, remote.author);
     expect(downloaded.musicMetadata!.artistCredits.single.id, channel);
+  });
+
+  for (final remove in [true, false]) {
+    test('Watch audio publishes the selected SponsorBlock cut ($remove)',
+        () async {
+      final cuts = [
+        SponsorSegment('skip', [2, 5], SponsorSegmentType.sponsor)
+      ];
+      final remote = await audioVideo(video.videoId);
+      var lookups = 0;
+      service = _DownloadService((_) async => remote,
+          sponsors: (id, categories) async {
+        lookups++;
+        expect(categories, contains(SponsorSegmentType.sponsor));
+        return cuts;
+      });
+      await openAndroidStorageManager(
+          audioExportProbe: (path, audio, token) async => (
+                duration: Duration(seconds: path.endsWith('.part') ? 12 : 9),
+                codec: 'opus',
+                streamCount: 1
+              ),
+          audioExportMux: (args, token) async {
+            expect(
+                args, containsAllInOrder(['-map', '[edited]', '-f', 'webm']));
+            await File(args.last).writeAsBytes([9, 9, 9]);
+          });
+      await db.upsertDownload(video.copyWith(
+          audioOnly: true,
+          musicPolicy: MusicOfflinePolicy(removeSponsorSegments: remove)));
+      await manager.setWifiOnly(false);
+      await waitFor((state) => state.videos.single.downloadComplete);
+      final saved = db.getDownloadByVideoId(video.videoId)!;
+      expect(lookups, remove ? 1 : 0);
+      expect(saved.sponsorSegmentsRemoved, remove);
+      expect(saved.playbackSponsorSegments, isEmpty);
+      expect(saved.lengthSeconds, remove ? 9 : 12);
+      final expectedBytes = remove ? [9, 9, 9] : [0, 1, 2, 3, 4, 5, 6, 7];
+      expect(saved.sponsorEditSignature,
+          remove ? 'v2:sha256:${sha256.convert(expectedBytes)}' : isNull);
+      expect(saved.verifiedEditedSha256,
+          remove ? sha256.convert(expectedBytes).toString() : isNull);
+      expect(saved.playbackProvenance?.sha256,
+          sha256.convert(expectedBytes).toString());
+      expect(
+          await File(await saved.effectivePath).readAsBytes(), expectedBytes);
+      expect(DownloadedVideo.fromJson(saved.toJson()).sponsorEditSignature,
+          saved.sponsorEditSignature);
+    });
+  }
+
+  test(
+      'an edited download requires the published document to match the verified output',
+      () async {
+    final remote = await audioVideo(video.videoId);
+    service = _DownloadService((_) async => remote,
+        sponsors: (_, __) async => [
+              SponsorSegment('skip', [2, 5], SponsorSegmentType.sponsor)
+            ]);
+    messenger.setMockMethodCallHandler(storageChannel, (call) async {
+      if (call.method == 'prepareDocument') return document;
+      if (call.method == 'inspectDocument') {
+        return {
+          'byteLength': 3,
+          'sha256': sha256.convert([4, 4, 4]).toString()
+        };
+      }
+      return null;
+    });
+    await openAndroidStorageManager(
+        audioExportProbe: (path, audio, token) async => (
+              duration: Duration(seconds: path.endsWith('.part') ? 12 : 9),
+              codec: 'opus',
+              streamCount: 1
+            ),
+        audioExportMux: (args, token) =>
+            File(args.last).writeAsBytes([9, 9, 9]));
+    await db.upsertDownload(video.copyWith(
+        audioOnly: true,
+        folderUri: folder,
+        musicPolicy: const MusicOfflinePolicy()));
+    await manager.setWifiOnly(false);
+    await waitFor((state) => state.videos.single.downloadFailed);
+    final saved = db.getDownloadByVideoId(video.videoId)!;
+    expect(saved.downloadFailureReason, DownloadFailureReason.save);
+    expect(saved.downloadComplete, isFalse);
+    expect(saved.sponsorEditSignature, isNull);
+  });
+
+  test('legacy offline policies keep their original audio and avoid edits', () {
+    expect(const MusicOfflinePolicy().removeSponsorSegments, isTrue);
+    expect(
+        MusicOfflinePolicy.fromJson({'quality': 'balanced', 'wifiOnly': true}),
+        const MusicOfflinePolicy(
+            quality: MusicOfflineQuality.balanced,
+            wifiOnly: true,
+            removeSponsorSegments: false));
+  });
+
+  test(
+      'a checked download retries a failed SponsorBlock lookup and accepts no marks',
+      () async {
+    final remote = await audioVideo(video.videoId);
+    var lookups = 0;
+    service =
+        _DownloadService((_) async => remote, sponsors: (id, categories) async {
+      if (++lookups == 1) {
+        throw http.ClientException('fixture lookup unavailable');
+      }
+      return [];
+    });
+    await db.upsertDownload(video.copyWith(
+        audioOnly: true, musicPolicy: const MusicOfflinePolicy()));
+    await manager.setWifiOnly(false);
+    await waitFor((state) =>
+        state.videos.single.downloadFailed && state.downloadProgresses.isEmpty);
+    final failed = db.getDownloadByVideoId(video.videoId)!;
+    expect(failed.downloadFailureReason, DownloadFailureReason.sponsorEdit);
+    expect(await File(await failed.effectivePath).exists(), isFalse);
+    await manager.retryDownload(failed);
+    await waitFor((state) => state.videos.single.downloadComplete);
+    final full = db.getDownloadByVideoId(video.videoId)!;
+    expect(lookups, 2);
+    expect(full.sponsorSegmentsRemoved, isFalse);
+    expect(full.downloadFailureReason, isNull);
+    expect(await File(await full.effectivePath).readAsBytes(),
+        [0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  test(
+      'retry without SponsorBlock preserves transferred media and the new choice on restart',
+      () async {
+    var mediaRequests = 0;
+    final remote =
+        await audioVideo(video.videoId, onRequest: (_) => mediaRequests++);
+    var lookups = 0;
+    service = _DownloadService((_) async => remote, sponsors: (_, __) async {
+      lookups++;
+      throw http.ClientException('lookup unavailable');
+    });
+    await db.upsertDownload(video.copyWith(
+        audioOnly: true, musicPolicy: const MusicOfflinePolicy()));
+    await manager.setWifiOnly(false);
+    await waitFor((state) =>
+        state.videos.single.downloadFailed && state.downloadProgresses.isEmpty);
+    final failed = db.getDownloadByVideoId(video.videoId)!;
+    expect(failed.canRetryWithoutSponsorBlock, isTrue);
+    expect(mediaRequests, 1);
+    // The retry keeps its new choice even if the job cannot run immediately.
+    await manager.setWifiOnly(true);
+    await manager.retryWithoutSponsorBlock(failed);
+    await manager.close();
+    await openManager();
+    final queued = db.getDownloadByVideoId(video.videoId)!;
+    expect(queued.musicPolicy?.removeSponsorSegments, isFalse);
+    expect(queued.downloadFailed, isFalse);
+    await manager.setWifiOnly(false);
+    await waitFor((state) => state.videos.single.downloadComplete);
+    final saved = db.getDownloadByVideoId(video.videoId)!;
+    expect(await File(await saved.effectivePath).readAsBytes(),
+        [0, 1, 2, 3, 4, 5, 6, 7]);
+    expect(saved.sponsorSegmentsRemoved, isFalse);
+    expect(lookups, 1);
+    expect(mediaRequests, 1);
+    await manager.retryWithoutSponsorBlock(failed);
+    expect(db.getDownloadByVideoId(video.videoId), saved);
+  });
+
+  test(
+      'duplicate SponsorBlock choices distinguish checked jobs with no marks from unverified full copies',
+      () {
+    final legacy = video.copyWith(audioOnly: true, downloadComplete: true);
+    final noMarks = legacy.copyWith(musicPolicy: const MusicOfflinePolicy());
+    final edited = noMarks.copyWith(sponsorEditSignature: 'edited');
+    expect(legacy.conflictsWithSponsorChoice(true), isTrue);
+    expect(noMarks.conflictsWithSponsorChoice(true), isFalse);
+    expect(noMarks.conflictsWithSponsorChoice(false), isFalse);
+    expect(edited.conflictsWithSponsorChoice(false), isTrue);
+    expect(
+        noMarks
+            .copyWith(downloadComplete: false)
+            .conflictsWithSponsorChoice(false),
+        isTrue);
+  });
+
+  test('a Music download refuses to publish an unverified SponsorBlock cut',
+      () async {
+    final remote = await audioVideo(video.videoId);
+    service = _DownloadService((_) async => remote,
+        sponsors: (id, categories) async => [
+              SponsorSegment('skip', [2, 5], SponsorSegmentType.sponsor)
+            ]);
+    await openAndroidStorageManager(
+        audioExportProbe: (path, audio, token) async => (
+              duration: const Duration(seconds: 12),
+              codec: 'mp3',
+              streamCount: 1
+            ),
+        audioExportMux: (args, token) => File(args.last).writeAsBytes([1, 2]));
+    await db.upsertDownload(video.copyWith(
+        audioOnly: true,
+        musicFormat: MusicDownloadFormat.mp3,
+        musicPolicy: const MusicOfflinePolicy()));
+    await manager.setWifiOnly(false);
+    await waitFor((state) => state.videos.single.downloadFailed);
+    final saved = db.getDownloadByVideoId(video.videoId)!;
+    expect(saved.downloadComplete, isFalse);
+    expect(saved.sponsorSegmentsRemoved, isFalse);
+    expect(await File(await saved.effectivePath).exists(), isFalse);
   });
 
   test('music download caches enabled SponsorBlock data across restart',
@@ -3702,6 +4110,93 @@ void main() {
     });
   }
 
+  for (final (destination, allowed) in [
+    ('/file', true),
+    ('https://www.youtube.com/file', false),
+    ('https://media.example/file', false),
+  ]) {
+    test('queued audio restricts redirect $destination to its instance',
+        () async {
+      const bytes = [0, 1, 2, 3];
+      final owner = Server(
+          id: 'redirect-owner',
+          url: 'http://127.0.0.1:${mediaServer!.port}',
+          customHeaders: {'X-Instance-Key': 'fixture'});
+      const backup = Server(url: 'https://media.example');
+      await db.useServer(owner);
+      await db.upsertServer(backup);
+      await PlaybackInstanceFallback.save(db, backup.accountId);
+      final job = video.copyWith(accountId: owner.accountId, audioOnly: true);
+      await db.upsertDownload(job);
+      final metadataAccounts = <String?>[];
+      service = _DownloadService(
+          (id) async => Video(videoId: id, adaptiveFormats: [
+                AdaptiveFormat(
+                    null,
+                    '128000',
+                    null,
+                    '${owner.url}/audio',
+                    '251',
+                    'audio/webm',
+                    '${bytes.length}',
+                    '1',
+                    '',
+                    'webm',
+                    'opus',
+                    null,
+                    null),
+              ]),
+          onServer: (server) => metadataAccounts.add(server?.accountId));
+
+      final requests = <(String, String?)>[];
+      mediaServer!.listen((request) async {
+        requests
+            .add((request.uri.path, request.headers.value('X-Instance-Key')));
+        if (request.uri.path == '/audio') {
+          request.response.statusCode = HttpStatus.found;
+          request.response.headers.set(HttpHeaders.locationHeader, destination);
+        } else {
+          request.response.add(bytes);
+        }
+        await request.response.close();
+      });
+      final origins = <String>[];
+      await HttpOverrides.runZoned(() async {
+        await manager.setWifiOnly(false);
+        await waitFor((state) =>
+            state.videos.single.downloadComplete ||
+            state.videos.single.downloadFailed);
+      }, createHttpClient: (context) {
+        final client = _DirectHttpOverrides().createHttpClient(context);
+        client.findProxy = (_) => 'DIRECT';
+        client.connectionFactory = (uri, _, __) {
+          origins.add(uri.origin);
+          if (uri.origin != owner.url) {
+            throw StateError('Unexpected connection outside the fixture');
+          }
+          return Socket.startConnect(
+              InternetAddress.loopbackIPv4, mediaServer!.port);
+        };
+        return GatewayHttpClient(client);
+      });
+
+      final saved = db.getDownloadByVideoId(job.videoId)!;
+      expect(metadataAccounts, [owner.accountId]);
+      expect(origins, isNotEmpty);
+      expect(origins, everyElement(owner.url));
+      expect(
+          requests, [('/audio', 'fixture'), if (allowed) ('/file', 'fixture')]);
+      expect(saved.downloadComplete, allowed);
+      expect(saved.downloadFailed, !allowed);
+      if (allowed) {
+        expect(await File(await saved.downloadPath).readAsBytes(), bytes);
+      } else {
+        expect(saved.downloadFailureReason, DownloadFailureReason.origin);
+        expect(await File(await saved.downloadPath).exists(), isFalse);
+      }
+    });
+  }
+
   test('download rejects an unrelated media origin before opening a connection',
       () async {
     await db.upsertDownload(video.copyWith(audioOnly: true));
@@ -3840,6 +4335,61 @@ void main() {
     ]);
   }
 
+  for (final status in [
+    HttpStatus.notFound,
+    HttpStatus.gone,
+    HttpStatus.forbidden
+  ]) {
+    test(
+        'audio transfer HTTP $status preserves the route and the requested language',
+        () async {
+      final owner = await queueDownloadWithBackends();
+      await db.upsertDownload(
+          db.getDownloadByVideoId(video.videoId)!.copyWith(audioTrackId: 'en'));
+      final paths = <String>[];
+      mediaServer!.listen((request) async {
+        paths.add(request.uri.path);
+        if (request.uri.path == '/high') {
+          request.response.statusCode = status;
+        } else {
+          request.response.add([8, 7, 6, 5]);
+        }
+        await request.response.close();
+      });
+      final routes = <Server>[];
+      AdaptiveFormat track(
+              String path, String itag, String bitrate, String language) =>
+          AdaptiveFormat(null, bitrate, null, '${owner.url}/$path', itag,
+              'audio/webm', '4', '1', '', 'webm', 'opus', null, null,
+              audioTrack: AudioTrack(id: language, displayName: language));
+      service = _DownloadService(
+          (id) async => Video(videoId: id, adaptiveFormats: [
+                track('high', '251', '128000', 'en'),
+                track('wrong-language', '251', '192000', 'es'),
+                track('lower', '250', '80000', 'en'),
+              ]),
+          onServer: (server) => routes.add(server!));
+
+      await manager.setWifiOnly(false);
+      await waitFor((state) =>
+          state.videos.single.downloadComplete ||
+          state.videos.single.downloadFailed);
+      final denied = status == HttpStatus.forbidden;
+      expect(paths, denied ? ['/high'] : ['/high', '/lower']);
+      expect(routes.map((route) => route.accountId),
+          everyElement(owner.accountId));
+      expect(routes.map((route) => route.backendSelector!.selectedValue(route)),
+          denied ? ['one'] : ['one', 'one']);
+      final row = manager.state.videos.single;
+      expect(row.downloadComplete, !denied);
+      if (denied) {
+        expect(row.downloadFailureHttpStatus, HttpStatus.forbidden);
+      } else {
+        expect(await File(await row.effectivePath).readAsBytes(), [8, 7, 6, 5]);
+      }
+    });
+  }
+
   test('a playback grant edit preserves an active same-origin download',
       () async {
     mockMediaCompanionTransport();
@@ -3911,6 +4461,11 @@ void main() {
       final route = requested.last;
       final alternate = route.backendSelector!.selectedValue(route) == 'two';
       if (!alternate) return downloadRendition(id, route);
+      final refreshed = manager.state.downloadProgresses[id]!;
+      expect(refreshed.phase, DownloadPhase.preparing);
+      expect(refreshed.count, 0);
+      expect(refreshed.fraction, isNull);
+      expect(refreshed.bytesPerSecond, isNull);
       return Video(videoId: id, adaptiveFormats: [
         AdaptiveFormat(null, '128000', null, '${route.url}/audio', '140',
             'audio/mp4', '8', '2', '', 'mp4', 'aac', null, null),
@@ -4237,6 +4792,59 @@ void main() {
     expect(routes, ['ROUTE=one', 'ROUTE=one']);
     expect(db.getDownloadByVideoId(video.videoId)!.title, 'Edited title');
   });
+
+  for (final (description, finalQuery, canRenew) in [
+    ('expired', 'expire=1', true),
+    ('current', 'expire=4102444800', false),
+    ('ambiguous', 'expire=4102444800&expire=1', false),
+  ]) {
+    test('redirected signed media checks the $description final URL', () async {
+      final owner = await queueDownloadWithBackends();
+      final routes = <Server>[];
+      final paths = <String>[];
+      mediaServer!.listen((request) async {
+        paths.add(request.uri.path);
+        switch (request.uri.path) {
+          case '/audio':
+            request.response.statusCode = HttpStatus.found;
+            request.response.headers
+                .set(HttpHeaders.locationHeader, '/signed?$finalQuery');
+          case '/signed':
+            request.response.statusCode = HttpStatus.forbidden;
+          case '/fresh':
+            request.response.add(List.filled(8, 9));
+          default:
+            request.response.statusCode = HttpStatus.notFound;
+        }
+        await request.response.close();
+      });
+      service = _DownloadService((id) async {
+        final result = downloadRendition(id, routes.last);
+        result.adaptiveFormats!.single.url = routes.length == 1
+            ? '${owner.url}/audio?expire=${canRenew ? 4102444800 : 1}'
+            : '${owner.url}/fresh';
+        return result;
+      }, onServer: (server) => routes.add(server!));
+
+      await HttpOverrides.runZoned(() async {
+        await manager.setWifiOnly(false);
+        await waitFor((state) =>
+            state.videos.single.downloadComplete ||
+            state.videos.single.downloadFailed);
+      },
+          createHttpClient: (context) => GatewayHttpClient(
+              _DirectHttpOverrides().createHttpClient(context)));
+
+      expect(paths, ['/audio', '/signed', if (canRenew) '/fresh']);
+      expect(routes.map((route) => route.accountId),
+          everyElement(owner.accountId));
+      expect(routes.map((route) => route.backendSelector!.selectedValue(route)),
+          ['one', if (canRenew) 'one']);
+      final saved = db.getDownloadByVideoId(video.videoId)!;
+      expect(saved.downloadComplete, canRenew);
+      expect(saved.downloadFailed, !canRenew);
+    });
+  }
 
   for (final removeOriginal in [false, true]) {
     test(

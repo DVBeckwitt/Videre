@@ -142,11 +142,25 @@ class DownloadStorage {
 
   Future<String?> musicFileProof(DownloadedVideo file,
           {bool verifyCompletion = false}) async =>
-      (await _probeMusicFiles(file.profileId, [file],
-              expectedSha256:
-                  verifyCompletion ? file.playbackProvenance?.sha256 : null))
-          .firstOrNull
-          ?.identity;
+      _readyMusicFile(file, file.profileId)
+          ? audioFileProof(file, verifyCompletion: verifyCompletion)
+          : null;
+
+  /// Opens the owned audio descriptor, including Watch audio without Music
+  /// metadata. Older edits may have a descriptor but no saved output digest.
+  Future<String?> audioFileProof(DownloadedVideo file,
+      {bool verifyCompletion = false}) async {
+    if (!file.audioOnly || !_readyDownloadFile(file, file.profileId)) {
+      return null;
+    }
+    final proofs = await _probeFiles(file.profileId, [file],
+        privateUri: (file) async =>
+            Uri.file(await file.effectivePath).toString(),
+        expectedSha256: verifyCompletion
+            ? file.verifiedEditedSha256 ?? file.playbackProvenance?.sha256
+            : null);
+    return proofs.firstOrNull?.identity;
+  }
 
   /// Checks that completed owned files are still readable and captures an
   /// opaque native descriptor identity without reading their audio bytes.
@@ -237,13 +251,11 @@ class DownloadStorage {
   }
 
   Future<List<MusicFileProbe>> _probeMusicFiles(
-      String profileId, Iterable<DownloadedVideo> downloads,
-      {String? expectedSha256}) {
+      String profileId, Iterable<DownloadedVideo> downloads) {
     String? privateFolder;
     return _probeFiles(
       profileId,
       downloads.where((file) => _readyMusicFile(file, profileId)),
-      expectedSha256: expectedSha256,
       privateUri: (file) async {
         privateFolder ??= await _privateMusicFolder(profileId);
         return _privateMusicUri(privateFolder!, file);
@@ -363,7 +375,8 @@ class DownloadStorage {
         'folderUri': file.folderUri,
         'mime': file.mimeType,
         'expectedIdentity': expectedIdentity,
-        'expectedSha256': file.playbackProvenance?.sha256,
+        'expectedSha256':
+            file.verifiedEditedSha256 ?? file.playbackProvenance?.sha256,
         'byteLength': file.playbackProvenance?.byteLength,
       };
     } on Exception {

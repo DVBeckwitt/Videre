@@ -1,17 +1,20 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:flutter/material.dart';
 
 /// Recovery feedback stays visible independently of the fading player controls.
 class BackendRetryNotice extends StatelessWidget {
   final String? backendName;
   final int alternativeIndex;
+  final int alternativeLimit;
   final bool compact;
 
   const BackendRetryNotice(
       {super.key,
       this.backendName,
       this.alternativeIndex = 0,
+      this.alternativeLimit = PlaybackInstanceFallback.defaultBackendRetries,
       this.compact = false});
 
   @override
@@ -80,7 +83,8 @@ class BackendRetryNotice extends StatelessWidget {
                         if (showCount) ...[
                           const SizedBox(height: 4),
                           Text(
-                            locals.backendAlternativeProgress(alternativeIndex),
+                            locals.backendAlternativeProgress(
+                                alternativeIndex, alternativeLimit),
                             maxLines: 1,
                             overflow: TextOverflow.ellipsis,
                             style: detailStyle,

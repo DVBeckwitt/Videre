@@ -624,6 +624,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
     String? artistId,
     String? artistName,
     String? initialQuery,
+    bool initialMusicOnly = false,
     Duration startAt = Duration.zero,
     bool embedded = false,
     List<PageRouteInfo>? children,
@@ -641,6 +642,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
             artistId: artistId,
             artistName: artistName,
             initialQuery: initialQuery,
+            initialMusicOnly: initialMusicOnly,
             startAt: startAt,
             embedded: embedded,
           ),
@@ -668,6 +670,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
         artistId: args.artistId,
         artistName: args.artistName,
         initialQuery: args.initialQuery,
+        initialMusicOnly: args.initialMusicOnly,
         startAt: args.startAt,
         embedded: args.embedded,
       );
@@ -688,6 +691,7 @@ class MusicRouteArgs {
     this.artistId,
     this.artistName,
     this.initialQuery,
+    this.initialMusicOnly = false,
     this.startAt = Duration.zero,
     this.embedded = false,
   });
@@ -714,13 +718,15 @@ class MusicRouteArgs {
 
   final String? initialQuery;
 
+  final bool initialMusicOnly;
+
   final Duration startAt;
 
   final bool embedded;
 
   @override
   String toString() {
-    return 'MusicRouteArgs{key: $key, videoId: $videoId, artistCredits: $artistCredits, queue: $queue, queueTitle: $queueTitle, cardOrigin: $cardOrigin, startIndex: $startIndex, playlistId: $playlistId, artistId: $artistId, artistName: $artistName, initialQuery: $initialQuery, startAt: $startAt, embedded: $embedded}';
+    return 'MusicRouteArgs{key: $key, videoId: $videoId, artistCredits: $artistCredits, queue: $queue, queueTitle: $queueTitle, cardOrigin: $cardOrigin, startIndex: $startIndex, playlistId: $playlistId, artistId: $artistId, artistName: $artistName, initialQuery: $initialQuery, initialMusicOnly: $initialMusicOnly, startAt: $startAt, embedded: $embedded}';
   }
 }
 

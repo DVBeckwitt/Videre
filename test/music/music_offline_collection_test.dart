@@ -175,6 +175,22 @@ void main() {
     expect(CachedMusicPlayback.of(result.last)?.rendition, rendition);
   });
 
+  test('offline-only results pin the verified edited audio and its duration',
+      () async {
+    // A first-release cut-list hash differs from the real output digest in provenance.
+    final edited = _download().copyWith(sponsorEditSignature: 'd' * 64);
+    await database.upsertDownload(edited);
+    final song = _song.copyWith(lengthSeconds: 30);
+    final pinned = (await resolve([song])).single!;
+    expect(pinned.explicitMusicDownload,
+        musicDownloadFileFingerprint(edited, _fileIdentity));
+    expect(pinned.lengthSeconds, edited.lengthSeconds);
+    expect(downloadProbes, 1);
+    await database
+        .upsertDownload(edited.copyWith(sponsorEditSignature: 'c' * 64));
+    expect(await resolve([pinned]), [null]);
+  });
+
   test('drops a device playlist occurrence after its folder grant is revoked',
       () async {
     final deviceProof = 'd' * 64;

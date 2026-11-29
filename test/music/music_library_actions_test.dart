@@ -2249,6 +2249,33 @@ void main() {
     expect(db.getDownloadByVideoId(first.videoId), watch);
   });
 
+  testWidgets(
+      'Music identifies an existing full recording after an edited download request',
+      (tester) async {
+    final full = DownloadedVideo(
+        videoId: first.videoId,
+        title: 'Original',
+        audioOnly: true,
+        musicMetadata: first.musicMetadata,
+        downloadComplete: true,
+        lengthSeconds: 20,
+        quality: 'audio');
+    await tester.runAsync(() => db.upsertDownload(full));
+    await show(tester,
+        body: BlocProvider<DownloadManagerCubit>.value(
+            value: _Downloads(acceptsDownload: false),
+            child: const MusicLibraryActions(videos: [first])));
+    await tester.tap(find.byTooltip('Music actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download audio'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download'));
+    await tester.pumpAndSettle();
+    final locals = AppLocalizations.of(tester.element(find.byType(Scaffold)))!;
+    expect(find.text(locals.downloadExistingSponsorChoice(1)), findsOneWidget);
+    expect(db.getDownloadByVideoId(first.videoId)?.toJson(), full.toJson());
+  });
+
   for (final action in ['Save song', 'Save to playlist', 'Download audio']) {
     testWidgets('open $action menu keeps the track it was opened for',
         (tester) async {
@@ -2283,6 +2310,11 @@ void main() {
           await tester.tap(find.text('Watch Later'));
         }
         if (action == 'Download audio') {
+          final sponsorChoice = find.widgetWithText(
+              CheckboxListTile, 'Remove SponsorBlock segments');
+          expect(tester.widget<CheckboxListTile>(sponsorChoice).value, isTrue);
+          await tester.tap(sponsorChoice);
+          await tester.pumpAndSettle();
           await tester.tap(find.byType(DropdownButton<MusicOfflineQuality>));
           await tester.pumpAndSettle();
           await tester.tap(find.text('Data saver').hitTestable().last);
@@ -2324,7 +2356,9 @@ void main() {
         expect(
             downloads.calls.single.musicPolicy,
             const MusicOfflinePolicy(
-                quality: MusicOfflineQuality.dataSaver, wifiOnly: true));
+                quality: MusicOfflineQuality.dataSaver,
+                wifiOnly: true,
+                removeSponsorSegments: false));
       }
     });
   }

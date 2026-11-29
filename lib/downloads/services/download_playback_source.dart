@@ -55,6 +55,7 @@ Future<Video?> prepareDownloadedPlaybackVideo({
     final download = database.getDownloadByVideoId(video.videoId);
     if (download == null ||
         download.playbackProvenance == null ||
+        download.sponsorSegmentsRemoved ||
         !download.downloadComplete ||
         download.downloadFailed ||
         download.storageFailed ||
@@ -138,6 +139,7 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
     final proof = download?.playbackProvenance;
     if (download == null ||
         proof == null ||
+        download.sponsorSegmentsRemoved ||
         !download.downloadComplete ||
         download.downloadFailed ||
         download.storageFailed ||

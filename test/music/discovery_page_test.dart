@@ -588,6 +588,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(router.pushed, isA<MusicRoute>());
     expect((router.pushed!.args as MusicRouteArgs).artistId, artworkId);
+    expect((router.pushed!.args as MusicRouteArgs).artistName, artist);
 
     await openStarterArtists(tester);
     final label = find.descendant(of: draft, matching: find.text(artist));

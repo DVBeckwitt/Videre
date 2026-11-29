@@ -115,7 +115,7 @@ enum HomeDataSource {
             small: small,
             animateDownload: true,
             communityBrowse: true,
-            paginatedVideoList: SingleEndpointList(service.getTrending),
+            paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.trending),
           )),
       (HomeDataSource.subscription) when !small =>
         Subscriptions(nestedScroll: nestedScroll),
@@ -137,7 +137,7 @@ enum HomeDataSource {
             small: small,
             animateDownload: true,
             communityBrowse: true,
-            paginatedVideoList: SingleEndpointList(service.getPopular),
+            paginatedVideoList: PublicVideoFeedList(PublicVideoFeed.popular),
           )),
       (HomeDataSource.playlist) => SizedBox(
           height: compactHeight,
@@ -227,7 +227,10 @@ class HomeLayout {
 
   set dbBigSource(String value) {
     bigSource = HomeDataSource.values
-            .where((element) => element.name == value)
+            .where((element) =>
+                element.name == value &&
+                element.big &&
+                element.showOn != HomeDataSourceAppearance.tv)
             .firstOrNull ??
         HomeDataSource.trending;
   }
@@ -235,13 +238,15 @@ class HomeLayout {
   List<String> get dbSmallSources => smallSources.map((e) => e.name).toList();
 
   set dbSmallSources(List<String> values) {
-    smallSources = values
-        .map((e) =>
-            HomeDataSource.values
-                .where((element) => element.name == e)
-                .firstOrNull ??
-            HomeDataSource.trending)
-        .toList();
+    final available = {
+      for (final source in HomeDataSource.values)
+        if (source.small && source.showOn != HomeDataSourceAppearance.tv)
+          source.name: source
+    };
+    smallSources = {
+      for (final value in values)
+        if (available[value] case final source?) source
+    }.toList();
   }
 
   factory HomeLayout.fromJson(Map<String, dynamic> json) =>

@@ -169,7 +169,8 @@ class _MusicLyricsReaderState extends State<MusicLyricsReader> {
 
   Duration? _seekLimit(PlayerCubit player) {
     final state = player.state;
-    if (player.openingMusicEntry != null ||
+    if (state.hasEditedDownloadTimeline ||
+        player.openingMusicEntry != null ||
         state.currentlyPlaying?.liveNow == true ||
         (isLocalMusicPlaybackId(state.currentQueueId) &&
             !player.canSeekCurrentMedia)) {
