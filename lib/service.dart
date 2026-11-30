@@ -2461,55 +2461,111 @@ class Service {
     });
   }
 
-  Future<UserFeed> getUserFeed(
-      {int? maxResults,
-      int? page,
-      bool saveLastSeen = true,
-      Server? serverOverride,
-      Future<void> Function(Server)? beforeRequest}) async {
-    if (beforeRequest != null && serverOverride != null) {
-      await beforeRequest(serverOverride);
-    }
-    final req = await buildRequest(urlGetUserFeed,
-        query: {
-          'max_results': maxResults?.toString(),
-          'page': page?.toString()
-        },
-        authenticated: true,
-        serverOverride: serverOverride);
-
-    Future<void> check() async {
-      if (beforeRequest != null) await beforeRequest(req.server!);
-    }
-
-    final response =
-        await _get(req, beforeRequest: beforeRequest == null ? null : check);
-    await check();
-    var feed = UserFeed.fromInstance(handleResponse(response));
-    feed.videos = (await postProcessVideos(feed.videos ?? [])).cast();
-    await check();
-    feed.notifications =
-        (await postProcessVideos(feed.notifications ?? [])).cast();
-    await check();
-
-    // A later page cannot advance the notification cursor.
-    if (saveLastSeen && (page ?? 1) == 1) {
-      var videos = List.from(feed.notifications ?? [], growable: true);
-      videos.addAll(feed.videos ?? []);
-      if (videos.isNotEmpty) {
-        var toSave = SubscriptionNotification(
-            videos.first.videoId, DateTime.now().millisecondsSinceEpoch);
-        if (req.server != null) {
-          await fileDb
-              .forAccount(req.server!)
-              .setLastSubscriptionNotification(toSave);
-          await check();
-        }
+  // A subscription source must finish even if request construction, optional
+  // enrichment, or notification storage stalls. The expiry guard prevents a
+  // late response from starting another request or advancing a feed cursor.
+  Future<T> _boundedFeedRead<T>(Future<T> Function(void Function()) read) {
+    final database = db;
+    final profile = database.profileId;
+    final session = _sessionRevision;
+    final proxy = NetworkProxy.instance.revision;
+    var expired = false;
+    void checkDeadline() {
+      if (expired) throw TimeoutException('Feed request expired.');
+      if (!identical(database, db) ||
+          profile != database.profileId ||
+          session != _sessionRevision ||
+          NetworkProxy.instance.isChanging ||
+          proxy != NetworkProxy.instance.revision) {
+        throw StateError('The feed connection changed.');
       }
     }
 
-    return feed;
+    return read(checkDeadline).timeout(const Duration(seconds: 21),
+        onTimeout: () {
+      expired = true;
+      throw TimeoutException('Feed request expired.');
+    });
   }
+
+  Future<List<Video>> _postProcessFeedVideos(
+      List<Video> rows, IDbClient owner) async {
+    final filtered = await postProcessVideos(rows, enrichResults: false);
+    try {
+      // Optional title and thumbnail metadata must not hide usable uploads.
+      return await DeArrow.processVideos(filtered,
+          owner: owner, timeout: const Duration(seconds: 4));
+    } catch (_) {
+      return filtered;
+    }
+  }
+
+  Future<void> _saveFeedCursor(Future<void> Function() save) async {
+    try {
+      await save().timeout(const Duration(seconds: 1));
+    } catch (error) {
+      // Notification bookkeeping is independent of whether this page has
+      // usable videos. An unavailable store must not discard the page.
+      log.warning(
+          'Could not save feed notification cursor: ${error.runtimeType}');
+    }
+  }
+
+  Future<UserFeed> getUserFeed(
+          {int? maxResults,
+          int? page,
+          bool saveLastSeen = true,
+          Server? serverOverride,
+          Future<void> Function(Server)? beforeRequest}) =>
+      _boundedFeedRead((checkDeadline) async {
+        final owner = db.forProfile(db.profileId);
+        if (beforeRequest != null && serverOverride != null) {
+          await beforeRequest(serverOverride);
+        }
+        checkDeadline();
+        final req = await buildRequest(urlGetUserFeed,
+            query: {
+              'max_results': maxResults?.toString(),
+              'page': page?.toString()
+            },
+            authenticated: true,
+            serverOverride: serverOverride);
+
+        Future<void> check() async {
+          checkDeadline();
+          if (beforeRequest != null) await beforeRequest(req.server!);
+          checkDeadline();
+        }
+
+        final response = await _get(req, beforeRequest: check);
+        await check();
+        var feed = UserFeed.fromInstance(handleResponse(response));
+        final processed = await Future.wait([
+          _postProcessFeedVideos(feed.videos ?? [], owner),
+          _postProcessFeedVideos(feed.notifications ?? [], owner),
+        ]);
+        feed.videos = processed[0];
+        feed.notifications = processed[1];
+        await check();
+
+        // A later page cannot advance the notification cursor.
+        if (saveLastSeen && (page ?? 1) == 1) {
+          var videos = List.from(feed.notifications ?? [], growable: true);
+          videos.addAll(feed.videos ?? []);
+          if (videos.isNotEmpty) {
+            var toSave = SubscriptionNotification(
+                videos.first.videoId, DateTime.now().millisecondsSinceEpoch);
+            if (req.server != null) {
+              await _saveFeedCursor(() => fileDb
+                  .forAccount(req.server!)
+                  .setLastSubscriptionNotification(toSave));
+              await check();
+            }
+          }
+        }
+
+        return feed;
+      });
 
   Future<List<SponsorSegment>> getSponsorSegments(
       String videoId, List<SponsorSegmentType> categories) async {
@@ -3031,11 +3087,13 @@ class Service {
           {bool saveLastSeen = true,
           Server? serverOverride,
           ChannelSortBy sortBy = ChannelSortBy.newest}) =>
-      _getChannelVideos(channelId, continuation,
+      _boundedFeedRead((checkDeadline) => _getChannelVideos(
+          channelId, continuation,
           saveLastSeen: saveLastSeen,
           serverOverride: serverOverride,
           sortBy: sortBy,
-          enrichResults: true);
+          enrichResults: true,
+          feedDeadline: checkDeadline));
 
   Future<VideosWithContinuation> getMusicChannelVideos(String channelId,
           Server server, Future<void> Function() beforeRequest,
@@ -3055,7 +3113,9 @@ class Service {
       required ChannelSortBy sortBy,
       required bool enrichResults,
       Future<void> Function()? beforeRequest,
+      void Function()? feedDeadline,
       void Function(List<Video>)? onSourceVideos}) async {
+    final owner = feedDeadline == null ? null : db.forProfile(db.profileId);
     final req = await buildRequest(urlGetChannelVideos,
         pathParams: {':id': channelId},
         query: {
@@ -3063,7 +3123,15 @@ class Service {
           'sort_by': sortBy.name,
         },
         serverOverride: serverOverride);
-    final response = await _get(req, beforeRequest: beforeRequest);
+    Future<void> check() async {
+      feedDeadline?.call();
+      if (beforeRequest != null) await beforeRequest();
+      feedDeadline?.call();
+    }
+
+    final response = await _get(req,
+        beforeRequest: feedDeadline == null ? beforeRequest : check);
+    feedDeadline?.call();
 
     final data = handleResponse(response);
     if (!enrichResults &&
@@ -3075,16 +3143,18 @@ class Service {
     }
     var videosWithContinuation = VideosWithContinuation.fromJson(data);
     onSourceVideos?.call(videosWithContinuation.videos);
-    videosWithContinuation.videos = (await postProcessVideos(
-            videosWithContinuation.videos,
-            enrichResults: enrichResults))
-        .cast();
+    videosWithContinuation.videos = owner != null
+        ? await _postProcessFeedVideos(videosWithContinuation.videos, owner)
+        : await postProcessVideos(videosWithContinuation.videos,
+            enrichResults: enrichResults);
+    feedDeadline?.call();
 
     if (saveLastSeen && videosWithContinuation.videos.isNotEmpty) {
-      await fileDb
+      await _saveFeedCursor(() => fileDb
           .forAccount(req.server!)
           .setChannelNotificationLastViewedVideo(
-              channelId, videosWithContinuation.videos.first.videoId);
+              channelId, videosWithContinuation.videos.first.videoId));
+      feedDeadline?.call();
     }
     return videosWithContinuation;
   }

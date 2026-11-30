@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clipious/content_filter/community_models.dart';
 import 'package:clipious/utils/extensions/list_unique.dart';
 import 'package:clipious/utils/models/item_with_continuation.dart';
@@ -160,17 +162,97 @@ class _SubscriptionFeedChanged extends StateError {
   _SubscriptionFeedChanged() : super('The subscription source changed.');
 }
 
+/// A page has one shared deadline, so a large on-device subscription list
+/// cannot turn several individually bounded requests into a very long wait.
+class _SubscriptionPageOperation {
+  final Duration sourceTimeout;
+  final _retired = Completer<void>();
+  final _workExpired = Completer<void>();
+  final _batchExpired = Completer<void>();
+  late final Timer _workTimer;
+  late final Timer _batchTimer;
+
+  _SubscriptionPageOperation(this.sourceTimeout, Duration batchTimeout) {
+    // Reserve part of the page budget for the final account validation, even
+    // when a stalled channel has used the entire request budget.
+    final fraction = batchTimeout ~/ 10;
+    final reserve = fraction < const Duration(seconds: 1)
+        ? fraction
+        : const Duration(seconds: 1);
+    _workTimer = Timer(batchTimeout - reserve, _workExpired.complete);
+    _batchTimer = Timer(batchTimeout, _batchExpired.complete);
+  }
+
+  bool get retired => _retired.isCompleted;
+  bool get workExpired => _workExpired.isCompleted;
+
+  void retire() {
+    if (!retired) _retired.complete();
+  }
+
+  Future<T> run<T>(Future<T> Function() work,
+      {bool finalCheck = false, VoidCallback? onSourceTimeout}) async {
+    final deadline = finalCheck ? _batchExpired : _workExpired;
+    if (retired) throw _SubscriptionFeedChanged();
+    if (deadline.isCompleted) {
+      throw TimeoutException('Subscription page expired.');
+    }
+    final sourceExpired = Completer<void>();
+    final timer = Timer(sourceTimeout, () {
+      onSourceTimeout?.call();
+      sourceExpired.complete();
+    });
+    try {
+      return await Future.any<T>([
+        Future.sync(work),
+        _retired.future.then<T>((_) => throw _SubscriptionFeedChanged()),
+        deadline.future.then<T>(
+            (_) => throw TimeoutException('Subscription page expired.')),
+        sourceExpired.future.then<T>(
+            (_) => throw TimeoutException('Subscription source expired.')),
+      ]);
+    } finally {
+      timer.cancel();
+    }
+  }
+
+  void close() {
+    retire();
+    _workTimer.cancel();
+    _batchTimer.cancel();
+  }
+}
+
 /// The account feed and on-device subscriptions share the same page cursors.
 class SubscriptionVideoList extends PaginatedList<Video> {
   final ValueListenable<SubscriptionChannelFilter?>? channelFilter;
+  final Duration sourceTimeout;
+  final Duration batchTimeout;
+  static const _maximumConcurrentChannels = 4;
   final maxResults = 50;
   int page = 1;
   bool hasMoreOnline = true;
   bool _retryOnlinePage = false;
+  bool _lastLoadHadPartialFailure = false;
   Set<String> _seenVideoIds = {};
   Map<String, String?> continuations = {};
+  List<String> _deferredChannels = [];
 
-  SubscriptionVideoList({this.channelFilter});
+  SubscriptionVideoList({
+    this.channelFilter,
+    this.sourceTimeout = const Duration(seconds: 22),
+    this.batchTimeout = const Duration(seconds: 30),
+  });
+
+  /// An automatic search through hidden pages may advance healthy sources,
+  /// but should never repeatedly retry a partial failure or an empty group.
+  bool get canAutomaticallyPage {
+    final filter = channelFilter?.value;
+    return filter != null &&
+        (filter.exclude || filter.channelIds.isNotEmpty) &&
+        !_lastLoadHadPartialFailure &&
+        getHasMore();
+  }
 
   @override
   late final Listenable changes =
@@ -206,6 +288,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
 
   @override
   Future<List<Video>> getItems() async {
+    _lastLoadHadPartialFailure = true;
     final database = db;
     final profileId = database.profileId;
     final owner = database.forProfile(profileId);
@@ -221,9 +304,11 @@ class SubscriptionVideoList extends PaginatedList<Video> {
         revision == SubscriptionAccount.revision.value &&
         !NetworkProxy.instance.isChanging &&
         proxyRevision == NetworkProxy.instance.revision;
-    final account = await SubscriptionAccount.resolve(owner);
-    if (!current()) throw _SubscriptionFeedChanged();
-    var admittedAccount = account;
+    final operation = _SubscriptionPageOperation(sourceTimeout, batchTimeout);
+    Future<void> retireForProxy() async => operation.retire();
+    SubscriptionAccount.revision.addListener(operation.retire);
+    NetworkProxy.instance.addBeforeApply(retireForProxy);
+
     Future<void> check(Server requested) async {
       if (!current()) throw _SubscriptionFeedChanged();
       final latest = await SubscriptionAccount.resolve(owner);
@@ -232,97 +317,168 @@ class SubscriptionVideoList extends PaginatedList<Video> {
           !BackendPlayback(requested).matchesConnection(latest)) {
         throw _SubscriptionFeedChanged();
       }
-      admittedAccount = requested;
     }
 
-    if (account != null) await check(account);
-    Server? playback;
     try {
-      playback = await owner.getCurrentlySelectedServer();
-    } on NoServerSelected {
-      // An empty profile has no instance to fetch channel uploads from.
-    }
-    final offlineSubs = await owner.getOfflineSubscriptions();
-    if (!current()) throw _SubscriptionFeedChanged();
-    var nextHasMoreOnline = account != null && hasMoreOnline;
-    Object? remoteError;
-    StackTrace? remoteStack;
-    List<Video> videos = [];
-
-    if (nextHasMoreOnline) {
+      final account =
+          await operation.run(() => SubscriptionAccount.resolve(owner));
+      if (!current()) throw _SubscriptionFeedChanged();
+      var admittedAccount = account;
+      if (account != null) await operation.run(() => check(account));
+      Server? playback;
       try {
-        final feed = await api.getUserFeed(
-            page: page,
-            maxResults: maxResults,
-            serverOverride: account,
-            beforeRequest: check);
-        videos.addAll(feed.notifications ?? []);
-        videos.addAll(feed.videos ?? []);
-        nextHasMoreOnline = (feed.receivedCount ?? videos.length) >= maxResults;
-      } on _SubscriptionFeedChanged {
-        rethrow;
-      } catch (error, stack) {
-        remoteError = error;
-        remoteStack = stack;
+        playback = await operation.run(owner.getCurrentlySelectedServer);
+      } on NoServerSelected {
+        // An empty profile has no instance to fetch channel uploads from.
       }
-    }
-    final channels = <Future<List<Video>>>[];
-    final nextContinuations = <String, String?>{};
-    Object? channelError;
-    StackTrace? channelStack;
+      final offlineSubs = await operation.run(owner.getOfflineSubscriptions);
+      if (!current()) throw _SubscriptionFeedChanged();
+      var nextHasMoreOnline = account != null && hasMoreOnline;
+      Object? remoteError;
+      StackTrace? remoteStack;
+      List<Video> videos = [];
 
-    for (final offlineSub in offlineSubs) {
-      if (playback == null) break;
-      final continuation = continuations[offlineSub.channelId];
-      if (continuation == _done) {
-        nextContinuations[offlineSub.channelId] = _done;
-        continue;
-      }
-
-      Future<List<Video>> loadVideos() async {
-        final id = offlineSub.channelId;
+      Future<void> loadAccount() async {
+        if (!nextHasMoreOnline) return;
+        var active = true;
         try {
-          final response = await api.getChannelVideos(id, continuation,
-              serverOverride: playback);
-          nextContinuations[id] = response.continuation ?? _done;
-          return [
-            for (final video in response.videos)
-              _channelId(video) == null ? video.copyWith(authorId: id) : video
-          ];
+          final feed = await operation.run(
+              () => api.getUserFeed(
+                  page: page,
+                  maxResults: maxResults,
+                  serverOverride: account,
+                  beforeRequest: (requested) async {
+                    void checkActive() {
+                      if (!active ||
+                          operation.retired ||
+                          operation.workExpired) {
+                        throw _SubscriptionFeedChanged();
+                      }
+                    }
+
+                    checkActive();
+                    await check(requested);
+                    checkActive();
+                    admittedAccount = requested;
+                  }),
+              onSourceTimeout: () => active = false);
+          videos.addAll(feed.notifications ?? []);
+          videos.addAll(feed.videos ?? []);
+          nextHasMoreOnline =
+              (feed.receivedCount ?? videos.length) >= maxResults;
+        } on _SubscriptionFeedChanged {
+          operation.retire();
+          rethrow;
         } catch (error, stack) {
-          channelError ??= error;
-          channelStack ??= stack;
-          // A failed first page also needs an entry so Load more can retry it.
-          nextContinuations[id] = continuation;
-          return [];
+          remoteError = error;
+          remoteStack = stack;
+        } finally {
+          active = false;
         }
       }
 
-      channels.add(loadVideos());
-    }
-    final localUploads = (await Future.wait(channels)).expand((page) => page);
-    if (channelError != null && localUploads.isEmpty) {
-      // Keep all cursors intact if none of the requested channels supplied a row.
-      Error.throwWithStackTrace(channelError!, channelStack!);
-    }
-    videos.addAll(localUploads);
+      final offlineIds = <String>{
+        if (playback != null)
+          for (final sub in offlineSubs) sub.channelId,
+      };
+      final nextContinuations = {
+        for (final id in offlineIds) id: continuations[id],
+      };
+      // Prioritize channels not dispatched by the last bounded page so a
+      // permanently slow first group cannot starve the rest of the list.
+      final filter = channelFilter?.value;
+      final preferred = filter == null || filter.exclude
+          ? const <String>{}
+          : filter.channelIds;
+      final queued = {
+        ..._deferredChannels
+            .where((id) => offlineIds.contains(id) && preferred.contains(id)),
+        ..._deferredChannels.where(offlineIds.contains),
+        ...offlineIds.where(preferred.contains),
+        ...offlineIds,
+      }.where((id) => continuations[id] != _done).toList();
+      final localUploads = <String, List<Video>>{};
+      Object? channelError;
+      StackTrace? channelStack;
+      var nextChannel = 0;
 
-    videos = videos.unique(
-      (element) => element.videoId,
-    );
-    videos.sort((a, b) => (b.published ?? 0).compareTo(a.published ?? 0));
+      Future<void> loadLocalChannels() async {
+        while (!operation.workExpired && nextChannel < queued.length) {
+          if (!current() || operation.retired) {
+            operation.retire();
+            throw _SubscriptionFeedChanged();
+          }
+          final id = queued[nextChannel++];
+          try {
+            final response = await operation.run(() => api.getChannelVideos(
+                id, continuations[id],
+                serverOverride: playback));
+            nextContinuations[id] = response.continuation ?? _done;
+            localUploads[id] = [
+              for (final video in response.videos)
+                _channelId(video) == null
+                    ? video.copyWith(authorId: id)
+                    : video,
+            ];
+          } on _SubscriptionFeedChanged {
+            operation.retire();
+            rethrow;
+          } catch (error, stack) {
+            channelError ??= error;
+            channelStack ??= stack;
+            // The failed source retains its next cursor. Do not reuse a
+            // timed-out worker slot during this page: the underlying I/O may
+            // still be in flight, and queued channels can be tried next time.
+            if (error is TimeoutException) return;
+          }
+        }
+      }
 
-    if (admittedAccount case final admitted?) await check(admitted);
-    if (!current()) throw _SubscriptionFeedChanged();
-    // Keep the failed account page for a later load when local uploads
-    // supplied the visible results. Without results, preserve normal Retry.
-    if (remoteError != null && videos.isEmpty) {
-      Error.throwWithStackTrace(remoteError, remoteStack!);
+      await Future.wait([
+        loadAccount(),
+        for (var i = 0;
+            i < queued.length && i < _maximumConcurrentChannels;
+            i++)
+          loadLocalChannels(),
+      ]);
+      for (final id in offlineIds) {
+        videos.addAll(localUploads[id] ?? []);
+      }
+
+      videos = videos.unique((element) => element.videoId);
+      videos.sort((a, b) => (b.published ?? 0).compareTo(a.published ?? 0));
+
+      if (admittedAccount case final admitted?) {
+        await operation.run(() => check(admitted), finalCheck: true);
+      }
+      if (!current() || operation.retired) throw _SubscriptionFeedChanged();
+      final deferred = queued.skip(nextChannel).toList();
+      final partialFailure =
+          remoteError != null || channelError != null || deferred.isNotEmpty;
+      // A failed page is retried without advancing any cursors when it
+      // produced no usable rows. Retain successful account or local rows
+      // instead of discarding them because a different source failed.
+      _deferredChannels = deferred;
+      if (partialFailure && videos.isEmpty) {
+        if (remoteError != null) {
+          Error.throwWithStackTrace(remoteError!, remoteStack!);
+        }
+        if (channelError != null) {
+          Error.throwWithStackTrace(channelError!, channelStack!);
+        }
+        throw TimeoutException('Subscription channels were deferred.');
+      }
+
+      hasMoreOnline = nextHasMoreOnline;
+      _retryOnlinePage = remoteError != null;
+      continuations = nextContinuations;
+      _lastLoadHadPartialFailure = partialFailure;
+      return videos.where((video) => _seenVideoIds.add(video.videoId)).toList();
+    } finally {
+      SubscriptionAccount.revision.removeListener(operation.retire);
+      NetworkProxy.instance.removeBeforeApply(retireForProxy);
+      operation.close();
     }
-    hasMoreOnline = nextHasMoreOnline;
-    _retryOnlinePage = remoteError != null;
-    continuations = nextContinuations;
-    return videos.where((video) => _seenVideoIds.add(video.videoId)).toList();
   }
 
   @override
@@ -352,6 +508,8 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     _retryOnlinePage = false;
     _seenVideoIds = {};
     continuations = {};
+    // Scheduling priority is not a cursor. Keep it across failed refreshes so
+    // retry can reach channels deferred behind permanently stalled requests.
     try {
       return await getItems();
     } catch (_) {

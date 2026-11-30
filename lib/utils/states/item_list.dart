@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:bloc/bloc.dart';
+import 'package:flutter/foundation.dart' show setEquals;
 import 'package:flutter/material.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
@@ -49,30 +50,61 @@ ItemListErrors _publicFeedError(Object err) {
 }
 
 class ItemListCubit<T> extends Cubit<ItemListState<T>> {
+  // A channel group may be absent from several account-feed pages. Bound the
+  // search per action; the explicit Load more control remains available.
+  static const _additionalGroupPages = 3;
   final ScrollController scrollController = ScrollController();
   Timer? _loadMoreTimer;
   bool _loading = false;
+  bool _sourceReloadPending = false;
   int _sourceRevision = 0;
   Completer<void>? _loadComplete;
   Future<List<T>> Function()? _failedLoad;
+  bool _failedLoadAppends = false;
   late List<T> _items;
+  SubscriptionChannelFilter? _lastChannelFilter;
+  int _filterRevision = 0;
+
+  SubscriptionVideoList? get _subscriptionList {
+    final list = state.itemList;
+    return list is SubscriptionVideoList ? list as SubscriptionVideoList : null;
+  }
 
   ItemListCubit(super.initialState) {
     _items = state.items;
+    _lastChannelFilter = _subscriptionList?.channelFilter?.value;
     state.itemList.changes?.addListener(_visibilityChanged);
     state.itemList.sourceChanges?.addListener(_sourceChanged);
     onReady();
   }
 
   void _visibilityChanged() {
-    if (!isClosed) {
-      emit(state.copyWith(items: state.itemList.visibleItems(_items)));
+    if (isClosed) return;
+    final filter = _subscriptionList?.channelFilter?.value;
+    final previous = _lastChannelFilter;
+    final changed = previous?.exclude != filter?.exclude ||
+        !setEquals(previous?.channelIds, filter?.channelIds);
+    _lastChannelFilter = filter;
+    if (changed) _filterRevision++;
+    final items = state.itemList.visibleItems(_items);
+    emit(state.copyWith(items: items));
+    if (changed &&
+        items.isEmpty &&
+        !_loading &&
+        !_sourceReloadPending &&
+        state.error == ItemListErrors.none &&
+        _subscriptionList?.canAutomaticallyPage == true) {
+      // This action starts with an additional page rather than page one.
+      unawaited(loadItems(_appendPage,
+          appends: true, additionalGroupPages: _additionalGroupPages - 1));
     }
   }
 
   void _sourceChanged() {
     if (isClosed) return;
     final revision = ++_sourceRevision;
+    _sourceReloadPending = true;
+    _loadMoreTimer?.cancel();
     _items = [];
     _failedLoad = null;
     emit(state.copyWith(items: [], loading: true, error: ItemListErrors.none));
@@ -81,7 +113,8 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
 
   Future<void> _reloadSource(int revision) async {
     await _loadComplete?.future;
-    if (revision == _sourceRevision) {
+    if (!isClosed && revision == _sourceRevision) {
+      _sourceReloadPending = false;
       await loadItems(state.itemList.refresh);
     }
   }
@@ -102,7 +135,10 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   }
 
   void onScrollEvent([ScrollMetrics? metrics]) {
-    if (!isClosed && !_loading && state.itemList.getHasMore()) {
+    if (!isClosed &&
+        !_loading &&
+        !_sourceReloadPending &&
+        state.itemList.getHasMore()) {
       final position = metrics ??
           (scrollController.hasClients ? scrollController.position : null);
       if (position == null) return;
@@ -114,13 +150,17 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   }
 
   Future<void> getMoreItems() async {
-    if (!isClosed && !_loading && state.itemList.getHasMore()) {
-      await loadItems(() async {
-        List<T> items = await state.itemList.getMoreItems();
-        List<T> currentItems = List.from(_items)..addAll(items);
-        return currentItems;
-      });
+    if (!isClosed &&
+        !_loading &&
+        !_sourceReloadPending &&
+        state.itemList.getHasMore()) {
+      await loadItems(_appendPage, appends: true);
     }
+  }
+
+  Future<List<T>> _appendPage() async {
+    final items = await state.itemList.getMoreItems();
+    return List<T>.of(_items)..addAll(items);
   }
 
   Future<void> refreshItems() async {
@@ -135,24 +175,55 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   /// Retry the failed request without resetting its page or continuation.
   Future<void> retryItems() async {
     final request = _failedLoad;
-    if (request != null) await loadItems(request);
+    if (request != null) {
+      await loadItems(request, appends: _failedLoadAppends);
+    }
   }
 
-  Future<void> loadItems(Future<List<T>> Function() refreshFunction) async {
-    if (isClosed || _loading) return;
+  Future<void> loadItems(Future<List<T>> Function() refreshFunction,
+      {bool appends = false,
+      int additionalGroupPages = _additionalGroupPages}) async {
+    if (isClosed || _loading || _sourceReloadPending) return;
     _loadMoreTimer?.cancel();
     _loading = true;
     _failedLoad = null;
     final completion = _loadComplete = Completer<void>();
     final revision = _sourceRevision;
+    final filterRevision = _filterRevision;
+    final previousLength = appends ? _items.length : 0;
+    var failedRequest = refreshFunction;
+    var failedRequestAppends = appends;
     bool current() => !isClosed && revision == _sourceRevision;
     emit(state.copyWith(error: ItemListErrors.none, loading: true));
     try {
-      var items = await refreshFunction();
+      final items = await refreshFunction();
+      if (!current()) return;
+      _items = items;
+      bool hasNewMatches() {
+        // If the user changed groups during this request, search for any rows
+        // belonging to the new selection, including previously loaded pages.
+        final start = filterRevision == _filterRevision ? previousLength : 0;
+        return state.itemList
+            .visibleItems(_items.skip(start).toList())
+            .isNotEmpty;
+      }
+
+      for (var i = 0;
+          i < additionalGroupPages &&
+              _subscriptionList?.canAutomaticallyPage == true &&
+              !hasNewMatches();
+          i++) {
+        // Successful pages stay retained, even if a later page fails.
+        emit(state.copyWith(items: state.itemList.visibleItems(_items)));
+        failedRequest = _appendPage;
+        failedRequestAppends = true;
+        final next = await _appendPage();
+        if (!current()) return;
+        _items = next;
+      }
       if (current()) {
-        _items = items;
         emit(state.copyWith(
-            loading: false, items: state.itemList.visibleItems(items)));
+            loading: false, items: state.itemList.visibleItems(_items)));
       }
     } catch (err) {
       late ItemListErrors error;
@@ -167,7 +238,8 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
         error = ItemListErrors.couldNotFetchItems;
       }
       if (current()) {
-        _failedLoad = refreshFunction;
+        _failedLoad = failedRequest;
+        _failedLoadAppends = failedRequestAppends;
         emit(state.copyWith(error: error, loading: false));
       }
     } finally {

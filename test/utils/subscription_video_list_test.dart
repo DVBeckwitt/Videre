@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/channels/models/channel_sort_by.dart';
 import 'package:clipious/globals.dart';
@@ -16,6 +18,11 @@ import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/utils/states/item_list.dart';
 import 'package:clipious/videos/services/watch_history.dart';
 
+class _PendingResponse<T> {
+  final started = Completer<void>();
+  final response = Completer<T>();
+}
+
 class _OfflineSubscriptionService extends Service {
   final continuations = <String?>[];
   final feedPages = <int>[];
@@ -28,6 +35,9 @@ class _OfflineSubscriptionService extends Service {
   final channelRequests = <(String, String?)>[];
   final accountResponses = <Map<String, dynamic>>[];
   final onlineCounts = <int, int>{1: 1};
+  final failFeedPages = <int>{};
+  final pendingFeeds = <String, _PendingResponse<UserFeed>>{};
+  final pendingChannels = <String, _PendingResponse<VideosWithContinuation>>{};
 
   @override
   Future<UserFeed> getUserFeed(
@@ -39,7 +49,12 @@ class _OfflineSubscriptionService extends Service {
     final requestedPage = page ?? 1;
     feedPages.add(requestedPage);
     feedAccounts.add(serverOverride?.accountId);
-    if (failNextFeed) {
+    final pending = pendingFeeds.remove(serverOverride?.accountId);
+    if (pending != null) {
+      pending.started.complete();
+      return pending.response.future;
+    }
+    if (failNextFeed || failFeedPages.remove(requestedPage)) {
       failNextFeed = false;
       throw StateError('Subscription instance unavailable');
     }
@@ -64,6 +79,11 @@ class _OfflineSubscriptionService extends Service {
     channelRequests.add((channelId, continuation));
     continuations.add(continuation);
     uploadAccounts.add(serverOverride?.accountId);
+    final pending = pendingChannels.remove(channelId);
+    if (pending != null) {
+      pending.started.complete();
+      return pending.response.future;
+    }
     if (failNextChannel || failedChannel == channelId) {
       failNextChannel = false;
       throw StateError('offline');
@@ -344,22 +364,163 @@ void main() {
     expect(fakeService.feedPages, [1, 1]);
   });
 
-  test('a partial-source failure retries the same online and offline pages',
+  test('a successful online page advances while a failed local cursor retries',
       () async {
     await signIntoPlayback();
     fakeService.onlineCounts.addAll({1: 50, 2: 1});
     final list = SubscriptionVideoList();
     await list.getItems();
     fakeService.failNextChannel = true;
-    await expectLater(list.getMoreItems(), throwsStateError);
-    expect(list.page, 1);
+    final partial = await list.getMoreItems();
+    expect(partial.map((video) => video.videoId), ['online-2-0']);
+    expect(list.page, 2);
     expect(list.getHasMore(), isTrue);
 
     final retry = await list.getMoreItems();
-    expect(fakeService.feedPages, [1, 2, 2]);
+    expect(fakeService.feedPages, [1, 2]);
     expect(fakeService.continuations, [null, 'next-page', 'next-page']);
-    expect(retry.any((video) => video.videoId == 'online-2-0'), isTrue);
+    expect(retry.map((video) => video.videoId), ['video-3']);
     expect(list.getHasMore(), isFalse);
+  });
+
+  test('healthy account results survive a failed first local page', () async {
+    await signIntoPlayback();
+    fakeService.failedChannel = 'UC123';
+    final list = SubscriptionVideoList();
+    expect(
+        (await list.getItems()).map((video) => video.videoId), ['online-1-0']);
+    expect(list.getHasMore(), isTrue);
+
+    fakeService.failedChannel = null;
+    expect(
+        (await list.getMoreItems()).map((video) => video.videoId), ['video-2']);
+    expect(fakeService.feedPages, [1]);
+    expect(fakeService.continuations, [null, null]);
+  });
+
+  test('a stalled unrelated channel cannot block a filtered healthy feed',
+      () async {
+    await signIntoPlayback();
+    await db.addOfflineSubscription(const OfflineSubscription(
+        channelId: 'UC456', channelName: 'Healthy channel'));
+    final pending = _PendingResponse<VideosWithContinuation>();
+    fakeService.pendingChannels['UC123'] = pending;
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(
+        (channelIds: {'UC456'}, exclude: false));
+    addTearDown(filter.dispose);
+    final list = SubscriptionVideoList(
+        channelFilter: filter,
+        sourceTimeout: const Duration(milliseconds: 100),
+        batchTimeout: const Duration(seconds: 1));
+    final cubit = ItemListCubit<Video>(ItemListState(itemList: list));
+    addTearDown(cubit.close);
+    final finished = cubit.stream.firstWhere((state) => !state.loading);
+    await pending.started.future.timeout(const Duration(seconds: 2));
+    final state = await finished.timeout(const Duration(seconds: 2));
+    expect(pending.response.isCompleted, isFalse);
+    expect(state.error, ItemListErrors.none);
+    expect(state.items.map((video) => video.authorUrl), ['/channel/UC456']);
+    expect(fakeService.feedPages, [1]);
+    expect(fakeService.channelRequests.map((request) => request.$1),
+        unorderedEquals(['UC123', 'UC456']));
+    expect(list.getHasMore(), isTrue);
+
+    // A response arriving after its deadline cannot move the failed cursor.
+    pending.response.complete(VideosWithContinuation([
+      const Video(videoId: 'late-local', authorUrl: '/channel/UC123'),
+    ], 'stale-cursor'));
+    await Future<void>.delayed(Duration.zero);
+    await cubit.getMoreItems();
+    expect(fakeService.channelRequests.where((r) => r.$1 == 'UC123'),
+        [('UC123', null), ('UC123', null)]);
+    filter.value = null;
+    expect(cubit.state.items.map((video) => video.videoId),
+        isNot(contains('late-local')));
+  });
+
+  test(
+      'a stalled account page leaves local uploads usable and retries page one',
+      () async {
+    await signIntoPlayback();
+    final pending = _PendingResponse<UserFeed>();
+    fakeService.pendingFeeds[playback.accountId] = pending;
+    final list = SubscriptionVideoList(
+        sourceTimeout: const Duration(milliseconds: 100),
+        batchTimeout: const Duration(seconds: 1));
+    final first = await list.getItems().timeout(const Duration(seconds: 2));
+    expect(pending.started.isCompleted, isTrue);
+    expect(pending.response.isCompleted, isFalse);
+    expect(first.map((video) => video.videoId), ['video-1']);
+    expect(list.getHasMore(), isTrue);
+
+    pending.response
+        .complete(UserFeed([], const [Video(videoId: 'late-feed')]));
+    await Future<void>.delayed(Duration.zero);
+    final retry = await list.getMoreItems();
+    expect(fakeService.feedPages, [1, 1]);
+    expect(fakeService.continuations, [null, 'next-page']);
+    expect(retry.map((video) => video.videoId),
+        unorderedEquals(['online-1-0', 'video-2']));
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('a failed bounded refresh prioritizes deferred channels on its retry',
+      () async {
+    for (var i = 0; i < 5; i++) {
+      await db.addOfflineSubscription(OfflineSubscription(
+          channelId: 'UC${200 + i}', channelName: 'Channel $i'));
+    }
+    final ids = (await db.getOfflineSubscriptions())
+        .map((subscription) => subscription.channelId)
+        .toList();
+    final stalledIds = ids.take(4).toList();
+    final deferredIds = ids.skip(4).toList();
+    final list = SubscriptionVideoList(
+        sourceTimeout: const Duration(milliseconds: 250),
+        batchTimeout: const Duration(seconds: 2));
+    expect(await list.getItems(), hasLength(6));
+    final previousCursors = Map<String, String?>.of(list.continuations);
+
+    List<_PendingResponse<VideosWithContinuation>> blockFirstFour() => [
+          for (final id in stalledIds)
+            fakeService.pendingChannels[id] =
+                _PendingResponse<VideosWithContinuation>(),
+        ];
+
+    fakeService.channelRequests.clear();
+    final firstBlocked = blockFirstFour();
+    final failed =
+        expectLater(list.refresh(), throwsA(isA<TimeoutException>()));
+    await Future.wait(firstBlocked.map((response) => response.started.future))
+        .timeout(const Duration(seconds: 2));
+    // All admitted slots are occupied. The healthy tail is not dispatched
+    // around a stuck worker, and the page exits rather than hanging forever.
+    expect(
+        fakeService.channelRequests.map((request) => request.$1), stalledIds);
+    await failed;
+    expect(
+        fakeService.channelRequests.map((request) => request.$1), stalledIds);
+    expect(list.continuations, previousCursors);
+
+    fakeService.channelRequests.clear();
+    final secondBlocked = blockFirstFour();
+    final retry = await list.refresh().timeout(const Duration(seconds: 3));
+    expect(fakeService.channelRequests.take(2).map((request) => request.$1),
+        deferredIds);
+    expect(retry.map((video) => video.authorUrl),
+        unorderedEquals(deferredIds.map((id) => '/channel/$id')));
+    expect(list.getHasMore(), isTrue);
+    for (final response in [...firstBlocked, ...secondBlocked]) {
+      expect(response.response.isCompleted, isFalse);
+      response.response.complete(VideosWithContinuation([], 'stale-cursor'));
+    }
+    await Future<void>.delayed(Duration.zero);
+    for (final id in stalledIds) {
+      expect(list.continuations[id], isNull);
+    }
+    for (final id in deferredIds) {
+      expect(list.continuations[id], 'next-page');
+    }
   });
 
   test('a separate account failure retains local uploads and the remote page',
@@ -414,6 +575,295 @@ void main() {
         [playback.accountId, playback.accountId, subscription.accountId]);
   });
 
+  test('a pending old source cannot block or overwrite a new source', () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    const subscription = Server(
+        id: 'subscriptions',
+        url: 'https://subscriptions.example',
+        authToken: 'subscription-fixture');
+    await db.upsertServer(subscription);
+    fakeService.onlineCounts.addAll({1: 50, 2: 50});
+    final list = SubscriptionVideoList(
+        sourceTimeout: const Duration(seconds: 10),
+        batchTimeout: const Duration(seconds: 10));
+    final cubit = ItemListCubit<Video>(ItemListState(itemList: list));
+    addTearDown(cubit.close);
+    await cubit.stream.firstWhere((state) => !state.loading);
+    await cubit.getMoreItems();
+    expect(list.page, 2);
+
+    final pending = _PendingResponse<UserFeed>();
+    fakeService.pendingFeeds[playback.accountId] = pending;
+    final oldLoad = cubit.getMoreItems();
+    await pending.started.future.timeout(const Duration(seconds: 2));
+    fakeService.accountResponses.addAll([
+      {
+        'videos': [
+          for (var i = 0; i < 50; i++) {'videoId': 'new-$i'},
+        ],
+      },
+      {
+        'videos': [
+          {'videoId': 'new-later'},
+        ],
+      },
+    ]);
+    final refreshed = cubit.stream.firstWhere((state) =>
+        !state.loading && state.items.any((video) => video.videoId == 'new-0'));
+    await SubscriptionAccount.save(db, subscription.accountId);
+    final newState = await refreshed.timeout(const Duration(seconds: 2));
+    expect(pending.response.isCompleted, isFalse);
+    expect(newState.items, hasLength(50));
+    expect(list.page, 1);
+
+    pending.response.complete(UserFeed([], const [Video(videoId: 'old-late')]));
+    await oldLoad.timeout(const Duration(seconds: 2));
+    await Future<void>.delayed(Duration.zero);
+    expect(cubit.state.items.map((video) => video.videoId),
+        everyElement(startsWith('new-')));
+    expect(list.page, 1);
+    await cubit.getMoreItems();
+    expect(
+        cubit.state.items.any((video) => video.videoId == 'new-later'), isTrue);
+    expect(fakeService.feedPages, [1, 2, 3, 1, 2]);
+    expect(fakeService.feedAccounts, [
+      playback.accountId,
+      playback.accountId,
+      playback.accountId,
+      subscription.accountId,
+      subscription.accountId,
+    ]);
+  });
+
+  Map<String, dynamic> unmatchedPage(int page) => {
+        'videos': [
+          for (var i = 0; i < 50; i++)
+            {'videoId': 'unmatched-$page-$i', 'authorId': 'UC123'},
+        ],
+      };
+
+  final matchingPage = {
+    'videos': [
+      {'videoId': 'matching', 'authorId': 'UC456'},
+    ],
+  };
+
+  test('a synchronous group change during account revision resets to page one',
+      () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    const subscription = Server(
+        id: 'subscriptions',
+        url: 'https://subscriptions.example',
+        authToken: 'subscription-fixture');
+    await db.upsertServer(subscription);
+    fakeService.accountResponses.addAll([unmatchedPage(1), unmatchedPage(2)]);
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(null);
+    addTearDown(filter.dispose);
+    final list = SubscriptionVideoList(channelFilter: filter);
+    final cubit = ItemListCubit<Video>(ItemListState(itemList: list));
+    addTearDown(cubit.close);
+    await cubit.stream.firstWhere((state) => !state.loading);
+    await cubit.getMoreItems();
+    expect(list.page, 2);
+    expect(cubit.state.items, hasLength(100));
+
+    // Account listeners run synchronously. Change the group just after the
+    // Cubit retires its old source, before its refresh microtask starts.
+    void changeGroup() {
+      filter.value = (channelIds: {'UC456'}, exclude: false);
+    }
+
+    SubscriptionAccount.revision.addListener(changeGroup);
+    addTearDown(() => SubscriptionAccount.revision.removeListener(changeGroup));
+    fakeService.accountResponses.add(matchingPage);
+    final refreshed = cubit.stream.firstWhere((state) =>
+        !state.loading &&
+        state.items.any((video) => video.videoId == 'matching'));
+    await SubscriptionAccount.save(db, subscription.accountId);
+    expect(
+        (await refreshed.timeout(const Duration(seconds: 2)))
+            .items
+            .single
+            .videoId,
+        'matching');
+    expect(list.page, 1);
+    expect(fakeService.feedPages, [1, 2, 1]);
+    expect(fakeService.feedAccounts,
+        [playback.accountId, playback.accountId, subscription.accountId]);
+  });
+
+  test('a group change automatically loads past gaps and retains other rows',
+      () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    fakeService.accountResponses.addAll([
+      unmatchedPage(1),
+      unmatchedPage(2),
+      matchingPage,
+    ]);
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(null);
+    addTearDown(filter.dispose);
+    final cubit = ItemListCubit<Video>(
+        ItemListState(itemList: SubscriptionVideoList(channelFilter: filter)));
+    addTearDown(cubit.close);
+    await cubit.stream.firstWhere((state) => !state.loading);
+    expect(fakeService.feedPages, [1]);
+
+    final filtered = cubit.stream.firstWhere((state) =>
+        !state.loading &&
+        state.items.any((video) => video.videoId == 'matching'));
+    filter.value = (channelIds: {'UC456'}, exclude: false);
+    expect(
+        (await filtered.timeout(const Duration(seconds: 2)))
+            .items
+            .single
+            .videoId,
+        'matching');
+    expect(fakeService.feedPages, [1, 2, 3]);
+
+    filter.value = null;
+    expect(cubit.state.items, hasLength(101));
+    expect(fakeService.feedPages, [1, 2, 3]);
+  });
+
+  test('automatic group paging has a bounded budget and remains actionable',
+      () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    fakeService.accountResponses.addAll([
+      for (var page = 1; page <= 4; page++) unmatchedPage(page),
+      matchingPage,
+    ]);
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(
+        (channelIds: {'UC456'}, exclude: false));
+    addTearDown(filter.dispose);
+    final list = SubscriptionVideoList(channelFilter: filter);
+    final cubit = ItemListCubit<Video>(ItemListState(itemList: list));
+    addTearDown(cubit.close);
+    final state = await cubit.stream
+        .firstWhere((state) => !state.loading)
+        .timeout(const Duration(seconds: 2));
+    expect(state.items, isEmpty);
+    expect(state.error, ItemListErrors.none);
+    expect(fakeService.feedPages, [1, 2, 3, 4]);
+    expect(list.getHasMore(), isTrue);
+
+    await cubit.getMoreItems();
+    expect(cubit.state.items.single.videoId, 'matching');
+    expect(fakeService.feedPages, [1, 2, 3, 4, 5]);
+    expect(list.getHasMore(), isFalse);
+  });
+
+  test('changing groups during a fetch reuses matches already cached',
+      () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    fakeService.accountResponses.add(unmatchedPage(1));
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(null);
+    addTearDown(filter.dispose);
+    final cubit = ItemListCubit<Video>(
+        ItemListState(itemList: SubscriptionVideoList(channelFilter: filter)));
+    addTearDown(cubit.close);
+    await cubit.stream.firstWhere((state) => !state.loading);
+    expect(cubit.state.items, hasLength(50));
+
+    final pending = _PendingResponse<UserFeed>();
+    fakeService.pendingFeeds[playback.accountId] = pending;
+    filter.value = (channelIds: {'UC456'}, exclude: false);
+    await pending.started.future.timeout(const Duration(seconds: 2));
+    final finished = cubit.stream.firstWhere((state) => !state.loading);
+    filter.value = (channelIds: {'UC123'}, exclude: false);
+    expect(cubit.state.items, hasLength(50));
+    pending.response.complete(UserFeed([], [
+      for (var i = 0; i < 50; i++)
+        Video(videoId: 'other-$i', authorId: 'UC789'),
+    ]));
+    final state = await finished.timeout(const Duration(seconds: 2));
+    expect(state.items, hasLength(50));
+    expect(fakeService.feedPages, [1, 2]);
+    filter.value = null;
+    expect(cubit.state.items, hasLength(100));
+  });
+
+  test('retry keeps successful raw rows when an automatic next page fails',
+      () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    fakeService.accountResponses.addAll([unmatchedPage(1), matchingPage]);
+    fakeService.failFeedPages.add(2);
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(
+        (channelIds: {'UC456'}, exclude: false));
+    addTearDown(filter.dispose);
+    final list = SubscriptionVideoList(channelFilter: filter);
+    final cubit = ItemListCubit<Video>(ItemListState(itemList: list));
+    addTearDown(cubit.close);
+    final failed = await cubit.stream
+        .firstWhere((state) => !state.loading)
+        .timeout(const Duration(seconds: 2));
+    expect(failed.items, isEmpty);
+    expect(failed.error, ItemListErrors.couldNotFetchItems);
+    expect(list.page, 1);
+    expect(fakeService.feedPages, [1, 2]);
+
+    await cubit.retryItems();
+    expect(cubit.state.items.single.videoId, 'matching');
+    expect(cubit.state.error, ItemListErrors.none);
+    expect(fakeService.feedPages, [1, 2, 2]);
+    filter.value = null;
+    expect(cubit.state.items, hasLength(51));
+    expect(cubit.state.items.any((video) => video.videoId == 'unmatched-1-0'),
+        isTrue);
+  });
+
+  test('an empty include-group does not automatically scan account pages',
+      () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    fakeService.accountResponses.add(unmatchedPage(1));
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(
+        (channelIds: <String>{}, exclude: false));
+    addTearDown(filter.dispose);
+    final list = SubscriptionVideoList(channelFilter: filter);
+    final cubit = ItemListCubit<Video>(ItemListState(itemList: list));
+    addTearDown(cubit.close);
+    final state = await cubit.stream
+        .firstWhere((state) => !state.loading)
+        .timeout(const Duration(seconds: 2));
+    expect(state.items, isEmpty);
+    expect(state.error, ItemListErrors.none);
+    expect(fakeService.feedPages, [1]);
+    expect(list.getHasMore(), isTrue);
+    filter.value = null;
+    expect(cubit.state.items, hasLength(50));
+  });
+
+  test('automatic group paging stops on partial failure until explicit retry',
+      () async {
+    await signIntoPlayback();
+    fakeService.failedChannel = 'UC123';
+    fakeService.accountResponses.addAll([unmatchedPage(1), matchingPage]);
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(
+        (channelIds: {'UC456'}, exclude: false));
+    addTearDown(filter.dispose);
+    final cubit = ItemListCubit<Video>(
+        ItemListState(itemList: SubscriptionVideoList(channelFilter: filter)));
+    addTearDown(cubit.close);
+    final state = await cubit.stream
+        .firstWhere((state) => !state.loading)
+        .timeout(const Duration(seconds: 2));
+    expect(state.items, isEmpty);
+    expect(state.error, ItemListErrors.none);
+    expect(fakeService.feedPages, [1]);
+
+    fakeService.failedChannel = null;
+    await cubit.getMoreItems();
+    expect(cubit.state.items.single.videoId, 'matching');
+    expect(fakeService.feedPages, [1, 2]);
+    expect(fakeService.continuations, [null, null]);
+  });
+
   test('failed refresh restores the cursors for the next pagination attempt',
       () async {
     await signIntoPlayback();
@@ -421,6 +871,7 @@ void main() {
     final list = SubscriptionVideoList();
     await list.getItems();
     fakeService.failNextChannel = true;
+    fakeService.failNextFeed = true;
     await expectLater(list.refresh(), throwsStateError);
     await list.getMoreItems();
     expect(fakeService.feedPages, [1, 1, 2]);

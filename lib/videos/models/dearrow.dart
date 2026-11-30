@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clipious/globals.dart';
 import 'package:clipious/videos/models/db/dearrow_cache.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -7,6 +9,17 @@ import '../../settings/models/db/settings.dart';
 import '../../utils/interfaces/db.dart';
 
 part 'dearrow.g.dart';
+
+class _EnrichmentDeadline {
+  final _expired = Completer<void>();
+
+  bool get expired => _expired.isCompleted;
+
+  void expire() => _expired.complete();
+
+  Future<T?> wait<T>(Future<T> work) =>
+      Future.any<T?>([work, _expired.future.then<T?>((_) => null)]);
+}
 
 @JsonSerializable()
 class DeArrow {
@@ -30,23 +43,32 @@ class DeArrow {
   Map<String, dynamic> toJson() => _$DeArrowToJson(this);
 
   static Future<List<Video>> processVideos(List<Video>? videos,
-      {IDbClient? owner}) async {
+      {IDbClient? owner, Duration? timeout}) async {
     final library = owner ?? db;
     var process = library.getSettings(dearrowSettingName)?.value == "true";
     if (videos != null && process) {
       bool doThumbnails =
           library.getSettings(dearrowThumbnailsSettingName)?.value == "true";
-      var futureTasks =
-          videos.map((e) => _deArrowVideo(e, doThumbnails, library)).toList();
+      final deadline = timeout == null ? null : _EnrichmentDeadline();
+      final futureTasks = videos
+          .map((e) => _deArrowVideo(e, doThumbnails, library, deadline))
+          .toList();
 
-      return await Future.wait(futureTasks);
+      final pending = Future.wait(futureTasks);
+      if (deadline == null) return pending;
+      return pending.timeout(timeout!, onTimeout: () {
+        // Do not start thumbnail lookups or cache writes for a retired batch.
+        // Transport requests already in progress may still return later.
+        deadline.expire();
+        return videos;
+      });
     } else {
       return videos ?? [];
     }
   }
 
-  static Future<Video> _deArrowVideo(
-      Video video, bool doThumbnails, IDbClient library) async {
+  static Future<Video> _deArrowVideo(Video video, bool doThumbnails,
+      IDbClient library, _EnrichmentDeadline? deadline) async {
     var cache = library.getDeArrowCache(video.videoId);
 
     var vid = video.copyWith();
@@ -69,15 +91,21 @@ class DeArrow {
       }
     }
 
-    var deArrow = await service.getDeArrow(video.videoId);
+    final lookup = service.getDeArrow(video.videoId);
+    final deArrow =
+        deadline == null ? await lookup : await deadline.wait(lookup);
+    if (deadline?.expired == true) return vid;
     var titles = deArrow?.titles ?? [];
     if (titles.isNotEmpty) {
       vid = vid.copyWith(title: deArrow!.titles.first.title ?? video.title);
     }
     if (doThumbnails) {
       var thumbnail = deArrow?.thumbnailUrl;
-      bool isThumbnailAvailable = await service.testDeArrowThumbnail(thumbnail);
-      if (isThumbnailAvailable) {
+      final check = service.testDeArrowThumbnail(thumbnail);
+      final isThumbnailAvailable =
+          deadline == null ? await check : await deadline.wait(check);
+      if (deadline?.expired == true) return vid;
+      if (isThumbnailAvailable == true) {
         vid = vid.copyWith(deArrowThumbnailUrl: thumbnail);
       }
     }

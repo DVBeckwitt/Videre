@@ -14,6 +14,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/caption.dart';
@@ -21,6 +22,7 @@ import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_transcript.dart';
 import 'package:clipious/videos/services/watch_history.dart';
+import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -2222,6 +2224,176 @@ void main() {
             throwsA(isA<InvidiousServiceError>().having(
                 (error) => error.statusCode, 'status', response.statusCode)));
       }
+    });
+  });
+
+  group('subscription feed request deadlines', () {
+    const payload = {
+      'videos': [
+        {'videoId': 'visible', 'title': 'Visible upload'},
+        {'videoId': 'hidden', 'title': 'Hidden upload'},
+      ],
+      'notifications': [
+        {'videoId': 'notice', 'title': 'Notification upload'},
+      ],
+      'continuation': 'next-page',
+    };
+
+    setUp(() async {
+      db = await SembastSqfDb.createInMemory();
+      await db.upsertServer(
+          const Server(url: 'https://inv.example', authToken: 'feed-fixture'));
+    });
+
+    tearDown(() => db.close());
+
+    Future<List<Video>> load(Service api, bool accountFeed) async => accountFeed
+        ? (await api.getUserFeed(saveLastSeen: false)).videos!
+        : (await api.getChannelVideos('channel-id', null, saveLastSeen: false))
+            .videos;
+
+    for (final accountFeed in [true, false]) {
+      final source = accountFeed ? 'account feed' : 'channel uploads';
+      testWidgets('stalled $source expires without a late retry',
+          (tester) async {
+        var calls = 0;
+        final response = Completer<http.Response>();
+        final client = MockClient((_) => ++calls == 1
+            ? response.future
+            : Future.value(http.Response(jsonEncode(payload), 200)));
+        addTearDown(client.close);
+        final api = Service(httpClient: client);
+
+        final failed = expectLater(
+            load(api, accountFeed), throwsA(isA<TimeoutException>()));
+        await tester.pump();
+        expect(calls, 1);
+        await tester.pump(const Duration(seconds: 15));
+        await failed;
+        response
+            .complete(http.Response('', 429, headers: {'retry-after': '1'}));
+        await tester.pump();
+        await tester.pump(const Duration(seconds: 2));
+        await tester.pump();
+        expect(calls, 1);
+
+        final retry = load(api, accountFeed);
+        await tester.pump();
+        expect(
+            (await retry).map((video) => video.videoId), ['visible', 'hidden']);
+        expect(calls, 2);
+      });
+
+      testWidgets('stalled enrichment cannot hide $source or undo filters',
+          (tester) async {
+        await tester.runAsync(() async {
+          await db.saveSetting(SettingsValue(dearrowSettingName, 'true'));
+          await db
+              .saveSetting(SettingsValue(dearrowThumbnailsSettingName, 'true'));
+          await db.saveFilter(
+              VideoFilter(value: 'Hidden upload')..hideFromFeed = true);
+        });
+        final enrichment = Completer<http.Response>();
+        var enrichmentCalls = 0;
+        var thumbnailCalls = 0;
+        final client = MockClient((request) async {
+          if (request.url.host == 'sponsor.ajay.app') {
+            enrichmentCalls++;
+            return enrichment.future;
+          }
+          if (request.method == 'HEAD') thumbnailCalls++;
+          return http.Response(jsonEncode(payload), 200);
+        });
+        final previous = service;
+        service = Service(httpClient: client);
+        addTearDown(() {
+          service = previous;
+          client.close();
+        });
+
+        final pending = load(service, accountFeed);
+        await tester.pump();
+        expect(enrichmentCalls, accountFeed ? 3 : 2);
+        await tester.pump(const Duration(seconds: 4));
+        final videos = await pending;
+        expect(videos.map((video) => video.videoId), ['visible', 'hidden']);
+        expect(videos.first.filterHide, isFalse);
+        expect(videos.last.filterHide, isTrue);
+
+        enrichment.complete(http.Response(
+            '{"titles":[{"title":"Replacement"}],"thumbnails":[{"timestamp":12}]}',
+            200));
+        await tester.pump();
+        expect(thumbnailCalls, 0);
+        expect(db.getDeArrowCache('visible'), isNull);
+        expect(db.getDeArrowCache('hidden'), isNull);
+        expect(db.getDeArrowCache('notice'), isNull);
+      });
+    }
+
+    testWidgets('expired feed assembly cannot dispatch an obsolete request',
+        (tester) async {
+      var calls = 0;
+      final client = MockClient((_) async {
+        calls++;
+        return http.Response(jsonEncode(payload), 200);
+      });
+      addTearDown(client.close);
+      final api = _DeferredLinkRequestService(client);
+      final failed = expectLater(api.getUserFeed(saveLastSeen: false),
+          throwsA(isA<TimeoutException>()));
+      await tester.pump();
+      expect(api.requestReady.isCompleted, isTrue);
+      await tester.pump(const Duration(seconds: 21));
+      await failed;
+      api.releaseRequest.complete();
+      await tester.pump();
+      expect(calls, 0);
+    });
+
+    testWidgets('retired channel assembly cannot dispatch on a stale source',
+        (tester) async {
+      var calls = 0;
+      final client = MockClient((_) async {
+        calls++;
+        return http.Response(jsonEncode(payload), 200);
+      });
+      addTearDown(client.close);
+      final api = _DeferredLinkRequestService(client);
+      final failed = expectLater(
+          api.getChannelVideos('channel-id', null, saveLastSeen: false),
+          throwsStateError);
+      await tester.pump();
+      expect(api.requestReady.isCompleted, isTrue);
+      api.clearSessionCaches();
+      api.releaseRequest.complete();
+      await tester.pump();
+      await failed;
+      expect(calls, 0);
+    });
+
+    testWidgets('notification storage failure cannot discard a valid feed page',
+        (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+      var storageLookups = 0;
+      messenger.setMockMethodCallHandler(pathProvider, (_) async {
+        storageLookups++;
+        throw PlatformException(code: 'storage-unavailable');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(pathProvider, null));
+      final client =
+          MockClient((_) async => http.Response(jsonEncode(payload), 200));
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+
+      final account = api.getUserFeed();
+      final channel = api.getChannelVideos('channel-id', null);
+      await tester.pump();
+      expect((await account).videos, hasLength(2));
+      expect((await channel).videos, hasLength(2));
+      expect(storageLookups, 2);
     });
   });
 }

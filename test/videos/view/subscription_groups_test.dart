@@ -11,6 +11,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/subscription_management/models/subscription.dart';
+import 'package:clipious/subscription_management/models/subscription_group.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/user_feed.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -27,6 +28,7 @@ const _otherId = 'UCABCDEFGHIJKLMNOPQRSTUV';
 
 class _SubscriptionService extends Service {
   final pages = <int>[];
+  bool noMatchingUploads = false;
   final subscriptions = [
     Subscription('Shared channel', _sharedId),
     Subscription('Other channel', _otherId),
@@ -48,18 +50,20 @@ class _SubscriptionService extends Service {
     final requested = page ?? 1;
     pages.add(requested);
     return UserFeed([], [
-      if (requested == 2)
+      if (!noMatchingUploads && requested == 2)
         const Video(
             videoId: 'first-shared',
             title: 'First shared upload',
             authorId: _sharedId),
-      if (requested == 4)
+      if (!noMatchingUploads && requested == 4)
         const Video(
             videoId: 'later-shared',
             title: 'Later shared upload',
             authorUrl: '/channel/$_sharedId'),
-      if (requested < 4)
-        for (var i = 0; i < (requested == 2 ? 49 : 50); i++)
+      if (noMatchingUploads || requested < 4)
+        for (var i = 0;
+            i < (!noMatchingUploads && requested == 2 ? 49 : 50);
+            i++)
           Video(
               videoId: 'other-$requested-$i',
               title: 'Other upload $requested/$i',
@@ -101,8 +105,7 @@ void main() {
     service = oldService;
   });
 
-  testWidgets('subscription tab creates overlapping groups and pages past gaps',
-      (tester) async {
+  Future<void> pumpSubscriptions(WidgetTester tester) async {
     final app = TestAppCubit(AppState(0, null, HomeLayout()))
       ..intentDataStreamSubscription =
           const Stream<void>.empty().listen((_) {});
@@ -123,6 +126,11 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+  }
+
+  testWidgets('subscription tab creates overlapping groups and pages past gaps',
+      (tester) async {
+    await pumpSubscriptions(tester);
     expect(fake.pages, [1]);
     expect(find.text('All'), findsOneWidget);
     expect(find.text('Ungrouped'), findsOneWidget);
@@ -168,18 +176,15 @@ void main() {
     await tester.tap(chip('Learning'));
     await tester.pumpAndSettle();
     expect(find.text('Other upload 1/0'), findsNothing);
-    expect(find.text('First shared upload'), findsNothing);
-    await loadMore();
     expect(find.text('First shared upload'), findsOneWidget);
     expect(fake.pages, [1, 2]);
 
     await tester.tap(chip('Favorites'));
     await tester.pumpAndSettle();
     expect(find.text('First shared upload'), findsOneWidget);
+    expect(fake.pages, [1, 2]);
     await loadMore();
     expect(find.text('First shared upload'), findsOneWidget);
-    expect(find.text('Later shared upload'), findsNothing);
-    await loadMore();
     expect(find.text('Later shared upload'), findsOneWidget);
     expect(fake.pages, [1, 2, 3, 4]);
 
@@ -198,11 +203,36 @@ void main() {
     expect(subscriptions.single.channelId, _sharedId);
     expect(
         fake.subscriptions.map((sub) => sub.authorId), [_sharedId, _otherId]);
+    expect(fake.pages, [1, 2, 3, 4]);
 
     await tester.tap(chip('Ungrouped'));
     await tester.pumpAndSettle();
     expect(find.text('Other upload 1/0'), findsOneWidget);
     expect(find.text('First shared upload'), findsNothing);
+    expect(fake.pages, [1, 2, 3, 4]);
+    await tester.pumpWidget(const SizedBox());
+  });
+
+  testWidgets('a group without matching uploads stops automatic pagination',
+      (tester) async {
+    fake.noMatchingUploads = true;
+    await tester.runAsync(() => database.saveSubscriptionGroup(
+          SubscriptionGroup(
+              id: 'no-matches', name: 'No uploads', channelIds: {_sharedId}),
+        ));
+    await pumpSubscriptions(tester);
+
+    expect(fake.pages, [1]);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'No uploads'));
+    await tester.pumpAndSettle();
+    expect(fake.pages, [1, 2, 3, 4]);
+    expect(find.text('Other upload 1/0'), findsNothing);
+    expect(find.text('Load more'), findsOneWidget);
+
+    await tester.tap(find.widgetWithText(ChoiceChip, 'All'));
+    await tester.pumpAndSettle();
+    expect(find.text('Other upload 1/0'), findsOneWidget);
+    expect(fake.pages, [1, 2, 3, 4]);
     await tester.pumpWidget(const SizedBox());
   });
 }
