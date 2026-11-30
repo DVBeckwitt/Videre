@@ -2,17 +2,35 @@ package com.github.dvbeckwitt.videre.proxy
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
+import android.util.Log
 import androidx.media3.common.C
+import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.cache.CacheDataSource
+import androidx.media3.datasource.cache.ContentMetadataMutations
+import androidx.media3.datasource.cache.LeastRecentlyUsedCacheEvictor
+import androidx.media3.datasource.cache.SimpleCache
 import androidx.media3.datasource.okhttp.OkHttpDataSource
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.ExoPlayer
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
+import androidx.media3.exoplayer.source.ProgressiveMediaSource
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.IOException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.MessageDigest
 import java.util.UUID
 import java.util.concurrent.CountDownLatch
@@ -21,6 +39,7 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import java.util.concurrent.atomic.AtomicReference
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Response
@@ -185,6 +204,218 @@ class PlaybackCacheDeviceTest {
             client.dispatcher.executorService.shutdown()
             client.connectionPool.evictAll()
         }
+    }
+
+    @Test(timeout = 90000)
+    fun upgradedPlaybackRendersTheCorrectAudioPastElevenSeconds() {
+        val sampleRate = 8000
+        val seconds = 14
+        val dataSize = seconds * sampleRate * 2
+        val wav = ByteBuffer.allocate(44 + dataSize).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()).putInt(dataSize + 36).put("WAVEfmt ".toByteArray())
+            putInt(16).putShort(1).putShort(1).putInt(sampleRate).putInt(sampleRate * 2)
+            putShort(2).putShort(16).put("data".toByteArray()).putInt(dataSize)
+            repeat(seconds * sampleRate) { frame ->
+                val pitch = when (frame / sampleRate) {
+                    in 0..2 -> 200
+                    in 3..10 -> 500
+                    else -> 1000
+                }
+                putShort(if (frame % (sampleRate / pitch) < sampleRate / pitch / 2) 4096 else -4096)
+            }
+        }.array()
+        val offset = 44 + 11 * sampleRate * 2
+        val count = wav.size - offset
+        val values = descriptor(listOf(resource(key = "audio:pcm16:8000")))
+
+        // Use the pre-1.22.57 cache writer and its persistent key. A wrong 206
+        // advertised the opening range when the player actually requested 11s.
+        PlaybackMediaCache.configure(mapOf("enabled" to true, "maxBytes" to quota))
+        val legacy = SimpleCache(File(context.cacheDir, "videre-playback-v1"),
+            LeastRecentlyUsedCacheEvictor(quota), StandaloneDatabaseProvider(context))
+        val owner = PlaybackCacheOwner.parse(values)
+        val key = "p:${owner.profileKey}:${owner.scope("fixture")}:${PlaybackCacheIdentity.digest("audio:pcm16:8000")}"
+        val client = OkHttpClient.Builder().addInterceptor { chain ->
+            val request = chain.request()
+            check(request.header("Range") == "bytes=$offset-${wav.lastIndex}")
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(206).message("fixture")
+                .header("Content-Range", "bytes 44-${43 + count}/${wav.size}")
+                .body(wav.copyOfRange(44, 44 + count).toResponseBody()).build()
+        }.build()
+        try {
+            val writer = CacheDataSource.Factory().setCache(legacy).setCacheKeyFactory { key }
+                .setUpstreamDataSourceFactory(OkHttpDataSource.Factory(client))
+            assertArrayEquals(wav.copyOfRange(44, 44 + count),
+                read(writer, offset = offset.toLong(), length = count.toLong()).bytes)
+            assertTrue(legacy.isCached(key, offset.toLong(), count.toLong()))
+        } finally {
+            legacy.release()
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
+
+        val healthy = CountingFactory(mapOf("/videoplayback" to wav))
+        val warm = renderedTone(factory(healthy, values))
+        val cold = renderedTone(factory(healthy, values + ("profileId" to "fresh-test-profile")))
+        Log.i("VidereToneProbe", "legacy cache: $warm")
+        Log.i("VidereToneProbe", "fresh profile: $cold")
+        assertTrue("Cold control: $cold", cold.playedPastElevenSeconds && cold.risingEdges in 999..1001)
+        assertTrue("Legacy cache: $warm; fresh control: $cold",
+            warm.playedPastElevenSeconds && warm.risingEdges in 999..1001)
+    }
+
+    private data class TonePlayback(val clockMs: List<Long>, val discontinuities: List<String>, val risingEdges: Int) {
+        val playedPastElevenSeconds: Boolean get() = discontinuities.isEmpty() &&
+            clockMs.any { it in 9000L until 11000L } && clockMs.last() >= 13000 &&
+            clockMs.zipWithNext().all { (earlier, later) -> later >= earlier }
+    }
+
+    /** Observe the PCM delivered to Media3's AudioTrack sink, before device volume. */
+    private fun renderedTone(source: DataSource.Factory): TonePlayback {
+        val finished = CountDownLatch(1)
+        val error = AtomicReference<PlaybackException>()
+        val risingEdges = AtomicInteger()
+        val probe = TeeAudioProcessor(object : TeeAudioProcessor.AudioBufferSink {
+            private var sample = 0
+            private var previous: Short = 0
+            override fun flush(sampleRateHz: Int, channelCount: Int, encoding: Int) {
+                check(sampleRateHz == 8000 && channelCount == 1 && encoding == C.ENCODING_PCM_16BIT)
+            }
+            override fun handleBuffer(buffer: ByteBuffer) {
+                val pcm = buffer.asReadOnlyBuffer().order(ByteOrder.nativeOrder()).asShortBuffer()
+                while (pcm.hasRemaining()) {
+                    val value = pcm.get()
+                    if (sample in 90000 until 98000 && previous <= 0 && value > 0) risingEdges.incrementAndGet()
+                    previous = value
+                    sample++
+                }
+            }
+        })
+        val renderers = object : DefaultRenderersFactory(context) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean,
+                                        enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context).setAudioProcessors(arrayOf(probe)).build()
+        }
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        lateinit var player: ExoPlayer
+        val clock = mutableListOf<Long>()
+        val discontinuities = mutableListOf<String>()
+        instrumentation.runOnMainSync {
+            player = ExoPlayer.Builder(context, renderers).build()
+            player.volume = 0f
+            player.addListener(object : Player.Listener {
+                override fun onPlaybackStateChanged(state: Int) {
+                    if (state == Player.STATE_ENDED) {
+                        finished.countDown()
+                    }
+                }
+                override fun onPositionDiscontinuity(oldPosition: Player.PositionInfo,
+                                                     newPosition: Player.PositionInfo, reason: Int) {
+                    discontinuities.add("${oldPosition.positionMs}->${newPosition.positionMs} (reason $reason)")
+                }
+                override fun onPlayerError(failure: PlaybackException) {
+                    error.set(failure)
+                    finished.countDown()
+                }
+            })
+            player.setMediaSource(ProgressiveMediaSource.Factory(source).createMediaSource(MediaItem.fromUri(media)))
+            player.prepare()
+            player.play()
+        }
+        try {
+            val deadline = SystemClock.elapsedRealtime() + 30000
+            do {
+                instrumentation.runOnMainSync { clock.add(player.currentPosition) }
+                assertTrue("Audio did not reach the end", SystemClock.elapsedRealtime() < deadline)
+            } while (!finished.await(500, TimeUnit.MILLISECONDS))
+            error.get()?.let { throw AssertionError("Playing the tone fixture failed", it) }
+            instrumentation.runOnMainSync { clock.add(player.currentPosition) }
+            return TonePlayback(clock, discontinuities.toList(), risingEdges.get())
+        } finally {
+            instrumentation.runOnMainSync { player.release() }
+        }
+    }
+
+    private fun seedLegacyMusic(values: Map<String, Any>, bytes: ByteArray, complete: Boolean): String {
+        val identity = PlaybackCacheIdentity.parse(values, media)
+        val rendition = PlaybackCacheIdentity.digest(checkNotNull(identity.persistentRepresentation(media)))
+        val owner = identity.owner
+        // The 1.22.56 disk key and metadata are part of this upgrade fixture.
+        val key = "p:${owner.profileKey}:${owner.scope(identity.contentId)}:$rendition"
+        PlaybackMediaCache.configure(mapOf("enabled" to true, "maxBytes" to quota))
+        val disk = SimpleCache(File(context.cacheDir, "videre-playback-v1"),
+            LeastRecentlyUsedCacheEvictor(quota), StandaloneDatabaseProvider(context))
+        try {
+            val source = CacheDataSource.Factory().setCache(disk).setCacheKeyFactory { key }
+                .setUpstreamDataSourceFactory(DataSource.Factory { ByteArrayDataSource(bytes) })
+            val count = if (complete) bytes.size else bytes.size / 2
+            assertArrayEquals(bytes.copyOf(count),
+                read(source, length = if (complete) null else count.toLong()).bytes)
+            val metadata = ContentMetadataMutations()
+            if (complete) {
+                metadata.set("videre.music.owner", owner.catalogKey).set("videre.music.content", identity.contentId)
+                    .set("videre.music.title", "Legacy title").set("videre.music.artist", "Artist")
+                    .set("videre.music.duration", 45L).set("videre.music.size", bytes.size.toLong())
+            } else {
+                metadata.set("videre.music.openingOwner", owner.catalogKey)
+                    .set("videre.music.openingSize", count.toLong())
+            }
+            disk.applyContentMetadataMutations(key, metadata)
+        } finally {
+            disk.release()
+        }
+        return rendition
+    }
+
+    @Test(timeout = 15000)
+    fun offlineSongKeepsItsSelectionWhenAGuardedCopyArrives() {
+        val values = songDescriptor()
+        val legacyBytes = payload.reversedArray()
+        val rendition = seedLegacyMusic(values, legacyBytes, complete = true)
+        val row = PlaybackMediaCache.cachedMusicSongs(values).single()
+        assertEquals(rendition, row["rendition"])
+        val selection = cachedSongSelection(values, row)
+        assertEquals("missing", PlaybackMediaCache.musicOpening(values, "fixture"))
+        assertEquals("complete", PlaybackMediaCache.musicOpening(selection, "fixture"))
+        val (offline, uri) = cachedSongFactory(values, row)
+        fun assertOfflineBytes(expected: ByteArray) {
+            assertArrayEquals(expected, read(offline, uri).bytes)
+            val copy = File(checkNotNull(PlaybackMediaCache.copyCachedMusicSong(selection)))
+            try { assertArrayEquals(expected, copy.readBytes()) } finally { copy.delete() }
+        }
+        assertOfflineBytes(legacyBytes)
+
+        val reader = offline.createDataSource()
+        try {
+            reader.open(DataSpec(Uri.parse(uri)))
+            val upstream = CountingFactory(mapOf("/videoplayback" to payload))
+            val current = factory(upstream, values)
+            assertArrayEquals(payload, read(current).bytes)
+            PlaybackMediaCache.confirmDecodedMusic(current)
+            assertEquals(rendition, PlaybackMediaCache.cachedMusicSongs(values).single()["rendition"])
+            assertOfflineBytes(payload)
+            assertEquals("inUse", PlaybackMediaCache.removeCachedMusicSong(selection))
+        } finally {
+            reader.close()
+        }
+        assertEquals("removed", PlaybackMediaCache.removeCachedMusicSong(selection))
+        assertTrue(PlaybackMediaCache.cachedMusicSongs(values).isEmpty())
+        assertNull(PlaybackMediaCache.copyCachedMusicSong(selection))
+        assertEquals(0L, PlaybackMediaCache.status()["usedBytes"])
+    }
+
+    @Test(timeout = 15000)
+    fun legacyPartialMusicOpeningMustBeFetchedAgain() {
+        val values = songDescriptor()
+        val rendition = seedLegacyMusic(values, payload.reversedArray(), complete = false)
+        val upstream = CountingFactory(mapOf("/videoplayback" to payload))
+        for (query in listOf(values, values + ("rendition" to rendition))) {
+            assertEquals("missing", PlaybackMediaCache.musicOpening(query, "fixture"))
+        }
+        assertEquals("missing", PlaybackMediaCache.warmMusicOpening(media, values, upstream, cacheOnly = true))
+        assertEquals("buffered", PlaybackMediaCache.warmMusicOpening(media, values, upstream))
+        assertEquals(payload.size.toLong(), upstream.bytes.get())
+        assertArrayEquals(payload, read(factory(upstream, values)).bytes)
     }
 
     @Test(timeout = 15000)
