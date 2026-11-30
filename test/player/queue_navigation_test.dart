@@ -3847,10 +3847,9 @@ void main() {
 
         await tester.runAsync(() async {
           if (sourceFails) {
-            holdMetadata.completeError(StateError('Source unavailable'));
-          } else {
-            holdMetadata.complete();
+            catalog.failures['b'] = StateError('Source unavailable');
           }
+          holdMetadata.complete();
           await until(() => player.state.currentQueueId == 'b');
         });
         expect(player.state.currentQueueId, 'b');
