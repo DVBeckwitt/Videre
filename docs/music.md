@@ -772,7 +772,7 @@ screens. Music notifications use stock or already saved download artwork.
 Optional SponsorBlock playback support retains its separate setting.
 
 Videre video, audio, and built-in downloads use the selected Invidious media proxy by default.
-To download audio or video from an approved companion, enable **Allow downloads from approved media hosts** in that instance’s settings.
+When a download needs a separate media host, choose **Allow once** for the current download or **Always allow** for that exact address. Remembered download hosts can be forgotten in **Manage servers**.
 The direct-playback switch has been removed. Previous `use-proxy=false` settings
 and imported backups cannot restore direct Google playback. App transport rejects
 official YouTube destinations, including redirects and adaptive stream children,

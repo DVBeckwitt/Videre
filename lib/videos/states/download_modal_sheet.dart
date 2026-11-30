@@ -92,7 +92,8 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
         checkSelected();
         stage = DownloadFailureReason.formats;
         bool admitsCompanion(Uri target) =>
-            allowsMediaCompanionDownloadUrl(_owner, route.server, target);
+            mediaCompanionDownloadConsentOrigin(_owner, route.server, target) !=
+            null;
         vid = vid.copyWith(
             adaptiveFormats: vid.adaptiveFormats
                 ?.where((format) =>
@@ -103,7 +104,9 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
         var discoveryFailed = false;
         try {
           vid = await loadDownloadAudioTracks(vid, route.server,
-              client: _client.httpClient, checkCurrent: checkSelected);
+              client: _client.httpClient,
+              admitsCompanion: admitsCompanion,
+              checkCurrent: checkSelected);
         } catch (error) {
           // Instance-wide cooldowns and gateway refusals apply to the download
           // too, even if the original metadata has a playable audio track.

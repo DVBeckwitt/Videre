@@ -1440,6 +1440,26 @@
   "customHeaders": "Custom headers",
   "customHeadersExplanation": "Set custom headers to be sent to the invidious server",
   "mediaCompanionHosts": "Media companion hosts",
+  "downloadHostApprovalTitle": "Allow download from another host?",
+  "downloadHostApprovalMessage": "This download uses {origin}. The host can see which file you download and your IP address. Your account credentials stay on the instance.",
+  "@downloadHostApprovalMessage": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "downloadHostAllowOnce": "Allow once",
+  "downloadHostAlwaysAllow": "Always allow",
+  "mediaCompanionRememberedDownloadHost": "Remembered download host {origin}",
+  "@mediaCompanionRememberedDownloadHost": {
+    "placeholders": {
+      "origin": {
+        "type": "String"
+      }
+    }
+  },
+  "mediaCompanionForgetDownloadHost": "Forget this download approval",
   "mediaCompanionDownloads": "Allow downloads from approved media hosts",
   "mediaCompanionDownloadsHelp": "These hosts can see which files you download and the IP address you connect from. Your account credentials stay on the instance.",
   "mediaCompanionHelpTitle": "How do I find this address?",

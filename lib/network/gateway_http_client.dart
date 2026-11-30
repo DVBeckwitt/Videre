@@ -38,8 +38,10 @@ class GatewayHttpClient implements HttpClient {
   /// Binds a download to this exact initial GET. Companion consent is looked
   /// up again for each connection and while delivering its response body.
   static Future<T> withDownloadMedia<T>(Server server, Uri source,
-      bool Function(Uri) admitsCompanion, Future<T> Function() send) async {
-    final scope = _DownloadMediaScope(server, source, admitsCompanion);
+      bool Function(Uri) admitsCompanion, Future<T> Function() send,
+      {bool promptForCompanion = false}) async {
+    final scope = _DownloadMediaScope(
+        server, source, admitsCompanion, promptForCompanion);
     scope.checkInitial('GET', source);
     return runZoned(send, zoneValues: {_downloadKey: scope});
   }
@@ -232,9 +234,11 @@ class _DownloadMediaScope {
   final Server server;
   final Uri source;
   final bool Function(Uri) admitsCompanion;
+  final bool promptForCompanion;
   final Uri instance;
   final GatewayRequestContext? account;
-  _DownloadMediaScope(this.server, this.source, this.admitsCompanion)
+  _DownloadMediaScope(
+      this.server, this.source, this.admitsCompanion, this.promptForCompanion)
       : instance = Uri.parse(server.url),
         account = GatewayRequestContext.forAccount(
             server.profileId, server.accountId, server.url);
@@ -245,7 +249,7 @@ class _DownloadMediaScope {
       uri.host.isNotEmpty &&
       uri.origin == instance.origin;
 
-  bool allowsCompanion(Uri uri) =>
+  bool isCompanionCandidate(Uri uri) =>
       isMediaCompanionEligibleServer(server) &&
       uri.scheme == 'https' &&
       uri.host.isNotEmpty &&
@@ -253,30 +257,42 @@ class _DownloadMediaScope {
       !uri.hasFragment &&
       parseMediaCompanionOrigin(uri.origin) != null &&
       !isInstance(uri) &&
-      !isMediaCompanionAccountRoute(uri) &&
-      admitsCompanion(uri);
+      !isMediaCompanionAccountRoute(uri);
+
+  bool allowsCompanion(Uri uri) =>
+      isCompanionCandidate(uri) && admitsCompanion(uri);
+
+  Never refuseCompanion(Uri uri, {required bool eligible}) {
+    if (promptForCompanion && eligible) {
+      throw DownloadCompanionApprovalRequired(Uri.parse(uri.origin));
+    }
+    throw const InstanceRedirectRefused();
+  }
 
   void checkInitial(String method, Uri uri) {
-    if (method != 'GET' ||
-        uri != source ||
-        !(isInstance(uri) || allowsCompanion(uri))) {
+    if (method != 'GET' || uri != source) {
       throw const InstanceRedirectRefused();
+    }
+    if (!isInstance(uri) && !allowsCompanion(uri)) {
+      refuseCompanion(uri, eligible: isCompanionCandidate(uri));
     }
   }
 
-  bool allowsRedirect(Uri from, Uri target) {
-    if (isInstance(from) && isInstance(target)) return true;
-    return !isMediaCompanionAccountRoute(from) &&
-        (isInstance(from) || from.origin == target.origin) &&
-        allowsCompanion(target);
-  }
+  bool isCompanionRedirect(Uri from, Uri target) =>
+      !isMediaCompanionAccountRoute(from) &&
+      (isInstance(from) || from.origin == target.origin) &&
+      isCompanionCandidate(target);
+
+  bool allowsRedirect(Uri from, Uri target) =>
+      (isInstance(from) && isInstance(target)) ||
+      (isCompanionRedirect(from, target) && admitsCompanion(target));
 
   bool isMediaHandoff(Uri from, String location) {
     final target = from.resolve(location);
     return isInstance(target)
         ? isMediaCompanionPlaybackRoute(from) &&
             isMediaCompanionPlaybackRoute(target)
-        : allowsRedirect(from, target);
+        : isCompanionRedirect(from, target);
   }
 
   void checkCompanion(Uri uri) {
@@ -778,13 +794,18 @@ class _GatewayExchange {
       throw RedirectException(
           'Maximum HTTP redirects exceeded.', List.of(redirects));
     }
-    if (scope != null
-        ? method != 'GET' || !scope.allowsRedirect(from, target)
-        : !_allows(target)) {
-      throw const InstanceRedirectRefused();
-    }
     if (!followLoops && visited.contains(target)) {
       throw RedirectException('HTTP redirect loop.', List.of(redirects));
+    }
+    if (scope != null) {
+      if (_downloadAborted) throw const HttpException('Download was aborted.');
+      if (method != 'GET' || !scope.allowsRedirect(from, target)) {
+        scope.refuseCompanion(target,
+            eligible:
+                method == 'GET' && scope.isCompanionRedirect(from, target));
+      }
+    } else if (!_allows(target)) {
+      throw const InstanceRedirectRefused();
     }
     final nextMethod = method == 'POST' && status == 303 ? 'GET' : method;
     redirects.add(_GatewayRedirect(status, nextMethod, target));

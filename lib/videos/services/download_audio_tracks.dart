@@ -1,6 +1,7 @@
 import 'package:http/http.dart' as http;
 import 'package:xml/xml.dart';
 
+import '../../downloads/models/download_formats.dart';
 import '../../player/dash_manifest_resolver.dart';
 import '../../player/media_source.dart';
 import '../../settings/models/db/server.dart';
@@ -11,6 +12,7 @@ import '../models/video.dart';
 /// Keep manifest discovery on the download's account and selected media origin.
 Future<Video> loadDownloadAudioTracks(Video video, Server server,
     {required http.Client client,
+    bool Function(Uri)? admitsCompanion,
     void Function()? checkCurrent,
     Duration? timeout}) async {
   final raw = parseMediaUrl(video.dashUrl);
@@ -36,7 +38,8 @@ Future<Video> loadDownloadAudioTracks(Video video, Server server,
     retired = true;
   }
   if (body == null || resolved == null) return video;
-  final tracks = downloadAudioTracksFromManifest(body!, resolved, server);
+  final tracks = downloadAudioTracksFromManifest(body!, resolved, server,
+      admitsCompanion: admitsCompanion);
   return tracks.isEmpty
       ? video
       : video.copyWith(adaptiveFormats: [...?video.adaptiveFormats, ...tracks]);
@@ -55,7 +58,8 @@ Uri? _resolveBase(Uri? parent, String? relative) {
 /// Only complete-file VOD representations can feed the resumable downloader.
 /// Segmented/live manifests remain the player's responsibility.
 List<AdaptiveFormat> downloadAudioTracksFromManifest(
-    String content, String manifestUrl, Server server) {
+    String content, String manifestUrl, Server server,
+    {bool Function(Uri)? admitsCompanion}) {
   final XmlElement root;
   try {
     root = XmlDocument.parse(content).rootElement;
@@ -105,9 +109,10 @@ List<AdaptiveFormat> downloadAudioTracksFromManifest(
         parentUrl = _resolveBase(parentUrl, inherited);
       }
       final absolute = _resolveBase(parentUrl, base)?.toString();
-      final parsed = parseMediaUrl(absolute);
-      if (parsed == null) continue;
-      final url = validatedMediaUrl(proxyMediaUrl(parsed, server), server);
+      final url = absolute == null
+          ? null
+          : downloadMediaUrl(absolute, server,
+              admitsCompanion: admitsCompanion);
       if (url == null) continue;
       final language = representation.getAttribute('lang') ??
           adaptation.getAttribute('lang') ??

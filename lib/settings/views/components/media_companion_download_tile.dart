@@ -62,7 +62,7 @@ class _MediaCompanionDownloadTileState
     final television = widget.television;
     final saved = mediaCompanionDownloadsEnabled(owner, server);
     final strings = AppLocalizations.of(context)!;
-    return StreamBuilder<bool>(
+    final manualSwitch = StreamBuilder<bool>(
       key: ObjectKey(settingChanges),
       stream: settingChanges,
       initialData: saved,
@@ -90,6 +90,37 @@ class _MediaCompanionDownloadTileState
           value: enabled,
           onChanged: canChange ? change : null,
         );
+      },
+    );
+    return ListenableBuilder(
+      listenable: mediaCompanionDownloadOriginChanges,
+      child: manualSwitch,
+      builder: (context, child) {
+        final origins = rememberedMediaCompanionDownloadOrigins(owner, server);
+        void forget(String origin) => runServerAccountAction(context,
+            () => forgetMediaCompanionDownloadOrigin(owner, server, origin),
+            television: television);
+        return Column(mainAxisSize: MainAxisSize.min, children: [
+          child!,
+          for (final origin in origins)
+            if (television)
+              tv.SettingsTile(
+                title: strings.mediaCompanionRememberedDownloadHost(origin),
+                description: strings.mediaCompanionForgetDownloadHost,
+                trailing: const Icon(Icons.delete_outline),
+                onSelected: (_) => forget(origin),
+              )
+            else
+              ListTile(
+                title:
+                    Text(strings.mediaCompanionRememberedDownloadHost(origin)),
+                trailing: IconButton(
+                  tooltip: strings.mediaCompanionForgetDownloadHost,
+                  icon: const Icon(Icons.delete_outline),
+                  onPressed: () => forget(origin),
+                ),
+              ),
+        ]);
       },
     );
   }

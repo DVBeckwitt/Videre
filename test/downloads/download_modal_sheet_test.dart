@@ -20,8 +20,6 @@ import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 
-import '../support/media_companion_transport.dart';
-
 class _Metadata extends Service {
   final Future<Video> Function() fetch;
   final started = Completer<void>();
@@ -113,12 +111,10 @@ void main() {
   });
 
   for (final progressive in [false, true]) {
-    test('picker honors companion download opt-in (progressive: $progressive)',
-        () async {
-      mockMediaCompanionTransport();
-      const origin = 'https://media.example';
-      final granted =
-          await db.setMediaCompanionOrigin(account, origin, enabled: true);
+    test(
+        'picker offers media that can be approved at transfer time '
+        '(progressive: $progressive)', () async {
+      const origin = 'https://media.example:8443';
       final media = progressive
           ? Video(videoId: 'video', formatStreams: [
               FormatStream('$origin/videoplayback', '18', 'video/mp4', 'medium',
@@ -133,27 +129,24 @@ void main() {
               _format(
                   type: 'video/webm',
                   quality: '1080p',
-                  url: 'https://unknown.example/videoplayback')
+                  url: 'https://unknown.example/login')
             ]);
       service = _Metadata(() async => media);
-      for (final enabled in [false, true]) {
-        if (enabled) {
-          await setMediaCompanionDownloads(db, granted, enabled: true);
-        }
-        final cubit = DownloadModalSheetCubit(
-            const DownloadModalSheetState(), const Video(videoId: 'video'));
-        addTearDown(cubit.close);
-        await _loaded(cubit);
-        expect(cubit.state.failed, !enabled);
-        expect(await cubit.canStartDownload(), enabled);
-        if (enabled) {
-          expect(cubit.canSelectVideo, !progressive);
-          expect(
-              cubit.state.availableQualities
-                  .map((format) => format.qualityLabel),
-              progressive ? isEmpty : ['720p']);
-        }
-      }
+      final cubit = DownloadModalSheetCubit(
+          const DownloadModalSheetState(), const Video(videoId: 'video'));
+      addTearDown(cubit.close);
+      await _loaded(cubit);
+      expect(cubit.state.failed, isFalse);
+      expect(await cubit.canStartDownload(), isTrue);
+      expect(cubit.canSelectVideo, !progressive);
+      expect(
+          cubit.state.availableQualities.map((format) => format.qualityLabel),
+          progressive ? isEmpty : ['720p']);
+      final selected = await db.getCurrentlySelectedServer();
+      expect(
+          allowsMediaCompanionDownloadUrl(
+              db, selected, Uri.parse('$origin/videoplayback')),
+          isFalse);
     });
   }
 
@@ -167,9 +160,9 @@ void main() {
         if (++attempts == 1) {
           if (failure == 'missing audio') return const Video(videoId: 'video');
           if (failure == 'foreign media') {
-            return Video(videoId: 'video', adaptiveFormats: [
-              _format(url: 'https://other.invalid/stream')
-            ]);
+            return Video(
+                videoId: 'video',
+                adaptiveFormats: [_format(url: 'https://other.invalid/login')]);
           }
           throw InvidiousServiceError('Unavailable', statusCode: 503);
         }

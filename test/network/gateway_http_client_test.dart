@@ -292,6 +292,128 @@ void main() {
       }
     });
 
+    for (final direct in [true, false]) {
+      test(
+          '${direct ? 'direct' : 'redirected'} companion request reports the '
+          'origin and waits for an admitted retry', () async {
+        final signed = media.replace(queryParameters: {'signature': 'sample'});
+        final source = direct ? signed : frontend;
+        final ingested = <(Uri, String?, List<String>)>[];
+        final opened = <Uri>[];
+        final raw = _Client([
+          if (!direct)
+            for (var attempt = 0; attempt < 2; attempt++)
+              _Response(302, headers: {
+                HttpHeaders.locationHeader: signed.toString(),
+                HttpHeaders.contentTypeHeader: 'text/html',
+                HttpHeaders.setCookieHeader: 'renew=instance',
+              }),
+          _Response(206, body: 'bytes'),
+        ], beforeOpen: (uri) async => opened.add(uri));
+        final client = GatewayHttpClient(raw, resolve: resolve, ingest:
+            (_, uri, cookies,
+                {required statusCode, contentType, location, revision}) async {
+          ingested.add((uri, contentType, cookies));
+        });
+        Future<HttpClientResponse> send() async {
+          final req = await client.getUrl(source);
+          req.headers.set(gatewayContextHeader, context.encoded);
+          req.headers.set(HttpHeaders.authorizationHeader, 'Bearer private');
+          req.headers.set(HttpHeaders.cookieHeader, 'session=private');
+          req.headers.set('X-Instance', 'private');
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=123-');
+          return req.close();
+        }
+
+        await expectLater(
+          GatewayHttpClient.withDownloadMedia(
+              account, source, (_) => false, send,
+              promptForCompanion: true),
+          throwsA(isA<DownloadCompanionApprovalRequired>().having(
+              (error) => error.origin, 'origin', Uri.parse(media.origin))),
+        );
+        expect(opened, direct ? isEmpty : [frontend]);
+        if (direct) {
+          expect(ingested, isEmpty);
+        } else {
+          final (uri, contentType, cookies) = ingested.single;
+          expect(uri, frontend);
+          expect(contentType, isNull);
+          expect(cookies, ['renew=instance']);
+        }
+
+        final response = await GatewayHttpClient.withDownloadMedia(
+            account, source, approved, send,
+            promptForCompanion: true);
+        expect(await response.transform(utf8.decoder).join(), 'bytes');
+        expect(opened, [
+          if (!direct) ...[frontend, frontend],
+          signed
+        ]);
+        expect(raw.requests.last.headers.values, {
+          'host': [media.authority],
+          'range': ['bytes=123-'],
+          'user-agent': ['Videre'],
+          'accept-encoding': ['identity']
+        });
+      });
+    }
+
+    test('an unapproved download without a prompt never contacts the companion',
+        () async {
+      final raw = _Client([
+        _Response(302, headers: {'location': media.toString()}),
+      ]);
+      final client = GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
+      await expectLater(
+        GatewayHttpClient.withDownloadMedia(account, frontend, (_) => false,
+            () async => (await client.getUrl(frontend)).close()),
+        throwsA(isA<InstanceRedirectRefused>()),
+      );
+      expect(raw.requests.map((request) => request.uri), [frontend]);
+    });
+
+    test('unsuitable handoffs cannot request approval or open a companion',
+        () async {
+      for (final (source, target) in [
+        (frontend, media.resolve('/oauth/login')),
+        (frontend, media.replace(scheme: 'http')),
+        (frontend, media.replace(fragment: 'fragment')),
+        (frontend, media.replace(userInfo: 'user')),
+        (frontend, Uri.parse('https://www.youtube.com/watch')),
+        (frontend, Uri.parse('https://127.0.0.1/media')),
+        (origin.resolve('/login'), media),
+      ]) {
+        final raw = _Client([
+          _Response(302, headers: {
+            HttpHeaders.locationHeader: target.toString(),
+            HttpHeaders.contentTypeHeader: 'text/html',
+          }),
+        ]);
+        final client = GatewayHttpClient(raw, resolve: resolve, ingest:
+            (_, __, ___,
+                {required statusCode, contentType, location, revision}) async {
+          expect(contentType, 'text/html');
+        });
+        await expectLater(
+          GatewayHttpClient.withDownloadMedia(
+            account,
+            source,
+            (_) => false,
+            () async {
+              final req = await client.getUrl(source);
+              req.headers.set(gatewayContextHeader, context.encoded);
+              return req.close();
+            },
+            promptForCompanion: true,
+          ),
+          throwsA(allOf(isA<HttpException>(),
+              isNot(isA<DownloadCompanionApprovalRequired>()))),
+        );
+        expect(raw.requests.map((request) => request.uri), [source]);
+      }
+    });
+
     test('binds the grant to the initial GET and exact host and port',
         () async {
       for (final (method, source, target) in [
@@ -318,15 +440,22 @@ void main() {
         Uri.parse('https://also-approved.example/audio'),
         media.resolve('/login')
       ]) {
-        final raw = _Client([
-          _Response(307, headers: {'location': next.toString()})
-        ]);
-        final client = GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
-        await expectLater(
-            GatewayHttpClient.withDownloadMedia(account, media, (_) => true,
-                () async => (await client.getUrl(media)).close()),
-            throwsA(isA<InstanceRedirectRefused>()));
-        expect(raw.requests.map((r) => r.uri), [media]);
+        for (final admitNext in [true, false]) {
+          final raw = _Client([
+            _Response(307, headers: {'location': next.toString()})
+          ]);
+          final client =
+              GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
+          await expectLater(
+              GatewayHttpClient.withDownloadMedia(
+                  account,
+                  media,
+                  (uri) => admitNext || approved(uri),
+                  () async => (await client.getUrl(media)).close(),
+                  promptForCompanion: true),
+              throwsA(isA<InstanceRedirectRefused>()));
+          expect(raw.requests.map((r) => r.uri), [media]);
+        }
       }
     });
 
