@@ -80,15 +80,34 @@ Future<void> showServerKeyValueDialog(
         button(okText, submitting ? null : submit),
       ];
       return AlertDialog(
-        content: Column(mainAxisSize: MainAxisSize.min, children: [
-          field(
-              field1Controller, field1Title, field1Secret, field1AutofillHints),
-          field(
-              field2Controller, field2Title, field2Secret, field2AutofillHints),
-        ]),
+        scrollable: !television,
+        insetPadding: television
+            ? null
+            : const EdgeInsets.symmetric(horizontal: 40, vertical: 12),
+        contentPadding:
+            television ? null : const EdgeInsets.fromLTRB(24, 16, 24, 8),
+        content: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: television
+              ? CrossAxisAlignment.center
+              : CrossAxisAlignment.stretch,
+          children: [
+            field(field1Controller, field1Title, field1Secret,
+                field1AutofillHints),
+            field(field2Controller, field2Title, field2Secret,
+                field2AutofillHints),
+            if (!television) ...[
+              const SizedBox(height: 8),
+              OverflowBar(
+                  alignment: MainAxisAlignment.end,
+                  overflowAlignment: OverflowBarAlignment.end,
+                  children: actions),
+            ],
+          ],
+        ),
         actions: television
             ? [Row(mainAxisAlignment: MainAxisAlignment.end, children: actions)]
-            : actions,
+            : null,
       );
     }),
   );
