@@ -42,6 +42,8 @@ internal class MediaCompanions private constructor(val account: MediaCompanionAc
         val range = request.headers.values("Range").singleOrNull()
         if (range != null && range.matches(byteRange) && instanceHeaderNames.none { it.equals("Range", true) }) {
             headers.add("Range", range)
+            // Revalidate a mismatched response without forwarding instance headers.
+            if (request.tag(MediaRangeRetry::class.java) != null) headers.add("Cache-Control", "no-cache")
         }
         return request.newBuilder().headers(headers.build())
             .tag(GatewayRequestScope::class.java, null)

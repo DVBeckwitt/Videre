@@ -1,6 +1,8 @@
+import 'dart:async';
+import 'dart:math';
+
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/components/motion_animation.dart';
-import 'dart:math';
 
 import 'package:clipious/globals.dart';
 import 'package:clipious/main.dart';
@@ -599,6 +601,8 @@ class _PlayerControlsState extends State<PlayerControls> {
             var canDragToAdjustDeviceSettings = screenControlsEnabled &&
                 playerState.fullScreenState == FullScreenState.fullScreen &&
                 !playerState.displayControls;
+            final canAdjustBrightness =
+                canDragToAdjustDeviceSettings && fullscreenVideo;
             // The expanded surface follows the finger until release. Its
             // legacy drag changes isMini mid-gesture, so only use its callbacks
             // for standalone/compact surfaces or a drag that began there and
@@ -614,12 +618,25 @@ class _PlayerControlsState extends State<PlayerControls> {
                     !playerState.displayControls &&
                     (!scopedMinimize || isDragging);
 
-            return BlocListener<PlayerCubit, PlayerState>(
-              listenWhen: (previous, current) =>
-                  previous.mediaEvent != current.mediaEvent,
-              listener: (BuildContext context, state) {
-                cubit.onStreamEvent(state.mediaEvent);
-              },
+            return MultiBlocListener(
+              listeners: [
+                BlocListener<PlayerCubit, PlayerState>(
+                  listenWhen: (previous, current) =>
+                      previous.mediaEvent != current.mediaEvent,
+                  listener: (_, state) => cubit.onStreamEvent(state.mediaEvent),
+                ),
+                BlocListener<PlayerCubit, PlayerState>(
+                  listenWhen: (previous, current) =>
+                      _inFullscreenVideo(previous) &&
+                      !_inFullscreenVideo(current),
+                  listener: (_, state) => unawaited(cubit.releaseBrightness()),
+                ),
+                BlocListener<SettingsCubit, SettingsState>(
+                  listenWhen: (previous, current) =>
+                      previous.screenControls && !current.screenControls,
+                  listener: (_, state) => unawaited(cubit.releaseBrightness()),
+                ),
+              ],
               child: _PlayerSurface(
                 videoPlayer:
                     videoPlayer is VideoPlayerCubit ? videoPlayer : null,
@@ -735,16 +752,11 @@ class _PlayerControlsState extends State<PlayerControls> {
                                 Expanded(
                                     child: GestureDetector(
                                         behavior: HitTestBehavior.translucent,
-                                        onVerticalDragStart:
-                                            canDragToAdjustDeviceSettings
-                                                ? (details) {
-                                                    cubit
-                                                        .startBrightnessAdjustments(
-                                                            details);
-                                                  }
-                                                : null,
+                                        onVerticalDragStart: canAdjustBrightness
+                                            ? cubit.startBrightnessAdjustments
+                                            : null,
                                         onVerticalDragUpdate:
-                                            canDragToAdjustDeviceSettings
+                                            canAdjustBrightness
                                                 ? (details) {
                                                     cubit.updateBrightness(
                                                         details, constraints);
@@ -752,11 +764,16 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                 : null,
                                         // Outside fullscreen, let the outer
                                         // player drag recognizer own this drag.
-                                        onVerticalDragEnd:
-                                            playerState.fullScreenState ==
-                                                    FullScreenState.fullScreen
-                                                ? (_) => cubit
-                                                    .stopBrightnessAdjustments()
+                                        onVerticalDragEnd: playerState
+                                                    .fullScreenState ==
+                                                FullScreenState.fullScreen
+                                            ? (_) => cubit
+                                                .stopBrightnessAdjustments()
+                                            : null,
+                                        onVerticalDragCancel:
+                                            canAdjustBrightness
+                                                ? cubit
+                                                    .stopBrightnessAdjustments
                                                 : null,
                                         onTap: flowGestures
                                             ? null

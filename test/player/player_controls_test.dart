@@ -506,6 +506,111 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('fullscreen brightness yields to Android and releases on exit',
+      (tester) async {
+    const channel = 'github.com/aaassseee/screen_brightness';
+    final messenger = tester.binding.defaultBinaryMessenger;
+    double systemLevel = 0.4;
+    double? windowLevel;
+    MockStreamHandlerEventSink? systemChanges;
+    final writes = <double?>[];
+    Completer<void>? pendingReset;
+    messenger.setMockMethodCallHandler(const MethodChannel(channel),
+        (call) async {
+      switch (call.method) {
+        case 'getApplicationScreenBrightness':
+          return windowLevel ?? systemLevel;
+        case 'setApplicationScreenBrightness':
+          windowLevel = call.arguments['brightness'] as double;
+        case 'resetApplicationScreenBrightness':
+          if (pendingReset != null) await pendingReset.future;
+          windowLevel = null;
+        default:
+          fail('Unexpected brightness call: ${call.method}');
+      }
+      writes.add(windowLevel);
+      return null;
+    });
+    messenger.setMockStreamHandler(
+      const EventChannel('$channel/system_brightness_changed'),
+      MockStreamHandler.inline(onListen: (_, events) {
+        systemChanges = events;
+      }),
+    );
+
+    final video = await createPlayingVideo(tester);
+    player.setFullScreen(FullScreenState.fullScreen);
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 540,
+      height: 320,
+      child: PlayerControls(mediaPlayerCubit: video),
+    )));
+    final frame = tester.getRect(find.byType(PlayerControls));
+    Future<void> brighten() async {
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pump();
+      final gesture = await tester.startGesture(
+          frame.topLeft + Offset(frame.width / 4, frame.height * 0.8));
+      await gesture.moveBy(const Offset(0, -32));
+      await tester.pump();
+      await gesture.moveBy(const Offset(0, -100));
+      await tester.pump();
+      await gesture.up();
+      await tester.pump();
+    }
+
+    expect(writes, isEmpty);
+    await brighten();
+    expect(windowLevel, greaterThan(systemLevel));
+    systemLevel = 0.1;
+    systemChanges?.success(systemLevel);
+    await tester.pump();
+    expect(windowLevel, isNull, reason: 'Android must own brightness again');
+
+    await brighten();
+    expect(windowLevel, greaterThan(systemLevel));
+    // Disposing another controls instance cannot release this window override.
+    final other = PlayerControlsCubit(const PlayerControlsState(), player);
+    await other.close();
+    expect(windowLevel, isNotNull);
+    player.setFullScreen(FullScreenState.notFullScreen);
+    await tester.pump();
+    expect(windowLevel, isNull);
+    expect(writes.where((value) => value == null), hasLength(2));
+
+    player.setFullScreen(FullScreenState.fullScreen);
+    await tester.pump();
+    await brighten();
+    expect(windowLevel, isNotNull);
+    // Android's notification shade can take focus before the brightness
+    // observer reports a settings change.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(windowLevel, isNull);
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    await tester.pump();
+
+    await brighten();
+    expect(windowLevel, isNotNull);
+    pendingReset = Completer<void>();
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.inactive);
+    await tester.pump();
+    expect(windowLevel, isNotNull);
+    // A temporarily detached Activity can fail to accept the reset. Resume
+    // before the failed call completes and verify the retry still occurs.
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    final failedReset = pendingReset;
+    pendingReset = null;
+    failedReset.completeError(PlatformException(code: '-1'));
+    await tester.pump();
+    expect(windowLevel, isNull);
+
+    await brighten();
+    expect(windowLevel, isNotNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(windowLevel, isNull);
+  });
+
   testWidgets('cancelled mini-player drag restores its docked position',
       (tester) async {
     final videoPlayer = await createPlayingVideo(tester);

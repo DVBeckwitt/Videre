@@ -6,6 +6,15 @@ class MediaEvent<T> {
   const MediaEvent({this.type, required this.state, this.value});
 }
 
+/// A seek performed by the decoder without a corresponding player command.
+class DecoderSeekEvent extends MediaEvent<Duration> {
+  DecoderSeekEvent(Duration position)
+      : super(
+            state: MediaState.playing,
+            type: MediaEventType.seek,
+            value: position);
+}
+
 enum PlaybackFailureReason {
   separateMediaHost,
   temporaryStreamFailure,

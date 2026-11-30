@@ -176,6 +176,7 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
   bool _seek = false;
   bool _newSample = false;
   MediaCommand? _lastCommand;
+  MediaEvent? _lastEvent;
   bool _playing = false;
   bool _beforeStart = false;
   bool _atEnd = false;
@@ -198,6 +199,7 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
     super.initState();
     _player = context.read<PlayerCubit>();
     _lastCommand = _player.state.mediaCommand;
+    _lastEvent = _player.state.mediaEvent;
     _observeSong(_player.state);
     WidgetsBinding.instance.addObserver(this);
     if (widget.connection != null) {
@@ -325,17 +327,18 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
     }
   }
 
-  void _observeSong(PlayerState state, {bool seek = false}) {
+  void _observeSong(PlayerState state, {Duration? seekTo}) {
     final now = _clock.elapsed;
-    final moved = state.position != _reportedPosition;
-    _audioPosition = moved || seek ? state.position : _songPosition(now);
+    final position = seekTo ?? state.position;
+    final moved = position != _reportedPosition;
+    _audioPosition = moved || seekTo != null ? position : _songPosition(now);
     _sampleTime = now;
-    _reportedPosition = state.position;
+    _reportedPosition = position;
     _audioRate = state.speed;
     final status = _player.playbackStatus;
     _audioRunning = state.isPlaying &&
         (status == MediaState.playing || status == MediaState.ready);
-    _newSample |= moved && !seek;
+    _newSample |= moved && seekTo == null;
   }
 
   void _resetVideoSamples() {
@@ -480,15 +483,24 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
           previous.isPlaying != next.isPlaying ||
           previous.speed != next.speed ||
           previous.mediaEvent.state != next.mediaEvent.state ||
+          (previous.mediaEvent != next.mediaEvent &&
+              next.mediaEvent is DecoderSeekEvent) ||
           (previous.mediaCommand != next.mediaCommand &&
               next.mediaCommand?.type == MediaCommandType.seek),
       listener: (_, state) {
         final command = state.mediaCommand;
-        final requestedSeek = command?.type == MediaCommandType.seek &&
-            !identical(command, _lastCommand);
+        final event = state.mediaEvent;
+        Duration? seekTo;
+        if (command?.type == MediaCommandType.seek &&
+            !identical(command, _lastCommand)) {
+          seekTo = state.position;
+        } else if (event is DecoderSeekEvent && !identical(event, _lastEvent)) {
+          seekTo = event.value;
+        }
         _lastCommand = command;
-        _observeSong(state, seek: requestedSeek);
-        _scheduleSync(seek: requestedSeek);
+        _lastEvent = event;
+        _observeSong(state, seekTo: seekTo);
+        _scheduleSync(seek: seekTo != null);
       },
       child: ColoredBox(
         color: Colors.black,

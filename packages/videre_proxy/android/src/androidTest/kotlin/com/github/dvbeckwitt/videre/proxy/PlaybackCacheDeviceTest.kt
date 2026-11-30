@@ -7,6 +7,7 @@ import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
+import androidx.media3.datasource.okhttp.OkHttpDataSource
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.ByteArrayOutputStream
@@ -20,6 +21,10 @@ import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
+import okhttp3.OkHttpClient
+import okhttp3.Protocol
+import okhttp3.Response
+import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.ByteString.Companion.encodeUtf8
 import org.junit.After
 import org.junit.Assert.assertArrayEquals
@@ -152,6 +157,34 @@ class PlaybackCacheDeviceTest {
             read(cached, offset = 1024, length = 3072).bytes)
         assertEquals("Cached replay and rewind opened the upstream", 1, upstream.opens.get())
         assertEquals(payload.size.toLong(), upstream.bytes.get())
+    }
+
+    @Test(timeout = 15000)
+    fun stalePartialCannotPopulateTheRequestedCacheSpan() {
+        val requests = AtomicInteger()
+        val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard()).addInterceptor { chain ->
+            val request = chain.request()
+            check(request.header("Range") == "bytes=4-7")
+            val correct = requests.incrementAndGet() > 2
+            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(206).message("fixture")
+                .header("Content-Range", if (correct) "bytes 4-7/8" else "bytes 0-3/8")
+                .body((if (correct) "bbbb" else "aaaa").toResponseBody()).build()
+        }.build()
+        val upstream = OkHttpDataSource.Factory { request ->
+            client.newCall(request.newBuilder().tag(MediaCallScope::class.java, MediaCallScope).build())
+        }
+        try {
+            val cached = factory(upstream)
+            assertThrows(IOException::class.java) { read(cached, offset = 4, length = 4) }
+            assertEquals(2, requests.get())
+            assertEquals(0L, PlaybackMediaCache.status()["usedBytes"])
+            assertArrayEquals("bbbb".toByteArray(), read(cached, offset = 4, length = 4).bytes)
+            assertArrayEquals("bbbb".toByteArray(), read(cached, offset = 4, length = 4).bytes)
+            assertEquals(3, requests.get())
+        } finally {
+            client.dispatcher.executorService.shutdown()
+            client.connectionPool.evictAll()
+        }
     }
 
     @Test(timeout = 15000)

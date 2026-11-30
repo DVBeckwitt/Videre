@@ -288,6 +288,38 @@ void main() {
     expect(failures, 0);
   });
 
+  testWidgets('paired video follows every four-second audio loop immediately',
+      (tester) async {
+    const a = Duration(seconds: 12);
+    const b = Duration(seconds: 16);
+    const offset = Duration(milliseconds: 750);
+    await mount(tester, offset: offset);
+    await initialize(tester);
+    calls.clear();
+
+    for (var pass = 0; pass < 2; pass++) {
+      await tester.pump(b - a);
+      position = (b + offset).inMilliseconds;
+      player.update(player.state.copyWith(position: b));
+      await tester.pump();
+      // The audio decoder rewinds itself at B before it reports progress at A.
+      player.update(player.state.copyWith(mediaEvent: DecoderSeekEvent(a)));
+      player.update(player.state.copyWith(position: a));
+      player.update(player.state.copyWith(
+          mediaEvent: const MediaEvent<Duration>(
+              state: MediaState.playing,
+              type: MediaEventType.progress,
+              value: a)));
+      await tester.pump();
+      expect(position, (a + offset).inMilliseconds);
+      expect(
+          calls.where((call) => call.method == 'seekTo'), hasLength(pass + 1));
+    }
+    expect(calls.where((call) => call.method == 'setDataSource'), isEmpty);
+    await tester.pumpWidget(const SizedBox());
+    await flushNativeShutdown(tester);
+  });
+
   testWidgets('local video opens muted at the adjusted song time',
       (tester) async {
     (db as _Database).selected = const Server(url: 'https://other.example');

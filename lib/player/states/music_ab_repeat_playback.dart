@@ -172,7 +172,9 @@ class _MusicAbRepeatPlayback {
     try {
       final start = controls.start!;
       await decoder.seek(start);
-      if (!stillCurrent() || !identical(_controls, controls)) return;
+      if (!stillCurrent()) return;
+      // Clearing the marks stops future wraps, but cannot undo the seek that
+      // has already completed on this decoder.
       owner._reportMusicAbRepeatSeek(start);
     } catch (error) {
       if (!stillCurrent() || !identical(_controls, controls)) return;

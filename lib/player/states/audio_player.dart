@@ -1252,8 +1252,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   void _reportMusicAbRepeatSeek(Duration position) {
     EasyThrottle.cancel('audio-progress');
     emit(state.copyWith(audioPosition: position));
-    player.setEvent(
-        const MediaEvent(state: MediaState.playing, type: MediaEventType.seek));
+    player.setEvent(DecoderSeekEvent(position));
     player.setEvent(MediaEvent<Duration>(
         state: MediaState.playing,
         type: MediaEventType.progress,

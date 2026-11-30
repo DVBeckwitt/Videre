@@ -111,9 +111,6 @@ private class OnionGuardSelector(private val delegate: ProxySelector?) : ProxySe
  * origin must be anchored to the original media source rather than each call. */
 private data class SourceHeaderScope(val origin: HttpUrl?, val names: Set<String>)
 
-/** Cancellation ownership is independent of the credential scope shared with API calls. */
-private object MediaCallScope
-
 internal fun sameOrigin(left: HttpUrl, right: HttpUrl): Boolean =
     left.scheme == right.scheme && left.host == right.host && left.port == right.port
 
@@ -152,6 +149,7 @@ internal class PolicyCallFactory : Call.Factory {
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .retryOnConnectionFailure(false)
+            .addInterceptor(MediaRangeResponseGuard())
             .addInterceptor(YoutubeRequestGuard())
             .addInterceptor(PodcastRequestGuard())
             .addInterceptor(SelectedOriginRequestGuard())

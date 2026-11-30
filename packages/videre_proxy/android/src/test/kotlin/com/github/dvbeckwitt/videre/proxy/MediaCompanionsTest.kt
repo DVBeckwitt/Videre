@@ -161,4 +161,17 @@ class MediaCompanionsTest {
             request.newBuilder().addHeader("Range", "bytes=1-2").build(),
         )) assertNull(policy.prepareRequest(modified, emptySet()).header("Range"))
     }
+
+    @Test
+    fun `a retried range revalidates the companion response`() {
+        val policy = policy()
+        val request = Request.Builder().url("$companion/segment")
+            .header("Range", "bytes=4-7").header("Cache-Control", "max-age=60").build()
+        assertNull(policy.prepareRequest(request, emptySet()).header("Cache-Control"))
+        val retry = request.newBuilder().tag(MediaRangeRetry::class.java, MediaRangeRetry).build()
+        val outgoing = policy.prepareRequest(retry, emptySet())
+        assertEquals("bytes=4-7", outgoing.header("Range"))
+        assertEquals(listOf("no-cache"), outgoing.headers.values("Cache-Control"))
+        assertNull(policy.prepareRequest(retry, setOf("Range")).header("Cache-Control"))
+    }
 }

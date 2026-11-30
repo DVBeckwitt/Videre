@@ -5,6 +5,7 @@ import 'package:bloc/bloc.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:flutter/cupertino.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter_volume_controller/flutter_volume_controller.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:logging/logging.dart';
@@ -17,9 +18,16 @@ part 'player_controls.freezed.dart';
 
 final log = Logger('PlayerControlControllers');
 
-class PlayerControlsCubit extends Cubit<PlayerControlsState> {
+class PlayerControlsCubit extends Cubit<PlayerControlsState>
+    with WidgetsBindingObserver {
   final PlayerCubit player;
   final _timers = <String, Timer>{};
+  Future<double?>? _brightnessStart;
+  double _brightnessStartY = 0;
+  bool _ownsBrightness = false;
+  StreamSubscription<double>? _systemBrightnessChanges;
+  Future<void>? _brightnessReset;
+  bool _observingBrightnessLifecycle = false;
 
   PlayerControlsCubit(super.initialState, this.player) {
     onReady();
@@ -106,13 +114,17 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState> {
   }
 
   @override
-  Future<void> close() {
+  Future<void> close() async {
     // Mini and expanded controls can exist together; each owns its timers.
     for (final timer in _timers.values) {
       timer.cancel();
     }
     _timers.clear();
-    return super.close();
+    final reset = releaseBrightness();
+    _stopObservingBrightness();
+    await super.close();
+    await reset;
+    if (_ownsBrightness) await releaseBrightness();
   }
 
   void hideControls() {
@@ -198,34 +210,124 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState> {
     });
   }
 
-  Future<void> startBrightnessAdjustments(DragStartDetails details) async {
-    final currentBrightness = await ScreenBrightness().current;
-    if (isClosed) return;
-    emit(state.copyWith(
-        systemBrightness: currentBrightness,
-        screenControlStartValue: currentBrightness,
-        screenControlStart: details.localPosition.dy));
+  void startBrightnessAdjustments(DragStartDetails details) {
+    _brightnessStartY = details.localPosition.dy;
+    _brightnessStart = _readBrightness();
+    _observeAndroidBrightness();
+  }
+
+  Future<double?> _readBrightness() async {
+    try {
+      final reset = _brightnessReset;
+      if (reset != null) await reset;
+      return await ScreenBrightness().application;
+    } catch (error, stack) {
+      log.warning('Could not read player brightness', error, stack);
+      return null;
+    }
   }
 
   Future<void> updateBrightness(
       DragUpdateDetails details, BoxConstraints constraints) async {
-    // percentage of the screen we moved since we started dragging
-    double movedBy = (state.screenControlStart - details.localPosition.dy) /
-        constraints.maxHeight;
-
-    if (movedBy.abs() > 0.05 || state.showBrightnessSlider) {
-      double screenBrightness =
-          min(1, max(0, state.screenControlStartValue + movedBy));
-
-      await ScreenBrightness().setScreenBrightness(screenBrightness);
-      if (isClosed) return;
-      emit(state.copyWith(
-          systemBrightness: screenBrightness, showBrightnessSlider: true));
+    final start = _brightnessStart;
+    if (start == null) return;
+    final movedBy =
+        (_brightnessStartY - details.localPosition.dy) / constraints.maxHeight;
+    if (movedBy.abs() <= 0.05 && !state.showBrightnessSlider) return;
+    final initial = await start;
+    if (initial == null || start != _brightnessStart) return;
+    final value = (initial + movedBy).clamp(0.0, 1.0);
+    try {
+      _ownsBrightness = true;
+      await ScreenBrightness().setApplicationScreenBrightness(value);
+      if (start == _brightnessStart) {
+        emit(state.copyWith(
+            systemBrightness: value, showBrightnessSlider: true));
+      }
+    } catch (error, stack) {
+      log.warning('Could not set player brightness', error, stack);
+      if (_brightnessStart == null || start == _brightnessStart) {
+        await releaseBrightness();
+      }
     }
   }
 
   void stopBrightnessAdjustments() {
-    emit(state.copyWith(showBrightnessSlider: false, screenControlStart: 0));
+    _brightnessStart = null;
+    if (!isClosed && state.showBrightnessSlider) {
+      emit(state.copyWith(showBrightnessSlider: false));
+    }
+    if (!_ownsBrightness) _stopObservingBrightness();
+  }
+
+  void _observeAndroidBrightness() {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return;
+    _systemBrightnessChanges ??=
+        ScreenBrightness().onSystemScreenBrightnessChanged.listen(
+      (_) => unawaited(releaseBrightness()),
+      onError: (Object error, StackTrace stack) {
+        log.warning('Could not observe Android brightness', error, stack);
+        _cancelSystemBrightnessChanges();
+        unawaited(releaseBrightness());
+      },
+      onDone: () {
+        _systemBrightnessChanges = null;
+        unawaited(releaseBrightness());
+      },
+    );
+    if (!_observingBrightnessLifecycle) {
+      WidgetsBinding.instance.addObserver(this);
+      _observingBrightnessLifecycle = true;
+    }
+  }
+
+  void _stopObservingBrightness() {
+    _cancelSystemBrightnessChanges();
+    if (_observingBrightnessLifecycle) {
+      WidgetsBinding.instance.removeObserver(this);
+      _observingBrightnessLifecycle = false;
+    }
+  }
+
+  void _cancelSystemBrightnessChanges() {
+    final changes = _systemBrightnessChanges;
+    _systemBrightnessChanges = null;
+    unawaited(changes?.cancel());
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    // Quick Settings can take focus without an immediately reported brightness
+    // change. Release the override, and retry if resuming after a failed reset.
+    final reset = _brightnessReset;
+    if (state == AppLifecycleState.resumed && reset != null) {
+      unawaited(reset.then((_) async {
+        if (!isClosed && _brightnessStart == null) await releaseBrightness();
+      }));
+      return;
+    }
+    unawaited(releaseBrightness());
+  }
+
+  Future<void> releaseBrightness() async {
+    stopBrightnessAdjustments();
+    if (!_ownsBrightness) return;
+    await (_brightnessReset ??= _resetBrightness().whenComplete(() {
+      _brightnessReset = null;
+    }));
+  }
+
+  Future<void> _resetBrightness() async {
+    try {
+      // Returning the window to Android also restores adaptive brightness.
+      await ScreenBrightness().resetApplicationScreenBrightness();
+      _ownsBrightness = false;
+      if (_brightnessStart == null) _stopObservingBrightness();
+    } catch (error, stack) {
+      // Keep listening until Android can accept the reset, for example after
+      // reattaching the Activity on resume.
+      log.warning('Could not release player brightness', error, stack);
+    }
   }
 
   Future<void> startVolumeAdjustments(DragStartDetails details) async {

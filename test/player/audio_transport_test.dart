@@ -114,6 +114,7 @@ class _TransportPlayer extends AudioPlayerPlatform {
   int pauses = 0;
   Completer<void> nextPlay = Completer<void>();
   final firstPause = Completer<void>();
+  Completer<void>? nextSeek;
 
   _TransportPlayer(super.id);
 
@@ -151,6 +152,14 @@ class _TransportPlayer extends AudioPlayerPlatform {
   @override
   Future<SeekResponse> seek(SeekRequest request) async {
     seeks.add(request.position);
+    final seekNumber = seeks.length;
+    final pending = nextSeek;
+    nextSeek = null;
+    if (pending != null) {
+      await pending.future;
+      // Android completes an aborted seek when a newer one supersedes it.
+      if (seeks.length != seekNumber || events.isClosed) return SeekResponse();
+    }
     report(ProcessingStateMessage.ready, request.position ?? Duration.zero);
     return SeekResponse();
   }
@@ -747,8 +756,12 @@ void main() {
         settings);
     addTearDown(audio.close);
     final completed = <String?>[];
+    final decoderSeeks = <DecoderSeekEvent>{};
     var previous = player.state.mediaCommand;
     final commands = player.stream.listen((state) {
+      if (state.mediaEvent case final DecoderSeekEvent seek) {
+        decoderSeeks.add(seek);
+      }
       if (state.mediaEvent.state == MediaState.completed) {
         completed.add(state.currentQueueId);
       }
@@ -803,8 +816,9 @@ void main() {
     await setPausedPosition(b);
     expect(player.musicAbRepeat.value!.mark(), isTrue);
     expect(player.musicAbRepeat.value!.end, b);
-    await until(() => native.seeks.lastOrNull == a,
+    await until(() => native.seeks.lastOrNull == a && decoderSeeks.isNotEmpty,
         'Setting B must return to A while leaving the decoder paused.');
+    expect(decoderSeeks.single.value, a);
     expect(audio.audioPlayer?.playing, isFalse);
 
     final markerSeekCount = native.seeks.length;
@@ -820,9 +834,11 @@ void main() {
       final seekCount = native.seeks.length;
       native.report(
           ProcessingStateMessage.ready, b + const Duration(milliseconds: 50));
-      await until(() => native.seeks.length > seekCount,
-          'Crossing B must seek to A on each pass.');
+      await until(
+          () => native.seeks.length > seekCount && decoderSeeks.length >= i + 2,
+          'Crossing B must seek to A and notify the paired video on each pass.');
       expect(native.seeks.skip(seekCount), [a]);
+      expect(decoderSeeks.map((event) => event.value), List.filled(i + 2, a));
     }
     expect(player.state.currentQueueId, occurrence);
     expect(completed, isEmpty);
@@ -859,6 +875,51 @@ void main() {
     await pause();
     await setPausedPosition(a);
     expect(player.musicAbRepeat.value!.mark(), isTrue);
+    await setPausedPosition(b);
+    final pendingRewind = native.nextSeek = Completer<void>();
+    addTearDown(() {
+      if (!pendingRewind.isCompleted) pendingRewind.complete();
+    });
+    final beforeClear = decoderSeeks.length;
+    final beforeRewind = native.seeks.length;
+    expect(player.musicAbRepeat.value!.mark(), isTrue);
+    await until(() => native.seeks.length > beforeRewind,
+        'Setting B must start a native seek to A.');
+    player.musicAbRepeat.value!.clear();
+    expect(player.musicAbRepeat.value!.mark(), isTrue,
+        reason: 'A new selection may begin while the old seek finishes.');
+    expect(player.musicAbRepeat.value!.start, a);
+    pendingRewind.complete();
+    await until(() => decoderSeeks.length > beforeClear,
+        'Clearing markers must still report the rewind which already reached the decoder.');
+    expect(decoderSeeks.last.value, a);
+    expect(player.musicAbRepeat.value!.isActive, isFalse);
+    expect(player.musicAbRepeat.value!.start, a);
+    expect(player.state.position, a);
+    expect(audio.audioPlayer?.playing, isFalse);
+
+    await setPausedPosition(b);
+    final superseded = native.nextSeek = Completer<void>();
+    addTearDown(() {
+      if (!superseded.isCompleted) superseded.complete();
+    });
+    final beforeSuperseded = decoderSeeks.length;
+    final beforeNewRewind = native.seeks.length;
+    expect(player.musicAbRepeat.value!.mark(), isTrue);
+    await until(() => native.seeks.length > beforeNewRewind,
+        'The new repeat must start a rewind.');
+    player.seek(b);
+    await until(() => native.seeks.length == beforeNewRewind + 2,
+        'An explicit seek must supersede the pending rewind.');
+    superseded.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(decoderSeeks, hasLength(beforeSuperseded));
+    expect(audio.audioPlayer?.position, b);
+    expect(player.state.position, b);
+    expect(player.musicAbRepeat.value!.start, isNull);
+
+    await setPausedPosition(a);
+    expect(player.musicAbRepeat.value!.mark(), isTrue);
     player.play();
     await until(() => audio.audioPlayer?.playing == true,
         'An unfinished selection must allow ordinary playback.');
@@ -877,9 +938,17 @@ void main() {
     await setPausedPosition(a);
     expect(player.musicAbRepeat.value!.mark(), isTrue);
     await setPausedPosition(b);
+    final switchingRewind = native.nextSeek = Completer<void>();
+    addTearDown(() {
+      if (!switchingRewind.isCompleted) switchingRewind.complete();
+    });
+    final beforeSwitchRewind = native.seeks.length;
+    final beforeSwitch = decoderSeeks.length;
     expect(player.musicAbRepeat.value!.mark(), isTrue);
     final oldControls = player.musicAbRepeat.value!;
     expect(oldControls.isActive, isTrue);
+    await until(() => native.seeks.length > beforeSwitchRewind,
+        'Start the old track rewind before changing decoders.');
 
     player.playNext();
     await until(
@@ -888,6 +957,9 @@ void main() {
             player.musicAbRepeat.value?.generation ==
                 player.backendPlaybackGeneration,
         'An explicit track change must clear an active passage.');
+    switchingRewind.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(decoderSeeks, hasLength(beforeSwitch));
     expect(player.musicAbRepeat.value!.start, isNull);
     expect(player.musicAbRepeat.value!.isActive, isFalse);
     expect(oldControls.mark(), isFalse);
