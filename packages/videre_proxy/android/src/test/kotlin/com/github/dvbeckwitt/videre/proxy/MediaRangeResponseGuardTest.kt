@@ -21,6 +21,7 @@ class MediaRangeResponseGuardTest {
     private class Fixture(vararg val replies: Pair<Int, String?>) {
         val requests = mutableListOf<Request>()
         var bodyFor: ((Int) -> ResponseBody)? = null
+        var finalUrl: String? = null
         var cancelBeforeRetry = false
         val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard()).addInterceptor { chain ->
             val request = chain.request()
@@ -32,7 +33,8 @@ class MediaRangeResponseGuardTest {
                 header?.startsWith("bytes 4-") == true -> "bbbb"
                 else -> "aaaa"
             }
-            Response.Builder().request(request).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
+            val effective = finalUrl?.let { request.newBuilder().url(it).build() } ?: request
+            Response.Builder().request(effective).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .apply { if (header != null) header("Content-Range", header) }
                 .body(bodyFor?.invoke(index) ?: body.toResponseBody()).build().also {
                     if (cancelBeforeRetry) chain.call().cancel()
@@ -161,6 +163,66 @@ class MediaRangeResponseGuardTest {
         }
     }
 
+    @Test fun ignoredUrlSliceIsRetriedBeforeTheConsumerReceivesTheFullFile() {
+        for (path in listOf("/videoplayback?range=4-7", "/instance/videoplayback/mime/audio/mp4/range/4-7")) {
+            val slice = request.newBuilder().url("https://media.example$path").removeHeader("Range").build()
+            for (chunked in listOf(false, true)) {
+                fun body(text: String) = if (chunked) unknownLengthBody(text) else text.toResponseBody()
+                val fixture = Fixture(200 to null, 200 to null).apply {
+                    bodyFor = { index -> body(if (index == 0) "aaaabbbbcccc" else "bbbb") }
+                }
+                fixture.client.newCall(slice).execute().use { assertEquals("bbbb", it.body!!.string()) }
+                assertTrue(fixture.requests.last().cacheControl.noCache)
+                assertEquals(listOf(slice.url, slice.url), fixture.requests.map { it.url })
+                fixture.requests.clear()
+                fixture.bodyFor = { body("aaaabbbbcccc") }
+                assertThrows(IOException::class.java) { fixture.client.newCall(slice).execute().close() }
+                assertEquals(2, fixture.requests.size)
+            }
+        }
+    }
+
+    @Test fun exactAndShortFinalUrlSlicesRemainReadable() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .removeHeader("Range").build()
+        for (text in listOf("bbbb", "bb")) for (chunked in listOf(false, true)) {
+            val fixture = Fixture(200 to null).apply {
+                bodyFor = { if (chunked) unknownLengthBody(text) else text.toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals(text, it.body!!.string()) }
+            assertEquals(1, fixture.requests.size)
+        }
+    }
+
+    @Test fun anAmbiguousSliceOrNonMediaRouteDoesNotRestrictAnOrdinary200() {
+        val cases = listOf("/videoplayback?range=8-4", "/videoplayback?range=4-7&range=0-3",
+            "/videoplayback?range=4-7&sq=1", "/manifest.mpd?range=4-7", "/signin/videoplayback?range=4-7")
+        for (path in cases) {
+            val slice = request.newBuilder().url("https://media.example$path").removeHeader("Range").build()
+            val fixture = Fixture(200 to null)
+            fixture.client.newCall(slice).execute().use { assertEquals("aaaabbbb", it.body!!.string()) }
+        }
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7").removeHeader("Range").build()
+        for (target in listOf("/authorize", "/videoplayback?range=8-11")) {
+            val fixture = Fixture(200 to null).apply { finalUrl = "https://media.example$target" }
+            fixture.client.newCall(slice).execute().use { assertEquals("aaaabbbb", it.body!!.string()) }
+        }
+    }
+
+    @Test fun largeChunkedSlicesStreamWithoutEagerlyReadingTheBody() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=100-131171")
+            .removeHeader("Range").build()
+        val data = "b".repeat(128 * 1024)
+        var accesses = 0
+        val chunked = Fixture(200 to null).apply { bodyFor = { unknownLengthBody(data) { accesses++ } } }
+        chunked.client.newCall(slice).execute().use {
+            assertEquals(0, accesses)
+            assertEquals(data, it.body!!.string())
+        }
+        val oversized = Fixture(200 to null, 200 to null).apply { bodyFor = { (data + "b").toResponseBody() } }
+        assertThrows(IOException::class.java) { oversized.client.newCall(slice).execute().close() }
+    }
+
     @Test fun unknownLengthBodyCannotSupplyBytesBeyondItsAdvertisedRange() {
         val open = request.newBuilder().header("Range", "bytes=4-").build()
         val fixture = Fixture(206 to "bytes 4-7/8").apply { bodyFor = { unknownLengthBody("bbbbaaaa") } }
@@ -191,10 +253,10 @@ class MediaRangeResponseGuardTest {
         assertEquals(1, fixture.requests.size)
     }
 
-    private fun unknownLengthBody(value: String) = object : ResponseBody() {
+    private fun unknownLengthBody(value: String, onAccess: () -> Unit = {}) = object : ResponseBody() {
         private val buffer = Buffer().writeUtf8(value)
         override fun contentType() = null
         override fun contentLength() = -1L
-        override fun source() = buffer
+        override fun source() = buffer.also { onAccess() }
     }
 }

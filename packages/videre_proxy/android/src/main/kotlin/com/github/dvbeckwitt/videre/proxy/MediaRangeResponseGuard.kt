@@ -40,7 +40,14 @@ internal class MediaRangeResponseGuard : Interceptor {
         // Media3 handles 416 and other errors itself. With a full 200 it skips to the requested offset.
         if (response.code !in 200..299) return response
         val headers = response.headers.values("Content-Range")
-        if (response.code != 206 && headers.isEmpty()) return response
+        if (response.code != 206 && headers.isEmpty()) {
+            if (response.code != 200 || request.header("Range") != null) return response
+            val slice = standalonePlaybackSlice(request.url) ?: return response
+            if (response.request.url != request.url && standalonePlaybackSlice(response.request.url) != slice) {
+                return response
+            }
+            return validateHeaderlessSlice(response, slice)
+        }
         val range = headers.singleOrNull()?.let(responseRange::matchEntire) ?: return null
         val first = range.groupValues[1].toLongOrNull() ?: return null
         val last = range.groupValues[2].toLongOrNull() ?: return null
@@ -78,10 +85,38 @@ internal class MediaRangeResponseGuard : Interceptor {
 
     private fun requestedUrlSlice(original: HttpUrl, destination: HttpUrl): LongRange? {
         val values = mediaSliceParameters(original)["range"] ?: mediaSliceParameters(destination)["range"]
+        return parseUrlSlice(values)
+    }
+
+    private fun standalonePlaybackSlice(url: HttpUrl): LongRange? {
+        if ("videoplayback" !in url.pathSegments || isAccountRoute(url)) return null
+        val fields = mediaSliceParameters(url)
+        return if (fields.size == 1) parseUrlSlice(fields["range"]) else null
+    }
+
+    private fun parseUrlSlice(values: List<String>?): LongRange? {
         val match = values?.singleOrNull()?.let(urlRange::matchEntire) ?: return null
         val start = match.groupValues[1].toLongOrNull() ?: return null
         val end = match.groupValues[2].toLongOrNull() ?: return null
         return (start..end).takeUnless { it.isEmpty() }
+    }
+
+    private fun validateHeaderlessSlice(response: Response, slice: LongRange): Response? {
+        val body = response.body ?: return response
+        val distance = slice.last - slice.first
+        if (distance == Long.MAX_VALUE) return response
+        val maximum = distance + 1
+        val length = body.contentLength()
+        if (length >= 0) return response.takeIf { length <= maximum }
+        if (maximum > MAX_SLICE_LOOKAHEAD) return response
+        // An ignored URL slice can start at byte zero. Check for an extra byte before handing
+        // any to the decoder. Okio retains the bytes for normal playback, including short tails.
+        return try {
+            response.takeUnless { body.source().request(maximum + 1) }
+        } catch (error: IOException) {
+            response.close()
+            throw error
+        }
     }
 
     private fun boundedBody(body: ResponseBody, length: Long): ResponseBody = object : ResponseBody() {
@@ -104,6 +139,7 @@ internal class MediaRangeResponseGuard : Interceptor {
     }
 
     private companion object {
+        private const val MAX_SLICE_LOOKAHEAD = 64L * 1024
         val requestRange = Regex("""bytes=([0-9]+)-([0-9]*)""", RegexOption.IGNORE_CASE)
         val urlRange = Regex("""([0-9]+)-([0-9]+)""")
         val responseRange = Regex("""bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)""", RegexOption.IGNORE_CASE)
