@@ -8,8 +8,11 @@ import '../../downloads/services/download_storage.dart';
 import '../../downloads/services/explicit_music_download.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/models/local_music_playback.dart';
+import '../../player/models/playback_queue.dart';
 import '../../utils/interfaces/db.dart';
+import '../../videos/models/ided_video.dart';
 import '../../videos/models/video.dart';
+import '../models/local_music_track.dart';
 import 'cached_music.dart';
 import 'local_music_library.dart';
 
@@ -49,18 +52,20 @@ Future<String?> verifyOfflineMusicDownload({
     final file = readyMusicDownload(database, id, fingerprint: fingerprint);
     final provenance = file?.playbackProvenance;
     if (file == null ||
-        provenance == null ||
-        provenance.profileId != file.profileId ||
-        provenance.accountId != file.accountId ||
-        provenance.contentId != id ||
-        !provenance.audioOnly ||
-        provenance.container != file.container) {
+        (provenance != null &&
+            (provenance.profileId != file.profileId ||
+                provenance.accountId != file.accountId ||
+                provenance.contentId != id ||
+                !provenance.audioOnly ||
+                provenance.container != file.container))) {
       return null;
     }
     BackendPlayback? route;
     if (song != null) {
       final server = session.server;
-      if (server == null) return null;
+      // Older and progressive downloads can be opened explicitly by their
+      // fingerprint, but cannot establish a matching online rendition.
+      if (server == null || provenance == null) return null;
       if (file.sponsorSegmentsRemoved) {
         // Offline-only lists pin the edited file explicitly. Never install it
         // as a replacement stream at a position on the uncut recording.
@@ -126,6 +131,7 @@ Future<List<Video?>> resolveOfflineMusicCollection({
   required AppState session,
   required List<Video> videos,
   required bool Function() isCurrent,
+  bool verifyDeviceFiles = false,
 }) async {
   final resolved = List<Video?>.filled(videos.length, null);
   final server = session.server;
@@ -155,8 +161,8 @@ Future<List<Video?>> resolveOfflineMusicCollection({
     if (CachedMusicPlayback.of(video) == null) {
       final file =
           readyMusicDownload(database, video.videoId, fingerprint: pinned);
-      if (file?.playbackProvenance != null) {
-        final fingerprint = musicDownloadFingerprint(file!);
+      if (file != null && (file.playbackProvenance != null || pinned != null)) {
+        final fingerprint = musicDownloadFingerprint(file);
         final descriptor = Video(
           videoId: video.videoId,
           liveNow: video.liveNow,
@@ -239,15 +245,28 @@ Future<List<Video?>> resolveOfflineMusicCollection({
         }
       }
       if (current() && library.acceptsSessionSelection(selection)) {
+        final readable = <LocalMusicTrack, bool>{};
         for (final index in deviceIndices) {
           final video = videos[index];
           final track = localMusicTrackForPlayback(video.videoId);
-          if (track != null &&
-              library.roots.any((root) =>
-                  root.uri == track.sourceUri &&
-                  !library.isRootUnavailable(root))) {
-            resolved[index] = video;
+          if (track == null || library.approvedRootForTrack(track) == null) {
+            continue;
           }
+          if (verifyDeviceFiles) {
+            // A provider may stream from the network, and a local file can
+            // disappear while its root grant and indexed metadata survive.
+            if (track.isDocumentProvider) continue;
+            final verified = readable[track] ??=
+                await library.readTrackAudioFormat(track) != null;
+            if (!current() || !library.acceptsSessionSelection(selection)) {
+              for (final index in deviceIndices) {
+                resolved[index] = null;
+              }
+              break;
+            }
+            if (!verified) continue;
+          }
+          resolved[index] = video;
         }
       }
     } on Exception {
@@ -271,4 +290,55 @@ Future<List<Video?>> resolveOfflineMusicCollection({
     }
   }
   return resolved;
+}
+
+/// Checks the actual source of each queue occurrence in a single collection
+/// probe. Only full entries from the native cache catalog qualify as cached.
+Future<Set<String>> verifiedOfflineMusicQueueIds({
+  required IDbClient database,
+  required AppState session,
+  required List<IdedVideo> entries,
+  required bool Function() isCurrent,
+}) async {
+  final videos = <Video>[];
+  for (final entry in entries) {
+    if (entry is Video) {
+      // A prepared download-only row represents its admitted rendition even
+      // if a different file for this song has since been saved.
+      if (entry.downloadPlaybackOnly && entry.explicitMusicDownload == null) {
+        final file = admittedMusicDownload(entry);
+        if (file != null) {
+          videos.add(entry.copyWith(
+              explicitMusicDownload: musicDownloadFingerprint(file)));
+        }
+      } else {
+        videos.add(entry);
+      }
+    } else if (entry is DownloadedVideo &&
+        entry.profileId == session.profileId &&
+        entry.audioOnly) {
+      final device = isLocalMusicPlaybackId(entry.videoId);
+      if (!device &&
+          (!entry.downloadComplete ||
+              entry.downloadFailed ||
+              entry.authenticationRequired ||
+              entry.storageFailed)) {
+        continue;
+      }
+      videos.add(Video(
+          videoId: entry.videoId,
+          queueEntryId: playbackQueueId(entry),
+          explicitMusicDownload: device
+              ? null
+              : entry.explicitMusicDownload ??
+                  musicDownloadFingerprint(entry)));
+    }
+  }
+  final resolved = await resolveOfflineMusicCollection(
+      database: database,
+      session: session,
+      videos: videos,
+      isCurrent: isCurrent,
+      verifyDeviceFiles: true);
+  return resolved.nonNulls.map(playbackQueueId).toSet();
 }

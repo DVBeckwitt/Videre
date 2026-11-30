@@ -28,6 +28,7 @@ import '../../services/music_listening_history.dart';
 import '../components/local_music_folder.dart' show supportsLocalMusicFolders;
 import '../components/music_derived_song_selection.dart';
 import '../components/music_screen_privacy.dart';
+import '../components/music_selection_row.dart';
 import '../components/music_song_selection_bar.dart';
 import 'music_listening_recap.dart';
 
@@ -127,13 +128,24 @@ class _MusicListeningStatisticsPageState
   Future<void> _openRank(MusicListeningRank rank, MusicListeningTarget target,
       AppLocalizations locals) async {
     if (!_isCurrent || ModalRoute.of(context)?.isCurrent == false) return;
-    final revision = ++_actionRevision;
-    bool current() => _isCurrent && revision == _actionRevision;
+    final period = _period;
+    final dates = _customDates;
+    bool current() => _isCurrent && period == _period && dates == _customDates;
     try {
       final Widget? page;
       switch (target) {
         case ListeningRecording(:final event):
-          await _playRecording(event, locals, current);
+          await selectMusicRow(
+              context,
+              _occurrence(
+                  event, rank.title ?? locals.musicListeningUnknownTitle),
+              (selected) {
+            final revision = ++_actionRevision;
+            return _playRecording(
+                event, locals, () => revision == _actionRevision && selected());
+          },
+              isCurrent: () =>
+                  current() && _rankBy == MusicListeningRankBy.song);
           return;
         case ListeningArtist(:final channelId):
           page = MusicScreen(artistId: channelId, artistName: rank.title);
@@ -142,6 +154,7 @@ class _MusicListeningStatisticsPageState
         case ListeningPlaylist(:final reference):
           page = _playlistPage(reference, rank.title ?? locals.musicPlaylists);
       }
+      _actionRevision++;
       if (!mounted) return;
       if (page case final detail?) {
         await Navigator.of(context)
@@ -151,9 +164,7 @@ class _MusicListeningStatisticsPageState
       }
     } catch (_) {
       if (current()) {
-        _showMessage(target is ListeningRecording
-            ? locals.musicPlaybackError
-            : locals.musicLibraryActionError);
+        _showMessage(locals.musicLibraryActionError);
       }
     }
   }
@@ -176,8 +187,7 @@ class _MusicListeningStatisticsPageState
         final selection = library.selectionId;
         final track = library.visibleTrackById(event.trackId);
         if (track == null || !library.acceptsSessionSelection(selection)) {
-          _showMessage(locals.musicHistoryPlaybackUnavailable);
-          return;
+          throw StateError('Ranked device recording is unavailable');
         }
         await MusicScreen.playOnDeviceTracks(
             context, [OnDeviceMusicEntry.device(track)],
@@ -188,8 +198,7 @@ class _MusicListeningStatisticsPageState
         final owner = db.forProfile(_session.profileId);
         final download = event.entry.replayDownload(owner);
         if (download == null) {
-          _showMessage(locals.musicHistoryPlaybackUnavailable);
-          return;
+          throw StateError('Ranked download is unavailable');
         }
         if (readyMusicDownload(owner, event.trackId) != null) {
           await MusicScreen.playTracks(
@@ -210,6 +219,11 @@ class _MusicListeningStatisticsPageState
         }
     }
   }
+
+  MusicSelectionOccurrence _occurrence(
+          MusicListeningEvent event, String title) =>
+      MusicSelectionOccurrence(
+          source: 'listening-statistics', id: event.id, title: title);
 
   Widget? _playlistPage(PlaylistReference source, String title) {
     if (source.profileId != _session.profileId) return null;
@@ -433,6 +447,8 @@ class _MusicListeningStatisticsPageState
                 final id =
                     target is ListeningRecording ? target.event.id : null;
                 final canSelect = id != null && selectable.containsKey(id);
+                final position = Text(
+                    MaterialLocalizations.of(context).formatDecimal(index + 1));
                 final tile = ListTile(
                   selected: canSelect && selection.selected(id) == true,
                   onLongPress: canSelect ? () => selection.start(id) : null,
@@ -443,8 +459,12 @@ class _MusicListeningStatisticsPageState
                       : target == null
                           ? null
                           : () => _openRank(rank, target, locals),
-                  leading: Text(MaterialLocalizations.of(context)
-                      .formatDecimal(index + 1)),
+                  leading: target is ListeningRecording
+                      ? MusicSelectionRowIndicator(
+                          occurrence: _occurrence(target.event,
+                              rank.title ?? locals.musicListeningUnknownTitle),
+                          child: position)
+                      : position,
                   title: Text(rank.title ?? locals.musicListeningUnknownTitle),
                   subtitle: rank.subtitle == null ? null : Text(rank.subtitle!),
                   trailing: Row(

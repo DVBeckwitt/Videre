@@ -1,0 +1,128 @@
+# Using Videre
+
+[<img src="../assets/star-history.svg" align="right" width="340" alt="Videre GitHub star history">](star-history.md) The [project README](../README.md) has the Android download. This guide covers setup, common playback actions and the services your device contacts.
+
+[![Build](https://github.com/DVBeckwitt/Videre/actions/workflows/build.yml/badge.svg)](https://github.com/DVBeckwitt/Videre/actions/workflows/build.yml)
+
+## Screenshots
+
+| Watch | Music | Podcasts |
+|---|---|---|
+| [![Spring on Android](../screenshots/videre-video.png)](../screenshots/videre-video.png) | [![Music Home on Android](../screenshots/videre-music.png)](../screenshots/videre-music.png) | [![Adding a podcast feed](../screenshots/videre-podcasts.png)](../screenshots/videre-podcasts.png) |
+
+Captured from Videre 1.22.46 on Android. *Spring* © Blender Foundation, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Film credits](https://studio.blender.org/projects/spring/pages/about/) · [Screenshot details](store-artwork.md#readme-figures)
+
+## Features
+
+![Sponsor Block, Local Library, Background Playback, Offline Downloads, TV Remote, YouTube Music, and RSS Feeds.](../assets/features.png)
+
+- **SponsorBlock.** Open SponsorBlock from YT Music or Video player settings to choose the categories both players skip. Choose **Play once** after a skip to hear the original passage when it is available.
+- **Local Library.** Keep subscriptions, Watch Later, playlists, and history on your device, with separate profiles for each person. [Library and profiles](profiles-and-authentication.md)
+- **Background Playback.** Keep listening with background audio, picture-in-picture, and a sleep timer.
+- **Offline Downloads.** Save videos, audio, and playlists on phones and tablets, with quality choices, pause, resume, retry, and Wi-Fi-only transfers. In Music you can choose **Download upcoming songs** from the queue. **Remove SponsorBlock segments** starts checked in the audio download dialog.
+- **TV Remote.** Send the current video and position to Videre on your TV over trusted Wi-Fi, then control play/pause from your phone.
+- **YouTube Music.** Find music from YouTube through your chosen Invidious instance, save songs, build playlists, and use the dedicated audio player. Tapping a search result plays the selected song. Scroll or move focus near the end of a page to see more results. Import songs from a local Google Takeout file. [Music guide](music.md)
+- **Community AI filters.** Optionally label or hide channels listed by AiSList, with separate rules for block entries, warnings, and Music. [Filter coverage and sources](music.md#home-and-search)
+- **RSS Feeds.** Add publisher podcast feeds, listen in the background, save episodes offline, and pick up where you left off. [Podcast guide](podcasts.md)
+
+## Start watching
+
+1. Download `app-release.apk` from GitHub Releases and allow installation if Android asks. One APK supports phones, tablets, and TVs.
+2. Choose **Public instances** or enter your server address, then select **Test and add server**.
+3. Find videos, follow channels, and save to Watch Later.
+
+Add or switch instances in **Settings → Manage servers**. Saved logins stay with their original instance. Open **Profiles** from Home or Settings to manage people. Profiles organize a shared device without a PIN.
+
+When automatic backend fallback is enabled for an instance, Videre tries the selected backend first and can try eligible alternatives on the same account. In **Profiles**, choose how many alternate backends playback may try and whether to use a saved backup instance. **Playback reliability** shows the starts and failures Videre uses to rank eligible retries. **Connection help** checks the video API and offers retry, instance switching, or a link to the instance’s video page. [Profile settings](profiles-and-authentication.md#playback-and-subscription-accounts)
+
+Videre suggests NerdVPN and ChocolateMoo from the official Invidious directory, plus the project-verified DVBeckwitt instance. Test your choice before saving, since availability can change. [Official Invidious directory](https://docs.invidious.io/instances/)
+
+| Instance | Recorded Android check |
+|---|---|
+| [NerdVPN](https://invidious.nerdvpn.de) | November 10, 2026 — Video and Music playback, captions, background controls, and downloaded audio. An API key is required. [Coverage and limits](verification/nerdvpn-default-privacy.md) |
+| [DVBeckwitt](https://invidious.dvbeckwitt.duckdns.org) | Search, Watch, and Music playback have passed on a credential-free account. [Watch verification](verification/issue-49-sign-in.md#https-and-saved-nerdvpn-follow-up) · [Music verification](verification/bug-regression-pass.md#final-apk-android-acceptance) |
+| [ChocolateMoo](https://yt.chocolatemoo53.com) | November 26, 2026 — Music search, Music and Watch playback, and a Watch request using Backend4 after approving the media hosts. [Operator status](https://status.chocolatemoo53.com/) |
+
+You can still enter an instance address manually, including F5 or Nadeko. Saved entries remain available. [Nadeko verification](verification/issue-38-nadeko.md)
+
+To run your own instance, follow the [Invidious installation guide](https://docs.invidious.io/installation/).
+
+## Your connection and privacy
+
+Sharing offers your selected instance link or a YouTube link, with an optional playback timestamp. Choosing a YouTube share link only constructs the address; Videre does not connect to YouTube.
+
+SponsorBlock, Return YouTube Dislike, and DeArrow contact their own services. Podcast feeds and audio come from publishers through your configured proxy. Local and server libraries remain separate. [Privacy policy](privacy.html)
+
+For Orbot, open **Settings → Network proxy → Use Orbot preset** and start Orbot’s SOCKS listener. The editable preset is `127.0.0.1:9050`. Applying a connection change stops playback and pauses downloads. An enabled proxy must be available for internet requests to work. [SOCKS5 setup](socks-proxy.md)
+
+Protected HTTPS servers support gateway sign-in with Android WebView isolated-profile support. NerdVPN offers external browser sign-in when Videre’s proxy is off, plus in-app sign-in and manual API keys. Settings shows API eligibility. The external browser uses its own network settings. Onion access requires SOCKS/Orbot setup and a key for that exact server address. [Sign-in and API-key guide](profiles-and-authentication.md)
+
+### Media companion hosts
+
+Some Invidious instances use a separate HTTPS server, called a *media companion*, to send video or audio to your device. If playback works, you can leave the list empty.
+
+1. Open **Settings → Manage servers**, select an account, and find **Media companion hosts**.
+2. Choose **Find media hosts** to check one sample video on Android. Videre shows the addresses it finds and lets you choose which to allow. The advanced check when adding a server can also suggest hosts. Other videos on the same instance may use a different host.
+3. If the sample misses a host, ask the instance operator for its public HTTPS address. For example, if they give you `https://media.example.org:8443/companion`, enter `https://media.example.org:8443`. If you run the instance, look up `invidious_companion.public_url` in your configuration. A companion served at the instance’s own origin needs no separate approval. [Invidious Companion configuration](https://docs.invidious.io/installation/#advanced-improve-performance)
+
+For ChocolateMoo, setup and **Find media hosts** offer the six known hosts unchecked. When you select a ChocolateMoo backend, Videre requests fresh video details from that backend. ChocolateMoo chooses the host that delivers the stream. Videre downloads only from the selected instance. If that backend redirects a download to a separate host, Videre can try an eligible alternate backend on the same instance. If the instance still cannot proxy the media, the download shows why it stopped.
+
+An approved host can see the media it serves and the IP address used to reach it. Instance credentials, downloads, artwork, and browsing stay with the selected instance. Accounts on the same instance share their approvals within a Videre profile. Another profile, instance port, or instance path has its own approvals.
+
+## Useful tips
+
+- **YouTube link defaults.** In Android's **Settings → Apps → Videre → Open by default**, enable opening supported links and select the YouTube domains, including `youtu.be` and `music.youtube.com`. This is an Android app default; there is no separate Videre toggle. Android 12 and later require this choice for automatic opening from other apps. If an address is unavailable, turn off supported-link handling for the app that currently owns it first. Another app's **Share → Videre** action also accepts links. Incoming links and timestamps are interpreted locally; content and playback requests use your selected Invidious instance. Shared or pasted content links from that instance also open inside Videre.
+- **Paste a link into Search.** A watch, channel, or playlist link from a saved Invidious instance opens through your current server. Use Music Search to open a song or artist in Music. For an unfamiliar site with a recognizable content ID, you can choose **Open on current instance**.
+- **Player.** Pull down from the description or comments to minimize. Press Home for picture-in-picture where supported. Closing that window keeps audio playing, which you can stop from the notification.
+- **Quality and queue.** Set remembered quality and **Autoplay next in queue** in **Settings → Video player**. Adaptive quality sets a maximum and may drop with bandwidth.
+- **Downloads.** Under **Settings → Download folders**, set locations for new video and audio downloads independently. Video defaults to app storage. On Android 10 and later, Music downloads default to **Music/Videre**. Choose MP3, Opus, or M4A (AAC) under **Settings → YT Music**. Reopen Videre to recover interrupted transfers. Deleting a download removes its saved file. A copy made with **Export a copy of this song** stays in the destination folder. Reconnect removable storage before retrying.
+- **Navigation.** Use the home pencil button or **Settings → Browsing → Customize app sections** to reorder tabs and icons, hide sections, and choose a startup tab.
+- **Watch Later and playlists.** Choose **Add to playlist → Watch Later** from a video’s menu. Signed-in users can use **Save a copy on server** after a playlist fully loads.
+- **History.** **Video history** and **Music history** track playback separately on this device. **All history on this device** includes older entries. **All history on your server** shows the selected account’s combined history.
+- **TV remote.** Select **Receive from phone** on TV, then enter its IP, port, and six-digit code under **Send to TV / remote control** on your phone. Pairing uses unencrypted local HTTP.
+- **Backups.** Use **Export backup** or **Restore or import subscriptions** in Settings. Review the preview before merging or replacing, then reopen Videre. Credentials, downloaded files, and podcast subscriptions and progress are excluded.
+
+## Updates and contributing
+
+Open **Settings → About → Release notes** to read what changed in your installed version or browse older releases offline. Update through GitHub Releases or add this repository to Obtainium. APK updates require the same signing key. [GitHub releases](https://github.com/DVBeckwitt/Videre/releases)
+
+Videre and Clipious install separately. Set up Videre before removing Clipious, since Android does not transfer their data and Videre cannot directly import Clipious app storage.
+
+Thanks to weidenwiesel at NerdVPN for bouncing ideas around with me and for running a public Invidious instance that Videre users can connect to over HTTPS with an API key. [NerdVPN](https://nerdvpn.de/) · [weidenwiesel on GitHub](https://github.com/Sommerwiesel)
+
+Send bugs and ideas through **Settings → Bugs and suggestions** in supported builds, or through GitHub Issues. The in-app form works without a GitHub account. Screenshots and diagnostics are optional and off by default. Review the public report before sending. [GitHub Issues](https://github.com/DVBeckwitt/Videre/issues)
+
+In-app submission requires a configured feedback relay. Builds without one can save drafts. Translations live in `lib/l10n/*.arb`. Keep pull requests focused, reuse existing code, and remove obsolete alternatives. [Feedback service setup](../services/feedback/README.md)
+
+## Build from source
+
+Use JDK 21 and Android SDK Platform 36. From the repository root, run the following commands to install the pinned Flutter version, restore packages, run the offline checks, and build an APK for your device. On Windows, the Flutter and Dart launchers have a `.bat` extension.
+
+```sh
+git submodule update --init
+./submodules/flutter/bin/flutter pub get
+./submodules/flutter/bin/dart tools/validate.dart
+./submodules/flutter/bin/flutter build apk --debug
+```
+
+The APK is written to `build/app/outputs/flutter-apk/app-debug.apk`. For a signed release on Windows, point `ANDROID_KEY_FILE` at your external Gradle signing properties file and run `pwsh -NoProfile -File ./tools/build_android_release.ps1`. The helper installs its pinned toolchain and expects `storeFile` to be an absolute path. Keep the keystore and passwords outside the checkout. [Release helper](../tools/build_android_release.ps1) · [Repository checks](../AGENTS.md)
+
+### Persistent NerdVPN test emulator
+
+The Windows acceptance setup uses the saved `Videre_NerdVPN_Test` Android virtual device in `%LOCALAPPDATA%\Videre\testing\avd-home`. Run `pwsh -NoProfile -File ./tools/start_test_emulator.ps1` to start it or reconnect to it on port 5596. To install an update with the same signing key and preserve the account, pass `-ApkPath` followed by the APK path. The launcher expects an existing device and reports its registration path if it cannot find one. Offline validation runs without the emulator. [Emulator launcher](../tools/start_test_emulator.ps1)
+
+## Credits and license
+
+Videre is an independently maintained Clipious fork. The name means “to watch,” a nod to Invidious’s Latin roots. [Clipious](https://github.com/lamarios/clipious)
+
+Original Clipious code © 2023 Paul Fauchon and contributors. Videre modifications © 2026 DVBeckwitt and Videre contributors.
+
+Video interactions and local recommendation algorithms include code ported from
+[Flow](https://github.com/Flow-Tube/Flow). Music interactions include code translated
+from [Muzza](https://github.com/Maloy-Android/Muzza). Pinned revisions, source files
+and adaptations are recorded in the [Flow source ledger](flow-video-ui-sources.md),
+[Music source ledger](music-ui-sources.md) and
+[algorithm attribution](../packages/videre_recommendations/ATTRIBUTION.md).
+Their GPL v3 notices are included in **Settings → About → Licenses**.
+
+Licensed under the GNU Affero General Public License v3.0 or later, without warranty. Videre is unaffiliated with Google, YouTube, Invidious, or the original Clipious maintainers. Users are responsible for applicable laws and terms. [License](../LICENSE)

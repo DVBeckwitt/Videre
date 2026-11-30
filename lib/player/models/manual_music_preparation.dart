@@ -1,6 +1,6 @@
 import '../../videos/models/ided_video.dart';
 
-/// All admitted renditions failed with retryable native transport errors.
+/// Native opening exhausted the admitted renditions for this selection.
 class ManualMusicSourceFailure implements Exception {
   final Object cause;
   final bool canTryInstanceFallback;

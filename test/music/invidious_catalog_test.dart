@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_charts.dart';
@@ -16,6 +17,7 @@ import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/notifications/models/db/channel_notifications.dart';
+import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
@@ -32,6 +34,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart' show ProgressiveAudioSource;
 import 'package:logging/logging.dart';
 
 const _songId = 'dQw4w9WgXcQ';
@@ -257,6 +260,330 @@ void main() {
 
   test('the production catalog defaults to Invidious', () {
     expect(musicCatalogService, isA<InvidiousMusicCatalogService>());
+  });
+
+  group('alternate Music upload preparation', () {
+    final alternate = _discoveryId(1);
+    const origin = 'https://invidious.example';
+
+    Map<String, Object?> candidate(
+      String id, {
+      String channel = _channelId,
+      String host = origin,
+    }) =>
+        {
+          ..._musicVideo(
+            id,
+            authorId: channel,
+            title: 'Test artist - Test song (Official Audio)',
+          ),
+          'adaptiveFormats': [
+            {
+              'type': 'audio/mp4',
+              'itag': '140',
+              'url': '$host/videoplayback?id=$id',
+              'clen': '90',
+              'lmt': '0',
+              'projectionType': 'RECTANGULAR',
+            },
+          ],
+        };
+
+    test(
+      'ranks the verified recording first and preserves the original entry',
+      () async {
+        final original = (await _playingSong()).copyWith(queueEntryId: 'dup-2');
+        final uncertain = candidate(
+          _discoveryId(2),
+          channel: 'UC9999999999999999999999',
+        );
+        respond = (req) async => req.url.path.endsWith('/search')
+            ? _json([uncertain, candidate(_songId), candidate(alternate)], req)
+            : _json(candidate(req.url.pathSegments.last), req);
+        final result = await catalog.prepareAlternateUpload(
+          original,
+          isCurrent: () => true,
+        );
+        expect(result.status, MusicAlternateUploadStatus.ready);
+        final upload = result.automatic!;
+        final playback = MusicAlternateUpload(upload).playbackFor(original);
+        expect(upload.videoId, alternate);
+        expect(
+          upload.adaptiveFormats!.single.url,
+          '$origin/videoplayback?id=$alternate',
+        );
+        expect(playback.videoId, _songId);
+        expect(playback.queueEntryId, 'dup-2');
+        expect(playback.musicMetadata, original.musicMetadata);
+        expect(requests.map((req) => req.url.path), [
+          '/api/v1/search',
+          '/api/v1/videos/$alternate',
+        ]);
+      },
+    );
+
+    test(
+      'bounds ambiguous detail checks and offers only playable choices',
+      () async {
+        final candidates = [
+          for (int i = 1; i <= 10; i++)
+            candidate(_discoveryId(i), channel: 'UC9999999999999999999999'),
+        ];
+        respond = (req) async {
+          if (req.url.path.endsWith('/search')) return _json(candidates, req);
+          final id = req.url.pathSegments.last;
+          final detail = candidates.firstWhere((row) => row['videoId'] == id);
+          return _json(
+            id == alternate ? {...detail, 'adaptiveFormats': []} : detail,
+            req,
+          );
+        };
+        final result = await catalog.prepareAlternateUpload(
+          await _playingSong(),
+          isCurrent: () => true,
+        );
+        expect(result.status, MusicAlternateUploadStatus.choose);
+        expect(result.automatic, isNull);
+        expect(result.choices.map((v) => v.videoId), [
+          _discoveryId(2),
+          _discoveryId(3),
+        ]);
+        expect(requests, hasLength(4));
+      },
+    );
+
+    test(
+        'an alternate uses only the selected NerdVPN onion account and backend',
+        () async {
+      const onion = 'http://$nerdVpnOnionHost';
+      const public = 'https://invidious.nerdvpn.de';
+      const signedPath = '/videoplayback?id=audio&sig=a%2Bb%2Fc&n=1&n=2';
+      final platform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+      final selector = BackendSelector('ROUTE', const [
+        BackendOption('saved', 'Saved'),
+        BackendOption('playing', 'Playing'),
+      ]);
+      final account = selector.withSelection(
+          const Server(
+            url: onion,
+            id: 'onion-account',
+            customHeaders: {'X-Instance-Access': 'test-onion-only'},
+          ),
+          'saved');
+      await db.upsertServer(account);
+      await db.useServer(account);
+      final route = BackendPlayback.manual(
+          await db.getCurrentlySelectedServer(), 'playing');
+      final original = (await _playingSong())
+          .copyWith(playbackConnection: route, backendPlayback: route);
+      final detail = candidate(alternate);
+      final format = (detail['adaptiveFormats'] as List).single as Map;
+      respond = (request) async {
+        expect(request.url.origin, onion);
+        expect(request.headers['Cookie'], 'ROUTE=playing');
+        expect(request.headers['X-Instance-Access'], 'test-onion-only');
+        if (request.url.path == '/api/v1/search') {
+          return _json([detail], request);
+        }
+        return _json({
+          ...detail,
+          'adaptiveFormats': [
+            for (final url in [
+              'https://invidious.nerdvpn.de.example$signedPath',
+              'https://user@invidious.nerdvpn.de$signedPath',
+              'https://invidious.nerdvpn.de:8443$signedPath',
+              'https://r1.googlevideo.com$signedPath',
+              '$public/api/v1/auth/preferences',
+              '$public/example.mp4',
+              '$public$signedPath',
+            ])
+              {...format, 'url': url},
+          ]
+        }, request);
+      };
+      final result = await catalog.prepareAlternateUpload(original,
+          expectedServer: account, isCurrent: () => true);
+      expect(result.status, MusicAlternateUploadStatus.ready);
+      expect(result.automatic!.adaptiveFormats!.map((f) => f.url),
+          ['$onion$signedPath']);
+      final plan = await resolveAudioPlaybackSources(
+        video: MusicAlternateUpload(result.automatic!).playbackFor(original),
+        offlineVideo: null,
+        sessionId: 'onion-alternate',
+        isCurrent: () => true,
+      );
+      final media = plan!.sources.single as ProgressiveAudioSource;
+      expect(media.uri.toString(), '$onion$signedPath');
+      expect(media.headers?['Cookie'], 'ROUTE=playing');
+      expect(media.headers?['X-Instance-Access'], 'test-onion-only');
+      expect(media.mediaCompanions, isNull);
+      expect(requests.map((r) => r.url.path),
+          ['/api/v1/search', '/api/v1/videos/$alternate']);
+    });
+
+    for (final atSearch in [true, false]) {
+      test(
+          'alternate lookup logs the API route and HTTP status (search=$atSearch)',
+          () async {
+        final logs = <LogRecord>[];
+        final level = Logger.root.level;
+        Logger.root.level = Level.ALL;
+        final logging = Logger.root.onRecord.listen(logs.add);
+        addTearDown(() async {
+          await logging.cancel();
+          Logger.root.level = level;
+        });
+        const credential = 'test-account-credential';
+        const signature = 'test-sensitive-signature';
+        const message = 'provider-private-detail';
+        final account = (await db.getCurrentlySelectedServer())
+            .copyWith(customHeaders: {'X-Instance-Access': credential});
+        await db.upsertServer(account);
+        respond = (request) async {
+          expect(request.headers['X-Instance-Access'], credential);
+          if (!atSearch && request.url.path == '/api/v1/search') {
+            return _json([candidate(alternate)], request);
+          }
+          if (!request.url.path.startsWith('/after-redirect')) {
+            return http.Response('', 302, request: request, headers: {
+              'location': '/after-redirect/$signature?token=$credential',
+            });
+          }
+          return http.Response(jsonEncode({'error': message}), 503,
+              headers: {'content-type': 'application/json'}, request: request);
+        };
+        final result = await catalog.prepareAlternateUpload(
+            await _playingSong(),
+            isCurrent: () => true);
+        final error = result.failure as InvidiousServiceError;
+        expect(error.errorCode, message);
+        expect(error.message, 'Request failed with HTTP 503');
+        final logged = logs.map((r) => '${r.message} ${r.error}').join('\n');
+        expect(logged,
+            contains('GET ${atSearch ? urlSearch : urlGetVideo}, status: 503'));
+        for (final private in [
+          'Test artist',
+          'Test song',
+          'Test+artist',
+          'Test%20artist',
+          signature,
+          credential,
+          message,
+          alternate,
+        ]) {
+          expect(logged, isNot(contains(private)));
+        }
+      });
+    }
+
+    for (final deadline in [null, DateTime.utc(2040)]) {
+      test(
+          'NerdVPN access cooldown interrupts alternate matching (deadline=$deadline)',
+          () async {
+        respond = (_) async =>
+            throw NerdVpnAccessRequired('rateLimited', retryAt: deadline);
+        final result = await catalog.prepareAlternateUpload(
+            await _playingSong(),
+            isCurrent: () => true);
+        expect(result.status, MusicAlternateUploadStatus.rateLimited);
+        expect((result.failure as NerdVpnAccessRequired).retryAt, deadline);
+        expect(requests.map((r) => r.url.path), ['/api/v1/search']);
+      });
+    }
+
+    for (final atSearch in [true, false]) {
+      test(
+        'refuses cross-origin ${atSearch ? 'search' : 'detail'} redirect before contact',
+        () async {
+          respond = (req) async {
+            if (!atSearch && req.url.path.endsWith('/search')) {
+              return _json([candidate(alternate)], req);
+            }
+            return http.Response(
+              '',
+              302,
+              request: req,
+              headers: {'location': 'https://youtube.com/watch?v=$alternate'},
+            );
+          };
+          final result = await catalog.prepareAlternateUpload(
+            await _playingSong(),
+            isCurrent: () => true,
+          );
+          expect(result.status, MusicAlternateUploadStatus.blockedOrigin);
+          expect(requests.every((req) => req.url.origin == origin), isTrue);
+          expect(requests, hasLength(atSearch ? 1 : 2));
+        },
+      );
+    }
+
+    test(
+      'refuses off-instance audio and never returns the foreign URL',
+      () async {
+        respond = (req) async => req.url.path.endsWith('/search')
+            ? _json([candidate(alternate)], req)
+            : _json(candidate(alternate, host: 'https://unknown.example'), req);
+        final result = await catalog.prepareAlternateUpload(
+          await _playingSong(),
+          isCurrent: () => true,
+        );
+        expect(result.status, MusicAlternateUploadStatus.blockedOrigin);
+        expect(result.choices, isEmpty);
+        expect(result.automatic, isNull);
+        expect(requests.every((req) => req.url.origin == origin), isTrue);
+      },
+    );
+
+    for (final status in [429, 503]) {
+      test(
+        'HTTP $status terminates lookups and preserves instance failure',
+        () async {
+          respond = (req) async => req.url.path.endsWith('/search')
+              ? _json([candidate(alternate), candidate(_discoveryId(2))], req)
+              : http.Response(
+                  '',
+                  status,
+                  request: req,
+                  headers: {if (status == 429) 'retry-after': '500'},
+                );
+          final original = await _playingSong();
+          final result = await catalog.prepareAlternateUpload(
+            original,
+            isCurrent: () => true,
+          );
+          expect(
+            result.status,
+            status == 429
+                ? MusicAlternateUploadStatus.rateLimited
+                : MusicAlternateUploadStatus.instanceUnavailable,
+          );
+          expect((result.failure as InvidiousServiceError).statusCode, status);
+          if (status == 429) {
+            final again = await catalog.prepareAlternateUpload(
+              original,
+              isCurrent: () => true,
+            );
+            expect(again.status, MusicAlternateUploadStatus.rateLimited);
+          }
+          expect(requests, hasLength(2));
+        },
+      );
+    }
+
+    test(
+      'unreachable instance stays distinct from search exhaustion',
+      () async {
+        respond = (_) async => throw const SocketException('offline');
+        final result = await catalog.prepareAlternateUpload(
+          await _playingSong(),
+          isCurrent: () => true,
+        );
+        expect(result.status, MusicAlternateUploadStatus.instanceUnavailable);
+        expect(requests, hasLength(1));
+      },
+    );
   });
 
   group('playlist recording availability', () {
@@ -912,6 +1239,7 @@ void main() {
                   _song(id: later),
                   {..._song(id: 'ccccccccccc'), 'authorId': null},
                 ],
+              '3' => [_playlist()],
               _ => [],
             },
             request);
@@ -921,10 +1249,19 @@ void main() {
           expectedServer: selected);
       final second = await catalog.searchArtistSongs(_channelId, 'Test song', 2,
           expectedServer: selected);
-      final last = await catalog.searchArtistSongs(_channelId, 'Test song', 3,
+      final filtered = await catalog.searchArtistSongs(
+          _channelId, 'Test song', 3,
+          expectedServer: selected);
+      final last = await catalog.searchArtistSongs(_channelId, 'Test song', 4,
           expectedServer: selected);
       expect(first.songs.single.videoId, _songId);
       expect(second.songs.single.videoId, later);
+      expect(first.sourceIds,
+          ['songs:$_songId', 'songs:bbbbbbbbbbb', 'playlists:$_playlistId']);
+      expect(second.sourceIds, ['songs:$later', 'songs:ccccccccccc']);
+      expect(filtered.songs, isEmpty);
+      expect(filtered.sourceIds, ['playlists:$_playlistId']);
+      expect(filtered.hasMore, isTrue);
       expect(last.songs, isEmpty);
       expect(
           [first.hasMore, second.hasMore, last.hasMore], [true, true, false]);

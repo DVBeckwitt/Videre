@@ -2,6 +2,7 @@ import 'package:flutter/foundation.dart';
 
 import '../network/media_companion.dart';
 import '../network/nerdvpn_origin.dart';
+import '../network/youtube_privacy.dart';
 import '../settings/models/db/server.dart';
 
 bool sameMediaOrigin(Uri left, Uri right) =>
@@ -29,6 +30,60 @@ String? validatedMediaUrl(String? value, Server server) {
   if (uri == null || serverUri == null) return null;
   if (sameMediaOrigin(uri, serverUri)) return url;
   return null;
+}
+
+/// Alternate recordings use progressive audio on the selected instance only.
+/// A companion grant or a rewrite of a Googlevideo URL cannot admit a match.
+String? alternateMusicAudioUrl(String candidate, Server server) {
+  final base = Uri.tryParse(server.url);
+  final raw = candidate.trim();
+  final reference = Uri.tryParse(raw);
+  if (base == null ||
+      base.host.isEmpty ||
+      base.userInfo.isNotEmpty ||
+      base.hasFragment ||
+      base.hasQuery ||
+      isOfficialYoutubeHost(base.host) ||
+      raw.isEmpty ||
+      raw.contains(r'\') ||
+      reference == null ||
+      reference.path.isEmpty ||
+      reference.hasFragment) {
+    return null;
+  }
+  // Invidious may return a relative URL with a signed query. Preserve the
+  // original spelling and order of its query parameters.
+  final String url;
+  if (reference.hasScheme) {
+    url = raw;
+  } else {
+    final query = raw.indexOf('?');
+    final directory = base.replace(
+        path: base.path.endsWith('/') ? base.path : '${base.path}/');
+    url = query < 0
+        ? directory.resolveUri(reference).toString()
+        : '${directory.resolve(raw.substring(0, query))}${raw.substring(query)}';
+  }
+  // The onion API can advertise its own public media path. Keep the signed
+  // path and query but send the request only to the chosen onion account.
+  final admitted = validatedMediaUrl(
+      isNerdVpnOnionUrl(server.url) && isNerdVpnPublicUrl(url)
+          ? proxyMediaUrl(url, server)
+          : url,
+      server);
+  if (admitted == null) return null;
+  final uri = Uri.parse(admitted);
+  final path = uri.path.toLowerCase();
+  if (path.isEmpty ||
+      path == '/' ||
+      path.contains('/api/manifest/') ||
+      path.endsWith('.mpd') ||
+      path.endsWith('.m3u') ||
+      path.endsWith('.m3u8') ||
+      isMediaCompanionAccountRoute(uri)) {
+    return null;
+  }
+  return admitted;
 }
 
 /// Only Android's native playback transport enforces media companion consent.

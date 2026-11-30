@@ -26,7 +26,6 @@ mixin _$PlayerControlsState {
   double get doubleTapFastForwardedOpacity;
   double get doubleTapRewindedOpacity;
   bool get justDoubleTappedSkip;
-  bool get showSponsorBlocked;
   double get screenControlStart;
   double get screenControlStartValue; // system setting adjustments
   bool get showBrightnessSlider;
@@ -71,8 +70,6 @@ mixin _$PlayerControlsState {
                 other.doubleTapRewindedOpacity == doubleTapRewindedOpacity) &&
             (identical(other.justDoubleTappedSkip, justDoubleTappedSkip) ||
                 other.justDoubleTappedSkip == justDoubleTappedSkip) &&
-            (identical(other.showSponsorBlocked, showSponsorBlocked) ||
-                other.showSponsorBlocked == showSponsorBlocked) &&
             (identical(other.screenControlStart, screenControlStart) ||
                 other.screenControlStart == screenControlStart) &&
             (identical(
@@ -89,32 +86,30 @@ mixin _$PlayerControlsState {
   }
 
   @override
-  int get hashCode => Object.hashAll([
-        runtimeType,
-        errored,
-        position,
-        duration,
-        buffer,
-        fullScreenState,
-        displayControls,
-        muted,
-        buffering,
-        draggingPositionSlider,
-        doubleTapFastForwardedOpacity,
-        doubleTapRewindedOpacity,
-        justDoubleTappedSkip,
-        showSponsorBlocked,
-        screenControlStart,
-        screenControlStartValue,
-        showBrightnessSlider,
-        systemBrightness,
-        showVolumeSlider,
-        systemVolume
-      ]);
+  int get hashCode => Object.hash(
+      runtimeType,
+      errored,
+      position,
+      duration,
+      buffer,
+      fullScreenState,
+      displayControls,
+      muted,
+      buffering,
+      draggingPositionSlider,
+      doubleTapFastForwardedOpacity,
+      doubleTapRewindedOpacity,
+      justDoubleTappedSkip,
+      screenControlStart,
+      screenControlStartValue,
+      showBrightnessSlider,
+      systemBrightness,
+      showVolumeSlider,
+      systemVolume);
 
   @override
   String toString() {
-    return 'PlayerControlsState(errored: $errored, position: $position, duration: $duration, buffer: $buffer, fullScreenState: $fullScreenState, displayControls: $displayControls, muted: $muted, buffering: $buffering, draggingPositionSlider: $draggingPositionSlider, doubleTapFastForwardedOpacity: $doubleTapFastForwardedOpacity, doubleTapRewindedOpacity: $doubleTapRewindedOpacity, justDoubleTappedSkip: $justDoubleTappedSkip, showSponsorBlocked: $showSponsorBlocked, screenControlStart: $screenControlStart, screenControlStartValue: $screenControlStartValue, showBrightnessSlider: $showBrightnessSlider, systemBrightness: $systemBrightness, showVolumeSlider: $showVolumeSlider, systemVolume: $systemVolume)';
+    return 'PlayerControlsState(errored: $errored, position: $position, duration: $duration, buffer: $buffer, fullScreenState: $fullScreenState, displayControls: $displayControls, muted: $muted, buffering: $buffering, draggingPositionSlider: $draggingPositionSlider, doubleTapFastForwardedOpacity: $doubleTapFastForwardedOpacity, doubleTapRewindedOpacity: $doubleTapRewindedOpacity, justDoubleTappedSkip: $justDoubleTappedSkip, screenControlStart: $screenControlStart, screenControlStartValue: $screenControlStartValue, showBrightnessSlider: $showBrightnessSlider, systemBrightness: $systemBrightness, showVolumeSlider: $showVolumeSlider, systemVolume: $systemVolume)';
   }
 }
 
@@ -137,7 +132,6 @@ abstract mixin class $PlayerControlsStateCopyWith<$Res> {
       double doubleTapFastForwardedOpacity,
       double doubleTapRewindedOpacity,
       bool justDoubleTappedSkip,
-      bool showSponsorBlocked,
       double screenControlStart,
       double screenControlStartValue,
       bool showBrightnessSlider,
@@ -171,7 +165,6 @@ class _$PlayerControlsStateCopyWithImpl<$Res>
     Object? doubleTapFastForwardedOpacity = null,
     Object? doubleTapRewindedOpacity = null,
     Object? justDoubleTappedSkip = null,
-    Object? showSponsorBlocked = null,
     Object? screenControlStart = null,
     Object? screenControlStartValue = null,
     Object? showBrightnessSlider = null,
@@ -228,10 +221,6 @@ class _$PlayerControlsStateCopyWithImpl<$Res>
           ? _self.justDoubleTappedSkip
           : justDoubleTappedSkip // ignore: cast_nullable_to_non_nullable
               as bool,
-      showSponsorBlocked: null == showSponsorBlocked
-          ? _self.showSponsorBlocked
-          : showSponsorBlocked // ignore: cast_nullable_to_non_nullable
-              as bool,
       screenControlStart: null == screenControlStart
           ? _self.screenControlStart
           : screenControlStart // ignore: cast_nullable_to_non_nullable
@@ -276,7 +265,6 @@ class _PlayercontrolsState implements PlayerControlsState {
       this.doubleTapFastForwardedOpacity = 0,
       this.doubleTapRewindedOpacity = 0,
       this.justDoubleTappedSkip = false,
-      this.showSponsorBlocked = false,
       this.screenControlStart = 0,
       this.screenControlStartValue = 0,
       this.showBrightnessSlider = false,
@@ -320,9 +308,6 @@ class _PlayercontrolsState implements PlayerControlsState {
   @override
   @JsonKey()
   final bool justDoubleTappedSkip;
-  @override
-  @JsonKey()
-  final bool showSponsorBlocked;
   @override
   @JsonKey()
   final double screenControlStart;
@@ -381,8 +366,6 @@ class _PlayercontrolsState implements PlayerControlsState {
                 other.doubleTapRewindedOpacity == doubleTapRewindedOpacity) &&
             (identical(other.justDoubleTappedSkip, justDoubleTappedSkip) ||
                 other.justDoubleTappedSkip == justDoubleTappedSkip) &&
-            (identical(other.showSponsorBlocked, showSponsorBlocked) ||
-                other.showSponsorBlocked == showSponsorBlocked) &&
             (identical(other.screenControlStart, screenControlStart) ||
                 other.screenControlStart == screenControlStart) &&
             (identical(
@@ -399,32 +382,30 @@ class _PlayercontrolsState implements PlayerControlsState {
   }
 
   @override
-  int get hashCode => Object.hashAll([
-        runtimeType,
-        errored,
-        position,
-        duration,
-        buffer,
-        fullScreenState,
-        displayControls,
-        muted,
-        buffering,
-        draggingPositionSlider,
-        doubleTapFastForwardedOpacity,
-        doubleTapRewindedOpacity,
-        justDoubleTappedSkip,
-        showSponsorBlocked,
-        screenControlStart,
-        screenControlStartValue,
-        showBrightnessSlider,
-        systemBrightness,
-        showVolumeSlider,
-        systemVolume
-      ]);
+  int get hashCode => Object.hash(
+      runtimeType,
+      errored,
+      position,
+      duration,
+      buffer,
+      fullScreenState,
+      displayControls,
+      muted,
+      buffering,
+      draggingPositionSlider,
+      doubleTapFastForwardedOpacity,
+      doubleTapRewindedOpacity,
+      justDoubleTappedSkip,
+      screenControlStart,
+      screenControlStartValue,
+      showBrightnessSlider,
+      systemBrightness,
+      showVolumeSlider,
+      systemVolume);
 
   @override
   String toString() {
-    return 'PlayerControlsState(errored: $errored, position: $position, duration: $duration, buffer: $buffer, fullScreenState: $fullScreenState, displayControls: $displayControls, muted: $muted, buffering: $buffering, draggingPositionSlider: $draggingPositionSlider, doubleTapFastForwardedOpacity: $doubleTapFastForwardedOpacity, doubleTapRewindedOpacity: $doubleTapRewindedOpacity, justDoubleTappedSkip: $justDoubleTappedSkip, showSponsorBlocked: $showSponsorBlocked, screenControlStart: $screenControlStart, screenControlStartValue: $screenControlStartValue, showBrightnessSlider: $showBrightnessSlider, systemBrightness: $systemBrightness, showVolumeSlider: $showVolumeSlider, systemVolume: $systemVolume)';
+    return 'PlayerControlsState(errored: $errored, position: $position, duration: $duration, buffer: $buffer, fullScreenState: $fullScreenState, displayControls: $displayControls, muted: $muted, buffering: $buffering, draggingPositionSlider: $draggingPositionSlider, doubleTapFastForwardedOpacity: $doubleTapFastForwardedOpacity, doubleTapRewindedOpacity: $doubleTapRewindedOpacity, justDoubleTappedSkip: $justDoubleTappedSkip, screenControlStart: $screenControlStart, screenControlStartValue: $screenControlStartValue, showBrightnessSlider: $showBrightnessSlider, systemBrightness: $systemBrightness, showVolumeSlider: $showVolumeSlider, systemVolume: $systemVolume)';
   }
 }
 
@@ -449,7 +430,6 @@ abstract mixin class _$PlayercontrolsStateCopyWith<$Res>
       double doubleTapFastForwardedOpacity,
       double doubleTapRewindedOpacity,
       bool justDoubleTappedSkip,
-      bool showSponsorBlocked,
       double screenControlStart,
       double screenControlStartValue,
       bool showBrightnessSlider,
@@ -483,7 +463,6 @@ class __$PlayercontrolsStateCopyWithImpl<$Res>
     Object? doubleTapFastForwardedOpacity = null,
     Object? doubleTapRewindedOpacity = null,
     Object? justDoubleTappedSkip = null,
-    Object? showSponsorBlocked = null,
     Object? screenControlStart = null,
     Object? screenControlStartValue = null,
     Object? showBrightnessSlider = null,
@@ -539,10 +518,6 @@ class __$PlayercontrolsStateCopyWithImpl<$Res>
       justDoubleTappedSkip: null == justDoubleTappedSkip
           ? _self.justDoubleTappedSkip
           : justDoubleTappedSkip // ignore: cast_nullable_to_non_nullable
-              as bool,
-      showSponsorBlocked: null == showSponsorBlocked
-          ? _self.showSponsorBlocked
-          : showSponsorBlocked // ignore: cast_nullable_to_non_nullable
               as bool,
       screenControlStart: null == screenControlStart
           ? _self.screenControlStart

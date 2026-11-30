@@ -21,13 +21,18 @@ Map<String, Object?>? playbackCacheIdentity({
   required String sourceUrl,
   required String sessionId,
   bool mediaCompanions = false,
+  bool alternateMusicUpload = false,
   AdaptiveFormat? progressiveMusicAudio,
+  Video? openingFor,
 }) {
   final serverUrl = parseMediaUrl(server.url);
-  final admittedSource = mediaCompanions
-      ? validatedPlaybackMediaUrl(sourceUrl, server)
-      : validatedMediaUrl(sourceUrl, server);
+  final admittedSource = alternateMusicUpload
+      ? alternateMusicAudioUrl(sourceUrl, server)
+      : mediaCompanions
+          ? validatedPlaybackMediaUrl(sourceUrl, server)
+          : validatedMediaUrl(sourceUrl, server);
   if (video.liveNow == true ||
+      (alternateMusicUpload && mediaCompanions) ||
       video.videoId.isEmpty ||
       video.videoId.length > 4096 ||
       sessionId.isEmpty ||
@@ -44,6 +49,11 @@ Map<String, Object?>? playbackCacheIdentity({
   }
 
   String? admit(String? candidate, {bool adaptive = false}) {
+    if (alternateMusicUpload) {
+      return candidate == null || adaptive
+          ? null
+          : alternateMusicAudioUrl(candidate, server);
+    }
     final parsed = parseMediaUrl(candidate);
     return parsed == null
         ? null
@@ -90,6 +100,10 @@ Map<String, Object?>? playbackCacheIdentity({
   }
 
   for (final format in video.adaptiveFormats ?? const []) {
+    if (alternateMusicUpload &&
+        !format.type.toLowerCase().startsWith('audio/')) {
+      continue;
+    }
     final url = admit(format.url);
     if (url == null) continue;
     add(
@@ -102,39 +116,52 @@ Map<String, Object?>? playbackCacheIdentity({
             type: format.type,
             audioTrack: format.audioTrack?.id));
   }
-  for (final format in video.formatStreams ?? const []) {
-    final url = admit(format.url);
-    if (url == null) continue;
-    final query = _query(url) ?? const <String, List<String>>{};
-    add(
-        url,
-        _representationKey(
-            url: url,
-            itag: format.itag,
-            clen: _single(query, 'clen'),
-            lmt: _single(query, 'lmt'),
-            type: format.type,
-            audioTrack: format.audioTrack?.id));
+  if (!alternateMusicUpload) {
+    for (final format in video.formatStreams ?? const []) {
+      final url = admit(format.url);
+      if (url == null) continue;
+      final query = _query(url) ?? const <String, List<String>>{};
+      add(
+          url,
+          _representationKey(
+              url: url,
+              itag: format.itag,
+              clen: _single(query, 'clen'),
+              lmt: _single(query, 'lmt'),
+              type: format.type,
+              audioTrack: format.audioTrack?.id));
+    }
+  }
+  if (alternateMusicUpload && !resources.containsKey(admittedSource)) {
+    return null;
   }
   resources.putIfAbsent(admittedSource, () => sessionResource(admittedSource));
 
-  final music = video.musicMetadata;
+  final music = openingFor?.musicMetadata ?? video.musicMetadata;
   final seconds = video.lengthSeconds;
   final byteLength = int.tryParse(progressiveMusicAudio?.clen ?? '');
-  final mime = progressiveMusicAudio?.type.split(';').first.trim();
-  final musicSong = !mediaCompanions &&
-          video.isUpcoming != true &&
+  final mime =
+      progressiveMusicAudio?.type.split(';').first.trim().toLowerCase();
+  final canPrepareOpening = !mediaCompanions &&
+      video.isUpcoming != true &&
+      music != null &&
+      progressiveMusicAudio != null &&
+      mime != null &&
+      mime.startsWith('audio/') &&
+      !mime.toLowerCase().contains('mpegurl') &&
+      admit(progressiveMusicAudio.url) == admittedSource &&
+      resources[admittedSource]?['manifest'] == false;
+  final musicSong = canPrepareOpening &&
+          !alternateMusicUpload &&
+          openingFor == null &&
           RegExp(r'^[a-zA-Z0-9_-]{1,128}$').stringMatch(video.videoId) ==
               video.videoId &&
-          music != null &&
           music.title.trim().isNotEmpty &&
           seconds != null &&
           seconds > 0 &&
           byteLength != null &&
           byteLength > 0 &&
           (mime == 'audio/mp4' || mime == 'audio/webm') &&
-          progressiveMusicAudio != null &&
-          admit(progressiveMusicAudio.url) == admittedSource &&
           resources[admittedSource]?['persistent'] == true
       ? {
           'title': music.title,
@@ -153,8 +180,15 @@ Map<String, Object?>? playbackCacheIdentity({
     'sessionId': sessionId,
     // Unknown adaptive children are cacheable only with explicit VOD metadata.
     // A missing live flag is not evidence that a dynamic manifest is static.
-    'adaptiveVod': video.liveNow == false,
-    if (musicSong != null) 'musicSong': musicSong,
+    'adaptiveVod': !alternateMusicUpload && video.liveNow == false,
+    // Alternate bytes are keyed to their actual upload. A speculative
+    // opening never certifies the queued recording in the offline catalog.
+    if (musicSong != null)
+      'musicSong': musicSong
+    else if (canPrepareOpening)
+      'musicOpening': {
+        if (byteLength != null && byteLength > 0) 'byteLength': byteLength,
+      },
     if (GatewayRequestContext.forAccount(
             server.profileId, server.accountId, server.url)
         case final context?)

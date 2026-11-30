@@ -1,0 +1,478 @@
+part of 'player.dart';
+
+extension _RollingMusic on _AdjacentMusicPreparation {
+  bool get _canPrepare =>
+      _active &&
+      _playbackReady &&
+      !player._sessionTransitionPending &&
+      !player._preparingSelectedSong &&
+      player._inMusicQueue &&
+      player.settings.state.musicQueuePrefetchCount > 0;
+
+  bool _mayWarm(MusicPreparationToken token) =>
+      token.isCurrent &&
+      _canPrepare &&
+      player.musicPrefetchNetworkPolicy.value == MusicPrefetchAdmission.allowed;
+
+  MusicPreparationStatus get _waiting =>
+      player.musicPrefetchNetworkPolicy.value ==
+              MusicPrefetchAdmission.waitingForWifi
+          ? MusicPreparationStatus.waitingForWifi
+          : MusicPreparationStatus.deferred;
+
+  void _policyChanged() {
+    reset();
+    schedule();
+  }
+
+  void suspendRolling([IdedVideo? selecting]) {
+    rolling.reset();
+    if (player.awaitMusicStandby == null) return;
+    for (final song in _songs.values) {
+      final source = song.source;
+      if (song.stage &&
+          source is Video &&
+          !source.downloadPlaybackOnly &&
+          playbackQueueId(song.entry) != player.state.currentQueueId &&
+          source.explicitMusicDownload == null &&
+          CachedMusicPlayback.of(source) == null &&
+          (selecting == null ||
+              playbackQueueId(selecting) != playbackQueueId(song.entry))) {
+        song.stage = false;
+      }
+    }
+    _publish();
+  }
+
+  void setPlaybackReady(bool ready) {
+    if (_playbackReady == ready) return;
+    _playbackReady = ready;
+    if (!ready) suspendRolling();
+    schedule();
+  }
+
+  void _scheduleRolling(List<IdedVideo> neighbors) {
+    if (!_canPrepare) {
+      rolling.reset();
+      if (player.settings.state.musicQueuePrefetchCount == 0) {
+        _songs.clear();
+        _publish();
+      }
+      return;
+    }
+    final count = player.settings.state.musicQueuePrefetchCount;
+    final state = player.state;
+    final upcoming = <IdedVideo>[];
+    final seen = {state.currentQueueId};
+    Iterable<String> order = state.playQueue;
+    if (player.playlistComplete &&
+        player._queueRepeatMode == PlayerRepeat.repeatAll) {
+      order = order.followedBy(
+          (state.videos.isNotEmpty ? state.videos : state.offlineVideos)
+              .map(playbackQueueId));
+    }
+    for (final id in order) {
+      if (!seen.add(id) ||
+          player._skipUnavailableId(id, true) ||
+          !player._canOpenQueueId(id)) continue;
+      final target = player._queueEntry(id);
+      if (!player._isMusicEntry(target)) break;
+      upcoming.add(target!);
+      if (upcoming.length == count) break;
+    }
+    _songs.removeWhere((_, song) =>
+        !upcoming.contains(song.entry) && !neighbors.contains(song.entry));
+    final previous = player.adjacentMusicEntry(previous: true);
+    _publish();
+    unawaited(rolling.setWindow(upcoming,
+        previous: neighbors.contains(previous) && !upcoming.contains(previous)
+            ? previous
+            : null));
+  }
+
+  _AdjacentSong _song(IdedVideo entry) {
+    final id = playbackQueueId(entry);
+    final existing = _songs[id];
+    if (existing != null && existing.entry == entry) return existing;
+    return _songs[id] = _AdjacentSong(entry);
+  }
+
+  void _admitCached(
+      _AdjacentSong song, Video entry, String owner, String rendition) {
+    final source = song.source;
+    final cached = source is Video ? CachedMusicPlayback.of(source) : null;
+    if (cached?.owner != owner || cached?.rendition != rendition) {
+      song.source = entry.copyWith(
+          playbackSourceId: CachedMusicPlayback(owner, rendition));
+    }
+    song.stage = true;
+    _publish();
+  }
+
+  bool _adjacent(IdedVideo entry) => _neighbors.contains(entry);
+
+  Future<String?> _downloadProof(_AdjacentSong song, DownloadedVideo saved,
+      MusicPreparationToken token) async {
+    final reference = musicDownloadFingerprint(saved);
+    final verified = song.verifiedDownload;
+    final storage = DownloadStorage();
+    if (verified != null && verified.$1 == reference) {
+      final live = await storage.audioFileProof(saved);
+      if (!token.isCurrent) return null;
+      if (live == verified.$2) return live;
+    }
+    final proof = await storage.audioFileProof(saved, verifyCompletion: true);
+    if (!token.isCurrent) return null;
+    song.verifiedDownload = proof == null ? null : (reference, proof);
+    return proof;
+  }
+
+  Future<void> _preparePrevious(
+      IdedVideo entry, MusicPreparationToken token) async {
+    final status = await _probeOpening(entry, token);
+    if (!token.isCurrent) return;
+    if (status == null) {
+      await _warmOpening(entry, token);
+    } else if (status == MusicPreparationStatus.buffered ||
+        status == MusicPreparationStatus.offline) {
+      await _prepareCached(entry, status, token);
+    }
+  }
+
+  Future<void> _prepareCached(IdedVideo entry, MusicPreparationStatus status,
+      MusicPreparationToken token) async {
+    if (!_adjacent(entry) || !_mayWarm(token) || !token.isCurrent) return;
+    final source = _song(entry).source;
+    if (source == null || player.isMusicStandbyBuffered?.call(source) == true)
+      return;
+    await _stageOpening(_song(entry), source, token);
+  }
+
+  Future<bool> _stageOpening(
+      _AdjacentSong song, IdedVideo source, MusicPreparationToken token) async {
+    song.stage = true;
+    _publish();
+    token.onCancel(() {
+      if (identical(_songs[playbackQueueId(song.entry)], song) &&
+          !player._sessionTransitionPending &&
+          !player._preparingSelectedSong &&
+          player.state.currentQueueId != playbackQueueId(song.entry)) {
+        song.stage = false;
+        _publish();
+      }
+    });
+    return await player.awaitMusicStandby?.call(source) ?? false;
+  }
+
+  Future<ProgressiveAudioSource?> _openingSource(
+      IdedVideo source, MusicPreparationToken token) async {
+    final plan = await resolveAudioPlaybackSources(
+        video: source is Video ? source : null,
+        offlineVideo: source is DownloadedVideo ? source : null,
+        selectedOriginOnly: true,
+        skipDownload: source is Video && !source.downloadPlaybackOnly,
+        sessionId: 'music-opening:${playbackQueueId(source)}',
+        isCurrent: () => token.isCurrent && _canPrepare,
+        openedAudioTrack: player.openedAudioTrack);
+    final first = plan?.sources.firstOrNull;
+    return first is ProgressiveAudioSource ? first : null;
+  }
+
+  Future<MusicPreparationStatus?> _probeOpening(
+      IdedVideo entry, MusicPreparationToken token) async {
+    if (!token.isCurrent || !_canPrepare)
+      return MusicPreparationStatus.deferred;
+    final song = _song(entry);
+    final database = db;
+    if (isLocalMusicPlaybackId(entry.videoId)) {
+      final track = player._authorizedLocalTrack(entry.videoId);
+      if (track == null) return MusicPreparationStatus.failed;
+      // A document provider may need its own network connection to serve a URI.
+      if (track.isDocumentProvider) return MusicPreparationStatus.deferred;
+      final format =
+          await LocalMusicLibrary.instance.readTrackAudioFormat(track);
+      if (!token.isCurrent ||
+          player._authorizedLocalTrack(entry.videoId)?.uri != track.uri) {
+        return MusicPreparationStatus.failed;
+      }
+      if (format == null) return MusicPreparationStatus.failed;
+      song.source = entry;
+      song.stage = true;
+      _publish();
+      return MusicPreparationStatus.offline;
+    }
+
+    final pinned = explicitAudioDownloadFingerprint(entry);
+    if (entry is DownloadedVideo || pinned != null) {
+      final saved = pinned != null
+          ? readyMusicDownload(database, entry.videoId, fingerprint: pinned)
+          : entry as DownloadedVideo;
+      if (saved == null || saved.profileId != database.profileId) {
+        return MusicPreparationStatus.failed;
+      }
+      final proof = await _downloadProof(song, saved, token);
+      if (!token.isCurrent || !_canPrepare || !identical(database, db)) {
+        return MusicPreparationStatus.deferred;
+      }
+      final expected =
+          pinned == null ? null : pinnedMusicDownloadFileProof(pinned);
+      if (proof == null || expected != null && proof != expected) {
+        return MusicPreparationStatus.failed;
+      }
+      song.source = entry;
+      song.stage = true;
+      _publish();
+      return MusicPreparationStatus.offline;
+    }
+    if (entry is! Video) return MusicPreparationStatus.failed;
+    final selected = await database.getCurrentlySelectedServer();
+    final route = BackendPlayback(selected);
+    bool current() {
+      final active = database.getAccount(selected.accountId);
+      return token.isCurrent &&
+          _canPrepare &&
+          identical(db, database) &&
+          active != null &&
+          active.inUse &&
+          route.matches(active);
+    }
+
+    if (!current()) return MusicPreparationStatus.deferred;
+    final explicit = CachedMusicPlayback.of(entry);
+    final saved = explicit != null
+        ? null
+        : await prepareDownloadedPlaybackVideo(
+            database: database,
+            video: entry,
+            server: selected,
+            audioOnly: true,
+            isCurrent: current);
+    if (!current()) return MusicPreparationStatus.deferred;
+    final stored = admittedMusicDownload(saved);
+    if (stored != null && await _downloadProof(song, stored, token) != null) {
+      if (!current()) return MusicPreparationStatus.deferred;
+      song.source = saved;
+      song.stage = true;
+      _publish();
+      return MusicPreparationStatus.offline;
+    }
+    if (!current()) return MusicPreparationStatus.deferred;
+    if (entry.downloadPlaybackOnly) return MusicPreparationStatus.failed;
+    final standby =
+        player.isMusicStandbyBuffered?.call(song.source ?? entry) == true;
+    final owner = musicCacheOwnerDescriptor(selected);
+    if (owner == null) return MusicPreparationStatus.deferred;
+    final ownerId = cachedMusicOwner(selected);
+    if (explicit != null) {
+      if (explicit.owner != ownerId ||
+          explicit.source(selected, entry.videoId) == null) {
+        return MusicPreparationStatus.failed;
+      }
+      final exact = await PlaybackCache.musicOpening(owner, entry.videoId,
+          rendition: explicit.rendition);
+      if (!current()) return MusicPreparationStatus.deferred;
+      if (exact != MusicOpeningState.complete)
+        return MusicPreparationStatus.failed;
+      _admitCached(song, entry, explicit.owner, explicit.rendition);
+      return MusicPreparationStatus.offline;
+    }
+    final prepared = song.source;
+    final known = prepared is Video && CachedMusicPlayback.of(prepared) == null
+        ? prepared
+        : entry;
+    if (known.adaptiveFormats != null &&
+        (known.playbackConnection ?? known.backendPlayback)
+                ?.matches(selected) ==
+            true) {
+      final first = await _openingSource(known, token);
+      if (!current()) return MusicPreparationStatus.deferred;
+      if (first != null && first.playbackCache != null) {
+        final exact = await PlaybackCache.warmMusicOpening(
+            uri: first.uri.toString(),
+            playbackCache: first.playbackCache!,
+            headers: first.headers,
+            requestId: ++_AdjacentMusicPreparation._openingRequest,
+            cacheOnly: true);
+        if (!current()) return MusicPreparationStatus.deferred;
+        final result = _openingStatus(exact);
+        if (result != null) {
+          song.source = known;
+          song.preparedOpening = first.uri;
+          if (known.playbackSourceId is MusicAlternateUpload) {
+            return MusicPreparationStatus.buffered;
+          }
+          if (exact == MusicOpeningState.complete) {
+            final resources = first.playbackCache?['resources'];
+            final descriptor = resources is List ? resources.firstOrNull : null;
+            final representation = descriptor is Map &&
+                    descriptor['persistent'] == true &&
+                    descriptor['url'] == first.uri.toString()
+                ? descriptor['key']
+                : null;
+            if (representation is String && ownerId != null) {
+              _admitCached(song, entry, ownerId,
+                  sha256.convert(utf8.encode(representation)).toString());
+            }
+          }
+          return result;
+        }
+        if (exact == MusicOpeningState.unavailable && !_adjacent(entry)) {
+          return standby ? MusicPreparationStatus.buffered : _waiting;
+        }
+      }
+      return standby ? MusicPreparationStatus.buffered : null;
+    }
+    final state = await PlaybackCache.musicOpening(owner, entry.videoId);
+    if (!current()) return MusicPreparationStatus.deferred;
+    if (state == MusicOpeningState.complete) {
+      final complete = (await listCachedMusicSongs(selected))
+          .where((s) => s.videoId == entry.videoId)
+          .firstOrNull;
+      if (!current()) return MusicPreparationStatus.deferred;
+      if (complete != null && ownerId != null) {
+        _admitCached(song, entry, ownerId, complete.rendition);
+        return MusicPreparationStatus.offline;
+      }
+    }
+    if (state == MusicOpeningState.buffered || standby)
+      return MusicPreparationStatus.buffered;
+    return state == MusicOpeningState.unavailable && !_adjacent(entry)
+        ? _waiting
+        : null;
+  }
+
+  MusicPreparationStatus? _openingStatus(MusicOpeningState result) =>
+      switch (result) {
+        MusicOpeningState.complete => MusicPreparationStatus.offline,
+        MusicOpeningState.buffered => MusicPreparationStatus.buffered,
+        _ => null,
+      };
+
+  Future<MusicPreparationStatus> _warmOpening(
+      IdedVideo entry, MusicPreparationToken token) async {
+    if (!_mayWarm(token)) return _waiting;
+    final song = _song(entry);
+    final database = db;
+    final selected = await database.getCurrentlySelectedServer();
+    if (!_mayWarm(token) || !identical(database, db)) return _waiting;
+    try {
+      song.speculativeMetadata = true;
+      try {
+        final resolved =
+            await (song.preparation = _prepare(song, token: token));
+        if (!_mayWarm(token)) return _waiting;
+        if (resolved is! Video || resolved.downloadPlaybackOnly)
+          return MusicPreparationStatus.failed;
+        return await _warmSource(song, resolved, token);
+      } catch (error) {
+        final missing = error is PlatformException &&
+                error.code == 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE' ||
+            classifyMusicAlternateFailure(error) ==
+                MusicAlternateUploadStatus.exhausted;
+        if (!missing ||
+            entry is! Video ||
+            (song.source is Video &&
+                (song.source as Video).playbackSourceId
+                    is MusicAlternateUpload)) rethrow;
+        bool current() =>
+            _mayWarm(token) &&
+            identical(db, database) &&
+            identical(_songs[playbackQueueId(entry)], song);
+        if (!current()) return _waiting;
+        final match = await musicCatalogService.prepareAlternateUpload(entry,
+            expectedServer: selected, isCurrent: current);
+        if (!current()) return _waiting;
+        if (match.status == MusicAlternateUploadStatus.rateLimited) {
+          final failure = match.failure;
+          if (failure is NerdVpnAccessRequired) throw failure;
+          throw MusicPreparationCooldown(failure is InvidiousServiceError
+              ? failure.retryAfter ?? const Duration(seconds: 30)
+              : const Duration(seconds: 30));
+        }
+        final upload = match.automatic;
+        if (match.status != MusicAlternateUploadStatus.ready ||
+            upload == null) {
+          return MusicPreparationStatus.failed;
+        }
+        final replacement = MusicAlternateUpload(upload).playbackFor(entry);
+        song.preparedOpening = null;
+        song.source = replacement;
+        return await _warmSource(song, replacement, token);
+      }
+    } on NerdVpnAccessRequired catch (error) {
+      if (error.state != 'rateLimited') rethrow;
+      var retryAt = error.retryAt;
+      if (retryAt == null && NerdVpnAccess.supports(selected)) {
+        // The native transport can return just the state. The selected
+        // account's local access record retains its retry deadline.
+        try {
+          retryAt = (await NerdVpnAccess.instance.status(selected)).retryAt;
+        } on NerdVpnAccessRequired {
+          // A missing deadline still defers the whole speculative window.
+        }
+      }
+      throw MusicPreparationCooldown(
+          retryAt?.difference(DateTime.now()) ?? const Duration(seconds: 30));
+    } on InvidiousServiceError catch (error) {
+      if (error.retryAfter != null ||
+          error.retryAfterIsInvalid ||
+          error.statusCode == 429) {
+        throw MusicPreparationCooldown(
+            error.retryAfter ?? const Duration(seconds: 30));
+      }
+      rethrow;
+    } on PlatformException catch (error) {
+      if (error.code == 'MUSIC_PREFETCH_RETRY') {
+        final millis = error.details;
+        throw MusicPreparationCooldown(millis is int
+            ? Duration(milliseconds: millis)
+            : const Duration(seconds: 30));
+      }
+      rethrow;
+    } finally {
+      song.preparation = null;
+      song.speculativeMetadata = false;
+    }
+  }
+
+  Future<MusicPreparationStatus> _warmSource(
+      _AdjacentSong song, Video resolved, MusicPreparationToken token) async {
+    final first = await _openingSource(resolved, token);
+    final route = resolved.playbackConnection ?? resolved.backendPlayback;
+    if (!_mayWarm(token)) return _waiting;
+    if (first == null ||
+        route == null ||
+        !audioPlaybackRouteIsCurrent(route) ||
+        validatedMediaUrl(first.uri.toString(), route.server) == null) {
+      return MusicPreparationStatus.failed;
+    }
+    if (_adjacent(song.entry) && first.mediaCompanions == null) {
+      // The mounted adjacent decoder buffers this song directly. Native
+      // playback enforces the source origin on every redirect.
+      final ready = await _stageOpening(song, resolved, token);
+      if (ready && token.isCurrent) song.preparedOpening = first.uri;
+      return ready
+          ? MusicPreparationStatus.buffered
+          : MusicPreparationStatus.failed;
+    }
+    final identity = first.playbackCache;
+    if (identity == null) return MusicPreparationStatus.deferred;
+    final id = ++_AdjacentMusicPreparation._openingRequest;
+    token.onCancel(() => unawaited(PlaybackCache.cancelMusicOpening(id)));
+    final result = await PlaybackCache.warmMusicOpening(
+        uri: first.uri.toString(),
+        playbackCache: identity,
+        headers: first.headers,
+        requestId: id);
+    if (_openingStatus(result) != null && token.isCurrent) {
+      song.preparedOpening = first.uri;
+      if (resolved.playbackSourceId is MusicAlternateUpload) {
+        return MusicPreparationStatus.buffered;
+      }
+    }
+    return _openingStatus(result) ??
+        (result == MusicOpeningState.unavailable
+            ? MusicPreparationStatus.deferred
+            : MusicPreparationStatus.failed);
+  }
+}

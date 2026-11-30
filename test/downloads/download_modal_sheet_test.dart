@@ -347,6 +347,12 @@ void main() {
     expect(toggle.onChanged, isNull);
     final sponsorChoice =
         find.widgetWithText(CheckboxListTile, 'Remove SponsorBlock segments');
+    expect(
+        find.descendant(
+            of: sponsorChoice,
+            matching: find.text(
+                'On by default. Cuts segments in your selected categories from the saved audio file.')),
+        findsOneWidget);
     expect(tester.widget<CheckboxListTile>(sponsorChoice).value, isTrue);
     await tester.tap(sponsorChoice);
     await tester.pumpAndSettle();

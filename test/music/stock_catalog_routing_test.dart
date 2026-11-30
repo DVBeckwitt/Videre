@@ -181,6 +181,8 @@ void main() {
     expect(first.continuation, 'page+=2');
     final second = await music.getArtistReleases(channelId,
         continuation: first.continuation);
+    expect(first.sourceSignature, isNotNull);
+    expect(second.sourceSignature, first.sourceSignature);
     expect(second.continuation, isNull);
     expect(calls.last.queryParameters['continuation'], 'page+=2');
     final album = await music.getPlaylist(release.id);
@@ -293,6 +295,41 @@ void main() {
       throwsA(isA<MusicCatalogException>()),
     );
     expect(calls, hasLength(3));
+  });
+
+  test('filtered channel upload pages retain their source identity', () async {
+    var rows = [privateSong];
+    respond = (request) async =>
+        json(request, {'videos': rows, 'continuation': 'next'});
+    final music = InvidiousMusicCatalogService(api: api);
+    final first = await music.getArtistUploadsPage(channelId);
+    expect(first.songs, isEmpty);
+    expect(first.sourceSignature, isNotNull);
+    expect(first.continuation, 'next');
+    rows = [
+      {...privateSong, 'videoId': 'hidden54321'}
+    ];
+    final other = await music.getArtistUploadsPage(channelId);
+    expect(other.sourceSignature, isNot(first.sourceSignature));
+    rows = [privateSong];
+    final repeated = await music.getArtistUploadsPage(channelId);
+    expect(repeated.sourceSignature, first.sourceSignature);
+    rows = [];
+    expect((await music.getArtistUploadsPage(channelId)).continuation, isNull);
+  });
+
+  test('channel upload cursor rejects a changed account before transport',
+      () async {
+    final server = await db.getCurrentlySelectedServer();
+    const other = Server(url: instance, id: 'second-account');
+    await db.upsertServer(other);
+    await db.useServer(other);
+    final music = InvidiousMusicCatalogService(api: api);
+    await expectLater(
+        music.getArtistUploadsPage(channelId,
+            continuation: 'next', expectedServer: server),
+        throwsA(isA<MusicCatalogException>()));
+    expect(calls, isEmpty);
   });
 
   test('a failed Topic lookup uses its verified exact artist match', () async {
@@ -454,6 +491,24 @@ void main() {
     expect(calls.every((uri) => uri.origin == instance), isTrue);
   });
 
+  test(
+      'a Topic profile 500 followed by a rate-limited search preserves the 429',
+      () async {
+    respond = (request) async => request.url.path == '/api/v1/search'
+        ? http.Response('Too many requests', 429,
+            request: request, headers: {'retry-after': '30'})
+        : json(request, {'error': 'Topic unavailable'}, status: 500);
+    final music = InvidiousMusicCatalogService(api: api);
+    await expectLater(
+        music.getArtistOverview(topicId, artistName: 'Artist - Topic'),
+        throwsA(isA<InvidiousServiceError>()
+            .having((error) => error.statusCode, 'HTTP status', 429)
+            .having((error) => error.retryAfter, 'Retry-After',
+                const Duration(seconds: 30))));
+    expect(calls.map((uri) => uri.path),
+        ['/api/v1/channels/$topicId', '/api/v1/search']);
+  });
+
   for (final status in [403, 429]) {
     test('Topic upload HTTP $status stops before playlist recovery', () async {
       respond = (request) async =>
@@ -550,11 +605,13 @@ void main() {
       });
     };
     final music = InvidiousMusicCatalogService(api: api);
-    final first =
-        await music.getArtistUploadsPage(topicId, topicRecentUploads: const []);
+    var firstRequestCurrent = true;
+    final first = await music.getArtistUploadsPage(topicId,
+        topicRecentUploads: const [], isCurrent: () => firstRequestCurrent);
     expect(first.songs.map((item) => item.videoId), [videoId]);
     expect(calls, hasLength(2));
     final more = first.loadMorePlaylist!;
+    firstRequestCurrent = false;
     await expectLater(more(() => true), throwsA(isA<InvidiousServiceError>()));
     final second = await more(() => true);
     expect(second.songs.map((item) => item.videoId), [videoId, nextId]);
@@ -921,6 +978,32 @@ void main() {
     now = now.add(const Duration(seconds: 1));
     expect(
         (await music.getArtistReleases(channelId)).releases.single.id, albumId);
+    expect(calls, hasLength(2));
+  });
+
+  test('an uploads cooldown covers another artist on the same connection',
+      () async {
+    respond = (request) async =>
+        http.Response('{"error":"Cooldown"}', 429, request: request, headers: {
+          'content-type': 'application/json',
+          'retry-after': '60',
+        });
+    var now = DateTime.utc(2026);
+    final music = InvidiousMusicCatalogService(api: api, now: () => now);
+    await expectLater(music.getArtistUploadsPage(topicId),
+        throwsA(isA<InvidiousServiceError>()));
+    now = now.add(const Duration(seconds: 59));
+    await expectLater(
+        music.getArtistUploadsPage(channelId),
+        throwsA(isA<InvidiousServiceError>().having((error) => error.retryAfter,
+            'remaining delay', const Duration(seconds: 1))));
+    expect(calls, hasLength(1));
+    respond = (request) async => json(request, {
+          'videos': [song]
+        });
+    now = now.add(const Duration(seconds: 1));
+    expect((await music.getArtistUploadsPage(channelId)).songs.single.videoId,
+        videoId);
     expect(calls, hasLength(2));
   });
 

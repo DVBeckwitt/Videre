@@ -619,6 +619,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
     List<Video> queue = const [],
     String? queueTitle,
     MusicCardOrigin? cardOrigin,
+    MusicSongLaunch? songLaunch,
     int startIndex = 0,
     String? playlistId,
     String? artistId,
@@ -637,6 +638,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
             queue: queue,
             queueTitle: queueTitle,
             cardOrigin: cardOrigin,
+            songLaunch: songLaunch,
             startIndex: startIndex,
             playlistId: playlistId,
             artistId: artistId,
@@ -665,6 +667,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
         queue: args.queue,
         queueTitle: args.queueTitle,
         cardOrigin: args.cardOrigin,
+        songLaunch: args.songLaunch,
         startIndex: args.startIndex,
         playlistId: args.playlistId,
         artistId: args.artistId,
@@ -686,6 +689,7 @@ class MusicRouteArgs {
     this.queue = const [],
     this.queueTitle,
     this.cardOrigin,
+    this.songLaunch,
     this.startIndex = 0,
     this.playlistId,
     this.artistId,
@@ -708,6 +712,8 @@ class MusicRouteArgs {
 
   final MusicCardOrigin? cardOrigin;
 
+  final MusicSongLaunch? songLaunch;
+
   final int startIndex;
 
   final String? playlistId;
@@ -726,7 +732,7 @@ class MusicRouteArgs {
 
   @override
   String toString() {
-    return 'MusicRouteArgs{key: $key, videoId: $videoId, artistCredits: $artistCredits, queue: $queue, queueTitle: $queueTitle, cardOrigin: $cardOrigin, startIndex: $startIndex, playlistId: $playlistId, artistId: $artistId, artistName: $artistName, initialQuery: $initialQuery, initialMusicOnly: $initialMusicOnly, startAt: $startAt, embedded: $embedded}';
+    return 'MusicRouteArgs{key: $key, videoId: $videoId, artistCredits: $artistCredits, queue: $queue, queueTitle: $queueTitle, cardOrigin: $cardOrigin, songLaunch: $songLaunch, startIndex: $startIndex, playlistId: $playlistId, artistId: $artistId, artistName: $artistName, initialQuery: $initialQuery, initialMusicOnly: $initialMusicOnly, startAt: $startAt, embedded: $embedded}';
   }
 }
 

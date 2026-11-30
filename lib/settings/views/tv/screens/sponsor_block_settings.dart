@@ -11,7 +11,12 @@ import '../../../../videos/models/sponsor_segment_types.dart';
 
 @RoutePage()
 class TvSponsorBlockSettingsScreen extends StatelessWidget {
-  const TvSponsorBlockSettingsScreen({super.key});
+  final FocusNode? _firstCategoryFocus;
+
+  const TvSponsorBlockSettingsScreen({super.key}) : _firstCategoryFocus = null;
+
+  const TvSponsorBlockSettingsScreen.focused(FocusNode focusNode, {super.key})
+      : _firstCategoryFocus = focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -23,19 +28,28 @@ class TvSponsorBlockSettingsScreen extends StatelessWidget {
           return TvOverscan(
             child: ListView(
               children: [
-                SettingsTitle(
-                    title: locals.sponsorBlockSettingsQuickDescription),
+                SettingsTitle(title: locals.sponsorBlockSharedCategories),
                 ...SponsorSegmentType.values.map((t) {
-                  bool value =
-                      t.isEnabled(state.settings[t.settingsName()]?.value);
+                  bool value = t.isEnabled(
+                    state.settings[t.settingsName()]?.value,
+                  );
+                  void save(bool enabled) => cubit.saveSetting(
+                        SettingsValue(t.settingsName(), enabled.toString()),
+                      );
                   return SettingsTile(
-                    trailing: Switch(value: value, onChanged: (value) {}),
-                    onSelected: (context) => cubit.saveSetting(
-                        SettingsValue(t.settingsName(), (!value).toString())),
+                    key: ValueKey(t.settingsName()),
+                    autofocus: t == SponsorSegmentType.values.first,
+                    focusNode: t == SponsorSegmentType.values.first
+                        ? _firstCategoryFocus
+                        : null,
+                    trailing: ExcludeFocus(
+                      child: Switch(value: value, onChanged: save),
+                    ),
+                    onSelected: (context) => save(!value),
                     title: SponsorSegmentType.getLabel(t, locals),
                     description: SponsorSegmentType.getDescription(t, locals),
                   );
-                })
+                }),
               ],
             ),
           );

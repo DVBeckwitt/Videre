@@ -32,6 +32,7 @@ import 'package:clipious/music/models/music_lyrics.dart';
 import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/music_song_row_swipe_action.dart';
+import 'package:clipious/music/models/music_song_tap_queue_scope.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
@@ -334,11 +335,13 @@ class _Catalog extends MusicCatalogService {
   @override
   Future<MusicArtistUploads> getArtistUploadsPage(String id,
       {String? continuation,
+      Server? expectedServer,
       List<MusicTrack>? topicRecentUploads,
       bool Function()? isCurrent}) async {
     if (uploadPages.isEmpty) {
       return super.getArtistUploadsPage(id,
           continuation: continuation,
+          expectedServer: expectedServer,
           topicRecentUploads: topicRecentUploads,
           isCurrent: isCurrent);
     }
@@ -409,6 +412,31 @@ class _Player extends TestPlayerCubit {
   _Player(super.initialState, super.settings);
 
   MusicCardOrigin? cardOrigin;
+  final resultSongs = <String>[];
+
+  @override
+  Future<void> playMusicResultSong(Video song,
+      {Duration? startAt,
+      String? queueTitle,
+      MusicCardOrigin? cardOrigin,
+      bool Function()? isCurrent}) async {
+    if (isCurrent?.call() == false) return;
+    resultSongs.add(song.videoId);
+    this.cardOrigin = cardOrigin;
+    await playVideo([song],
+        audio: true,
+        fromMusic: true,
+        startAt: startAt,
+        startIndex: 0,
+        songTap: true,
+        queueTitle: queueTitle);
+  }
+
+  @override
+  Future<void> playOnDeviceResultSong(OnDeviceMusicEntry song,
+          {String? queueTitle, bool Function()? isCurrent}) =>
+      playOnDeviceMusic([song],
+          queueTitle: queueTitle, isCurrent: isCurrent, songTap: true);
 
   @override
   Future<void> playMusicFromCard(List<Video> videos,
@@ -1178,10 +1206,7 @@ void main() {
 
     await tester.tap(row);
     await tester.pumpAndSettle();
-    expect(player.calls.last.videos.map((song) => song.videoId), [
-      first.videoId,
-      second.videoId,
-    ]);
+    expect(player.calls.last.videos.single.videoId, first.videoId);
   });
 
   testWidgets(
@@ -1703,6 +1728,7 @@ void main() {
     await tester.tap(saved);
     await tester.pumpAndSettle();
     expect(player.calls.single.videos.single.videoId, 'firstsong01');
+    expect(player.resultSongs, ['firstsong01']);
 
     await tester.tap(playlists);
     await tester.pumpAndSettle();
@@ -2162,8 +2188,7 @@ void main() {
     expect(find.text('Provider playlist'), findsOneWidget);
     await tester.tap(find.text('First song'));
     await tester.pumpAndSettle();
-    expect(player.calls.single.videos.map((video) => video.videoId),
-        [first.videoId, second.videoId]);
+    expect(player.calls.single.videos.single.videoId, first.videoId);
     expect(player.calls.single.startIndex, 0);
   });
 
@@ -2254,8 +2279,8 @@ void main() {
     await tester.pump();
     final secondPage = catalog.verifiedPageRequests.last;
     expect(secondPage.page, 2);
-    secondPage.response.completeError(
-        InvidiousServiceError('Too many requests', statusCode: 429));
+    secondPage.response.completeError(InvidiousServiceError('Too many requests',
+        statusCode: 429, retryAfter: const Duration(seconds: 30)));
     await tester.pumpAndSettle();
     expect(find.textContaining('This instance is receiving too many requests'),
         findsOneWidget);
@@ -2263,6 +2288,9 @@ void main() {
         findsNothing);
     final retry = find.widgetWithText(TextButton, 'Retry');
     await tester.ensureVisible(retry);
+    expect(tester.widget<TextButton>(retry).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 30));
+    expect(catalog.verifiedPageRequests, hasLength(2));
     await tester.tap(retry);
     await tester.pump();
     final retried = catalog.verifiedPageRequests.last;
@@ -2279,6 +2307,30 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('First song'), findsOneWidget);
     expect(find.text('Second song'), findsNothing);
+  });
+
+  testWidgets('a song from the second search page plays alone', (tester) async {
+    await tester.runAsync(() =>
+        settings.setMusicSongTapQueueScope(MusicSongTapQueueScope.collection));
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'songs');
+    catalog.pageRequests.single.response
+        .complete(_page(const [MusicCatalogSongHit(first)]));
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(TextButton, 'Load more'));
+    await tester.pump();
+    expect(catalog.pageRequests.map((request) => request.page), [1, 2]);
+    catalog.pageRequests.last.response
+        .complete(_page(const [MusicCatalogSongHit(second)]));
+    await tester.pumpAndSettle();
+
+    expect(find.text(first.title), findsOneWidget);
+    await tester.tap(find.text(second.title));
+    await tester.pumpAndSettle();
+    expect(player.calls.single.videos.single.videoId, second.videoId);
+    expect(player.calls.single.startIndex, 0);
+    expect(player.resultSongs, [second.videoId]);
   });
 
   testWidgets('Online pagination retries in place and ends on a repeated page',
@@ -2374,6 +2426,10 @@ void main() {
     final outdatedChannelAppend = catalog.pageRequests.last;
     expect(outdatedChannelAppend.page, 2);
 
+    await tester.enterText(
+        find.byKey(const ValueKey('music-search')), 'new query');
+    await tester.pump();
+    expect(outdatedChannelAppend.isCurrent!(), isFalse);
     await search(tester, 'new query');
     expect(outdatedChannelAppend.isCurrent!(), isFalse);
     expect(catalog.pageRequests.last.query, 'new query');
@@ -2389,6 +2445,87 @@ void main() {
     expect(find.text('Stale channel'), findsNothing);
     expect(find.text('Fresh channel'), findsOneWidget);
     expect(loadMore, findsOneWidget);
+  });
+
+  testWidgets('near-end search bounds filtered pages and retains the queue',
+      (tester) async {
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'recordings');
+    final songs = [
+      for (var i = 0; i < 18; i++)
+        MusicCatalogSongHit(MusicTrack(
+            videoId: 'recording${i.toString().padLeft(2, '0')}',
+            title: 'Recording $i')),
+    ];
+    catalog.pageRequests.single.response.complete(_page(songs));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Recording 0'));
+    await tester.pumpAndSettle();
+    final queued = [
+      for (final video in player.calls.single.videos) video.videoId
+    ];
+    final viewport = find.byKey(const ValueKey('music-search-online-viewport'));
+    final scrollable =
+        find.descendant(of: viewport, matching: find.byType(Scrollable));
+    await tester.drag(scrollable, const Offset(0, -2000));
+    await tester.pump();
+    await tester.pump();
+    final position = tester.state<ScrollableState>(scrollable).position;
+    final offset = position.pixels;
+    expect(offset, greaterThan(0));
+    for (var page = 2; page <= 4; page++) {
+      final request = catalog.pageRequests.last;
+      expect(request.page, page);
+      request.response.complete(_page(const [], rawKeys: ['filtered-$page']));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(catalog.pageRequests, hasLength(4));
+    final loadMore = find.widgetWithText(TextButton, 'Load more');
+    await tester.ensureVisible(loadMore);
+    await tester.tap(loadMore);
+    await tester.pump();
+    final next = catalog.pageRequests.last;
+    expect(next.page, 5);
+    next.response
+        .complete(_page([songs.last, const MusicCatalogSongHit(second)]));
+    await tester.pumpAndSettle();
+    expect(find.text('Second song'), findsOneWidget);
+    expect(find.text('Recording 17'), findsOneWidget);
+    expect(tester.state<ScrollableState>(scrollable).position, same(position));
+    expect(position.pixels, closeTo(offset, 1));
+    expect(player.calls.single.videos.map((video) => video.videoId), queued);
+  });
+
+  testWidgets('TV global search prefetches as focus moves toward the footer',
+      (tester) async {
+    isTv = true;
+    addTearDown(() => isTv = false);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    catalog.paginate = true;
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'tv recordings');
+    catalog.pageRequests.single.response.complete(_page(const [
+      MusicCatalogSongHit(first),
+      MusicCatalogSongHit(second),
+    ]));
+    await tester.pumpAndSettle();
+    final firstRow = find.text(first.title);
+    Focus.of(tester.element(firstRow)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.pump();
+    expect(catalog.pageRequests.map((request) => request.page), [1, 2]);
+    catalog.pageRequests.last.response.complete(_page(const []));
+    await tester.pumpAndSettle();
+    expect(find.text('Load more'), findsNothing);
+    expect(player.calls, isEmpty);
+    expect(find.text(second.title), findsOneWidget);
   });
 
   group('Playlists with songs in common', () {
@@ -2653,11 +2790,10 @@ void main() {
     final viewport = find.byKey(const ValueKey('music-search-online-viewport'));
     final scrollable =
         find.descendant(of: viewport, matching: find.byType(Scrollable));
-    final loadMore = find.widgetWithText(TextButton, 'Load more');
-    await tester.scrollUntilVisible(loadMore, 300, scrollable: scrollable);
-    await tester.pumpAndSettle();
-    await tester.tap(loadMore);
+    await tester.drag(scrollable, const Offset(0, -2000));
     await tester.pump();
+    await tester.pump();
+    expect(catalog.pageRequests.map((request) => request.page), [1, 2]);
     catalog.pageRequests.last.response
         .completeError(const SocketException('offline'));
     await tester.pumpAndSettle();
@@ -2960,10 +3096,9 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
 
     final played = player.calls.single;
-    expect(played.videos.map((video) => video.videoId),
-        [first.videoId, second.videoId, first.videoId]);
-    expect(played.startIndex, 1);
-    expect(played.videos[1].title, second.title);
+    expect(played.videos.single.videoId, second.videoId);
+    expect(played.startIndex, 0);
+    expect(played.videos.single.title, second.title);
     expect(player.cardOrigin, cardOrigin);
     expect(catalog.songRequests, [second.videoId]);
     expect(player.playbackStartup!.isCompleted, isFalse);
@@ -2993,12 +3128,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 400));
     catalog.song.complete(first);
     await tester.pump();
-    expect(player.calls.single.startIndex, 2);
+    expect(player.calls.single.startIndex, 0);
+    expect(playbackQueueId(player.calls.single.videos.single),
+        playbackQueueId(queue.last));
     expect(player.state.currentQueueId, second.videoId);
     expect(find.text('Origin'), findsNothing);
 
-    // Both end rows have the same upload ID. Only the tapped occurrence
-    // in its original queue may dismiss this launcher.
+    // Both end rows have the same upload ID. Only a singleton containing
+    // the tapped occurrence may dismiss this launcher.
     Future<void> commit(List<Video> videos, int index) async {
       await tester.runAsync(() async {
         player.commitSelection(videos, index);
@@ -3008,11 +3145,11 @@ void main() {
       await tester.pump(const Duration(milliseconds: 400));
     }
 
-    await commit(queue, 0);
+    await commit([queue.first], 0);
     expect(find.text('Origin'), findsNothing);
     await commit([queue.last, queue.first], 0);
     expect(find.text('Origin'), findsNothing);
-    await commit(queue, 2);
+    await commit([queue.last], 0);
     expect(find.text('Origin'), findsOneWidget);
     expect(navigator.canPop(), isFalse);
     expect(player.pendingSelections.single.isCompleted, isFalse);
@@ -3122,8 +3259,7 @@ void main() {
     expect(navigator.canPop(), isFalse);
   });
 
-  testWidgets('one TV Back from a routed song returns to its original page',
-      (tester) async {
+  void holdTvPlayerStartup(WidgetTester tester) {
     isTv = true;
     tester.view.physicalSize = const Size(1280, 720);
     tester.view.devicePixelRatio = 1;
@@ -3140,6 +3276,11 @@ void main() {
       messenger.setMockMethodCallHandler(audioSession, null);
       isTv = false;
     });
+  }
+
+  testWidgets('one TV Back from a routed song returns to its original page',
+      (tester) async {
+    holdTvPlayerStartup(tester);
     await show(tester, screen: const MusicScreen(playlistId: 'PLpublic'));
     await tester.pumpAndSettle();
     final origin = tester.state(find.byType(MusicScreen));
@@ -3162,10 +3303,8 @@ void main() {
     final tvPlayer =
         tester.element(find.byType(Scaffold).last).read<PlayerCubit>();
     expect(tvPlayer, isNot(same(player)));
-    expect(tvPlayer.state.videos.map((video) => video.videoId),
-        [first.videoId, second.videoId, first.videoId]);
-    expect(tvPlayer.state.videos.first.musicMetadata?.title, first.videoId);
-    expect(tvPlayer.state.videos.last.musicMetadata?.title, first.title);
+    expect(tvPlayer.state.videos.single.videoId, second.videoId);
+    expect(tvPlayer.state.videos.single.musicMetadata?.title, second.title);
     expect(catalog.songRequests, [second.videoId]);
 
     await tester.binding.handlePopRoute();
@@ -3244,12 +3383,11 @@ void main() {
     expect(api.requests.single.playbackConnection!.server.accountId, 'primary');
     final call = player.calls.single;
     expect(call.audio, isTrue);
-    expect(call.startIndex, 1);
+    expect(call.startIndex, 0);
     expect(call.startAt, const Duration(seconds: 42));
     expect(call.queueTitle, 'Music shelf');
-    expect(call.videos.map((video) => video.videoId),
-        [second.videoId, first.videoId]);
-    final resolved = call.videos.last;
+    final resolved = call.videos.single;
+    expect(resolved.videoId, first.videoId);
     expect(resolved.queueEntryId, entry.queueEntryId);
     expect(resolved.musicMetadata?.title, first.title);
     expect(resolved.musicMetadata?.artist, 'Artist');
@@ -3273,11 +3411,40 @@ void main() {
     expect(find.text('Retry').hitTestable(), findsOneWidget);
   });
 
+  testWidgets('a missing shelf upload retains its recording for the player',
+      (tester) async {
+    final api = await configureSongLinkBackup(tester);
+    final entry = first.toVideo().copyWith(
+        queueEntryId: 'first-repeat', lengthSeconds: 181, formatStreams: []);
+    await show(tester,
+        screen: MusicScreen(
+            videoId: first.videoId,
+            queue: [first.toVideo(), entry],
+            startIndex: 1,
+            startAt: const Duration(seconds: 42)));
+    catalog.song.completeError(InvidiousServiceError('Video unavailable',
+        statusCode: 404, errorCode: 'Video unavailable'));
+    await tester.pumpAndSettle();
+    expect(api.requests, isEmpty);
+    expect(catalog.songRequests, [first.videoId]);
+    final call = player.calls.single;
+    expect(call.startIndex, 0);
+    expect(call.startAt, const Duration(seconds: 42));
+    final selected = call.videos.single;
+    expect(playbackQueueId(selected), 'first-repeat');
+    expect(selected.musicMetadata, entry.musicMetadata);
+    expect(selected.lengthSeconds, 181);
+    expect(selected.formatStreams, isNull);
+  });
+
   for (final code in [401, 429]) {
     testWidgets('song link keeps HTTP $code on the selected account',
         (tester) async {
       final api = await configureSongLinkBackup(tester);
-      await show(tester, screen: MusicScreen(videoId: first.videoId));
+      await show(tester,
+          screen: MusicScreen(
+              videoId: first.videoId,
+              queue: [first.toVideo().copyWith(lengthSeconds: 180)]));
       catalog.song.completeError(
           InvidiousServiceError('Request refused', statusCode: code));
       await tester.pumpAndSettle();
@@ -3473,6 +3640,19 @@ void main() {
       expect(call.videos.map((video) => CachedMusicPlayback.of(video)?.owner),
           everyElement(owner));
     }
+
+    await tester.runAsync(() =>
+        settings.setMusicCollectionDetailSongTapQueueScope(
+            MusicSongTapQueueScope.songOnly));
+    await tester.pumpAndSettle();
+    await tester.tap(duplicate);
+    await tester.pumpAndSettle();
+    final single = player.calls.last;
+    expect(single.songTap, isTrue);
+    expect(single.collectionDetail, isTrue);
+    expect(single.startIndex, 0);
+    expect(
+        playbackQueueId(single.videos.single), playbackQueueId(canonical[3]));
 
     await tester.tap(toggle);
     await tester.pumpAndSettle();
@@ -4051,9 +4231,11 @@ void main() {
     expect(player.calls.single.startIndex, 0);
     await tester.tap(find.text(second.title));
     await tester.pump();
-    expect(player.calls.map((call) => call.startIndex), [0, 1]);
+    expect(player.calls.map((call) => call.videos.single.videoId),
+        [first.videoId, second.videoId]);
     expect(player.pendingSelections.first.isCompleted, isFalse);
-    player.commitSelection(player.calls.last.videos, 1);
+    player.commitSelection(
+        player.calls.last.videos, player.calls.last.startIndex!);
     player.pendingSelections.last.complete();
     await tester.pump();
     player.pendingSelections.first
@@ -4065,7 +4247,7 @@ void main() {
     expect(catalog.searches, ['songs']);
   });
 
-  testWidgets('search row, selection and overflow Play use their own queues',
+  testWidgets('search row and overflow Play both play only the chosen result',
       (tester) async {
     await tester.runAsync(installCommunityMusicFilters);
     await show(tester);
@@ -4082,9 +4264,8 @@ void main() {
     await tester.ensureVisible(selected);
     await tester.tap(selected);
     await tester.pumpAndSettle();
-    expect(player.calls.single.videos.map((video) => video.videoId),
-        [first.videoId, first.videoId, second.videoId]);
-    expect(player.calls.single.startIndex, 1);
+    expect(player.calls.single.videos.single.videoId, first.videoId);
+    expect(player.calls.single.startIndex, 0);
 
     await tester.longPress(selected);
     await tester.pumpAndSettle();
@@ -4106,13 +4287,13 @@ void main() {
     await tester.ensureVisible(actions);
     await tester.tap(actions);
     await tester.pumpAndSettle();
+    expect(find.text('Start related radio'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('music-song-play')));
     await tester.pumpAndSettle();
     expect(player.calls, hasLength(3));
-    expect(player.calls.map((call) => call.songTap), [true, false, false]);
-    expect(player.calls.last.videos.map((v) => v.videoId),
-        [first.videoId, hidden.videoId, first.videoId, second.videoId]);
-    expect(player.calls.last.startIndex, 2);
+    expect(player.calls.map((call) => call.songTap), [true, false, true]);
+    expect(player.calls.last.videos.single.videoId, first.videoId);
+    expect(player.calls.last.startIndex, 0);
     expect(catalog.searches, ['songs']);
     expect(catalog.songObserver, isNull);
   });
@@ -4736,6 +4917,39 @@ void main() {
     expect(player.calls.single.videos.single.videoId, first.videoId);
   });
 
+  for (final gateway in [false, true]) {
+    testWidgets(
+        'Topic browse reports its rate limit and retries (gateway=$gateway)',
+        (tester) async {
+      const topic = 'UCONGElgDdV3FXSX-x7gBN4A';
+      catalog.pendingArtist = Completer<MusicArtistPage>();
+      await show(tester, screen: const MusicScreen(artistId: topic));
+      catalog.pendingArtist!.completeError(InvidiousServiceError(
+          'Too many requests',
+          statusCode: 429,
+          isGatewayResponse: gateway,
+          retryAfter: const Duration(seconds: 30)));
+      await tester.pumpAndSettle();
+      expect(
+          find.textContaining('This instance is receiving too many requests'),
+          findsOneWidget);
+      final retry = find.ancestor(
+          of: find.text('Retry'),
+          matching: find.byWidgetPredicate((widget) => widget is FilledButton));
+      if (!gateway) {
+        expect(tester.widget<FilledButton>(retry).onPressed, isNull);
+        await tester.pump(const Duration(seconds: 30));
+      }
+      expect(catalog.artistRequests, [topic]);
+      expect(tester.widget<FilledButton>(retry).onPressed, isNotNull);
+      catalog.pendingArtist = null;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(catalog.artistRequests, [topic, topic]);
+      expect(find.text('Artist description'), findsOneWidget);
+    });
+  }
+
   testWidgets('artist saved songs match catalog identity rather than names',
       (tester) async {
     const identity = 'UCabcdefghijklmnopqrstuv';
@@ -4835,30 +5049,54 @@ void main() {
         findsOneWidget);
   });
 
-  testWidgets('artist uploads page without repeating songs or continuations',
+  testWidgets(
+      'scrolling artist uploads appends without repeating songs or continuations',
       (tester) async {
     catalog.pendingArtist = Completer<MusicArtistPage>()
       ..complete(const MusicArtistPage(
         artist: artist,
         loadsUploadsSeparately: true,
       ));
-    catalog.uploadPages[null] =
-        const MusicArtistUploads(songs: [first], continuation: 'next');
+    catalog.uploadPages[null] = MusicArtistUploads(songs: [
+      first,
+      for (var i = 1; i <= 18; i++)
+        MusicTrack(videoId: 'upload$i', title: 'Upload $i'),
+    ], continuation: 'next');
     catalog.uploadPages['next'] =
         const MusicArtistUploads(songs: [first, second], continuation: 'next');
+    const playing = MusicTrack(videoId: 'playing0001', title: 'Now playing');
+    player.commitSelection([playing.toVideo()], 0, mini: true);
+    final currentEntry = player.state.currentlyPlaying!.queueEntryId;
     await show(tester, screen: const MusicScreen(artistId: 'UCartist'));
     await tester.pumpAndSettle();
 
     final more = find.byKey(const ValueKey('music-more-artist-uploads'));
     expect(find.text(first.title), findsOneWidget);
-    await tester.ensureVisible(more);
-    await tester.tap(more);
+    expect(catalog.uploadPageRequests, [null]);
+    final trackList = find.byKey(PageStorageKey((
+      'music-catalog-artist-tracks',
+      app.state.profileId,
+      app.state.sessionRevision,
+      artist.id,
+    )));
+    final scrollable =
+        find.descendant(of: trackList, matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(find.text(second.title), 200,
+        scrollable: scrollable);
     await tester.pumpAndSettle();
 
     expect(catalog.uploadPageRequests, [null, 'next']);
-    expect(find.text(first.title), findsOneWidget);
+    expect(tester.state<ScrollableState>(scrollable).position.pixels,
+        greaterThan(0));
     expect(find.text(second.title), findsOneWidget);
     expect(more, findsNothing);
+    expect(player.calls, isEmpty);
+    expect(
+        player.state.videos.map((video) => video.videoId), [playing.videoId]);
+    expect(player.state.currentlyPlaying!.queueEntryId, currentEntry);
+    await tester.scrollUntilVisible(find.text(first.title), -200,
+        scrollable: scrollable);
+    expect(find.text(first.title), findsOneWidget);
   });
 
   testWidgets(
@@ -4875,7 +5113,10 @@ void main() {
       recent: true,
       loadMorePlaylist: (current) async {
         expect(current(), isTrue);
-        if (++attempts == 1) throw StateError('Offline');
+        if (++attempts == 1) {
+          throw InvidiousServiceError('Please wait',
+              statusCode: 429, retryAfter: const Duration(seconds: 15));
+        }
         return const MusicArtistUploads(songs: [first, second], recent: true);
       },
     );
@@ -4888,6 +5129,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(first.title), findsOneWidget);
     final retry = find.byKey(const ValueKey('music-retry-artist-uploads'));
+    expect(tester.widget<TextButton>(retry).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 15));
+    expect(attempts, 1);
     await tester.ensureVisible(retry);
     await tester.tap(retry);
     await tester.pumpAndSettle();
@@ -4942,6 +5186,33 @@ void main() {
       expect(choices, findsNothing);
     });
   }
+
+  testWidgets(
+      'focusing a release on TV pages once when a cursor repeats its items',
+      (tester) async {
+    isTv = true;
+    addTearDown(() => isTv = false);
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(1280, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const release = MusicCollection(id: 'OLAK5uy_release', title: 'Release');
+    catalog.releasePages[null] =
+        const MusicArtistReleases(releases: [release], continuation: 'next');
+    catalog.releasePages['next'] =
+        const MusicArtistReleases(releases: [release], continuation: 'another');
+    await show(tester, screen: const MusicScreen(artistId: 'UCartist'));
+    await tester.pumpAndSettle();
+
+    Focus.of(tester.element(find.text(release.title))).requestFocus();
+    await tester.pumpAndSettle();
+    expect(catalog.releaseRequests, [null, 'next']);
+    expect(find.text('Load more'), findsNothing);
+    expect(find.text(release.title), findsOneWidget);
+    expect(Focus.of(tester.element(find.text(release.title))).hasPrimaryFocus,
+        isTrue);
+    expect(player.calls, isEmpty);
+  });
 
   testWidgets('artist releases page into the existing playlist flow',
       (tester) async {
@@ -5047,7 +5318,10 @@ void main() {
     expect(nextPage.server, session.server);
     nextPage.response.complete(const MusicArtistSongSearchPage(songs: [next]));
     await tester.pumpAndSettle();
-    expect(find.text('Shared encore'), findsOneWidget);
+    await tester.tap(find.text('Shared encore'));
+    await tester.pumpAndSettle();
+    expect(player.calls.single.videos.single.videoId, next.videoId);
+    expect(player.resultSongs, [next.videoId]);
     await tester.tap(more);
     await tester.pumpAndSettle();
     expect(catalog.releaseRequests, [null, 'releases-next']);
@@ -5063,6 +5337,72 @@ void main() {
     await tester.pumpAndSettle();
     expect(query, findsNothing);
     expect(tester.state<ScrollableState>(scrollable).position.pixels, 75);
+  });
+
+  testWidgets('artist search bounds filtered pages and retries the same page',
+      (tester) async {
+    await show(tester, screen: const MusicScreen(artistId: 'UCartist'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('music-catalog-artist-search')));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.byKey(const ValueKey('music-artist-search-query')), 'scoped');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pump();
+    final songs = [
+      for (var i = 0; i < 20; i++)
+        MusicTrack(videoId: 'scopedSong$i', title: 'Song $i'),
+    ];
+    catalog.artistSongRequests.single.response
+        .complete(MusicArtistSongSearchPage(songs: songs, hasMore: true));
+    await tester.pumpAndSettle();
+    final results = find.byKey(const ValueKey('scoped'));
+    final scroll =
+        find.descendant(of: results, matching: find.byType(Scrollable));
+    await tester.drag(scroll, const Offset(0, -1800));
+    await tester.pump();
+    await tester.pump();
+    final position = tester.state<ScrollableState>(scroll).position;
+    final offset = position.pixels;
+    expect(offset, greaterThan(0));
+    for (var page = 2; page <= 4; page++) {
+      final request = catalog.artistSongRequests.last;
+      expect(request.page, page);
+      request.response.complete(MusicArtistSongSearchPage(
+          hasMore: true, sourceIds: ['filtered$page']));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(catalog.artistSongRequests, hasLength(4));
+    final more = find.widgetWithText(TextButton, 'Load more');
+    await tester.tap(more);
+    await tester.pump();
+    expect(catalog.artistSongRequests.last.page, 5);
+    catalog.artistSongRequests.last.response.completeError(
+        InvidiousServiceError('Instance busy',
+            statusCode: 503, retryAfter: const Duration(seconds: 2)));
+    await tester.pumpAndSettle();
+    final retry = find.widgetWithText(TextButton, 'Retry');
+    expect(tester.widget<TextButton>(retry).onPressed, isNull);
+    await tester.pump(const Duration(seconds: 2));
+    expect(tester.widget<TextButton>(retry).onPressed, isNotNull);
+    await tester.drag(scroll, const Offset(0, -300));
+    await tester.pumpAndSettle();
+    expect(retry.hitTestable(), findsOneWidget);
+    await tester.tap(retry);
+    await tester.pump();
+    expect(catalog.artistSongRequests, hasLength(6));
+    final repeated = catalog.artistSongRequests.last;
+    expect(repeated.page, 5);
+    repeated.response.complete(const MusicArtistSongSearchPage(
+        hasMore: true, sourceIds: ['filtered2']));
+    await tester.pumpAndSettle();
+    expect(more, findsNothing);
+    expect(retry, findsNothing);
+    expect(find.text('Song 19'), findsOneWidget);
+    expect(tester.state<ScrollableState>(scroll).position, same(position));
+    expect(position.pixels, greaterThan(0));
+    expect(player.calls, isEmpty);
   });
 
   testWidgets('artist search cancels stale drafts and has an offline state',
@@ -5306,6 +5646,47 @@ void main() {
             .selected,
         isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV Select opens only the chosen song from page two of Search',
+      (tester) async {
+    holdTvPlayerStartup(tester);
+    await tester.runAsync(() => settings.saveSetting(
+        SettingsValue(musicSongTapQueueScopeSettingName, 'allSongs')));
+    await show(tester,
+        screen:
+            const MusicScreen(initialQuery: 'songs', initialMusicOnly: true));
+    catalog.verifiedPageRequests.single.response
+        .complete(_page(const [MusicCatalogSongHit(first)]));
+    await tester.pumpAndSettle();
+    Focus.of(tester.element(find.text('Load more'))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(catalog.verifiedPageRequests.map((request) => request.page), [1, 2]);
+    catalog.verifiedPageRequests.last.response
+        .complete(_page(const [MusicCatalogSongHit(second)]));
+    await tester.pumpAndSettle();
+    expect(find.text(first.title), findsOneWidget);
+
+    Focus.of(tester.element(find.text(second.title))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final tvPlayer =
+        tester.element(find.byType(Scaffold).last).read<PlayerCubit>();
+    expect(tvPlayer, isNot(same(player)));
+    expect(tvPlayer.state.videos.map((song) => song.videoId), [second.videoId]);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 450));
+    // Restoring TV focus to the second song approaches the next page again.
+    expect(catalog.verifiedPageRequests.map((r) => r.page), [1, 2, 3]);
+    catalog.verifiedPageRequests.last.response.complete(_page(const []));
+    await tester.pumpAndSettle();
+    expect(player.musicSelectionFeedback.value, isNull);
+    expect(find.text(second.title), findsOneWidget);
   });
 
   testWidgets('TV directional and Select keys change search kind',

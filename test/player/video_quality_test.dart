@@ -30,6 +30,8 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/format_stream.dart';
+import 'package:clipious/videos/models/sponsor_segment.dart';
+import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -993,6 +995,39 @@ void main() {
       }
     });
   }
+
+  test('changing video source invalidates the previous SponsorBlock action',
+      () async {
+    final content = _video('sOnqjkJTMaA').copyWith(queueEntryId: 'first');
+    await player.close();
+    player = TestPlayerCubit(
+        PlayerState.init(null).copyWith(
+            currentlyPlaying: content, videos: [content], isHidden: false),
+        settings);
+    final video = create(content);
+    try {
+      await video.playVideo(false);
+      await player.setSponsorBlock(
+          prepared: Future.value([
+            SponsorSegment('skip', [10, 20], SponsorSegmentType.sponsor)
+          ]),
+          preparedTypes: [
+            SponsorSegmentType.sponsor,
+            SponsorSegmentType.musicOffTopic
+          ]);
+      await player.onProgress(const Duration(seconds: 11));
+      final notice = player.sponsorSkipNotice.value!;
+      expect(notice.canReplay, isTrue);
+      await video.selectVideoTrack(video.getVideoTracks().indexOf('480p'));
+      await _flush();
+      expect(sources.last, endsWith('-480.mp4'));
+      expect(player.state.currentQueueId, 'first');
+      expect(player.sponsorSkipNotice.value, isNull);
+      expect(player.playSponsorOnce(notice), isFalse);
+    } finally {
+      await video.close();
+    }
+  });
 
   test('opt-out ignores saved quality and does not replace it', () async {
     await settings.setLastVideoQuality(1080);

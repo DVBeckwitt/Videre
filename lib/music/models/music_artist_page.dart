@@ -43,6 +43,9 @@ class MusicArtistChoiceRequired implements Exception {
 /// One page of uploads exposed by the artist's channel.
 class MusicArtistUploads {
   final List<MusicTrack> songs;
+
+  /// Identifies this page's source recordings before visibility filters.
+  final String? sourceSignature;
   final String? continuation;
   final bool recent;
   final bool topicUploadsUnavailable;
@@ -50,6 +53,7 @@ class MusicArtistUploads {
 
   const MusicArtistUploads(
       {this.songs = const [],
+      this.sourceSignature,
       this.continuation,
       this.recent = false,
       this.topicUploadsUnavailable = false,
@@ -62,15 +66,22 @@ typedef MusicArtistUploadsLoader = Future<MusicArtistUploads> Function(
 /// A page of public release playlists from the artist's channel.
 class MusicArtistReleases {
   final List<MusicCollection> releases;
+
+  /// Identifies this page's source playlists before release validation.
+  final String? sourceSignature;
   final String? continuation;
 
-  const MusicArtistReleases({this.releases = const [], this.continuation});
+  const MusicArtistReleases(
+      {this.releases = const [], this.sourceSignature, this.continuation});
 }
 
 class MusicArtistSongSearchPage {
   final List<MusicTrack> songs;
   final bool hasMore;
 
+  /// Provider result identities, including rows that cannot appear as artist songs.
+  final List<String>? sourceIds;
+
   const MusicArtistSongSearchPage(
-      {this.songs = const [], this.hasMore = false});
+      {this.songs = const [], this.hasMore = false, this.sourceIds});
 }

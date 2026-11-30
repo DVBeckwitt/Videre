@@ -3,6 +3,7 @@ import 'package:clipious/player/views/components/playlist_loading_notice.dart';
 import 'package:clipious/player/states/tv_player_controls.dart';
 import 'package:clipious/player/views/components/remote_control.dart';
 import 'package:clipious/player/views/components/seek_preview.dart';
+import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
@@ -16,6 +17,7 @@ import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart'
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 
@@ -23,8 +25,21 @@ import '../../../../utils.dart';
 import '../../../../utils/models/paginated_list.dart';
 import '../../../states/player.dart';
 
-class TvPlayerControls extends StatelessWidget {
+class TvPlayerControls extends StatefulWidget {
   const TvPlayerControls({super.key});
+
+  @override
+  State<TvPlayerControls> createState() => _TvPlayerControlsState();
+}
+
+class _TvPlayerControlsState extends State<TvPlayerControls> {
+  final _replayFocus = FocusNode(debugLabel: 'SponsorBlock Play once');
+
+  @override
+  void dispose() {
+    _replayFocus.dispose();
+    super.dispose();
+  }
 
   void onVideoQueueSelected(
       BuildContext context, TvPlayerControlsCubit cubit, Video video) {
@@ -77,7 +92,35 @@ class TvPlayerControls extends StatelessWidget {
               autofocus: true,
               onKeyEvent: failedRecovery || (recovery == null && errored)
                   ? null
-                  : (node, event) => cubit.handleRemoteEvents(node, event),
+                  : (node, event) {
+                      // The timeline normally handles the remote itself.
+                      // Let Up reach the notice without opening transport.
+                      if (!playerState.displayControls &&
+                          !playerState.showQueue &&
+                          !playerState.showSettings &&
+                          event is KeyDownEvent &&
+                          event.logicalKey == LogicalKeyboardKey.arrowUp &&
+                          _replayFocus.context != null) {
+                        _replayFocus.requestFocus();
+                        return KeyEventResult.handled;
+                      }
+                      if (_replayFocus.hasFocus &&
+                          event is KeyDownEvent &&
+                          event.logicalKey == LogicalKeyboardKey.arrowDown) {
+                        node.requestFocus();
+                        return KeyEventResult.handled;
+                      }
+                      if (_replayFocus.hasFocus &&
+                          !playerState.displayControls &&
+                          (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
+                              event.logicalKey ==
+                                  LogicalKeyboardKey.arrowRight)) {
+                        // The replay action owns focus; these keys would
+                        // otherwise seek and invalidate the current notice.
+                        return KeyEventResult.handled;
+                      }
+                      return cubit.handleRemoteEvents(node, event);
+                    },
               child: Stack(
                 fit: StackFit.expand,
                 children: [
@@ -449,6 +492,19 @@ class TvPlayerControls extends StatelessWidget {
                                   ),
                                 ))
                               : const SizedBox.shrink())),
+                  if (!playerState.showSettings &&
+                      !playerState.showQueue &&
+                      !errored &&
+                      !failedRecovery)
+                    Positioned.fill(
+                      child: Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: TvOverscan(
+                          child:
+                              SponsorSkipNoticeView(actionFocus: _replayFocus),
+                        ),
+                      ),
+                    ),
                   if (recovery != null && !failedRecovery)
                     Positioned.fill(
                         child: BackendRecoveryNotice(recovery: recovery)),

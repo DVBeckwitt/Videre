@@ -5,6 +5,7 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/states/player.dart';
@@ -28,6 +29,7 @@ class _DelayedMetadataService extends Service {
   final metadata = Completer<Video>();
   final sponsorPrepared = Completer<void>();
   final sponsorRequests = <List<SponsorSegmentType>>[];
+  final sponsorIds = <String>[];
 
   @override
   Future<Video> getMusicVideo(String videoId,
@@ -52,9 +54,11 @@ class _DelayedMetadataService extends Service {
   Future<List<SponsorSegment>> getSponsorSegments(
       String videoId, List<SponsorSegmentType> categories) async {
     sponsorRequests.add(List.of(categories));
-    sponsorPrepared.complete();
+    sponsorIds.add(videoId);
+    if (!sponsorPrepared.isCompleted) sponsorPrepared.complete();
     return [
-      SponsorSegment('skip', [0, 10], SponsorSegmentType.sponsor)
+      SponsorSegment('skip', videoId == 'alternate01' ? [12, 18] : [0, 10],
+          SponsorSegmentType.sponsor)
     ];
   }
 }
@@ -101,6 +105,29 @@ void main() {
     await db.close();
     service = previousService;
     app_main.isTv = previousTv;
+  });
+
+  test('a prepared alternate uses its upload for initial and updated skips',
+      () async {
+    final playback = player.playVideo([song], audio: true);
+    await source.metadataStarted.future;
+    await source.sponsorPrepared.future;
+    final upload = song.copyWith(videoId: 'alternate01', lengthSeconds: 70);
+    source.metadata.complete(MusicAlternateUpload(upload).playbackFor(song));
+    await playback;
+
+    expect(player.state.currentlyPlaying?.videoId, song.videoId);
+    expect(player.state.startAt, Duration.zero);
+    expect(source.sponsorIds, [song.videoId, upload.videoId]);
+    expect(player.state.sponsorSegments.map((s) => (s.first, s.last)),
+        [(12000, 18000)]);
+
+    await settings.saveSetting(
+        SettingsValue(SponsorSegmentType.musicOffTopic.settingsName(), 'true'));
+    await player.setSponsorBlock();
+    expect(source.sponsorIds.last, upload.videoId);
+    expect(player.state.sponsorSegments.map((s) => (s.first, s.last)),
+        [(12000, 18000)]);
   });
 
   test('disabling a prepared sponsor category prevents an initial source skip',

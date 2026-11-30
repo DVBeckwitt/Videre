@@ -571,6 +571,16 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> setSongTransitionMode(SongTransitionMode mode) =>
       _saveSettingInOrder(songTransitionModeSettingName, () => mode.name);
 
+  Future<void> setMusicQueuePrefetchCount(int count) async {
+    if (!musicQueuePrefetchCounts.contains(count)) {
+      throw ArgumentError.value(count, 'count');
+    }
+    await _saveSettingInOrder(
+      musicQueuePrefetchCountSettingName,
+      count.toString,
+    );
+  }
+
   Future<void> setPreserveAlbumTransitions(bool enabled) => _saveSettingInOrder(
       preserveAlbumTransitionsSettingName, enabled.toString);
 
@@ -594,9 +604,9 @@ class SettingsCubit extends Cubit<SettingsState> {
       _saveSettingInOrder(
           musicResumeOnBluetoothReconnectSettingName, enabled.toString);
 
-  Future<void> setMusicSkipAfterRetryExhaustion(bool enabled) =>
+  Future<void> setSkipUnavailableSongsDuringAutoplay(bool enabled) =>
       _saveSettingInOrder(
-          musicSkipAfterRetryExhaustionSettingName, enabled.toString);
+          skipUnavailableSongsDuringAutoplaySettingName, enabled.toString);
 
   Future<void> setMusicRememberQueueAfterRestart(bool enabled) =>
       _saveSettingInOrder(
@@ -1000,6 +1010,12 @@ sealed class SettingsState with _$SettingsState {
   bool get preserveAlbumTransitions =>
       _get(preserveAlbumTransitionsSettingName)?.value == 'true';
 
+  int get musicQueuePrefetchCount =>
+      parseMusicQueuePrefetchCount(
+        _get(musicQueuePrefetchCountSettingName)?.value,
+      ) ??
+      defaultMusicQueuePrefetchCount;
+
   MusicStreamingQuality get musicStreamingQuality =>
       MusicStreamingQuality.fromStorage(
           _get(musicStreamingQualitySettingName)?.value) ??
@@ -1020,8 +1036,8 @@ sealed class SettingsState with _$SettingsState {
   bool get musicResumeOnBluetoothReconnect =>
       _get(musicResumeOnBluetoothReconnectSettingName)?.value == 'true';
 
-  bool get musicSkipAfterRetryExhaustion =>
-      _get(musicSkipAfterRetryExhaustionSettingName)?.value == 'true';
+  bool get skipUnavailableSongsDuringAutoplay =>
+      _get(skipUnavailableSongsDuringAutoplaySettingName)?.value == 'true';
 
   bool get musicRememberQueueAfterRestart =>
       _get(musicRememberQueueAfterRestartSettingName)?.value != 'false';

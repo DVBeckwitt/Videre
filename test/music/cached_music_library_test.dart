@@ -1,3 +1,4 @@
+import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'dart:async';
 
 import 'package:clipious/app/states/app.dart';
@@ -8,6 +9,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_globals;
 import 'package:clipious/music/services/cached_music.dart';
+import 'package:clipious/music/views/components/cached_music_library.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -41,7 +43,9 @@ class _App extends AppCubit {
       server: server, sessionRevision: state.sessionRevision + 1));
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   final selections =
@@ -428,5 +432,56 @@ void main() {
     expect(accounts, [_firstAccount.accountId, _secondAccount.accountId]);
     expect(find.text('Current account song'), findsOneWidget);
     expect(find.text('Previous account song'), findsNothing);
+  }, variant: android);
+
+  testWidgets('A later cached song tap wins during a slow cache recheck',
+      (tester) async {
+    final songs = [
+      _song('aaaaaaaaaaa', 'First rendition', 'a'),
+      _song('bbbbbbbbbbb', 'Second rendition', 'b'),
+    ];
+    final delayed = Completer<List<Map<String, Object>>>();
+    var probes = 0;
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      expect(call.method, 'cachedMusicSongs');
+      return ++probes == 2 ? await delayed.future : songs;
+    });
+    final opened = <String>[];
+    await tester.pumpWidget(BlocProvider<AppCubit>.value(
+      value: app,
+      child: MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: CachedMusicLibrary(
+            active: true,
+            server: _firstAccount,
+            onPlay: (songs,
+                {required startIndex,
+                required server,
+                required queueTitle}) async {
+              opened.add(songs[startIndex].rendition);
+            },
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('First rendition'));
+    await tester.pump();
+    final firstRow = find.byKey(ValueKey(('aaaaaaaaaaa', 'a' * 64)));
+    expect(
+        find.descendant(
+            of: firstRow, matching: find.byType(CircularProgressIndicator)),
+        findsOneWidget);
+    await tester.tap(find.text('First rendition'));
+    await tester.pump();
+    expect(probes, 2);
+    await tester.tap(find.text('Second rendition'));
+    await tester.pumpAndSettle();
+    delayed.complete(songs);
+    await tester.pumpAndSettle();
+    expect(opened, ['b' * 64]);
+    expect(find.byType(CircularProgressIndicator), findsNothing);
   }, variant: android);
 }

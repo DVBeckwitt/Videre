@@ -1,3 +1,4 @@
+import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'dart:async';
 
 import 'package:clipious/app/states/app.dart';
@@ -34,7 +35,9 @@ class _App extends AppCubit {
   void initState() {}
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   final requests = <({List<String> ids, int? startIndex, String? title})>[];

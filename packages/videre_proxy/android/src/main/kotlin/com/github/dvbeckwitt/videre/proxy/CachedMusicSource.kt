@@ -91,6 +91,31 @@ internal data class CachedMusicSong(
         fun hasCatalogEntry(cache: SimpleCache, selection: CachedMusicSelection): Boolean =
             selection.matches(cache.getContentMetadata(selection.key))
 
+        // Preparation only records an opening length. A decoder-confirmed
+        // catalog entry remains the sole proof for full cache-only playback.
+        private const val OPENING_OWNER = "videre.music.openingOwner"
+        private const val OPENING_SIZE = "videre.music.openingSize"
+        const val OPENING_LIMIT = 256L * 1024L
+
+        fun recordOpening(cache: SimpleCache, key: String, owner: PlaybackCacheOwner, length: Long) {
+            cache.applyContentMetadataMutations(key, ContentMetadataMutations()
+                .set(OPENING_OWNER, owner.catalogKey).set(OPENING_SIZE, length))
+        }
+
+        fun hasOpening(cache: SimpleCache, key: String, owner: PlaybackCacheOwner): Boolean {
+            val metadata = cache.getContentMetadata(key)
+            val length = when (owner.catalogKey) {
+                metadata.get(OPENING_OWNER, "") -> metadata.get(OPENING_SIZE, -1L)
+                metadata.get(OWNER, "") -> metadata.get(SIZE, -1L).coerceAtMost(OPENING_LIMIT)
+                else -> -1L
+            }
+            return length in 1L..OPENING_LIMIT && openingBytesIntact(cache, key, length)
+        }
+
+        fun openingBytesIntact(cache: SimpleCache, key: String, length: Long): Boolean =
+            cache.isCached(key, 0L, length) && cache.getCachedSpans(key)
+                .takeWhile { it.position < length }.all { it.file?.length() == it.length }
+
         private fun CachedMusicSelection.matches(values: ContentMetadata): Boolean =
             values.get(OWNER, "") == owner.catalogKey && values.get(CONTENT, "") == contentId
 

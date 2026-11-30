@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:clipious/music/models/music_album.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_page.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
@@ -200,6 +201,12 @@ abstract class MusicCatalogService {
           {required bool Function() isCurrent}) async =>
       null;
 
+  /// Prepares an alternate transport for this occurrence. This does not open
+  /// a decoder, advance the queue, or modify the stored recording.
+  Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
+          {required bool Function() isCurrent, Server? expectedServer}) async =>
+      const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted);
+
   /// Loads display details for explicitly selected saved IDs. Reports null
   /// for an unavailable recording and stops on connection-wide failures.
   Future<void> loadSavedSongDetails(Iterable<String> ids,
@@ -229,6 +236,7 @@ abstract class MusicCatalogService {
 
   Future<MusicArtistUploads> getArtistUploadsPage(String id,
           {String? continuation,
+          Server? expectedServer,
           List<MusicTrack>? topicRecentUploads,
           bool Function()? isCurrent}) async =>
       continuation == null

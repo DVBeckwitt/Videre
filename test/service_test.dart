@@ -1694,6 +1694,29 @@ void main() {
       await Service(httpClient: client).getVideo('video-id');
     });
 
+    test(
+        'Music playback classifies the private placeholder after checking its ID',
+        () async {
+      var id = 'firstsong01';
+      final client = MockClient((request) async => http.Response(
+          jsonEncode({'videoId': id, 'title': '[Private video]'}), 200,
+          request: request));
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      final selected = await db.getCurrentlySelectedServer();
+      final raw =
+          await api.getCatalogSongVideo(id, selected, null, () async {});
+      expect(raw.title, '[Private video]');
+      await expectLater(
+          api.getMusicVideo(id),
+          throwsA(isA<InvidiousServiceError>()
+              .having((e) => e.statusCode, 'status', 404)
+              .having((e) => e.errorCode, 'reason', 'Video unavailable')));
+      id = 'secondsong2';
+      await expectLater(
+          api.getMusicVideo('firstsong01'), throwsA(isA<FormatException>()));
+    });
+
     test('simultaneous video requests share HTTP work but not decoded models',
         () async {
       var calls = 0;

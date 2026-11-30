@@ -106,14 +106,26 @@ object ProxyDataSource {
     @JvmStatic
     @JvmOverloads
     fun factory(userAgent: String?, headers: Map<String, String>?, sourceUri: String?,
-                mediaCompanions: Map<*, *>? = null): HttpDataSource.Factory {
+                mediaCompanions: Map<*, *>? = null): HttpDataSource.Factory =
+        httpFactory(userAgent, headers, sourceUri, mediaCompanions, null)
+
+    internal fun httpFactory(userAgent: String?, headers: Map<String, String>?, sourceUri: String?,
+                             mediaCompanions: Map<*, *>?, opening: MusicOpeningRequest?): HttpDataSource.Factory {
         // Plugin registration loads persisted policy before player creation.
         // If a caller beats registration, calls remain blocked until it finishes.
         val gateway = headers?.entries?.firstOrNull { it.key.equals(GATEWAY_CONTEXT_HEADER, true) }
             ?.value?.let(GatewayContext::parse)
         val outgoing = headers?.filterKeys { !it.equals(GATEWAY_CONTEXT_HEADER, true) }
         val companions = mediaCompanions?.let { MediaCompanions.parse(it, sourceUri) }
-        return OkHttpDataSource.Factory(calls.forSource(sourceUri, outgoing?.keys ?: emptySet(), gateway, companions)).apply {
+        val scoped = calls.forSource(sourceUri, outgoing?.keys ?: emptySet(), gateway, companions)
+        return OkHttpDataSource.Factory(opening?.track(scoped) ?: scoped).apply {
+            // A gateway may return a login page with status 200. Never seed
+            // the player's immutable representation with that response.
+            if (opening != null) setContentTypePredicate { header ->
+                val type = header?.substringBefore(';')?.trim()?.lowercase()
+                type?.startsWith("audio/") == true ||
+                    type in setOf("video/mp4", "video/webm", "application/octet-stream")
+            }
             setUserAgent(userAgent)
             if (outgoing != null) setDefaultRequestProperties(outgoing)
         }
@@ -133,6 +145,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingLock = Any()
     private val pending = mutableSetOf<Call>()
+    private val musicOpenings = MusicOpeningWorker()
     private var engineEpoch = 0L
     private var attached = false
 
@@ -225,6 +238,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             pending.toList().also { pending.clear() }
         }
         staleCalls.forEach(Call::cancel)
+        musicOpenings.cancel()
         channel?.setMethodCallHandler(null)
         gatewayChannel?.setMethodCallHandler(null)
         accessChannel?.setMethodCallHandler(null)
@@ -247,6 +261,19 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     result.success(null)
                 }
                 "playbackCacheStatus" -> result.success(PlaybackMediaCache.status())
+                "musicOpening" -> {
+                    val values = call.arguments as? Map<*, *> ?: throw IllegalArgumentException()
+                    try {
+                        result.success(PlaybackMediaCache.musicOpening(values, call.argument<String>("contentId")!!))
+                    } catch (error: Exception) {
+                        musicOpeningError(error, values, result)
+                    }
+                }
+                "warmMusicOpening" -> musicOpenings.start(call, result)
+                "cancelMusicOpening" -> {
+                    musicOpenings.cancel(call.argument<Number>("requestId")!!.toLong())
+                    result.success(null)
+                }
                 "cachedMusicSongs" -> result.success(PlaybackMediaCache.cachedMusicSongs(
                     call.arguments as? Map<*, *> ?: throw IllegalArgumentException()))
                 "removeCachedMusicSong" -> result.success(PlaybackMediaCache.removeCachedMusicSong(

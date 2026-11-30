@@ -162,7 +162,7 @@ Future<void> main() async {
           state.musicPauseAtZeroVolume,
           state.musicResumeOnVolumeRise,
           state.musicAutoReconnect,
-          state.musicSkipAfterRetryExhaustion,
+          state.skipUnavailableSongsDuringAutoplay,
         );
     const defaults = (true, false, false, true, false);
     const changed = (false, true, true, false, true);
@@ -172,7 +172,8 @@ Future<void> main() async {
     await settingsCubit.setMusicPauseAtZeroVolume(true);
     await settingsCubit.setMusicResumeOnVolumeRise(true);
     await settingsCubit.setMusicAutoReconnect(false);
-    await settingsCubit.setMusicSkipAfterRetryExhaustion(true);
+    await settingsCubit.setSkipUnavailableSongsDuringAutoplay(true);
+    expect(db.getSettings('music-skip-after-retry-exhaustion')?.value, 'true');
     expect(choices(settingsCubit.state), changed);
     expect(choices(SettingsState.init()), changed);
 
@@ -187,7 +188,7 @@ Future<void> main() async {
       musicPauseAtZeroVolumeSettingName,
       musicResumeOnVolumeRiseSettingName,
       musicAutoReconnectSettingName,
-      musicSkipAfterRetryExhaustionSettingName,
+      skipUnavailableSongsDuringAutoplaySettingName,
     ]) {
       final oldValue = SettingsValue(key, 'unsupported');
       expect(UserBackup.validSetting(oldValue), isFalse);

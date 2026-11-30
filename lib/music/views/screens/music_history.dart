@@ -16,6 +16,7 @@ import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/views/components/music_history_privacy.dart';
 import 'package:clipious/music/views/components/music_history_transfer.dart';
 import 'package:clipious/music/views/components/music_listening_timeline.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
@@ -268,7 +269,8 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
         ),
       );
 
-  Future<void> _play(List<_HistoryRow> rows, {bool shuffle = false}) async {
+  Future<void> _play(List<_HistoryRow> rows,
+      {bool shuffle = false, bool Function()? selectionCurrent}) async {
     if (!_current || rows.isEmpty) return;
     final request = ++_replayRequest;
     final locals = AppLocalizations.of(context)!;
@@ -286,6 +288,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
     // Recheck the exact event approved by this action across asynchronous work.
     bool rowsCurrent() =>
         mounted &&
+        (selectionCurrent?.call() ?? true) &&
         _replayRequest == request &&
         _sameSession(_app.state) &&
         everyListen == _everyListen &&
@@ -306,6 +309,9 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
               OnDeviceMusicEntry.device(track),
         ];
         if (entries.length != rows.length) {
+          if (selectionCurrent != null) {
+            throw StateError('Selected history file is unavailable');
+          }
           _showMessage(locals.musicHistoryPlaybackUnavailable);
           return;
         }
@@ -314,6 +320,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
             queueTitle: locals.musicPlaybackHistory,
             isCurrent: () =>
                 mounted &&
+                (selectionCurrent?.call() ?? true) &&
                 _replayRequest == request &&
                 _sameSession(_app.state) &&
                 library.acceptsSessionSelection(choice));
@@ -332,12 +339,16 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
           await _playLegacyDownload(download);
           return;
         }
+        if (selectionCurrent != null) {
+          throw StateError('Selected history recording is unavailable');
+        }
         _showMessage(locals.musicHistoryPlaybackUnavailable);
         return;
       }
       await MusicScreen.playTracks(context, videos,
           queueTitle: locals.musicPlaybackHistory);
     } catch (_) {
+      if (selectionCurrent != null) rethrow;
       _showMessage(locals.musicPlaybackError);
     }
   }
@@ -360,68 +371,65 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
         .copyWith(explicitMusicDownload: musicDownloadFingerprint(download));
   }
 
-  Future<void> _replayFrom(_HistoryRow selected, List<_HistoryRow> rows) async {
+  Future<void> _replayFrom(_HistoryRow selected, List<_HistoryRow> rows,
+      bool Function() selectionCurrent) async {
     if (!_current) return;
     final request = ++_replayRequest;
-    final locals = AppLocalizations.of(context)!;
     bool rowsCurrent() =>
         mounted &&
+        selectionCurrent() &&
         _replayRequest == request &&
         _sameSession(_app.state) &&
         rows.every((row) => _listens.containsKey(row.event.id));
     if (!rowsCurrent()) return;
 
-    try {
-      final library = LocalMusicLibrary.instance;
-      final deviceIds = rows.where((row) => row.isDevice).map((row) => row.id);
-      final hasDevice = deviceIds.isNotEmpty;
-      if (hasDevice) {
-        await library.loadForPlayback(deviceIds);
-        if (!_current || !rowsCurrent()) return;
-      }
-      Video? playableVideo(_HistoryRow row) {
-        if (!row.isDevice) return _historyVideo(row);
-        final track = _visibleDeviceTrack(library, row.id);
-        return track == null ? null : devicePlaylistVideo(track);
-      }
-
-      // A missing source can be skipped elsewhere in the queue. The tapped
-      // occurrence must resolve on its own before playback can start.
-      final queue = [
-        for (final row in rows)
-          if (playableVideo(row) case final video?)
-            (eventId: row.event.id, video: video),
-      ];
-      final startIndex =
-          queue.indexWhere((entry) => entry.eventId == selected.event.id);
-      if (startIndex < 0) {
-        final download = selected.event.entry.replayDownload(_owner);
-        if (download != null) {
-          await _playLegacyDownload(download);
-        } else {
-          _showMessage(locals.musicHistoryPlaybackUnavailable);
-        }
-        return;
-      }
-      if (!mounted) return;
-      final videos = [for (final entry in queue) entry.video];
-      final queuedDeviceIds = videos
-          .map((video) => video.videoId)
-          .where(isLocalMusicPlaybackId)
-          .toSet();
-      final librarySelection = library.selectionId;
-      bool devicesCurrent() =>
-          queuedDeviceIds.isEmpty ||
-          (library.acceptsSessionSelection(librarySelection) &&
-              queuedDeviceIds.every((id) =>
-                  library.playlistTrackById(id, visibleOnly: true) != null));
-      await MusicScreen.playCollectionTracks(context, videos,
-          queueTitle: locals.musicPlaybackHistory,
-          startIndex: startIndex,
-          isCurrent: () => rowsCurrent() && devicesCurrent());
-    } catch (_) {
-      _showMessage(locals.musicPlaybackError);
+    final library = LocalMusicLibrary.instance;
+    final deviceIds = rows.where((row) => row.isDevice).map((row) => row.id);
+    final hasDevice = deviceIds.isNotEmpty;
+    if (hasDevice) {
+      await library.loadForPlayback(deviceIds);
+      if (!_current || !rowsCurrent()) return;
     }
+    Video? playableVideo(_HistoryRow row) {
+      if (!row.isDevice) return _historyVideo(row);
+      final track = _visibleDeviceTrack(library, row.id);
+      return track == null ? null : devicePlaylistVideo(track);
+    }
+
+    // A missing source can be skipped elsewhere in the queue. The tapped
+    // occurrence must resolve on its own before playback can start.
+    final queue = [
+      for (final row in rows)
+        if (playableVideo(row) case final video?)
+          (eventId: row.event.id, video: video),
+    ];
+    final startIndex =
+        queue.indexWhere((entry) => entry.eventId == selected.event.id);
+    if (startIndex < 0) {
+      final download = selected.event.entry.replayDownload(_owner);
+      if (download != null) {
+        await _playLegacyDownload(download);
+      } else {
+        throw StateError('Selected history occurrence is unavailable');
+      }
+      return;
+    }
+    if (!mounted) return;
+    final videos = [for (final entry in queue) entry.video];
+    final queuedDeviceIds = videos
+        .map((video) => video.videoId)
+        .where(isLocalMusicPlaybackId)
+        .toSet();
+    final librarySelection = library.selectionId;
+    bool devicesCurrent() =>
+        queuedDeviceIds.isEmpty ||
+        (library.acceptsSessionSelection(librarySelection) &&
+            queuedDeviceIds.every((id) =>
+                library.playlistTrackById(id, visibleOnly: true) != null));
+    await MusicScreen.playCollectionTracks(context, videos,
+        queueTitle: AppLocalizations.of(context)!.musicPlaybackHistory,
+        startIndex: startIndex,
+        isCurrent: () => rowsCurrent() && devicesCurrent());
   }
 
   Future<void> _playLegacyDownload(DownloadedVideo download) => isTv
@@ -552,23 +560,27 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
   }
 
   Widget _row(_HistoryRow row, AppLocalizations locals,
-      {VoidCallback? replay}) {
+      {List<_HistoryRow>? replayRows}) {
     final id = _rowId(row);
+    final occurrence = MusicSelectionOccurrence(
+        source: 'history', id: row.event.id, title: row.title);
     final selected = _selection.contains(id);
     final material = MaterialLocalizations.of(context);
-    final timestamp = replay == null
+    final timestamp = replayRows == null
         ? material.formatCompactDate(row.localPlayedAt)
         : material.formatTimeOfDay(TimeOfDay.fromDateTime(row.localPlayedAt),
             alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context));
     return ListTile(
-      key: replay == null ? ValueKey(row.id) : null,
+      key: replayRows == null ? ValueKey(row.id) : null,
       selected: selected,
       leading: _selection.active
           ? MusicSongSelectButton(
               selected: selected,
               onPressed: () => setState(() => _selection.toggle(id)),
             )
-          : const Icon(Icons.music_note_outlined),
+          : MusicSelectionRowIndicator(
+              occurrence: occurrence,
+              child: const Icon(Icons.music_note_outlined)),
       title: Text(row.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
           [row.artist, row.album, timestamp]
@@ -579,7 +591,18 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
           overflow: TextOverflow.ellipsis),
       onTap: _selection.active
           ? () => setState(() => _selection.toggle(id))
-          : replay ?? () => _play([row]),
+          : () => selectMusicRow(
+              context,
+              occurrence,
+              (current) => replayRows == null
+                  ? _play([row], selectionCurrent: current)
+                  : _replayFrom(row, replayRows, current),
+              isCurrent: () =>
+                  mounted &&
+                  _sameSession(_app.state) &&
+                  (replayRows == null
+                      ? !_everyListen && _rows[row.id]?.event.id == row.event.id
+                      : _everyListen && _listens.containsKey(row.event.id))),
       onLongPress: _selection.active ? null : () => _startSelection(id),
       trailing: _selection.active
           ? null
@@ -641,7 +664,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
               ),
             ),
           ),
-        _row(row, locals, replay: () => _replayFrom(row, visible)),
+        _row(row, locals, replayRows: visible),
       ],
     );
   }

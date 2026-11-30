@@ -10,7 +10,6 @@ import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:logging/logging.dart';
 import 'package:screen_brightness/screen_brightness.dart';
 
-import '../../globals.dart';
 import '../../main.dart';
 import 'player.dart';
 
@@ -88,12 +87,6 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState> {
       case MediaEventType.play:
         emit(state.copyWith());
         break;
-      case MediaEventType.sponsorSkipped:
-        emit(state.copyWith(showSponsorBlocked: true));
-        _debounce('player-control-sponsor-blocked',
-            (animationDuration * 2) + const Duration(seconds: 1), () {
-          emit(state.copyWith(showSponsorBlocked: false));
-        });
       default:
         break;
     }
@@ -281,7 +274,6 @@ sealed class PlayerControlsState with _$PlayerControlsState {
       @Default(0) double doubleTapFastForwardedOpacity,
       @Default(0) double doubleTapRewindedOpacity,
       @Default(false) bool justDoubleTappedSkip,
-      @Default(false) bool showSponsorBlocked,
       @Default(0) double screenControlStart,
       @Default(0) double screenControlStartValue,
       // system setting adjustments

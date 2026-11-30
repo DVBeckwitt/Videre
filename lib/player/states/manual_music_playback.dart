@@ -64,7 +64,9 @@ class _ManualMusicDecoder {
       bool admitted() =>
           active() &&
           (route == null ||
-              !route.isInstanceFallback ||
+              (!route.isInstanceFallback &&
+                  !(entry is Video &&
+                      entry.playbackSourceId is MusicAlternateUpload)) ||
               audioPlaybackRouteIsCurrent(route));
       final provider = providerMusicTrackForPlayback(entry.videoId);
       if (provider != null) {
@@ -74,6 +76,7 @@ class _ManualMusicDecoder {
       }
       final position = providerCanSeek == false ? null : startAt;
       BackendPlayback? blockedRoute;
+      PlayerException? otherRenditionFailure;
       for (var index = 0; index < plan.sources.length; index++) {
         if (blockedRoute != null &&
             !audioPlaybackRouteIsCurrent(blockedRoute)) {
@@ -99,23 +102,46 @@ class _ManualMusicDecoder {
             await decoder.seek(position);
           }
         } on PlayerException catch (error) {
-          if (!admitted() ||
-              (!error.backendRetryable && !error.mediaOriginBlocked)) {
+          final alternate =
+              entry is Video && entry.playbackSourceId is MusicAlternateUpload;
+          final missingMusicRendition = openingSource &&
+              _remoteAudioSource(plan.sources[index]) &&
+              entry is Video &&
+              entry.musicMetadata != null &&
+              error.uploadUnavailable;
+          if (!admitted()) return false;
+          if (!missingMusicRendition &&
+              !error.backendRetryable &&
+              !error.mediaOriginBlocked) {
+            if (alternate)
+              exhaustedSourceFailure = ManualMusicSourceFailure(error);
             return false;
           }
-          // Only a transient failure can rotate the selected song's backend.
-          if (index == plan.sources.length - 1 && error.backendRetryable) {
+          if (!missingMusicRendition &&
+              _remoteAudioSource(plan.sources[index])) {
+            otherRenditionFailure = error;
+          }
+          if (index == plan.sources.length - 1) {
+            final failure =
+                missingMusicRendition ? otherRenditionFailure ?? error : error;
+            if (failure.mediaOriginBlocked) {
+              if (alternate)
+                exhaustedSourceFailure = ManualMusicSourceFailure(failure);
+              return false;
+            }
             final canTryInstanceFallback = openingSource &&
                 _remoteAudioSource(plan.sources[index]) &&
-                _transientAudioOpenFailure(error);
-            exhaustedSourceFailure = ManualMusicSourceFailure(error,
+                _transientAudioOpenFailure(failure);
+            exhaustedSourceFailure = ManualMusicSourceFailure(failure,
                 canTryInstanceFallback: canTryInstanceFallback);
             if (canTryInstanceFallback) {
               plan.playbackRoute
                   ?.recordDecoderOutcome(_database, success: false);
             }
           }
-          if (error.mediaOriginBlocked) blockedRoute = plan.playbackRoute;
+          if (error.mediaOriginBlocked || missingMusicRendition) {
+            blockedRoute = plan.playbackRoute;
+          }
           continue;
         }
         if (!admitted() || !decoderReady) return false;

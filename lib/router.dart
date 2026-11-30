@@ -7,6 +7,7 @@ import 'package:clipious/channels/views/screens/info_tab.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_card_origin.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/screens/video_queue.dart';
 import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
@@ -270,6 +271,12 @@ class AppRouter extends RootStackRouter {
 }
 
 class MyRouteObserver extends AutoRouterObserver {
+  @override
+  void didChangeTop(Route<dynamic> topRoute, Route<dynamic>? previousTopRoute) {
+    retireMusicSelectionOnRouteDeparture(previousTopRoute);
+    super.didChangeTop(topRoute, previousTopRoute);
+  }
+
   @override
   void didPush(Route route, Route? previousRoute) {
     log.fine(

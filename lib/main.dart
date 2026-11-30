@@ -4,6 +4,7 @@ import 'package:clipious/utils/motion_binding.dart';
 import 'dart:async';
 import 'dart:io';
 import 'music/services/local_music_library.dart';
+import 'music/services/music_prefetch_network_policy.dart';
 import 'music/views/screens/music.dart';
 import 'content_filter/community_filter.dart';
 import 'network/network_proxy.dart';
@@ -112,7 +113,8 @@ Future<void> main() async {
   final player = PlayerCubit(PlayerState.init(null), settings,
       ownAudioDecoder:
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android && !isTv);
-  final downloads = DownloadManagerCubit(const DownloadManagerState(), player);
+  final downloads = DownloadManagerCubit(const DownloadManagerState(), player,
+      musicPrefetchPolicy: MusicPrefetchNetworkPolicy.instance);
   final downloadNotifications =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android
           ? DownloadNotifications.android(notificationLocale)

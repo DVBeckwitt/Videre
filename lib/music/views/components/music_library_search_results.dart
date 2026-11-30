@@ -30,8 +30,10 @@ import '../screens/music_device_artist.dart';
 import '../screens/music_device_collections.dart';
 import '../screens/music_library.dart';
 import 'music_download_removal.dart';
+import 'music_library_actions.dart';
 import 'music_playlist_cover.dart';
 import 'music_saved_song_removal.dart';
+import 'music_selection_row.dart';
 import 'music_song_selection_bar.dart';
 import 'music_status_title.dart';
 
@@ -315,15 +317,17 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
     String query,
     Set<MusicLibrarySearchType> types,
     MusicLibrarySearchHit requested,
-    bool Function()? ownsSearch,
-  ) async {
+    bool Function()? ownsSearch, {
+    bool Function()? selectionCurrent,
+  }) async {
     final activation = ++_activationRevision;
     bool current() =>
         _current(owner) &&
         activation == _activationRevision &&
         widget.query == query &&
         setEquals(widget.types, types) &&
-        (ownsSearch?.call() ?? true);
+        (ownsSearch?.call() ?? true) &&
+        (selectionCurrent?.call() ?? true);
     if (!current() || !_visible) return;
     final hits = _hits(owner);
     final hit = hits.where((item) => item.key == requested.key).firstOrNull;
@@ -336,27 +340,13 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
                 entry: MusicLibraryEntry(kind: MusicLibraryKind.song)
               ) ||
               MusicLibrarySearchRecording():
-          final songs = <Video>[];
-          var index = -1;
-          for (final result in hits) {
-            final song = switch (result) {
-              MusicLibrarySearchBookmark(:final entry)
-                  when entry.kind == MusicLibraryKind.song =>
-                entry.toVideo(),
-              MusicLibrarySearchRecording(:final video) => video,
-              _ => null,
-            };
-            if (song == null) continue;
-            if (result.key == hit.key) index = songs.length;
-            songs.add(song);
-          }
-          if (index < 0) return;
+          final song = _selectionVideo(hit);
+          if (song == null) return;
           searchFocus?.unfocus();
-          await MusicScreen.playTracks(context, songs,
-              startIndex: index,
+          await MusicScreen.playResultSong(context, song,
               queueTitle:
                   _lyricsMode ? locals.musicLyrics : locals.musicSavedSongs,
-              songTap: true);
+              isCurrent: current);
         case MusicLibrarySearchBookmark(:final entry):
           searchFocus?.unfocus();
           await Navigator.of(context).push<void>(MaterialPageRoute(
@@ -419,18 +409,14 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
               file.entry.download == null ||
               _completedFiles(context.read<DownloadManagerCubit?>())
                   .contains(file.entry.download);
-          final files = currentHits
+          final file = currentHits
               .whereType<MusicLibrarySearchFile>()
-              .where(present)
-              .toList();
-          final index = files.indexWhere((file) => file.entry.id == entry.id);
-          if (index < 0) return;
+              .where((file) => file.key == hit.key && present(file))
+              .firstOrNull;
+          if (file == null) return;
           searchFocus?.unfocus();
-          await MusicScreen.playOnDeviceTracks(
-              context, [for (final file in files) file.entry],
-              startIndex: index,
+          await MusicScreen.playOnDeviceResultSong(context, file.entry,
               queueTitle: locals.onDevice,
-              songTap: true,
               isCurrent: () =>
                   current() &&
                   (track != null
@@ -444,6 +430,7 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
                           (file) => file.key == hit.key && present(file))));
       }
     } catch (_) {
+      if (selectionCurrent != null) rethrow;
       if (mounted && current() && _visible) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(locals.musicPlaybackError)));
@@ -626,7 +613,12 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
     final detail =
         subtitle == null || subtitle.isEmpty ? kind : '$kind · $subtitle';
     final lyricLine = hit.lyricLine;
-    final titleLabel = Text(title);
+    final occurrence = MusicSelectionOccurrence(
+        source: ('library-search', owner, query), id: hit.key, title: title);
+    final titleLabel = plays
+        ? MusicSelectionRowIndicator(
+            occurrence: occurrence, preserveChild: true, child: Text(title))
+        : Text(title);
     final selection = widget.songSelection;
     final selected = selection.contains(hit.key);
     void select() {
@@ -637,6 +629,19 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
 
     void toggleSelection() =>
         widget.changeSelection(() => selection.toggle(hit.key));
+    Future<void> play() => plays
+        ? selectMusicRow(
+            context,
+            occurrence,
+            (active) => _activate(owner, query, types, hit, ownsSearch,
+                selectionCurrent: active),
+            isCurrent: () =>
+                _current(owner) &&
+                widget.query == query &&
+                setEquals(widget.types, types))
+        : _activate(owner, query, types, hit, ownsSearch);
+    final catalogSong =
+        plays && hit is! MusicLibrarySearchFile ? _selectionVideo(hit) : null;
     return ListTile(
       key: ValueKey(('music-library-search-hit', hit.key)),
       selected: selected,
@@ -680,16 +685,26 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
             ),
       isThreeLine: lyricLine != null,
       trailing: plays
-          ? MusicSongSelectButton(
-              selected: selection.active ? selected : null,
-              onPressed: selection.active ? toggleSelection : select)
+          ? Row(mainAxisSize: MainAxisSize.min, children: [
+              MusicSongSelectButton(
+                  selected: selection.active ? selected : null,
+                  onPressed: selection.active ? toggleSelection : select),
+              if (catalogSong != null && !selection.active)
+                IconButton(
+                  tooltip: locals.musicLibraryActions,
+                  icon: const Icon(Icons.more_vert),
+                  onPressed: () => MusicLibraryActions.showSongMenu(
+                      context, catalogSong,
+                      onPlay: play),
+                ),
+            ])
           : const Icon(Icons.chevron_right),
       onLongPress: plays && widget.active ? select : null,
       onTap: !widget.active
           ? null
           : selection.active
               ? (plays ? toggleSelection : null)
-              : () => _activate(owner, query, types, hit, ownsSearch),
+              : play,
     );
   }
 

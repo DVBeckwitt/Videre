@@ -1,0 +1,274 @@
+part of 'player.dart';
+
+class _MusicUploadChoice {
+  final Video original;
+  final List<Video> choices;
+  final int generation;
+  final Completer<Video?>? staged;
+
+  _MusicUploadChoice(this.original, this.choices, this.generation, this.staged);
+}
+
+String _musicTimelineId(Video video) => switch (video.playbackSourceId) {
+      MusicAlternateUpload(:final upload) => upload.videoId,
+      _ => video.videoId,
+    };
+
+PlaybackFailureReason? musicUploadFailureReasonFor(
+        MusicAlternateUploadStatus status) =>
+    switch (status) {
+      MusicAlternateUploadStatus.exhausted =>
+        PlaybackFailureReason.uploadUnavailable,
+      MusicAlternateUploadStatus.choose =>
+        PlaybackFailureReason.chooseMusicUpload,
+      MusicAlternateUploadStatus.blockedOrigin =>
+        PlaybackFailureReason.separateMediaHost,
+      MusicAlternateUploadStatus.rateLimited =>
+        PlaybackFailureReason.rateLimited,
+      MusicAlternateUploadStatus.instanceUnavailable =>
+        PlaybackFailureReason.instanceUnavailable,
+      _ => null,
+    };
+
+extension _MusicUploadRecovery on PlayerCubit {
+  void _clearMusicUploadChoice() {
+    final staged = _alternateChoice?.staged;
+    _alternateChoice = null;
+    if (_alternateChoices.value.isNotEmpty) _alternateChoices.value = const [];
+    if (staged != null && !staged.isCompleted) staged.complete(null);
+  }
+
+  void _offerMusicUploadChoices(Video original, List<Video> choices,
+      {Completer<Video?>? staged}) {
+    _clearMusicUploadChoice();
+    final offered = List<Video>.unmodifiable(choices);
+    _alternateChoice =
+        _MusicUploadChoice(original, offered, _videoSwitchGeneration, staged);
+    _alternateChoices.value = offered;
+  }
+
+  /// A choice belongs to the exact foreground request that offered it.
+  Future<void> _playAlternateMusicUpload(Video choice) async {
+    final pending = _alternateChoice;
+    final route = choice.playbackConnection;
+    if (pending == null ||
+        route == null ||
+        !pending.choices.any((candidate) => identical(candidate, choice))) {
+      return;
+    }
+    final Server selected;
+    try {
+      selected = await db.getCurrentlySelectedServer();
+    } catch (_) {
+      if (!isClosed && identical(pending, _alternateChoice))
+        _clearMusicUploadChoice();
+      return;
+    }
+    if (isClosed || !identical(pending, _alternateChoice)) return;
+    if (_isDisposing ||
+        _switchingProfile ||
+        NetworkProxy.instance.isChanging ||
+        pending.generation != _videoSwitchGeneration ||
+        !route.matchesPlaybackConnection(db, selected) ||
+        !musicVideoAllowed(pending.original) ||
+        !musicVideoAllowed(choice)) {
+      _clearMusicUploadChoice();
+      return;
+    }
+    final staged = pending.staged;
+    final playback = MusicAlternateUpload(choice).playbackFor(pending.original);
+    if (staged != null) {
+      staged.complete(playback);
+      _clearMusicUploadChoice();
+      return;
+    }
+    if (state.currentQueueId != playbackQueueId(pending.original)) return;
+    _clearMusicUploadChoice();
+    final selection = _musicSelectionRequestRevision;
+    final intent = _transportIntentRevision;
+    bool active() =>
+        _currentPlaybackSource(pending.original) &&
+        selection == _musicSelectionRequestRevision &&
+        state.isAudio;
+    try {
+      await _switchMusicUpload(pending.original, playback,
+          active: active,
+          position: () => state.position,
+          prepareWithDecoder: state.isPlaying,
+          play: () => intent == _transportIntentRevision || intendsPlayback);
+    } on MusicAlternateUploadResult catch (failure) {
+      if (active()) {
+        setEvent(MediaEvent(
+            state: MediaState.error,
+            value: musicUploadFailureReasonFor(failure.status)));
+      }
+    }
+  }
+
+  /// Reuse the silent selection decoder when the player already owns one.
+  /// A native open confirms the alternate before it replaces this occurrence.
+  Future<bool> _switchMusicUpload(
+    Video original,
+    Video alternate, {
+    required bool Function() active,
+    required Duration Function() position,
+    required bool Function() play,
+    bool prepareWithDecoder = true,
+    bool preserveAutoplay = false,
+  }) async {
+    final preparer = prepareWithDecoder ? manualMusicPreparer : null;
+    _PreparedMusicSelection? prepared;
+    if (preparer != null) {
+      final start = position();
+      bool inScope() =>
+          active() ||
+          (isCommittingMusicSelection &&
+              identical(state.currentlyPlaying?.playbackSourceId,
+                  alternate.playbackSourceId));
+      try {
+        final ready = await preparer.prepareMusicSelection(
+            alternate, start, inScope,
+            skipDownload: true);
+        if (!active()) return false;
+        if (!ready) {
+          throw const MusicAlternateUploadResult(
+              MusicAlternateUploadStatus.instanceUnavailable);
+        }
+      } on ManualMusicSourceFailure catch (failure) {
+        throw MusicAlternateUploadResult(
+            classifyMusicAlternateFailure(failure.cause));
+      }
+      prepared = (
+        entry: alternate,
+        position: position(),
+        savedSponsors: const [],
+        initialSkip: null
+      );
+    }
+    if (!active()) return false;
+    await _switchToVideo(original,
+        automatic:
+            preserveAutoplay && _automaticMusicSwitch == _musicSwitchEpoch,
+        resolvedVideo: alternate,
+        preparedMusic: prepared,
+        startAt: position(),
+        playing: play(),
+        retainOnFailure: true);
+    return true;
+  }
+
+  Future<Video?> _alternateAfterFailure(
+    Video original,
+    Object error, {
+    required bool Function() active,
+    bool stagedChoice = false,
+    Server? expectedServer,
+  }) async {
+    final route = original.playbackConnection ?? original.backendPlayback;
+    if (!active() ||
+        !PlayerCubit.supportsPlaybackBackup(original) ||
+        original.musicMetadata == null ||
+        route?.isInstanceFallback == true ||
+        classifyMusicAlternateFailure(error) !=
+            MusicAlternateUploadStatus.exhausted) {
+      throw error;
+    }
+    final result = await musicCatalogService.prepareAlternateUpload(original,
+        expectedServer: expectedServer ?? route?.preferredServer,
+        isCurrent: active);
+    if (!active()) return null;
+    if (result.status == MusicAlternateUploadStatus.ready &&
+        result.automatic != null) {
+      return MusicAlternateUpload(result.automatic!).playbackFor(original);
+    }
+    if (stagedChoice &&
+        result.status == MusicAlternateUploadStatus.choose &&
+        result.choices.isNotEmpty) {
+      final completion = Completer<Video?>();
+      _preparingSelectedSong = false;
+      if (_musicEndWait == _MusicEndWait.selection) _releaseMusicEndWait();
+      _offerMusicUploadChoices(original, result.choices, staged: completion);
+      final chosen = await completion.future;
+      if (active() && chosen != null) {
+        _preparingSelectedSong = true;
+        return chosen;
+      }
+      if (active()) throw result;
+      return null;
+    }
+    throw result;
+  }
+
+  /// Called only after this decoder's normal recovery has ended.
+  Future<bool> _recoverMusicUpload(Video source, Object error,
+      {required bool Function() isCurrent, Duration? position}) async {
+    final before = state.position;
+    final selection = _musicSelectionRequestRevision;
+    bool active() =>
+        isCurrent() &&
+        _currentPlaybackSource(source) &&
+        state.isAudio &&
+        selection == _musicSelectionRequestRevision &&
+        !_preparingSelectedSong &&
+        !hasStagedAlternateMusicUploadChoice;
+    if (!active()) return false;
+    _musicUploadFailure = null;
+    try {
+      final alternate =
+          await _alternateAfterFailure(source, error, active: active);
+      if (alternate == null || !active()) return false;
+      return await _switchMusicUpload(source, alternate,
+          preserveAutoplay: true,
+          active: active,
+          position: () =>
+              state.position == before ? position ?? before : state.position,
+          play: () => intendsPlayback);
+    } catch (failure) {
+      if (!active()) return false;
+      if (failure is MusicAlternateUploadResult) {
+        _musicUploadFailure = musicUploadFailureReasonFor(failure.status);
+        if (failure.status == MusicAlternateUploadStatus.choose) {
+          _offerMusicUploadChoices(source, failure.choices);
+        }
+      } else if (source.playbackSourceId is MusicAlternateUpload) {
+        _musicUploadFailure =
+            musicUploadFailureReasonFor(classifyMusicAlternateFailure(failure));
+      }
+      return false;
+    }
+  }
+
+  Future<Video?> _resolvePlaybackVideo(Video video,
+      {required bool audio,
+      required bool Function() active,
+      bool retainOnFailure = false,
+      bool stagedChoice = false,
+      BackendPlayback? backendRequest,
+      bool Function(Video)? reserveInstanceFallback,
+      void Function(DownloadPlaybackSource)? onPrepared,
+      void Function(BackendPlayback)? onBackendRequest,
+      VoidCallback? onRetry}) async {
+    BackendPlayback? attempt;
+    try {
+      return await _resolveOriginalPlaybackVideo(video,
+          audio: audio,
+          active: active,
+          retainOnFailure: retainOnFailure,
+          backendRequest: backendRequest,
+          reserveInstanceFallback: reserveInstanceFallback,
+          onPrepared: onPrepared,
+          onRetry: onRetry, onBackendRequest: (request) {
+        attempt = request;
+        onBackendRequest?.call(request);
+      });
+    } catch (error) {
+      if (!audio || video.musicMetadata == null || backendRequest != null) {
+        rethrow;
+      }
+      return _alternateAfterFailure(video, error,
+          active: active,
+          stagedChoice: stagedChoice,
+          expectedServer: attempt?.preferredServer);
+    }
+  }
+}

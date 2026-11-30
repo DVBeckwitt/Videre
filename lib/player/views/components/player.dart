@@ -7,6 +7,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/views/components/music_mini_player.dart';
 import 'package:clipious/music/views/components/music_player.dart';
+import 'package:clipious/music/views/components/music_selection_feedback.dart';
 import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/player/models/flow_mini_geometry.dart';
 import 'package:clipious/player/models/flow_watch_layout.dart';
@@ -912,6 +913,19 @@ class _PlayerState extends State<Player> {
                           ),
                         ),
                       ),
+                    ),
+                  if (!showPlayer &&
+                      isMini &&
+                      !isClosing &&
+                      !isFullScreen &&
+                      !suppressMini)
+                    Positioned(
+                      left: playerHorizontalPosition.width,
+                      right: playerHorizontalPosition.width,
+                      bottom: miniBottom,
+                      child: const SafeArea(
+                          top: false,
+                          child: MusicSelectionNotice(compact: true)),
                     ),
                   if (tuckedSide != null &&
                       miniBounds != null &&

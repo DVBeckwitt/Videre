@@ -20,6 +20,7 @@ import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/music/models/music_search_text.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/music/services/music_waveform.dart';
 import 'package:clipious/music/views/components/music_playback_toggles.dart';
 import 'package:clipious/music/views/screens/music.dart';
@@ -36,6 +37,7 @@ import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/views/components/playlist_loading_notice.dart';
+import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/theme_palette.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -52,6 +54,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'local_music_folder.dart' show renameLocalMusicTrack;
 import 'music_ab_repeat_control.dart';
+import 'music_alternate_upload_button.dart';
 import 'music_audio_quality_button.dart';
 import 'music_duration_label.dart';
 import 'music_library_actions.dart';
@@ -63,10 +66,12 @@ import 'music_playback_artwork.dart';
 import 'music_playback_backup_button.dart';
 import 'music_playing_device_artists.dart';
 import 'music_playing_source.dart';
+import 'music_queue_options.dart';
 import 'music_saved_queues.dart';
 import 'music_screen_privacy.dart';
+import 'music_selection_feedback.dart';
+import 'music_selection_row.dart';
 import 'music_sound_sheet.dart';
-import 'music_sponsor_notice.dart';
 import 'music_wide_player_layout.dart';
 
 /// Presentation only: commands still reach the existing mounted audio decoder.
@@ -248,7 +253,8 @@ class MusicPlayerOpening extends StatelessWidget {
           Expanded(
               child: Center(
                   child: Padding(
-                      padding: const EdgeInsets.all(24), child: child))),
+                      padding: const EdgeInsets.all(24),
+                      child: MusicSelectionNotice(fallback: child)))),
         ]),
       ),
     );
@@ -397,7 +403,7 @@ class _MusicPlayerState extends State<MusicPlayer>
       queueId,
     );
     final music = video?.musicMetadata ?? offline?.musicMetadata;
-    if (music == null) return const SizedBox.shrink();
+    if (music == null) return const Center(child: MusicSelectionNotice());
     final displayTitle = labels.savedTitle(entry) ?? music.title;
     final locals = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
@@ -711,6 +717,18 @@ class _MusicPlayerState extends State<MusicPlayer>
                                   const LinearProgressIndicator(),
                                 if (recovery != null)
                                   BackendRecoveryNotice(recovery: recovery),
+                                if (!failed && !onDevice && pending == null)
+                                  ValueListenableBuilder<bool>(
+                                    valueListenable:
+                                        player.musicAlternateUploadReady,
+                                    builder: (_, ready, __) => ready
+                                        ? Semantics(
+                                            liveRegion: true,
+                                            child: Text(locals
+                                                .musicPlayingAnotherUpload),
+                                          )
+                                        : const SizedBox.shrink(),
+                                  ),
                                 if (failed) ...[
                                   Text(
                                       playbackFailureText(
@@ -727,6 +745,9 @@ class _MusicPlayerState extends State<MusicPlayer>
                                         icon: const Icon(Icons.refresh),
                                         label: Text(locals.retry),
                                       ),
+                                      if (!onDevice)
+                                        MusicAlternateUploadButton(
+                                            player: player),
                                       if (player.playbackFailureReason ==
                                               PlaybackFailureReason
                                                   .temporaryStreamFailure &&
@@ -1162,7 +1183,8 @@ class _MusicPlayerState extends State<MusicPlayer>
         Column(
           key: const ValueKey('music-player-content'),
           children: [
-            if (!onDevice && pending == null) const MusicSponsorNotice(),
+            const MusicSelectionNotice(),
+            if (!onDevice && pending == null) const SponsorSkipNoticeView(),
             Expanded(child: view),
           ],
         ),
@@ -2333,8 +2355,10 @@ enum _QueueSelectionAction {
 }
 
 enum _QueueRowAction {
+  retryPreparation,
   select,
   play,
+  retry,
   pause,
   next,
   append,
@@ -2368,6 +2392,22 @@ typedef _QueueOwner = ({
     artist: labels.artistByline(entry, raw.artist),
   );
 }
+
+String? _preparationLabel(
+  AppLocalizations locals,
+  MusicPreparationStatus? status,
+) =>
+    switch (status) {
+      MusicPreparationStatus.queued => locals.musicQueuePreparationQueued,
+      MusicPreparationStatus.preparing => locals.musicQueuePreparationWorking,
+      MusicPreparationStatus.buffered => locals.musicQueuePreparationBuffered,
+      MusicPreparationStatus.offline => locals.musicQueuePreparationOffline,
+      MusicPreparationStatus.failed => locals.musicQueuePreparationFailed,
+      MusicPreparationStatus.deferred => locals.musicQueuePreparationDeferred,
+      MusicPreparationStatus.waitingForWifi => locals.downloadsWaitingForWifi,
+      MusicPreparationStatus.notPrepared => locals.musicQueueNotPrepared,
+      null => null,
+    };
 
 class _MusicQueueState extends State<MusicQueue> {
   final _scroll = ScrollController();
@@ -2883,6 +2923,20 @@ class _MusicQueueState extends State<MusicQueue> {
       }
     }
 
+    Future<void> retryOccurrence(String id) async {
+      if (!current() ||
+          _selection != null ||
+          !player.isMusicQueueOccurrenceUnavailable(id) ||
+          !_sources(player.state).any((row) => identical(row, rowsById[id]))) {
+        return;
+      }
+      if (id == player.state.currentQueueId) {
+        await player.retryCurrentVideo();
+      } else {
+        await player.selectQueueOccurrence(id);
+      }
+    }
+
     Future<void> rowAction(
         _QueueRowAction action, String id, MusicLibrarySession? library) async {
       final latest = _entries(player);
@@ -2895,6 +2949,14 @@ class _MusicQueueState extends State<MusicQueue> {
           !settings.state.musicQueueLocked;
       final song = _catalogSong(item);
       switch (action) {
+        case _QueueRowAction.retryPreparation:
+          if (identical(rowsById[id], item) &&
+              settings.state.musicQueuePrefetchCount > 0 &&
+              player.state.playQueue.contains(id) &&
+              player.musicQueuePreparationStatuses.value[id] ==
+                  MusicPreparationStatus.failed) {
+            player.retryMusicPreparation(id);
+          }
         case _QueueRowAction.select:
           if (_selection == null && identical(rowsById[id], item)) {
             _openSelection(item);
@@ -2906,6 +2968,8 @@ class _MusicQueueState extends State<MusicQueue> {
               !player.state.isPlaying) {
             player.play();
           }
+        case _QueueRowAction.retry:
+          await retryOccurrence(id);
         case _QueueRowAction.pause:
           if (isActive &&
               player.openingMusicEntry == null &&
@@ -3059,6 +3123,9 @@ class _MusicQueueState extends State<MusicQueue> {
                 (devicePlaylistRow &&
                     localMusicTrackForPlayback(video.videoId) == null) ||
                 missingDownload;
+            final failed =
+                !missing && player.isMusicQueueOccurrenceUnavailable(id);
+            final canRetry = failed && selection == null;
             final tile = ListTile(
               key: ValueKey('music-queue-$id'),
               selected: selection?.containsKey(id) ?? isActive,
@@ -3073,36 +3140,73 @@ class _MusicQueueState extends State<MusicQueue> {
               textColor: isEarlier ? colors.onSurfaceVariant : null,
               leading: SizedBox.square(
                 dimension: 46,
-                child: ClipRRect(
-                  borderRadius: BorderRadius.circular(7),
-                  child: Stack(fit: StackFit.expand, children: [
-                    Opacity(
-                      opacity: isEarlier ? 0.6 : 1,
-                      child: MusicPlaybackArtwork(
-                          music: artworkVideo?.musicMetadata ?? music,
-                          video: artworkVideo,
-                          offline: offline,
-                          placeholderSize: 22),
-                    ),
-                    if (isActive)
-                      ColoredBox(
-                        color: Colors.black54,
-                        child: Icon(
-                            key: const ValueKey('music-queue-active'),
-                            isPlaying
-                                ? Icons.equalizer
-                                : Icons.play_arrow_rounded,
-                            semanticLabel: locals.musicQueueNowPlaying,
-                            color: Colors.white),
+                child: MusicSelectionRowIndicator(
+                  occurrence: player.musicQueueSelectionOccurrence(item),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(7),
+                    child: Stack(fit: StackFit.expand, children: [
+                      Opacity(
+                        opacity: isEarlier ? 0.6 : 1,
+                        child: MusicPlaybackArtwork(
+                            music: artworkVideo?.musicMetadata ?? music,
+                            video: artworkVideo,
+                            offline: offline,
+                            placeholderSize: 22),
                       ),
-                  ]),
+                      if (canRetry)
+                        ColoredBox(
+                          color: Colors.black54,
+                          child: IconButton(
+                            key: ValueKey('music-queue-retry-$id'),
+                            tooltip: locals.retry,
+                            onPressed: () => unawaited(retryOccurrence(id)),
+                            icon:
+                                const Icon(Icons.refresh, color: Colors.white),
+                          ),
+                        )
+                      else if (isActive)
+                        ColoredBox(
+                          color: Colors.black54,
+                          child: Icon(
+                              key: const ValueKey('music-queue-active'),
+                              isPlaying
+                                  ? Icons.equalizer
+                                  : Icons.play_arrow_rounded,
+                              semanticLabel: locals.musicQueueNowPlaying,
+                              color: Colors.white),
+                        ),
+                    ]),
+                  ),
                 ),
               ),
               title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text(
-                  missing ? locals.localMusicHiddenFileUnavailable : subtitle,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis),
+              subtitle: !missing &&
+                      !failed &&
+                      upcoming.contains(id) &&
+                      settings.state.musicQueuePrefetchCount > 0
+                  ? ValueListenableBuilder(
+                      valueListenable: player.musicQueuePreparationStatuses,
+                      builder: (context, statuses, _) {
+                        final status = _preparationLabel(locals, statuses[id]);
+                        return Text(
+                          [
+                            if (status != null) status,
+                            if (subtitle.isNotEmpty) subtitle,
+                          ].join(' • '),
+                          maxLines: 1,
+                          overflow: TextOverflow.ellipsis,
+                        );
+                      },
+                    )
+                  : Text(
+                      missing
+                          ? locals.localMusicHiddenFileUnavailable
+                          : failed
+                              ? locals.musicPlaybackError
+                              : subtitle,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
               onFocusChange: (focused) {
                 // The list builder's context belongs to the entire sliver. Reveal
                 // this row so remote focus cannot scroll the selected song away.
@@ -3116,6 +3220,8 @@ class _MusicQueueState extends State<MusicQueue> {
                       if (!current()) return;
                       if (_selection != null) {
                         toggle(id);
+                      } else if (failed) {
+                        unawaited(retryOccurrence(id));
                       } else if (_activeId(player) == id) {
                         if (player.openingMusicEntry == null) {
                           player.togglePlaying();
@@ -3179,8 +3285,18 @@ class _MusicQueueState extends State<MusicQueue> {
                               state.isPlaying;
                           return _menuItems(
                               {
+                                if (upcoming.contains(id) &&
+                                    settings.state.musicQueuePrefetchCount >
+                                        0 &&
+                                    player.musicQueuePreparationStatuses
+                                            .value[id] ==
+                                        MusicPreparationStatus.failed)
+                                  _QueueRowAction.retryPreparation:
+                                      locals.musicQueuePrepareRetry,
                                 _QueueRowAction.select: locals.musicSelectSong,
-                                if (pause)
+                                if (canRetry)
+                                  _QueueRowAction.retry: locals.retry
+                                else if (pause)
                                   _QueueRowAction.pause: locals.musicPause
                                 else if (!missing)
                                   _QueueRowAction.play: locals.musicPlay,
@@ -3462,19 +3578,54 @@ class _MusicQueueState extends State<MusicQueue> {
                       if (find != null) find,
                       requests,
                       IconButton(
-                        key: const ValueKey('music-queue-saved-queues'),
-                        tooltip: locals.musicSavedQueues,
+                        key: const ValueKey('music-queue-options'),
+                        tooltip: locals.musicQueueOptions,
                         onPressed: current()
-                            ? () => showMusicSavedQueues(context)
+                            ? () => showMusicQueueOptions(context,
+                                isCurrent: current,
+                                television: widget.television || isTv,
+                                showPrepare: compact)
                             : null,
-                        icon: const Icon(Icons.bookmarks_outlined),
+                        icon: const Icon(Icons.more_vert),
                       ),
                     ]),
                   ),
-                  if (player.hasActiveMusicMix)
+                  if (player.hasActiveMusicMix ||
+                      (!compact && upcoming.isNotEmpty))
                     Padding(
                       padding: const EdgeInsetsDirectional.only(start: 8),
-                      child: steerMixButton(),
+                      child: Wrap(
+                        crossAxisAlignment: WrapCrossAlignment.center,
+                        children: [
+                          if (!compact && upcoming.isNotEmpty)
+                            ValueListenableBuilder(
+                              valueListenable:
+                                  player.musicQueuePreparationStatuses,
+                              builder: (context, statuses, _) {
+                                final busy = statuses.containsValue(
+                                  MusicPreparationStatus.preparing,
+                                );
+                                return TextButton.icon(
+                                  key: const ValueKey('music-queue-prepare'),
+                                  icon: const Icon(Icons.cloud_sync_outlined),
+                                  label: Text(locals.musicQueuePrepare),
+                                  onPressed: !current() ||
+                                          busy ||
+                                          settings.state
+                                                  .musicQueuePrefetchCount ==
+                                              0
+                                      ? null
+                                      : () {
+                                          if (current()) {
+                                            player.prepareUpcomingMusic();
+                                          }
+                                        },
+                                );
+                              },
+                            ),
+                          if (player.hasActiveMusicMix) steerMixButton(),
+                        ],
+                      ),
                     ),
                 ]);
           },

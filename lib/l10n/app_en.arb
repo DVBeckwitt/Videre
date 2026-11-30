@@ -264,6 +264,16 @@
   "@sponsorSkipped": {
     "description": "When a sponsor segment is skipped thanks to sponsor block"
   },
+  "sponsorSkippedSegment": "Segment skipped",
+  "sponsorSkippedCategory": "Skipped {category}",
+  "@sponsorSkippedCategory": {
+    "description": "Playback notice identifying the SponsorBlock category or categories skipped.",
+    "placeholders": {"category": {"type": "String"}}
+  },
+  "sponsorPlayOnce": "Play once",
+  "@sponsorPlayOnce": {
+    "description": "Seek back and play the just-skipped SponsorBlock interval once."
+  },
   "selectBrowsingCountry": "Select browsing country",
   "@selectBrowsingCountry": {
     "description": "Select country for trending content"
@@ -326,6 +336,7 @@
   "@sponsorBlockDescription": {
     "description": "Sponsorblock setting description"
   },
+  "sponsorBlockSharedCategories": "Choose which segment categories both YT Music and the video player skip.",
   "about": "About",
   "@about": {
     "description": "About"
@@ -1977,6 +1988,10 @@
   "musicCatalogError": "Could not load music. Check your connection and try again.",
   "musicPlayAll": "Play all",
   "musicPlaybackError": "Could not start this song.",
+  "musicSelectionLoading": "Loading {title}…",
+  "@musicSelectionLoading": {"placeholders": {"title": {"type": "String"}}},
+  "musicSelectionFailed": "Could not play {title}.",
+  "@musicSelectionFailed": {"placeholders": {"title": {"type": "String"}}},
   "musicEmptyCollection": "No playable songs in this collection.",
   "musicBackToSearch": "Back to search",
   "musicReturnToSearchResults": "Return to Music search results",
@@ -2579,6 +2594,10 @@
   "musicQueueMoveDown": "Move down",
   "musicQueueReorder": "Reorder queue",
   "musicQueueSortUpcoming": "Sort upcoming",
+  "musicQueueOptions": "Queue options",
+  "musicQueueDownloadUpcoming": "Download upcoming songs",
+  "musicQueueUpcomingOffline": "{available} of {total, plural, =1{1 upcoming song} other{{total} upcoming songs}} available offline",
+  "@musicQueueUpcomingOffline": {"placeholders": {"available": {"type": "int"}, "total": {"type": "int"}}},
   "musicQueueSortTitleAscending": "Title (A–Z)",
   "musicQueueSortTitleDescending": "Title (Z–A)",
   "musicQueueSortArtistAscending": "Artist (A–Z)",
@@ -2598,6 +2617,18 @@
   "musicSelectSong": "Select song",
   "musicQueueRemove": "Remove from queue",
   "musicQueueLocked": "Queue editing locked",
+  "musicQueuePrefetchSetting": "Buffer upcoming songs",
+  "musicQueuePrefetchHelp": "Choose how many song openings to buffer ahead in the Music queue. For full songs you can play offline, use Download audio.",
+  "musicQueuePrefetchOff": "Off",
+  "musicQueuePrepare": "Prepare upcoming songs",
+  "musicQueuePrepareRetry": "Retry preparation",
+  "musicQueuePreparationQueued": "Waiting to prepare",
+  "musicQueueNotPrepared": "Not prepared",
+  "musicQueuePreparationWorking": "Preparing",
+  "musicQueuePreparationBuffered": "Start buffered",
+  "musicQueuePreparationOffline": "Available offline",
+  "musicQueuePreparationFailed": "Preparation failed",
+  "musicQueuePreparationDeferred": "Preparation deferred",
   "musicQueueNowPlaying": "Current song",
   "musicQueueNextPreview": "Next in queue · {song}",
   "@musicQueueNextPreview": {"placeholders":{"song":{"type":"String"}}},
@@ -2627,6 +2658,7 @@
   "musicDownloadExported": "Song is available in shared storage.",
   "musicDownloadExportFailed": "Could not export this song. Check that the original file and destination folder are available, then try again.",
   "musicDownloadExportRemoveSponsorSegments": "Remove SponsorBlock segments",
+  "downloadRemoveSponsorSegmentsHint": "On by default. Cuts segments in your selected categories from the saved audio file.",
   "musicDownloadExportRemoveSponsorSegmentsHint": "Cuts saved SponsorBlock segments in your enabled categories and keeps the original.",
   "musicDownloadExportOriginal": "Export original",
   "musicDownloadExportEdited": "Export edited copy",
@@ -2810,7 +2842,7 @@
   "musicSavedQueueActions": "Actions for {name}",
   "@musicSavedQueueActions": {"placeholders": {"name": {"type": "String"}}},
   "musicPreviousQueue": "Previous queue",
-  "musicSongTapQueueSetting": "Default song taps (including Search)",
+  "musicSongTapQueueSetting": "Default song taps in your library",
   "musicSongTapCollection": "Queue the collection",
   "musicSongTapSongOnly": "Queue only this song",
   "musicRetainShuffleOnSongTap": "Keep shuffle when playing a song",
@@ -2881,9 +2913,8 @@
   "musicReconnectSetting": "After a stream disconnects",
   "musicReconnectAuto": "Retry automatically",
   "musicReconnectManual": "Retry manually",
-  "musicRetryExhaustionSetting": "When automatic retries run out",
-  "musicRetryExhaustionSkip": "Skip to the next track",
-  "musicRetryExhaustionStay": "Stay on the failed track",
+  "skipUnavailableSongsDuringAutoplay": "Skip unavailable songs during autoplay",
+  "skipUnavailableSongsDuringAutoplayHelp": "Skipped songs stay in the queue so you can retry them.",
   "musicSleepStopAfterTracks": "Stop after a number of tracks",
   "musicSleepTracks": "{count, plural, one{1 track} other{{count} tracks}}",
   "@musicSleepTracks": {"placeholders":{"count":{"type":"int"}}},
@@ -3288,6 +3319,7 @@
     }
   },
   "musicQueueUndo": "Undo",
+  "musicRestorePreviousQueue": "Restore previous queue",
   "musicQueueUndoUnavailable": "This queue removal can no longer be undone.",
   "musicSetRingtone": "Set as ringtone",
   "musicRingtoneSet": "Phone ringtone updated.",
@@ -3594,5 +3626,7 @@
   "flowHomeOfflineEmpty": "No downloaded videos are available to play.",
   "flowHomeBackOnline": "Back online",
   "flowHomeOnlineRefresh": "Back online. Refresh",
-  "flowHomeDownloadUnavailable": "This download is no longer available."
+  "flowHomeDownloadUnavailable": "This download is no longer available.",
+  "musicPlayingAnotherUpload": "Playing another upload",
+  "musicChooseAnotherVersion": "Choose another version"
 }

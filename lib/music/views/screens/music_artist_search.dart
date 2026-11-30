@@ -1,17 +1,22 @@
 import 'dart:async';
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_search_text.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_offline_recovery.dart';
+import 'package:clipious/music/views/components/music_pagination_boundary.dart';
 import 'package:clipious/music/views/components/music_screen_privacy.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_track_results.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils.dart' show selectKeys;
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:flutter/material.dart';
@@ -149,8 +154,7 @@ class MusicCatalogArtistSearch extends StatefulWidget {
   final List<MusicCollection> cachedReleases;
   final String? releaseContinuation;
   final bool needsFirstReleasePage;
-  final Future<void> Function(
-      BuildContext, List<MusicTrack>, int, bool Function()) onPlay;
+  final Future<void> Function(BuildContext, MusicTrack, bool Function()) onPlay;
   final Future<void> Function(BuildContext, String) onOpenRelease;
 
   @override
@@ -159,10 +163,14 @@ class MusicCatalogArtistSearch extends StatefulWidget {
 }
 
 class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
+  static const _emptyPageLimit = 3;
   final _catalog = musicCatalogService;
+  final _filters = communityFilters;
   final _proxy = NetworkProxy.instance;
-  final _remoteSongs = <String, MusicTrack>{};
+  final _songs = <String, MusicTrack>{};
+  final _songSourceIds = <String>{};
   final _releaseTokens = <String>{};
+  final _releasePages = <String>{};
   late final _releases = {
     for (final release in widget.cachedReleases) release.id: release,
   };
@@ -171,12 +179,17 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
   String _query = '';
   int _revision = 0;
   int _songPage = 1;
+  int _emptySongPages = 0;
+  int _emptyReleasePages = 0;
   bool _songsLoading = false;
   bool _moreSongs = false;
   Object? _songsFailure;
   bool _releasesLoading = false;
   Object? _releaseFailure;
   bool _sourceRetired = false;
+  Timer? _cooldown;
+  DateTime? _cooldownUntil;
+  InvidiousServiceError? _cooldownError;
 
   bool get _available =>
       !_sourceRetired &&
@@ -196,14 +209,44 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
   void initState() {
     super.initState();
     _proxy.addBeforeApply(_retireSource);
+    _filters.changes.addListener(_filtersChanged);
   }
 
   Future<void> _retireSource() async {
     if (mounted) setState(() => _sourceRetired = true);
   }
 
+  void _filtersChanged() {
+    setState(() {
+      _revision++;
+      _songsLoading = false;
+      _emptySongPages = 0;
+      _releasesLoading = false;
+    });
+  }
+
+  void _respectCooldown(Object error) {
+    if (error is! InvidiousServiceError) return;
+    final delay = error.localRetryAfterFor(widget.server?.url);
+    if (delay == null || delay <= Duration.zero) return;
+    final until = DateTime.now().add(delay);
+    if (_cooldownUntil?.isAfter(until) == true) return;
+    _cooldownUntil = until;
+    _cooldownError = error;
+    _cooldown?.cancel();
+    _cooldown = Timer(delay, () {
+      setState(() {
+        _cooldown = null;
+        _cooldownUntil = null;
+        _cooldownError = null;
+      });
+    });
+  }
+
   @override
   void dispose() {
+    _cooldown?.cancel();
+    _filters.changes.removeListener(_filtersChanged);
     _proxy.removeBeforeApply(_retireSource);
     super.dispose();
   }
@@ -211,11 +254,22 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
   void _reviseQuery(String query) {
     _revision++;
     _query = query;
-    _remoteSongs.clear();
+    _songs.clear();
+    _songSourceIds.clear();
+    if (query.isNotEmpty) {
+      final terms = musicSearchTerms(query);
+      for (final song in widget.cachedSongs) {
+        if (artistSearchMatches(terms, [song.title, song.albumTitle])) {
+          _songs.putIfAbsent(song.videoId, () => song);
+        }
+      }
+    }
     _songPage = 1;
+    _emptySongPages = 0;
+    _emptyReleasePages = 0;
     _songsLoading = false;
-    _songsFailure = null;
-    _moreSongs = false;
+    _songsFailure = _cooldownError;
+    _moreSongs = query.isNotEmpty;
     _releasesLoading = false;
     _releaseFailure = null;
   }
@@ -231,8 +285,15 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
     if (_needsFirstReleasePage) unawaited(_loadReleases());
   }
 
-  Future<void> _loadSongs() async {
-    if (_songsLoading || _query.isEmpty) return;
+  Future<void> _loadSongs(
+      {bool automatic = false, bool Function()? canAppend}) async {
+    if (_songsLoading ||
+        !_moreSongs ||
+        _cooldown != null ||
+        (automatic &&
+            (_songsFailure != null || _emptySongPages >= _emptyPageLimit))) {
+      return;
+    }
     final revision = _revision;
     bool current() => _current(revision);
     if (!current()) return;
@@ -241,43 +302,66 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
       _songsFailure = null;
     });
     try {
-      final page = await _catalog.searchArtistSongs(
-        widget.artistId,
-        _query,
-        _songPage,
-        expectedServer: widget.server,
-        isCurrent: current,
-      );
-      if (!current()) return;
-      setState(() {
-        for (final song in page.songs) {
-          _remoteSongs.putIfAbsent(song.videoId, () => song);
-        }
-        _songPage++;
-        _moreSongs = page.hasMore;
-        _songsLoading = false;
-      });
+      do {
+        final page = await _catalog.searchArtistSongs(
+          widget.artistId,
+          _query,
+          _songPage,
+          expectedServer: widget.server,
+          isCurrent: current,
+        );
+        if (!current() || canAppend?.call() == false) return;
+        setState(() {
+          final ids = page.sourceIds ?? page.songs.map((song) => song.videoId);
+          final previousIds = _songSourceIds.length;
+          _songSourceIds.addAll(ids);
+          final repeated =
+              ids.isNotEmpty && _songSourceIds.length == previousIds;
+          final added = <MusicTrack>[];
+          for (final song in page.songs) {
+            if (_songs.containsKey(song.videoId)) continue;
+            added.add(song);
+            _songs[song.videoId] = song;
+          }
+          _emptySongPages =
+              musicTrackResults(added, showHidden: false).visible.isEmpty
+                  ? _emptySongPages + 1
+                  : 0;
+          _songPage++;
+          _moreSongs = page.hasMore && !repeated;
+        });
+      } while (automatic &&
+          _moreSongs &&
+          _emptySongPages > 0 &&
+          _emptySongPages < _emptyPageLimit &&
+          _cooldown == null &&
+          ModalRoute.of(context)?.isCurrent != false);
     } on MusicCatalogUnsupported {
       if (current()) {
-        setState(() {
-          _moreSongs = false;
-          _songsLoading = false;
-        });
+        setState(() => _moreSongs = false);
       }
     } catch (error) {
       if (current()) {
         setState(() {
+          _respectCooldown(error);
           _songsFailure = error;
-          _songsLoading = false;
         });
       }
+    } finally {
+      if (current()) setState(() => _songsLoading = false);
     }
   }
 
-  Future<void> _loadReleases() async {
-    if (_releasesLoading || !_hasReleasePage) return;
+  Future<void> _loadReleases([bool automatic = false]) async {
+    if (_releasesLoading ||
+        !_hasReleasePage ||
+        _cooldown != null ||
+        (automatic &&
+            (_releaseFailure != null ||
+                _emptyReleasePages >= _emptyPageLimit))) {
+      return;
+    }
     final revision = _revision;
-    final token = _releaseContinuation;
     bool current() => _current(revision);
     if (!current()) return;
     setState(() {
@@ -285,39 +369,59 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
       _releaseFailure = null;
     });
     try {
-      final page = await _catalog.getArtistReleases(
-        widget.artistId,
-        continuation: token,
-        expectedServer: widget.server,
-        isCurrent: current,
-      );
-      if (!current()) return;
-      setState(() {
-        for (final release in page.releases) {
-          _releases.putIfAbsent(release.id, () => release);
-        }
-        if (token != null) _releaseTokens.add(token);
-        _releaseContinuation = _releaseTokens.contains(page.continuation)
-            ? null
-            : page.continuation;
-        _needsFirstReleasePage = false;
-        _releasesLoading = false;
-      });
+      do {
+        final token = _releaseContinuation;
+        final page = await _catalog.getArtistReleases(
+          widget.artistId,
+          continuation: token,
+          expectedServer: widget.server,
+          isCurrent: current,
+        );
+        if (!current()) return;
+        setState(() {
+          final signature = page.sourceSignature ??
+              page.releases.map((release) => release.id).join('\n');
+          final repeated =
+              signature.isNotEmpty && !_releasePages.add(signature);
+          final terms = musicSearchTerms(_query);
+          var addedMatch = false;
+          for (final release in page.releases) {
+            if (!_releases.containsKey(release.id) &&
+                artistSearchMatches(terms, [release.title])) {
+              addedMatch = true;
+            }
+            _releases.putIfAbsent(release.id, () => release);
+          }
+          _emptyReleasePages = addedMatch ? 0 : _emptyReleasePages + 1;
+          if (token != null) _releaseTokens.add(token);
+          _releaseContinuation =
+              repeated || _releaseTokens.contains(page.continuation)
+                  ? null
+                  : page.continuation;
+          _needsFirstReleasePage = false;
+        });
+      } while (automatic &&
+          _hasReleasePage &&
+          _emptyReleasePages > 0 &&
+          _emptyReleasePages < _emptyPageLimit &&
+          _cooldown == null &&
+          ModalRoute.of(context)?.isCurrent != false);
     } on MusicCatalogUnsupported {
       if (current()) {
         setState(() {
           _releaseContinuation = null;
           _needsFirstReleasePage = false;
-          _releasesLoading = false;
         });
       }
     } catch (error) {
       if (current()) {
         setState(() {
+          _respectCooldown(error);
           _releaseFailure = error;
-          _releasesLoading = false;
         });
       }
+    } finally {
+      if (current()) setState(() => _releasesLoading = false);
     }
   }
 
@@ -326,7 +430,8 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
     required bool loading,
     required bool more,
     required Object? error,
-    required VoidCallback load,
+    required Future<void> Function(bool automatic) load,
+    required bool autoPaused,
   }) {
     final locals = AppLocalizations.of(context)!;
     if (loading) {
@@ -335,28 +440,40 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
         child: LinearProgressIndicator(semanticsLabel: section),
       );
     }
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        if (error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Text(locals.musicCatalogError),
-          ),
-        if (more || error != null)
-          Padding(
-            padding: const EdgeInsets.symmetric(horizontal: 8),
-            child: TextButton(
-              onPressed: load,
-              child: Text(error != null ? locals.retry : locals.loadMore),
+    final revision = _revision;
+    return MusicPaginationBoundary(
+      onNearEnd: more && error == null && _cooldown == null && !autoPaused
+          ? () {
+              if (_current(revision)) unawaited(load(true));
+            }
+          : null,
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          if (error != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 16),
+              child: Text(locals.musicCatalogError),
             ),
-          ),
-        if (isMusicBrowseConnectionFailure(error))
-          const Padding(
-            padding: EdgeInsets.symmetric(horizontal: 16),
-            child: BrowseOfflineMusicButton(),
-          ),
-      ],
+          if (more || error != null)
+            Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 8),
+              child: Semantics(
+                label: section,
+                child: TextButton(
+                  onPressed:
+                      _cooldown == null ? () => unawaited(load(false)) : null,
+                  child: Text(error != null ? locals.retry : locals.loadMore),
+                ),
+              ),
+            ),
+          if (isMusicBrowseConnectionFailure(error))
+            const Padding(
+              padding: EdgeInsets.symmetric(horizontal: 16),
+              child: BrowseOfflineMusicButton(),
+            ),
+        ],
+      ),
     );
   }
 
@@ -364,20 +481,11 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
     if (_query.isEmpty || draft != _query) return const SizedBox.shrink();
     final locals = AppLocalizations.of(context)!;
     final terms = musicSearchTerms(_query);
-    final songs = {
-      ..._remoteSongs,
-      for (final song in widget.cachedSongs)
-        if (!_remoteSongs.containsKey(song.videoId) &&
-            artistSearchMatches(terms, [song.title, song.albumTitle]))
-          song.videoId: song,
-    };
-    final queue = musicTrackResults(songs.values.toList(), showHidden: false)
-        .visible
-        .map((result) => result.$1)
-        .toList();
+    final visible =
+        musicTrackResults(_songs.values.toList(), showHidden: false).visible;
     final releases = _releases.values
         .where((release) => artistSearchMatches(terms, [release.title]));
-    final showSongs = queue.isNotEmpty ||
+    final showSongs = visible.isNotEmpty ||
         _songsLoading ||
         _moreSongs ||
         _songsFailure != null;
@@ -389,31 +497,44 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
       return Center(child: Text(locals.musicNoResults));
     }
     final revision = _revision;
+    MusicSelectionOccurrence occurrence(MusicTrack song) =>
+        MusicSelectionOccurrence(
+            source: (this, revision), id: song.videoId, title: song.title);
+    Future<void> play(MusicTrack song) => selectMusicRow(context,
+        occurrence(song), (current) => widget.onPlay(context, song, current),
+        isCurrent: () => _current(revision));
     return ListView(
       key: ValueKey(_query),
       keyboardDismissBehavior: ScrollViewKeyboardDismissBehavior.onDrag,
       children: [
         if (showSongs) ...[
           ListTile(title: Text(locals.musicSongs)),
-          for (final (index, song) in queue.indexed)
+          for (final (song, _) in visible)
             ListTile(
               key: ValueKey('music-artist-search-song-${song.videoId}'),
-              leading: const Icon(Icons.audiotrack_outlined),
+              leading: MusicSelectionRowIndicator(
+                  occurrence: occurrence(song),
+                  child: const Icon(Icons.audiotrack_outlined)),
               title: Text(song.title),
               subtitle: song.albumTitle == null ? null : Text(song.albumTitle!),
-              onTap: () {
-                if (_current(revision)) {
-                  unawaited(widget.onPlay(
-                      context, queue, index, () => _current(revision)));
-                }
-              },
+              trailing: MusicLibraryActions(
+                  videos: [song.toVideo()], onPlay: () => play(song)),
+              onTap: () => play(song),
             ),
-          _sectionStatus(
-            section: locals.musicSongs,
-            loading: _songsLoading,
-            more: _moreSongs,
-            error: _songsFailure,
-            load: _loadSongs,
+          Builder(
+            builder: (footer) => _sectionStatus(
+              section: locals.musicSongs,
+              loading: _songsLoading,
+              more: _moreSongs,
+              error: _songsFailure,
+              load: (automatic) => _loadSongs(
+                automatic: automatic,
+                canAppend: showReleases
+                    ? MusicPaginationBoundary.guardSectionAppend(footer)
+                    : null,
+              ),
+              autoPaused: _emptySongPages >= _emptyPageLimit,
+            ),
           ),
         ],
         if (showReleases) ...[
@@ -436,6 +557,7 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
             more: _hasReleasePage,
             error: _releaseFailure,
             load: _loadReleases,
+            autoPaused: _emptyReleasePages >= _emptyPageLimit,
           ),
         ],
       ],
@@ -450,7 +572,8 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
       isAvailable: _available,
       onQueryChanged: _edit,
       onSearch: _search,
-      results: _results,
+      results: (context, draft) =>
+          MusicPaginationScrollRegion(child: _results(context, draft)),
     );
   }
 }

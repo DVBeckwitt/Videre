@@ -74,6 +74,15 @@ const musicKeepPausedOnSkipSettingName = 'music-keep-paused-on-skip';
 const musicPlaybackVolumeSettingName = 'music-playback-volume';
 const musicScreenPrivacySettingName = 'music-screen-privacy';
 const musicQueueLockedSettingName = 'music-queue-locked';
+const musicQueuePrefetchCountSettingName = 'music-queue-prefetch-count';
+const musicQueuePrefetchCounts = [0, 1, 3, 5];
+const defaultMusicQueuePrefetchCount = 3;
+
+int? parseMusicQueuePrefetchCount(String? value) {
+  final count = int.tryParse(value ?? '');
+  return musicQueuePrefetchCounts.contains(count) ? count : null;
+}
+
 const songTransitionModeSettingName = 'music-song-transition';
 const songTransitionSecondsSettingName = 'music-song-transition-seconds';
 const preserveAlbumTransitionsSettingName = 'music-preserve-album-transitions';
@@ -85,7 +94,8 @@ const musicResumeOnVolumeRiseSettingName = 'music-resume-on-volume-rise';
 const musicAutoReconnectSettingName = 'music-auto-reconnect';
 const musicResumeOnBluetoothReconnectSettingName =
     'music-resume-on-bluetooth-reconnect';
-const musicSkipAfterRetryExhaustionSettingName =
+// Keep the existing per-profile retry preference and its backup key.
+const skipUnavailableSongsDuringAutoplaySettingName =
     'music-skip-after-retry-exhaustion';
 const musicRememberQueueAfterRestartSettingName =
     'music-remember-queue-after-restart';

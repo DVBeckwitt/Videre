@@ -13,6 +13,7 @@ import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/services/download_playback_source.dart';
 import 'package:clipious/downloads/services/explicit_music_download.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
@@ -30,11 +31,13 @@ import 'package:clipious/music/models/music_cover_corners.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_lyrics.dart';
 import 'package:clipious/music/models/music_lyrics_match.dart';
+import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/lrc_lyrics.dart';
 import 'package:clipious/music/services/music_lyrics_corrections.dart';
 import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/views/components/music_selection_feedback.dart';
+import 'package:clipious/music/views/components/previous_music_queue_action.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/local_music_lyrics_authoring.dart';
@@ -45,13 +48,13 @@ import 'package:clipious/music/services/music_passage_bookmarks.dart';
 import 'package:clipious/music/services/music_offline_lyrics.dart';
 import 'package:clipious/music/services/music_lyrics_reader_preferences.dart';
 import 'package:clipious/music/services/music_waveform.dart';
+import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
 import 'package:clipious/music/views/components/music_mini_player.dart';
 import 'package:clipious/music/views/components/music_playback_artwork.dart';
 import 'package:clipious/music/views/components/music_player.dart';
 import 'package:clipious/music/views/components/music_player_artwork.dart';
 import 'package:clipious/music/views/components/music_player_scrubber.dart';
-import 'package:clipious/music/views/components/music_sponsor_notice.dart';
 import 'package:clipious/music/views/components/music_word_timed_lyric_line.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
@@ -60,6 +63,7 @@ import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/states/audio_player.dart';
@@ -102,6 +106,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import '../player/held_music_preparer.dart';
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
@@ -176,8 +181,68 @@ class _QueueDownloads extends DownloadManagerCubit {
   Future<void> onReady() async {}
 }
 
+class _UpcomingDownloads extends _QueueDownloads {
+  _UpcomingDownloads(super.player);
+
+  final requests =
+      <({String id, bool audioOnly, MusicOfflinePolicy? policy})>[];
+
+  @override
+  Future<bool> prepareMusicDownloads() async => true;
+
+  @override
+  Future<bool> addDownload(String videoId,
+      {String quality = '720p',
+      bool audioOnly = false,
+      MusicOfflinePolicy? musicPolicy,
+      Video? video,
+      DownloadContainer? container,
+      String? audioTrackId,
+      String? captionLabel}) async {
+    requests.add((id: videoId, audioOnly: audioOnly, policy: musicPolicy));
+    return true;
+  }
+}
+
 class _Player extends TestPlayerCubit {
+  final preparation = ValueNotifier<Map<String, MusicPreparationStatus>>({});
+  int prepareRequests = 0;
+  final preparationRetries = <String>[];
+
+  @override
+  void retryMusicPreparation(String id) => preparationRetries.add(id);
+
+  @override
+  ValueListenable<Map<String, MusicPreparationStatus>>
+      get musicQueuePreparationStatuses => preparation;
+
+  @override
+  void prepareUpcomingMusic() => prepareRequests++;
+
   int nextCalls = 0;
+  final uploadChoices = ValueNotifier<List<Video>>(const []);
+  final alternateReady = ValueNotifier(false);
+  bool stagedUpload = false;
+  Video? chosenUpload;
+  @override
+  bool get hasStagedAlternateMusicUploadChoice => stagedUpload;
+  @override
+  Future<void> playAlternateMusicUpload(Video choice) async {
+    chosenUpload = choice;
+    stagedUpload = false;
+    uploadChoices.value = const [];
+  }
+
+  @override
+  ValueListenable<List<Video>> get alternateMusicUploadChoices => uploadChoices;
+  @override
+  ValueListenable<bool> get musicAlternateUploadReady => alternateReady;
+  String? unavailableOccurrence;
+  @override
+  bool isMusicQueueOccurrenceUnavailable(String id) =>
+      id == unavailableOccurrence ||
+      super.isMusicQueueOccurrenceUnavailable(id);
+
   bool offerBackupOnSelectionFailure = false;
   @override
   bool get canConfigureMusicSelectionBackup => offerBackupOnSelectionFailure;
@@ -470,6 +535,35 @@ void main() {
     await tester.pump();
   }
 
+  testWidgets('full player shows the selected occurrence and keeps transport',
+      (tester) async {
+    const occurrence =
+        MusicSelectionOccurrence(source: 'queue', id: 'next#2', title: 'Next');
+    await pump(tester);
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(MusicPlayer)))!;
+    player.musicSelectionFeedback.value =
+        const MusicSelectionStatus(occurrence);
+    await tester.pump();
+    expect(find.bySemanticsLabel(locals.musicSelectionLoading('Next')),
+        findsOneWidget);
+    expect(
+        tester
+            .widget<Text>(find.byKey(const ValueKey('music-player-title')))
+            .data,
+        'Song');
+    final play = find.byKey(const ValueKey('music-player-play'));
+    await tester.ensureVisible(play);
+    await tester.tap(play);
+    expect(player.state.mediaCommand?.type, MediaCommandType.play);
+    expect(player.state.currentlyPlaying, song);
+    player.musicSelectionFeedback.value =
+        const MusicSelectionStatus(occurrence, failed: true);
+    await tester.pump();
+    expect(find.byTooltip(locals.retry), findsOneWidget);
+    expect(find.text(locals.musicSelectionFailed('Next')), findsOneWidget);
+  });
+
   testWidgets('Wave follows the mounted song and retires old seeks and peaks',
       (tester) async {
     const channel =
@@ -640,6 +734,86 @@ void main() {
     expect(action, findsNothing);
   });
 
+  testWidgets('Music offers the checked uploads and retires a stale picker',
+      (tester) async {
+    const offer = Video(
+        videoId: 'otherupload',
+        title: 'Song (Audio)',
+        author: 'Singer - Topic',
+        lengthSeconds: 182);
+    await pump(tester);
+    player.setEvent(const MediaEvent(
+        state: MediaState.error,
+        value: PlaybackFailureReason.chooseMusicUpload));
+    player.uploadChoices.value = const [offer];
+    await tester.pumpAndSettle();
+    final choose = find.text('Choose another version');
+    await tester.ensureVisible(choose);
+    await tester.tap(choose);
+    await tester.pumpAndSettle();
+    expect(find.text('Song (Audio)'), findsOneWidget);
+    expect(find.text('Singer - Topic · 03:02'), findsOneWidget);
+    expect(player.state.currentlyPlaying, same(song));
+    player.uploadChoices.value = const [];
+    await tester.pumpAndSettle();
+    expect(find.text('Song (Audio)'), findsNothing);
+    await tester.tap(find.text('Cancel'));
+    await tester.pumpAndSettle();
+    expect(choose, findsNothing);
+    expect(player.state.currentlyPlaying, same(song));
+  });
+
+  testWidgets('alternate upload readiness is shown in both Music players',
+      (tester) async {
+    await pump(tester);
+    final notice = find.text('Playing another upload');
+    expect(notice, findsNothing);
+    player.alternateReady.value = true;
+    await tester.pump();
+    expect(notice, findsOneWidget);
+    await pump(tester, child: const MusicMiniPlayer());
+    expect(notice, findsOneWidget);
+    const requested =
+        MusicSelectionOccurrence(source: 'search', id: 'next', title: 'Next');
+    player.musicSelectionFeedback.value = const MusicSelectionStatus(requested);
+    await tester.pump();
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(MusicMiniPlayer)))!;
+    expect(find.text(locals.musicSelectionLoading('Next')), findsOneWidget);
+    expect(notice, findsNothing);
+    player.musicSelectionFeedback.value = null;
+    await tester.pump();
+    expect(notice, findsOneWidget);
+    player.alternateReady.value = false;
+    await tester.pump();
+    expect(notice, findsNothing);
+  });
+
+  testWidgets('a staged selection offers versions above the browsing page',
+      (tester) async {
+    const offer = Video(
+        videoId: 'otherupload',
+        title: 'Song (Audio)',
+        author: 'Singer - Topic',
+        lengthSeconds: 182);
+    await pump(tester,
+        child: const MusicSelectionFeedback(child: Text('Browsing')));
+    player.musicSelectionFeedback.value = const MusicSelectionStatus(
+        MusicSelectionOccurrence(source: 'search', id: 'song', title: 'Song'),
+        failed: true);
+    player.stagedUpload = true;
+    player.uploadChoices.value = const [offer];
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Choose another version'));
+    await tester.pumpAndSettle();
+    expect(player.chosenUpload, isNull);
+    await tester.tap(find.text('Song (Audio)'));
+    await tester.pumpAndSettle();
+    expect(player.chosenUpload, same(offer));
+    expect(find.text('Browsing'), findsOneWidget);
+    expect(find.byType(MaterialBanner), findsNothing);
+  });
+
   testWidgets(
       'a failed streaming selection offers backup without blocking the page',
       (tester) async {
@@ -702,6 +876,65 @@ void main() {
     }
   });
 
+  testWidgets('restore previous queue follows the current offer across routes',
+      (tester) async {
+    final offers = ValueNotifier<Object?>(null);
+    addTearDown(offers.dispose);
+    final restored = <Object>[];
+    await pump(tester,
+        child: PreviousMusicQueueAction(
+            offers: offers,
+            restore: (offer) async {
+              restored.add(offer);
+              offers.value = null;
+              return true;
+            },
+            child: Center(
+                child: TextButton(
+                    autofocus: true,
+                    onPressed: () {},
+                    child: const Text('Playing')))));
+    var taps = 0;
+    final context = tester.element(find.text('Playing'));
+    unawaited(Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => Scaffold(
+          body: Center(
+              child: TextButton(
+                  onPressed: () => taps++, child: const Text('Artist page')))),
+    )));
+    await tester.pumpAndSettle();
+    final action = find.text('Restore previous queue');
+    expect(action, findsNothing);
+    offers.value = Object();
+    await tester.pumpAndSettle();
+    final stale = tester.widget<ElevatedButton>(
+        find.byWidgetPredicate((widget) => widget is ElevatedButton));
+    await tester.tap(find.text('Artist page'));
+    expect(taps, 1);
+    offers.value = null;
+    await tester.pumpAndSettle();
+    expect(action, findsNothing);
+    final fresh = Object();
+    offers.value = fresh;
+    await tester.pumpAndSettle();
+    stale.onPressed!();
+    expect(restored, isEmpty);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(restored, [same(fresh)]);
+    expect(action, findsNothing);
+    Navigator.of(context).pop();
+    await tester.pumpAndSettle();
+    final tvOffer = Object();
+    offers.value = tvOffer;
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(restored, [same(fresh), same(tvOffer)]);
+  });
+
   Future<void> tap(WidgetTester tester, String key) async {
     final target = find.byKey(ValueKey(key));
     await tester.ensureVisible(target);
@@ -723,9 +956,19 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> skipSponsor(WidgetTester tester) async {
-    player.setEvent(const MediaEvent(
-        type: MediaEventType.sponsorSkipped, state: MediaState.playing));
+  Future<void> skipSponsor(WidgetTester tester, {int start = 10}) async {
+    await tester.runAsync(() async {
+      await player.setSponsorBlock(
+          preparedTypes: [
+            SponsorSegmentType.sponsor,
+            SponsorSegmentType.musicOffTopic
+          ],
+          prepared: Future.value([
+            SponsorSegment('skip', [start.toDouble(), start + 5.0],
+                SponsorSegmentType.musicOffTopic),
+          ]));
+      await player.onProgress(Duration(seconds: start));
+    });
     await tester.pump();
     await tester.pump();
   }
@@ -2250,6 +2493,8 @@ void main() {
           findsNothing);
       await player.seed(player.state.copyWith(isMini: true));
       await tester.pump(const Duration(milliseconds: 500));
+      // Controls mounted by the layout transition start on the next event turn.
+      await tester.pump(Duration.zero);
       expectLocalArtwork('music-mini-artwork', Icons.music_note_rounded);
       expect(
           find.descendant(
@@ -4937,6 +5182,67 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('queue marks only the requested copy before its decoder is ready',
+      (tester) async {
+    final file = DownloadedVideo(
+        videoId: song.videoId,
+        profileId: db.profileId,
+        title: song.title!,
+        lengthSeconds: song.lengthSeconds!,
+        musicMetadata: song.musicMetadata,
+        quality: 'audio',
+        audioOnly: true,
+        downloadComplete: true);
+    final songs = assignDownloadedQueueIds([file, file, file]);
+    final ids = songs.map(playbackQueueId).toList();
+    final held = HeldMusicPreparer();
+    player.manualMusicPreparer = held;
+    await player.seed(player.state.copyWith(
+        videos: [],
+        currentlyPlaying: null,
+        offlineVideos: songs,
+        offlineCurrentlyPlaying: songs.first,
+        playQueue: ListQueue.of(ids.skip(1)),
+        isPlaying: true));
+    await pump(tester, child: const MusicQueue());
+    Finder row(String id) => find.byKey(ValueKey('music-queue-$id'));
+    Finder loading(String id) => find.descendant(
+        of: row(id), matching: find.byType(CircularProgressIndicator));
+
+    await tester.tap(row(ids[1]));
+    await tester.pump();
+    expect(loading(ids.first), findsNothing);
+    expect(loading(ids[1]), findsOneWidget);
+    expect(loading(ids.last), findsNothing);
+    final firstRequest = held.requests[ids[1]]!;
+    await tester.tap(row(ids[1]));
+    await tester.pump();
+    expect(held.requests[ids[1]], same(firstRequest));
+    await tester.tap(row(ids.last));
+    await tester.pump();
+    expect(loading(ids[1]), findsNothing);
+    expect(loading(ids.last), findsOneWidget);
+    firstRequest.complete(true);
+    await tester.pump();
+    expect(player.state.currentQueueId, ids.first);
+    expect(player.state.isPlaying, isTrue);
+    expect(loading(ids.last), findsOneWidget);
+    held.requests[ids.last]!.complete(false);
+    await tester.pump();
+    expect(loading(ids.last), findsNothing);
+    final retry =
+        find.descendant(of: row(ids.last), matching: find.byTooltip('Retry'));
+    expect(retry, findsOneWidget);
+    expect(find.byTooltip('Retry'), findsOneWidget);
+    await tester.tap(retry);
+    await tester.pump();
+    expect(loading(ids.last), findsOneWidget);
+    expect(loading(ids[1]), findsNothing);
+    held.requests[ids.last]!.complete(false);
+    await tester.pump();
+    expect(player.state.currentQueueId, ids.first);
+  });
+
   testWidgets('queue lock and selection keep duplicate occurrences independent',
       (tester) async {
     final songs = assignPlaybackQueueIds([song, song, next, song]);
@@ -5117,8 +5423,52 @@ void main() {
         isTrue);
   });
 
-  testWidgets('changing the queue source clears selected occurrences',
-      (tester) async {
+  testWidgets(
+    'queue distinguishes buffered openings and offline songs and retries failures',
+    (tester) async {
+      await pump(tester, child: const MusicQueue());
+      expect(player.prepareRequests, 0);
+      await tester.tap(find.text('Prepare upcoming songs'));
+      expect(player.prepareRequests, 1);
+      final row = find.byKey(ValueKey('music-queue-${next.videoId}'));
+      for (final entry in {
+        MusicPreparationStatus.buffered: 'Start buffered',
+        MusicPreparationStatus.offline: 'Available offline',
+        MusicPreparationStatus.failed: 'Preparation failed',
+      }.entries) {
+        player.preparation.value = {next.videoId: entry.key};
+        await tester.pump();
+        expect(
+          find.descendant(of: row, matching: find.textContaining(entry.value)),
+          findsOneWidget,
+        );
+      }
+      await tester.tap(
+        find.byKey(ValueKey('music-queue-menu-${next.videoId}')),
+      );
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Retry preparation'));
+      await tester.pumpAndSettle();
+      expect(player.preparationRetries, [next.videoId]);
+      expect(player.prepareRequests, 1);
+      player.preparation.value = {
+        next.videoId: MusicPreparationStatus.preparing,
+      };
+      await tester.pump();
+      expect(
+        tester
+            .widget<TextButton>(
+              find.byKey(const ValueKey('music-queue-prepare')),
+            )
+            .onPressed,
+        isNull,
+      );
+    },
+  );
+
+  testWidgets('changing the queue source clears selected occurrences', (
+    tester,
+  ) async {
     await pump(tester, child: const MusicQueue());
     await tester.longPress(find.byKey(ValueKey('music-queue-${song.videoId}')));
     await tester.pumpAndSettle();
@@ -5784,6 +6134,13 @@ void main() {
     expect(player.state.playQueue, [alpha.videoId, next.videoId]);
     await tap(tester, 'music-queue-lock');
     expect(find.text('Queue editing locked'), findsOneWidget);
+    await tap(tester, 'music-queue-options');
+    await tester.pumpAndSettle();
+    final prepare = find.byKey(const ValueKey('music-queue-prepare'));
+    expect(prepare.hitTestable(), findsOneWidget);
+    await tester.tap(prepare);
+    await tester.pumpAndSettle();
+    expect(player.prepareRequests, 1);
     expect(tester.takeException(), isNull);
   });
 
@@ -6373,6 +6730,126 @@ void main() {
     expect(find.text('Duration unavailable'), findsOneWidget);
   });
 
+  const queueServer = Server(url: 'https://queue.example', inUse: true);
+  Future<_UpcomingDownloads> openUpcomingMenu(WidgetTester tester) async {
+    const cache = MethodChannel('videre/proxy');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(cache, (call) async {
+      if (call.method == 'cachedMusicSongs') return <Object?>[];
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(cache, null));
+    await tester.runAsync(() async {
+      await db.upsertServer(queueServer);
+      await app.initState();
+    });
+    final downloads = _UpcomingDownloads(player);
+    addTearDown(downloads.close);
+    await pump(tester,
+        child: BlocProvider<DownloadManagerCubit>.value(
+            value: downloads, child: const MusicQueue()));
+    await tap(tester, 'music-queue-options');
+    await tester.pumpAndSettle();
+    return downloads;
+  }
+
+  testWidgets('upcoming downloads use traversal order and one job per upload',
+      (tester) async {
+    final a = next.copyWith(videoId: 'queueSong001');
+    final b = next.copyWith(videoId: 'queueSong002');
+    final repeat = a.copyWith(queueEntryId: '${a.videoId}#1');
+    final live = next.copyWith(videoId: 'queueLive001', liveNow: true);
+    final hidden = next.copyWith(videoId: 'queueHide001', filterHide: true);
+    final partial = next.copyWith(videoId: 'queuePart001');
+    final played = next.copyWith(videoId: 'queuePast001');
+    final inProgress = DownloadedVideo(
+        videoId: partial.videoId,
+        title: 'Partial transfer',
+        lengthSeconds: 180,
+        quality: 'audio',
+        musicMetadata: partial.musicMetadata,
+        audioOnly: true);
+    await tester.runAsync(() => db.upsertDownload(inProgress));
+    final upcoming = [b, live, a, hidden, partial, repeat].map(playbackQueueId);
+    await player.seed(player.state.copyWith(
+        videos: [played, song, a, repeat, partial, live, hidden, b],
+        playedVideos: [played.videoId],
+        playQueue: ListQueue.of(upcoming)));
+    final downloads = await openUpcomingMenu(tester);
+    expect(
+        find.text('0 of 6 upcoming songs available offline'), findsOneWidget);
+    await tap(tester, 'music-queue-download-upcoming');
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<CheckboxListTile>(find.widgetWithText(
+                CheckboxListTile, 'Remove SponsorBlock segments'))
+            .value,
+        isTrue);
+    await tester.tap(find.text('Download on Wi-Fi only'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Download'));
+      await tester.pumpAndSettle();
+      await Future.doWhile(() async {
+        await Future<void>.delayed(const Duration(milliseconds: 1));
+        await tester.pump();
+        return find.byType(SnackBar).evaluate().isEmpty;
+      }).timeout(const Duration(seconds: 5));
+    });
+    expect(downloads.requests.map((job) => job.id), [b.videoId, a.videoId]);
+    for (final request in downloads.requests) {
+      expect(request.audioOnly, isTrue);
+      expect(request.policy?.removeSponsorSegments, isTrue);
+      expect(request.policy?.wifiOnly, isTrue);
+      expect(request.policy?.queueRequest?.sourceOwner,
+          cachedMusicOwner(queueServer));
+    }
+    expect(downloads.requests.first.policy!.queueRequest!.order,
+        lessThan(downloads.requests.last.policy!.queueRequest!.order));
+    expect(player.state.playQueue, upcoming);
+    expect(db.getDownloadByVideoId(partial.videoId)?.toJson(),
+        inProgress.toJson());
+  });
+
+  testWidgets('a changed upcoming queue retires the open download confirmation',
+      (tester) async {
+    final downloads = await openUpcomingMenu(tester);
+    await tap(tester, 'music-queue-download-upcoming');
+    await tester.pumpAndSettle();
+    expect(find.text('Remove SponsorBlock segments'), findsOneWidget);
+    await player.seed(player.state.copyWith(
+        currentlyPlaying: next,
+        playedVideos: [song.videoId],
+        playQueue: ListQueue<String>()));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text('Download'));
+      await tester.pumpAndSettle();
+      await db.getServers();
+    });
+    expect(downloads.requests, isEmpty);
+    expect(db.getDownloadByVideoId(next.videoId), isNull);
+  });
+
+  testWidgets('queue options reflect advancement while the menu is open',
+      (tester) async {
+    await pump(tester, child: const MusicQueue());
+    await tap(tester, 'music-queue-options');
+    await tester.pumpAndSettle();
+    expect(find.textContaining('0 of 1'), findsOneWidget);
+    final action = find.byKey(const ValueKey('music-queue-download-upcoming'));
+    expect(tester.widget<ListTile>(action).enabled, isFalse);
+    await player.seed(player.state.copyWith(
+        currentlyPlaying: next,
+        playedVideos: [song.videoId],
+        playQueue: ListQueue<String>()));
+    await tester.pumpAndSettle();
+    expect(
+        find.text('0 of 0 upcoming songs available offline'), findsOneWidget);
+    expect(tester.widget<ListTile>(action).enabled, isFalse);
+  });
+
   testWidgets('queue summary identifies downloaded and device-file queues',
       (tester) async {
     const downloaded = DownloadedVideo(
@@ -6460,6 +6937,41 @@ void main() {
     expect(missing, findsNothing);
     expect(row(pinnedId).onTap, isNotNull);
     expect(row(next.videoId).onTap, isNotNull);
+  });
+
+  testWidgets('Retry selects the failed occurrence among duplicate songs',
+      (tester) async {
+    await seedSongActions(tester);
+    final queue = assignPlaybackQueueIds([songActionsTrack, songActionsTrack]);
+    final failed = playbackQueueId(queue.first);
+    final playing = playbackQueueId(queue.last);
+    player.unavailableOccurrence = failed;
+    await player.seed(player.state.copyWith(
+      videos: queue,
+      playedVideos: [failed],
+      currentlyPlaying: queue.last,
+      playQueue: ListQueue<String>(),
+    ));
+    await pump(tester, child: const MusicQueue());
+
+    final failedRow = find.byKey(ValueKey('music-queue-$failed'));
+    final retry =
+        find.descendant(of: failedRow, matching: find.byTooltip('Retry'));
+    expect(retry, findsOneWidget);
+    expect(
+        find.descendant(
+            of: failedRow, matching: find.text('Could not start this song.')),
+        findsOneWidget);
+    expect(find.byKey(ValueKey('music-queue-retry-$playing')), findsNothing);
+    await chooseAndWait(tester, retry, () {
+      if (player.state.currentQueueId != failed) return false;
+      // Only the queue view is mounted. Supply the decoder's ready event
+      // so the player completes the retried selection.
+      player.setEvent(const MediaEvent(state: MediaState.ready));
+      return true;
+    });
+    expect(player.musicSelectionFeedback.value, isNull);
+    expect(player.state.playQueue, [playing]);
   });
 
   testWidgets('wide touch keeps Now Playing and the ordered queue side by side',
@@ -6967,36 +7479,64 @@ void main() {
         (tester) async {
       await pump(tester, size: size);
       await skipSponsor(tester);
-      expect(find.text('Sponsor skipped'), findsOneWidget);
+      final locals =
+          AppLocalizations.of(tester.element(find.byType(MusicPlayer)))!;
+      final description = find.text(locals
+          .sponsorSkippedCategory(locals.sponsorBlockCategoryMusicOffTopic));
+      final action = find.text(locals.sponsorPlayOnce);
+      expect(description, findsOneWidget);
+      expect(tester.getSemantics(description).flagsCollection.isLiveRegion,
+          isTrue);
       expect(
-          find.byWidgetPredicate((widget) =>
-              widget is Semantics && widget.properties.liveRegion == true),
-          findsOneWidget);
+          tester
+              .getSemantics(action)
+              .getSemanticsData()
+              .hasAction(SemanticsAction.tap),
+          isTrue);
       if (find.byType(MusicQueue).evaluate().isEmpty) {
         await tap(tester, 'music-player-queue');
       }
       expect(find.byType(MusicQueue), findsOneWidget);
-      final notice = tester.getRect(find.text('Sponsor skipped'));
-      expect(notice.top, greaterThanOrEqualTo(0));
-      expect(notice.bottom, lessThan(size.height));
-      await tester.pump(const Duration(seconds: 3));
-      expect(find.text('Sponsor skipped'), findsNothing);
+      expect(action.hitTestable(), findsOneWidget);
+      await tester.tap(action);
+      await tester.pump();
+      expect(player.state.position, const Duration(seconds: 10));
+      expect(action, findsNothing);
     });
   }
+
+  testWidgets('Music TV can replay a focused SponsorBlock skip with Select',
+      (tester) async {
+    await pump(tester,
+        size: const Size(960, 640), child: const MusicPlayer(television: true));
+    await skipSponsor(tester);
+    final action = find.text('Play once');
+    final focus = Focus.of(tester.element(action));
+    focus.requestFocus();
+    await tester.pump();
+    expect(focus.hasPrimaryFocus, isTrue);
+    await tester.pump(const Duration(seconds: 11));
+    expect(action.hitTestable(), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pump();
+    expect(player.state.position, const Duration(seconds: 10));
+    expect(action, findsNothing);
+  });
 
   testWidgets('skip feedback persists through events and restarts its timeout',
       (tester) async {
     await pump(tester);
     await skipSponsor(tester);
-    await tester.pump(const Duration(seconds: 2));
+    final action = find.text('Play once');
+    await tester.pump(const Duration(seconds: 7));
     player.setEvent(const MediaEvent(state: MediaState.playing));
     await tester.pump();
-    expect(find.text('Sponsor skipped'), findsOneWidget);
-    await skipSponsor(tester);
-    await tester.pump(const Duration(seconds: 2));
-    expect(find.text('Sponsor skipped'), findsOneWidget);
-    await tester.pump(const Duration(seconds: 1));
-    expect(find.text('Sponsor skipped'), findsNothing);
+    expect(action, findsOneWidget);
+    await skipSponsor(tester, start: 40);
+    await tester.pump(const Duration(seconds: 5));
+    expect(action, findsOneWidget);
+    await tester.pump(const Duration(seconds: 6));
+    expect(action, findsNothing);
   });
 
   testWidgets('skip feedback clears for duplicate queue entries and disposal',
@@ -7006,16 +7546,15 @@ void main() {
         player.state.copyWith(videos: songs, currentlyPlaying: songs.first));
     await pump(tester);
     await skipSponsor(tester);
-    expect(find.text('Sponsor skipped'), findsOneWidget);
+    final action = find.text('Play once');
+    expect(action, findsOneWidget);
     await player.seed(player.state.copyWith(currentlyPlaying: songs.last));
     await tester.pump();
-    expect(find.text('Sponsor skipped'), findsNothing);
-    player.setEvent(const MediaEvent(state: MediaState.playing));
+    expect(action, findsNothing);
     await skipSponsor(tester);
-    expect(find.text('Sponsor skipped'), findsOneWidget);
-    expect(find.byType(MusicSponsorNotice), findsOneWidget);
+    expect(action, findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
-    await tester.pump(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 11));
     expect(tester.takeException(), isNull);
   });
 

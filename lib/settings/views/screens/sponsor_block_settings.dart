@@ -11,7 +11,12 @@ import 'settings.dart';
 
 @RoutePage()
 class SponsorBlockSettingsScreen extends StatelessWidget {
-  const SponsorBlockSettingsScreen({super.key});
+  final FocusNode? _firstCategoryFocus;
+
+  const SponsorBlockSettingsScreen({super.key}) : _firstCategoryFocus = null;
+
+  const SponsorBlockSettingsScreen.focused(FocusNode focusNode, {super.key})
+      : _firstCategoryFocus = focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -23,31 +28,47 @@ class SponsorBlockSettingsScreen extends StatelessWidget {
       builder: (context, state) {
         var cubit = context.read<SettingsCubit>();
         return Scaffold(
-            appBar: AppBar(
-              title: const Text('SponsorBlock'),
-            ),
-            backgroundColor: colorScheme.surface,
-            body: SafeArea(
-              bottom: false,
-              child:
-                  SettingsList(lightTheme: theme, darkTheme: theme, sections: [
+          appBar: AppBar(title: const Text('SponsorBlock')),
+          backgroundColor: colorScheme.surface,
+          body: SafeArea(
+            bottom: false,
+            child: SettingsList(
+              lightTheme: theme,
+              darkTheme: theme,
+              sections: [
                 SettingsSection(
-                    title: Text(locals.sponsorBlockSettingsQuickDescription),
-                    tiles: SponsorSegmentType.values
-                        .map((t) => SettingsTile.switchTile(
-                              initialValue: t.isEnabled(
-                                  state.settings[t.settingsName()]?.value),
-                              onToggle: (bool value) => cubit.saveSetting(
-                                  SettingsValue(
-                                      t.settingsName(), value.toString())),
-                              title:
-                                  Text(SponsorSegmentType.getLabel(t, locals)),
-                              description: Text(
-                                  SponsorSegmentType.getDescription(t, locals)),
-                            ))
-                        .toList()),
-              ]),
-            ));
+                  title: Text(locals.sponsorBlockSharedCategories),
+                  tiles: [
+                    for (final type in SponsorSegmentType.values)
+                      CustomSettingsTile(
+                        child: SwitchListTile.adaptive(
+                          key: ValueKey(type.settingsName()),
+                          focusNode: type == SponsorSegmentType.values.first
+                              ? _firstCategoryFocus
+                              : null,
+                          value: type.isEnabled(
+                            state.settings[type.settingsName()]?.value,
+                          ),
+                          onChanged: (value) => cubit.saveSetting(
+                            SettingsValue(
+                              type.settingsName(),
+                              value.toString(),
+                            ),
+                          ),
+                          title: Text(
+                            SponsorSegmentType.getLabel(type, locals),
+                          ),
+                          subtitle: Text(
+                            SponsorSegmentType.getDescription(type, locals),
+                          ),
+                        ),
+                      ),
+                  ],
+                ),
+              ],
+            ),
+          ),
+        );
       },
     );
   }

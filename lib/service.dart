@@ -468,7 +468,8 @@ class Service {
 
   dynamic handleResponse(Response response) => _handleResponse(response);
 
-  dynamic _handleResponse(Response response, {bool privateSuggestion = false}) {
+  dynamic _handleResponse(Response response,
+      {bool privateSuggestion = false, String? logRoute}) {
     final body = utf8
         .decode(response.bodyBytes, allowMalformed: response.statusCode == 429)
         .trim();
@@ -477,9 +478,12 @@ class Service {
         response.statusCode >= 200 && response.statusCode < 300;
     final isHtml = contentType.contains('html') || body.startsWith('<');
 
-    final routeForLog = privateSuggestion
-        ? 'GET $urlSearchSuggestions'
-        : '${response.request?.method} ${urlFormatForLog(response.request?.url)}';
+    // Redirect targets can carry signed queries or private path segments.
+    // Keep the original API route available for diagnostics.
+    final publicRoute = privateSuggestion ? urlSearchSuggestions : logRoute;
+    final routeForLog = publicRoute == null
+        ? '${response.request?.method} ${urlFormatForLog(response.request?.url)}'
+        : 'GET $publicRoute';
     log.info('Response from $routeForLog, status: ${response.statusCode}');
 
     final json = _decodeJsonResponse(
@@ -515,7 +519,7 @@ class Service {
 
     if (!isSuccessful) {
       final message = _errorMessage(
-          privateSuggestion ? null : json, isHtml, response.statusCode);
+          publicRoute != null ? null : json, isHtml, response.statusCode);
 
       log.severe(message);
       throw InvidiousServiceError(
@@ -541,7 +545,7 @@ class Service {
     }
 
     throw InvidiousServiceError(
-        privateSuggestion
+        publicRoute != null
             ? 'Expected a JSON response.'
             : 'Expected JSON but received '
                 '${contentType.isEmpty ? 'an unknown content type' : contentType}',
@@ -606,12 +610,15 @@ class Service {
       if (queryParameters.isNotEmpty) {
         uri = uri.replace(queryParameters: queryParameters);
       }
-      final logUri = baseUrl == urlSearch ||
-              baseUrl == urlGetChannelSearch ||
-              baseUrl == urlResolveContent
-          ? uri.replace(query: '')
-          : uri;
-      log.info('calling ${urlFormatForLog(logUri)}');
+      if (baseUrl == urlSearch || baseUrl == urlGetVideo) {
+        log.info('calling $baseUrl');
+      } else {
+        final logUri =
+            baseUrl == urlGetChannelSearch || baseUrl == urlResolveContent
+                ? uri.replace(query: '')
+                : uri;
+        log.info('calling ${urlFormatForLog(logUri)}');
+      }
 
       var headers = Map<String, String>.from(server.customHeaders);
       if (!headers.keys.any((name) => name.toLowerCase() == 'accept')) {
@@ -643,7 +650,10 @@ class Service {
           server: server);
     } catch (err) {
       log.severe(
-          'Couldn\'t build url', baseUrl == urlSearchSuggestions ? null : err);
+          'Couldn\'t build url',
+          const {urlSearchSuggestions, urlSearch, urlGetVideo}.contains(baseUrl)
+              ? null
+              : err);
       rethrow;
     }
   }
@@ -902,6 +912,7 @@ class Service {
       if (!active()) throw StateError('The video load was cancelled.');
       try {
         video = await _getVideoMetadata(videoId, playback?.server ?? server,
+            requireAvailableMusic: !enrichResults && serverOverride == null,
             backendRequest: playback ?? initialRequest,
             onBackendRequest: onBackendRequest,
             loadObserver: observer,
@@ -979,6 +990,7 @@ class Service {
       Video loaded;
       try {
         loaded = await _getVideoMetadata(videoId, playback.server,
+            requireAvailableMusic: !enrichResults,
             backendRequest: playback,
             onBackendRequest: onBackendRequest,
             metadataRetry: playback.canRetry
@@ -1054,6 +1066,7 @@ class Service {
 
   Future<Video> _getVideoMetadata(String videoId, Server server,
       {BackendPlayback? backendRequest,
+      bool requireAvailableMusic = false,
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver,
       Future<void> Function()? beforeRequest,
@@ -1069,6 +1082,13 @@ class Service {
     if (video.videoId != videoId) {
       throw const FormatException('The server returned another video.');
     }
+    // Some instances return this exact placeholder in a successful response.
+    // Keep it visible to browse APIs, but never substitute the queue's saved
+    // title and send a private upload to the decoder as an empty source.
+    if (requireAvailableMusic && video.title == privateVideoString) {
+      throw InvidiousServiceError('Video unavailable',
+          statusCode: 404, errorCode: 'Video unavailable');
+    }
     return video;
   }
 
@@ -1081,7 +1101,7 @@ class Service {
 
     final Object? json;
     try {
-      json = handleResponse(response);
+      json = _handleResponse(response, logRoute: urlGetVideo);
     } on InvidiousServiceError catch (error) {
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
@@ -1391,6 +1411,7 @@ class Service {
         Video loaded;
         try {
           loaded = await _getVideoMetadata(video.videoId, next.server,
+              requireAvailableMusic: video.musicMetadata != null,
               backendRequest: next,
               onBackendRequest: onRetry,
               metadataRetry: next.canRetry
@@ -1485,6 +1506,7 @@ class Service {
     final Video loaded;
     try {
       loaded = await _getVideoMetadata(original.videoId, server,
+          requireAvailableMusic: original.musicMetadata != null,
           backendRequest: route,
           loadObserver: VideoLoadObserver(isCurrent: admitted, onRetry: () {}),
           metadataRetry: _MetadataRetry.none);
@@ -1539,6 +1561,7 @@ class Service {
     final Video loaded;
     try {
       loaded = await _getVideoMetadata(video.videoId, connection.server,
+          requireAvailableMusic: video.musicMetadata != null,
           backendRequest: connection,
           loadObserver: VideoLoadObserver(isCurrent: active, onRetry: () {}),
           metadataRetry: _MetadataRetry.none);
@@ -2300,7 +2323,7 @@ class Service {
         type: type, page: page, region: region, serverOverride: server);
     final response = await _get(request, cache: true, beforeRequest: check);
     await check();
-    final data = handleResponse(response);
+    final data = _handleResponse(response, logRoute: urlSearch);
     if (data is! List<Object?>) {
       throw const FormatException('Invalid music search results.');
     }
@@ -2346,7 +2369,7 @@ class Service {
         serverOverride: serverOverride,
         region: db.getSettings(browsingCountry)?.value ?? 'US');
     final response = await _get(req, cache: true, beforeRequest: beforeRequest);
-    Iterable i = handleResponse(response);
+    Iterable i = _handleResponse(response, logRoute: urlSearch);
     // only getting videos for now
     SearchResults results = SearchResults();
     try {
@@ -3016,13 +3039,14 @@ class Service {
 
   Future<VideosWithContinuation> getMusicChannelVideos(String channelId,
           Server server, Future<void> Function() beforeRequest,
-          {String? continuation}) =>
+          {String? continuation, void Function(List<Video>)? onSourceVideos}) =>
       _getChannelVideos(channelId, continuation,
           saveLastSeen: false,
           serverOverride: server,
           sortBy: ChannelSortBy.popular,
           enrichResults: false,
-          beforeRequest: beforeRequest);
+          beforeRequest: beforeRequest,
+          onSourceVideos: onSourceVideos);
 
   Future<VideosWithContinuation> _getChannelVideos(
       String channelId, String? continuation,
@@ -3030,7 +3054,8 @@ class Service {
       required Server? serverOverride,
       required ChannelSortBy sortBy,
       required bool enrichResults,
-      Future<void> Function()? beforeRequest}) async {
+      Future<void> Function()? beforeRequest,
+      void Function(List<Video>)? onSourceVideos}) async {
     final req = await buildRequest(urlGetChannelVideos,
         pathParams: {':id': channelId},
         query: {
@@ -3049,6 +3074,7 @@ class Service {
       data.remove('continuation');
     }
     var videosWithContinuation = VideosWithContinuation.fromJson(data);
+    onSourceVideos?.call(videosWithContinuation.videos);
     videosWithContinuation.videos = (await postProcessVideos(
             videosWithContinuation.videos,
             enrichResults: enrichResults))
@@ -3077,6 +3103,7 @@ class Service {
     required Server server,
     required int page,
     required Future<void> Function() beforeRequest,
+    void Function(List<Object?> rows)? onSourceRows,
   }) async {
     if (!canSearchChannel(channelId) ||
         query.trim().isEmpty ||
@@ -3104,6 +3131,7 @@ class Service {
     if (data is! List) {
       throw const FormatException('Invalid channel search results.');
     }
+    onSourceRows?.call(data);
     final videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
     final videos = <Video>[
       for (final row in data)

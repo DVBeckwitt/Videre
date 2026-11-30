@@ -39,6 +39,7 @@ import 'music_discovery_song_selection.dart';
 import 'music_dismissal_notice.dart';
 import 'music_library_actions.dart';
 import 'music_recommendation_collection.dart';
+import 'music_selection_row.dart';
 import 'music_song_selection_bar.dart';
 import '../screens/music.dart';
 
@@ -127,7 +128,6 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   List<MusicTrack> _subscribedMusic = const [];
   bool _active = false;
   bool _pageVisible = false;
-  bool _openingSpeedDial = false;
   int _subscriptionLoad = 0;
   late int _tasteGeneration;
   late int _dismissalRevision;
@@ -410,16 +410,25 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       MusicTrack track, Iterable<MusicTrack> tracks, String queueTitle,
       {MusicCardOrigin? cardOrigin}) async {
     if (!_current) return;
-    final songs = _recommendations.eligibleMusic(tracks);
-    final index = songs.indexWhere((song) => song.videoId == track.videoId);
-    if (index < 0) return;
+    final selected = _recommendations
+        .eligibleMusic(tracks)
+        .where((song) => song.videoId == track.videoId)
+        .firstOrNull;
+    if (selected == null) return;
+    final queue = [selected.toVideo()];
+    if (cardOrigin != null) {
+      return MusicScreen.openSongFromRow(context,
+          queue: queue,
+          queueTitle: queueTitle,
+          startIndex: 0,
+          cardOrigin: cardOrigin,
+          occurrence: musicCardOccurrence(cardOrigin, selected.title));
+    }
     await context.router.push(MusicRoute(
-        videoId: track.videoId,
-        artistCredits: songs[index].artistCredits,
-        queue: [for (final song in songs) song.toVideo()],
-        queueTitle: queueTitle,
-        cardOrigin: cardOrigin,
-        startIndex: index));
+        videoId: selected.videoId,
+        artistCredits: selected.artistCredits,
+        queue: queue,
+        queueTitle: queueTitle));
   }
 
   Future<void> _openQuickPick(MusicTrack track) async {
@@ -471,8 +480,10 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
               .toList()
           : const [];
 
+  bool _openingRandomPick = false;
+
   Future<void> _openSpeedDial({String? videoId}) async {
-    if (!_active || !_current || _openingSpeedDial) return;
+    if (!_active || !_current || videoId == null && _openingRandomPick) return;
     // Resolve the recording from the current profile's pool at activation.
     final tracks = _eligible(_candidates.localMusic());
     if (tracks.isEmpty) return;
@@ -485,13 +496,13 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         : queue.where((track) => track.videoId == videoId).firstOrNull;
     if (track == null) return;
     final locals = AppLocalizations.of(context)!;
-    _openingSpeedDial = true;
+    if (random) _openingRandomPick = true;
     try {
       await _open(
           track, queue, random ? locals.musicRandomPick : locals.musicSpeedDial,
           cardOrigin: random ? null : _speedDialOrigin(track));
     } finally {
-      _openingSpeedDial = false;
+      if (random) _openingRandomPick = false;
     }
   }
 
@@ -503,13 +514,19 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     final index =
         from == null ? 0 : songs.indexWhere((track) => track.videoId == from);
     if (index < 0) return;
+    if (songTap) {
+      return selectMusicRow(
+          context,
+          musicCardOccurrence(origin, songs[index].title),
+          (active) => MusicScreen.playResultSong(
+              context, songs[index].toVideo(),
+              queueTitle: shelf.title, cardOrigin: origin, isCurrent: active),
+          isCurrent: () => _current);
+    }
     try {
       await MusicScreen.playTracks(
           context, [for (final track in songs) track.toVideo()],
-          queueTitle: shelf.title,
-          startIndex: index,
-          cardOrigin: origin,
-          songTap: songTap);
+          queueTitle: shelf.title, startIndex: index, cardOrigin: origin);
     } catch (_) {
       if (mounted && _current) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -691,7 +708,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
           itemBuilder: (context, index) {
             final song = tracks[index];
             final cardOrigin = origin(song.videoId);
-            Future<void> start() => _playShelf(shelf, cardOrigin);
+            Future<void> start() =>
+                _playShelf(shelf, cardOrigin, songTap: true);
             final recommendation = MusicSongRecommendation(
               isCurrent: () => _current,
               onSnooze: () => showMusicDiscoverySnooze(
@@ -715,7 +733,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
                     )
                   : MusicSongSelectButton(
                       selected: selected, onPressed: select),
-              onOpen: () => _playShelf(shelf, cardOrigin, songTap: true),
+              onOpen: start,
               selected: selected,
               onSelect: select,
             );
@@ -1224,22 +1242,24 @@ class _QuickPickRow extends StatelessWidget {
         },
         leading: SizedBox.square(
             dimension: compact ? 40 : 48,
-            child: CommunityMusicArtwork(
-                videoId: track.videoId,
-                music: track.musicMetadata,
-                durationSeconds: track.durationSeconds,
-                fallback: images.isEmpty
-                    ? DecoratedBox(
-                        decoration: BoxDecoration(
-                            color: theme.colorScheme.surfaceContainerHigh,
-                            borderRadius: BorderRadius.circular(6)),
-                        child: const Icon(Icons.music_note_rounded),
-                      )
-                    : Thumbnail(
-                        musicArtwork: true,
-                        images: images,
-                        decoration: BoxDecoration(
-                            borderRadius: BorderRadius.circular(6))))),
+            child: MusicSelectionRowIndicator(
+                occurrence: musicCardOccurrence(origin, track.title),
+                child: CommunityMusicArtwork(
+                    videoId: track.videoId,
+                    music: track.musicMetadata,
+                    durationSeconds: track.durationSeconds,
+                    fallback: images.isEmpty
+                        ? DecoratedBox(
+                            decoration: BoxDecoration(
+                                color: theme.colorScheme.surfaceContainerHigh,
+                                borderRadius: BorderRadius.circular(6)),
+                            child: const Icon(Icons.music_note_rounded),
+                          )
+                        : Thumbnail(
+                            musicArtwork: true,
+                            images: images,
+                            decoration: BoxDecoration(
+                                borderRadius: BorderRadius.circular(6)))))),
         title: Text(pick.item.title,
             maxLines: titleLines,
             overflow: TextOverflow.ellipsis,

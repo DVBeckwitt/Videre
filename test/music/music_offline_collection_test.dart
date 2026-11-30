@@ -10,6 +10,7 @@ import 'package:clipious/music/services/music_offline_collection.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
@@ -127,6 +128,72 @@ void main() {
         isCurrent: () => true,
       );
 
+  Future<Set<String>> readyQueue(List<IdedVideo> entries) =>
+      verifiedOfflineMusicQueueIds(
+        database: database,
+        session: session,
+        entries: entries,
+        isCurrent: () => true,
+      );
+
+  test('queue verifies saved files per occurrence and respects source pins',
+      () async {
+    final file = _download();
+    final entries = [
+      file,
+      file.copyWith(queueEntryId: 'exact-song#1'),
+      file.copyWith(queueEntryId: 'exact-song#2', profileId: 'other-profile'),
+      file.copyWith(queueEntryId: 'exact-song#3', downloadComplete: false),
+      file.copyWith(queueEntryId: 'exact-song#4', storageUri: 'old-document'),
+      file.copyWith(
+          queueEntryId: 'exact-song#5',
+          explicitMusicDownload: musicDownloadFileFingerprint(file, 'c' * 64)),
+      _song.copyWith(queueEntryId: 'premiere', isUpcoming: true),
+    ];
+    await database.upsertDownload(file);
+    expect(await readyQueue(entries), {'exact-song', 'exact-song#1'});
+    fileIdentity = null;
+    expect(await readyQueue(entries), isEmpty);
+  });
+
+  test('an explicitly queued legacy file must still be readable', () async {
+    final file = _download().copyWith(playbackProvenance: null);
+    await database.upsertDownload(file);
+    messenger.setMockMethodCallHandler(
+        downloadChannel,
+        (call) async => {
+              if (fileIdentity case final id?)
+                _song.videoId: {'identity': id, 'byteLength': 50},
+            });
+    expect(await readyQueue([file, _song.copyWith(queueEntryId: 'remote')]),
+        {_song.videoId});
+    fileIdentity = null;
+    expect(await readyQueue([file]), isEmpty);
+  });
+
+  test('queue counts only complete entries in the native cache catalog',
+      () async {
+    final rendition = 'e' * 64;
+    final pinned = CachedMusicPlayback(cachedMusicOwner(_server)!, 'f' * 64);
+    final entries = [
+      _song,
+      _song.copyWith(queueEntryId: 'repeat'),
+      _song.copyWith(queueEntryId: 'filtered', filterHide: true),
+      _song.copyWith(queueEntryId: 'different-cache', playbackSourceId: pinned),
+    ];
+    expect(await readyQueue(entries), isEmpty);
+    cachedSongs = [
+      {
+        'videoId': _song.videoId,
+        'title': 'Cached title',
+        'artist': 'An artist',
+        'lengthSeconds': 20,
+        'rendition': rendition,
+      },
+    ];
+    expect(await readyQueue(entries), {_song.videoId, 'repeat'});
+  });
+
   test('pins a verified complete download and keeps duplicate occurrences',
       () async {
     final file = _download();
@@ -200,6 +267,7 @@ void main() {
       queueEntryId: 'device-occurrence',
     );
     var authorized = true;
+    var fileReadable = true;
     var grantChecks = 0;
     messenger.setMockMethodCallHandler(deviceChannel, (call) async {
       switch (call.method) {
@@ -220,13 +288,19 @@ void main() {
           ];
         case 'pendingRenames':
           return [];
+        case 'readTrackAudioFormat':
+          return fileReadable ? {'codecMimeType': 'audio/opus'} : null;
       }
       throw MissingPluginException();
     });
 
     expect(await resolve([device]), [device]);
+    expect(await readyQueue([device, device.copyWith(queueEntryId: 'copy')]),
+        {'device-occurrence', 'copy'});
+    fileReadable = false;
+    expect(await readyQueue([device]), isEmpty);
     authorized = false;
     expect(await resolve([device]), [null]);
-    expect(grantChecks, 2);
+    expect(grantChecks, 4);
   });
 }

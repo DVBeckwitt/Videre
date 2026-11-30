@@ -1,3 +1,4 @@
+import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -7,6 +8,7 @@ import 'package:clipious/music/models/local_music_artist.dart';
 import 'package:clipious/music/models/local_music_browse.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
+import 'package:clipious/music/models/music_song_tap_queue_scope.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/music_library_search.dart';
@@ -39,7 +41,9 @@ class _App extends Cubit<AppState> implements AppCubit {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   @override
@@ -57,6 +61,15 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   bool? lastSongTap;
   bool? lastRetainQueueOrder;
   int playCalls = 0;
+  final resultSongs = <String>[];
+
+  @override
+  Future<void> playOnDeviceResultSong(OnDeviceMusicEntry song,
+      {String? queueTitle, bool Function()? isCurrent}) {
+    resultSongs.add(song.title);
+    return playOnDeviceMusic([song],
+        queueTitle: queueTitle, isCurrent: isCurrent, songTap: true);
+  }
 
   void showTrack(LocalMusicTrack track) => emit(state.copyWith(
         offlineCurrentlyPlaying: localMusicPlaybackEntry(track, db.profileId),
@@ -229,6 +242,8 @@ void main() {
 
   testWidgets('search a device artist’s songs and releases by membership',
       (tester) async {
+    await tester.runAsync(() =>
+        settings.setMusicSongTapQueueScope(MusicSongTapQueueScope.allSongs));
     rows[3] = {
       ...song(4, 'Guest opening', 'Other', 'Other', unrelatedAlbumKey),
       'album': 'Other release',
@@ -242,14 +257,14 @@ void main() {
     final field = find.byKey(const ValueKey('music-artist-search-query'));
     await tester.tap(open);
     await tester.pumpAndSettle();
-    await tester.enterText(field, 'Guest opening');
+    await tester.enterText(field, 'Guest');
     await tester.pumpAndSettle();
-    expect(find.text('Guest opening'), findsNWidgets(2)); // Field and song.
-    expect(find.text('Guest reprise'), findsNothing);
+    expect(find.text('Guest opening'), findsOneWidget);
+    expect(find.text('Guest reprise'), findsOneWidget);
     await tester.tap(find.widgetWithText(ListTile, 'Guest opening'));
     await tester.pumpAndSettle();
     expect(player.queue.map((entry) => entry.title), ['Guest opening']);
-    expect(player.lastSongTap, isTrue);
+    expect(player.resultSongs, ['Guest opening']);
 
     await tester.enterText(field, 'other release');
     await tester.pumpAndSettle();

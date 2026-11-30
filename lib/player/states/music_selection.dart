@@ -1,0 +1,80 @@
+part of 'player.dart';
+
+/// Music rows can resolve a route asynchronously before they reach a player
+/// entry point. Carry the initiating tap across those awaits, including when
+/// an older resolver finishes after a newer row was tapped.
+class _MusicTap {
+  final PlayerCubit owner;
+  final MusicSelectionOccurrence occurrence;
+  final Future<void> Function(bool Function() current) play;
+  final bool Function()? isCurrent;
+  final Object scope;
+  final done = Completer<void>();
+  int? openingGeneration;
+  bool committed = false;
+
+  _MusicTap(this.owner, this.occurrence, this.play, this.isCurrent, this.scope);
+
+  bool get current =>
+      identical(this, owner._musicTap) &&
+      owner._playbackSessionScope == scope &&
+      (committed || isCurrent?.call() != false);
+
+  void finish() {
+    if (!done.isCompleted) done.complete();
+  }
+}
+
+extension on PlayerCubit {
+  _MusicTap? get _originatingMusicTap {
+    final tap = Zone.current[_MusicTap] as _MusicTap?;
+    return identical(tap?.owner, this) ? tap : null;
+  }
+
+  Future<void> _runMusicTap(_MusicTap tap) async {
+    try {
+      await runZoned(() => tap.play(() => tap.current),
+          zoneValues: {_MusicTap: tap});
+    } catch (error) {
+      log.fine('Could not open selected song (${error.runtimeType})');
+    } finally {
+      if (identical(tap, _musicTap)) {
+        if (!tap.current) {
+          cancelPendingMusicSelection();
+        } else if (!tap.committed) {
+          _failMusicTap(tap);
+        } else if (musicSelectionFeedback.value == null) {
+          _retireMusicTap();
+        }
+      }
+      tap.finish();
+    }
+  }
+
+  void _retireMusicTap() {
+    final tap = _musicTap;
+    if (tap == null) return;
+    _musicTap = null;
+    _stopObservingMusicSelectionSession();
+    musicSelectionFeedback.value = null;
+    tap.finish();
+  }
+
+  void _failMusicTap(_MusicTap tap) {
+    if (!identical(tap, _musicTap) ||
+        musicSelectionFeedback.value?.failed == true) {
+      return;
+    }
+    tap.openingGeneration = null;
+    if (_preparingSelectedSong) _abandonMusicSelection();
+    musicSelectionFeedback.value =
+        MusicSelectionStatus(tap.occurrence, failed: true);
+  }
+
+  void _completeMusicTap(_MusicTap tap) {
+    if (!identical(tap, _musicTap)) return;
+    tap.openingGeneration = null;
+    musicSelectionFeedback.value = null;
+    if (tap.done.isCompleted) _retireMusicTap();
+  }
+}

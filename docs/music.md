@@ -25,9 +25,16 @@ keeps its query, type filter, and place in the results when you switch.
 
 Choose **All** in Online to see songs, albums, artists, and playlists in
 the instance's order. The first visible item appears under **Top result**.
-Select **Load more** at the end of the results to fetch the next page. If
-that page fails, **Retry** fetches it again and keeps the results you already
-have on screen.
+Scroll or move D-pad focus toward the end of the results to fetch the next
+page. You can also select **Load more**, including when a short or filtered
+list fits on screen. If a page fails, **Retry** fetches it again once the
+instance allows another request. Earlier results stay in place.
+
+Tap a song in Search, artist search, or a discovery shelf to play that song
+on its own. Choose **Start related radio** from its menu to build a mix.
+The tapped row and the player show which song is loading. If another song is
+playing, you can keep listening until the new one starts. After a tap replaces
+a multi-song queue, **Restore previous queue** brings back your place in it.
 
 Tap the selected Music destination again to return to the top. Search keeps
 its query, and Library keeps its current filter and selection.
@@ -183,8 +190,10 @@ to open its public playlist. When the instance confirms a Topic channel,
 Videre can show its uploads and releases even if the channel details are
 unavailable. If its popular uploads are empty or unavailable, **Recent uploads**
 shows recordings from the channel overview or its uploads playlist when the
-instance supplies matching channel IDs. Use **Load more** when another playlist
-page is available. If the instance has no uploads available for a Topic
+instance supplies matching channel IDs. Artist releases, Topic uploads, and
+search results within an artist load more as you scroll or move D-pad focus
+toward the end of their section, when the instance supplies another page.
+If the instance has no uploads available for a Topic
 channel, **Search music by artist name** opens a Music-only search on the same
 instance. Back returns to the original channel.
 
@@ -272,6 +281,14 @@ its position. **Resume listening** in Music Search restores the saved order.
 **Play next** and **Add to queue** copy selected catalog songs or device files
 into the queue in the order shown, without interrupting the song that's playing.
 
+Open **Queue options** to see how many upcoming songs are available offline.
+Each occurrence counts when its full audio is available on this device.
+Buffering the beginning of a song leaves it out of that count. On phones and
+tablets, choose **Download upcoming songs** to download the missing eligible
+songs in playback order. Repeated uploads share one transfer. The audio download
+dialog lets you choose the format and Wi-Fi restriction, with SponsorBlock
+removal enabled by default. **Saved queues** is also available in this menu.
+
 Tap the cover to play or pause. Swipe the artwork or mini player to move
 to an adjacent song in the queue. The full cover shows the neighboring song
 as you pull it into view. A short, slow drag returns to the current song.
@@ -284,10 +301,27 @@ Turn on **Double-tap artwork to seek** to skip back on the cover's left half
 or skip forward on its right half. On songs that can seek, the gesture uses
 your selected seek interval. A single tap plays or pauses after the
 double-tap window.
-While a song plays, Videre prepares the next and previous songs and buffers
-their opening audio. With queue autoplay enabled, the next song uses the same
-buffer when the current song ends. If you swipe before a song is ready, the
-player shows your selection while loading finishes.
+Under **Settings → YT Music → Buffer upcoming songs**, choose **Off**, **1**,
+**3**, or **5**. The default is three. Videre follows the queue's playback
+order and uses available device files, downloads, and cached audio first.
+New openings share the playback cache and follow **Download on Wi-Fi only**.
+The next song can use the existing standby player when the current song ends.
+If the instance reports that an upload is unavailable, preparation can use
+a matching upload of the same recording. The song keeps its queue position.
+The player shows **Playing another upload** when it switches and uses that
+upload's SponsorBlock timings. If Videre finds plausible versions and cannot
+identify the recording confidently, use **Choose another version**.
+
+In YT Music settings, **Skip unavailable songs during autoplay** lets a queue
+advance after recovery fails for one song. A direct tap keeps its Retry action.
+If the instance is down or asks Videre to wait, the queue waits with it.
+
+In **Queue**, choose **Prepare upcoming songs** to check the upcoming window.
+If a song fails, open its row menu and choose **Retry preparation**.
+If the instance asks Videre to wait, retry respects that delay.
+**Start buffered** means its opening is ready and playback may need the
+network to continue. **Available offline** means the full recording is
+available locally. The playback cache can evict prepared audio as it fills.
 
 With the phone locked, queue autoplay follows the same order and song
 transition settings. Use the lock-screen media controls to pause, resume
@@ -689,10 +723,13 @@ Music plays the media streams supplied by Invidious, using Videre's native
 player. It does not use the YouTube Music website's advertising player.
 
 SponsorBlock separately skips community-marked sections within a recording.
-The existing **Settings → Video player → SponsorBlock** choices also apply to
-Music. Paid sponsor segments and **Music: Non-Music Section** are enabled by
+Open **Settings → YT Music → SponsorBlock** or **Settings → Video player →
+SponsorBlock** to edit the same categories for both players. Paid sponsor
+segments and **Music: Non-Music Section** are enabled by
 default unless you have disabled them. Other categories remain optional.
-Music shows a brief **Sponsor skipped** notice after a skip.
+After a skip, Music and Video show which categories were skipped. Choose
+**Play once** to hear or watch the skipped section. Later skips still follow
+your category choices. Audio files with those sections removed cannot replay them.
 Category changes take effect when a track is loaded again. Unknown songs or
 unavailable SponsorBlock data play normally.
 

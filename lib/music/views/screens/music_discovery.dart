@@ -33,10 +33,12 @@ import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_offline_recovery.dart';
 import 'package:clipious/music/views/components/music_recommendation_collection.dart';
 import 'package:clipious/music/views/components/music_recommendation_shelves.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_saved_song_removal.dart';
 import 'package:clipious/music/views/components/music_starter_artists.dart';
 import 'package:clipious/music/views/components/music_track_results.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
+import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart' show PlayerCubit;
@@ -466,11 +468,12 @@ class _SavedSongs extends StatelessWidget {
                                   session, context.read<AppCubit>().state)) {
                             return;
                           }
+                          final saved = preview()
+                              .where((entry) => entry.id == song.id)
+                              .firstOrNull;
+                          if (saved == null) return;
                           await _openSong(
-                              context,
-                              song.id,
-                              preview().map((entry) => entry.toVideo()),
-                              locals.musicSavedSongs,
+                              context, saved.toVideo(), locals.musicSavedSongs,
                               cardOrigin: cardOrigin);
                         },
                       ),
@@ -601,28 +604,31 @@ class _SavedSongRow extends StatelessWidget {
               EdgeInsets.symmetric(vertical: compact ? 4 : 6, horizontal: 2),
           child: Row(
             children: [
-              ExcludeSemantics(
-                child: SizedBox.square(
-                  dimension: compact ? 40 : 48,
-                  child: CommunityMusicArtwork(
-                      videoId: song.id,
-                      music: song.toVideo().musicMetadata!,
-                      durationSeconds: song.durationSeconds,
-                      fallback: covers.isEmpty
-                          ? DecoratedBox(
-                              decoration: BoxDecoration(
-                                color: colors.surfaceContainerHighest,
-                                borderRadius: BorderRadius.circular(6),
-                              ),
-                              child: Icon(Icons.music_note_rounded,
-                                  color: colors.onSurfaceVariant),
-                            )
-                          : Thumbnail(
-                              musicArtwork: true,
-                              images: covers,
-                              decoration: BoxDecoration(
-                                  borderRadius: BorderRadius.circular(6)),
-                            )),
+              SizedBox.square(
+                dimension: compact ? 40 : 48,
+                child: MusicSelectionRowIndicator(
+                  occurrence:
+                      musicCardOccurrence(cardOrigin, song.displayTitle),
+                  child: ExcludeSemantics(
+                      child: CommunityMusicArtwork(
+                          videoId: song.id,
+                          music: song.toVideo().musicMetadata!,
+                          durationSeconds: song.durationSeconds,
+                          fallback: covers.isEmpty
+                              ? DecoratedBox(
+                                  decoration: BoxDecoration(
+                                    color: colors.surfaceContainerHighest,
+                                    borderRadius: BorderRadius.circular(6),
+                                  ),
+                                  child: Icon(Icons.music_note_rounded,
+                                      color: colors.onSurfaceVariant),
+                                )
+                              : Thumbnail(
+                                  musicArtwork: true,
+                                  images: covers,
+                                  decoration: BoxDecoration(
+                                      borderRadius: BorderRadius.circular(6)),
+                                ))),
                 ),
               ),
               const SizedBox(width: 12),
@@ -1275,11 +1281,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                     Future<void> open() async {
                       if (context.mounted && currentSong()) {
                         await _openSong(
-                            context,
-                            song.videoId,
-                            playable(artist, batch.songs)
-                                .map((track) => track.toVideo()),
-                            locals.musicDiscover,
+                            context, song.toVideo(), locals.musicDiscover,
                             cardOrigin: cardOrigin);
                       }
                     }
@@ -1623,19 +1625,15 @@ class _MusicExploreState extends State<_MusicExplore>
   }
 }
 
-Future<void> _openSong(BuildContext context, String videoId,
-    Iterable<Video> songs, String queueTitle,
+Future<void> _openSong(BuildContext context, Video song, String queueTitle,
     {required MusicCardOrigin cardOrigin}) async {
-  final queue = songs.toList(growable: false);
-  final index = queue.indexWhere((video) => video.videoId == videoId);
-  if (index < 0) return;
-  await context.router.push(MusicRoute(
-      videoId: videoId,
-      artistCredits: queue[index].musicMetadata?.artistCredits ?? const [],
-      queue: queue,
+  await MusicScreen.openSongFromRow(context,
+      queue: [song],
       queueTitle: queueTitle,
       cardOrigin: cardOrigin,
-      startIndex: index));
+      occurrence: musicCardOccurrence(
+          cardOrigin, song.musicMetadata?.title ?? song.title ?? song.videoId),
+      startIndex: 0);
 }
 
 class _DiscoveryScroll extends StatelessWidget {
@@ -2045,10 +2043,9 @@ class _FreshSelectionState extends State<_FreshSelection>
                   entryId: track.videoId,
                 );
                 Future<void> open() async {
-                  if (!current()) return;
-                  final playable = recommendations.eligibleMusic(tracks);
-                  await _openSong(context, track.videoId,
-                      playable.map((track) => track.toVideo()), chartTitle,
+                  if (!current() ||
+                      recommendations.eligibleMusic([track]).isEmpty) return;
+                  await _openSong(context, track.toVideo(), chartTitle,
                       cardOrigin: cardOrigin);
                 }
 

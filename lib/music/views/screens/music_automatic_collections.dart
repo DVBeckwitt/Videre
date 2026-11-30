@@ -23,6 +23,7 @@ import '../../services/music_listening_history.dart';
 import '../components/local_music_folder.dart' show supportsLocalMusicFolders;
 import '../components/music_collection_panes.dart';
 import '../components/music_derived_song_selection.dart';
+import '../components/music_selection_row.dart';
 import '../components/music_library_actions.dart';
 import '../components/music_song_selection_bar.dart';
 import 'music.dart';
@@ -196,11 +197,11 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
     }
   }
 
-  void _playSongs(List<Video> songs, String title,
+  Future<void> _playSongs(List<Video> songs, String title,
       {int index = 0, bool shuffle = false}) {
     final queue = shuffle ? (songs.toList()..shuffle()) : songs;
-    unawaited(_play(() => MusicScreen.playTracks(context, queue,
-        queueTitle: title, startIndex: index)));
+    return MusicScreen.playTracks(context, queue,
+        queueTitle: title, startIndex: index);
   }
 
   OnDeviceMusicEntry? _deviceEntry(MusicLibraryEntry song) {
@@ -209,21 +210,29 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
     return track == null ? null : OnDeviceMusicEntry.device(track);
   }
 
-  void _playDevice(List<MusicLibraryEntry> songs, String title,
-      {String? from, bool shuffle = false}) {
+  Future<void> _playDevice(List<MusicLibraryEntry> songs, String title,
+      {String? from, bool shuffle = false}) async {
     if (!mounted || !_current) return;
     final queue = songs.map(_deviceEntry).nonNulls.toList();
     if (shuffle) queue.shuffle();
     final index =
         from == null ? 0 : queue.indexWhere((entry) => entry.id == from);
-    if (index < 0 || queue.isEmpty) return;
+    if (index < 0 || queue.isEmpty) {
+      if (from != null)
+        throw StateError('Selected device recording is unavailable');
+      return;
+    }
     // A TV player pushes its own route before it opens the device queue.
     // The profile check remains valid while that route covers this page.
-    unawaited(_play(() => MusicScreen.playOnDeviceTracks(context, queue,
+    await MusicScreen.playOnDeviceTracks(context, queue,
         queueTitle: title,
         startIndex: index,
-        isCurrent: () => mounted && widget.session.isCurrent)));
+        isCurrent: () => mounted && widget.session.isCurrent);
   }
+
+  MusicSelectionOccurrence _occurrence(String id, String title) =>
+      MusicSelectionOccurrence(
+          source: 'automatic-${widget.collection.name}', id: id, title: title);
 
   Future<void> _unlike(MusicLibraryEntry song) async {
     if (!mounted || !_current) return;
@@ -356,9 +365,9 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
             Text(locals.musicTrackCount(count)),
           if (songs.isNotEmpty)
             _playControls(locals,
-                play: () => _playSongs(songs, title),
+                play: () => _play(() => _playSongs(songs, title)),
                 shuffle: songs.length > 1
-                    ? () => _playSongs(songs, title, shuffle: true)
+                    ? () => _play(() => _playSongs(songs, title, shuffle: true))
                     : null),
         ],
       ),
@@ -405,9 +414,8 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                   song,
                   selection: selection,
                   play: track.legacyDownload
-                      ? () => unawaited(_play(() => openHistoryEntry(
-                          context, HistorySource.music, song,
-                          television: isTv)))
+                      ? () => openHistoryEntry(
+                          context, HistorySource.music, song, television: isTv)
                       : () => _playSongs(songs, title,
                           index: positions[song.videoId]!),
                   liked: likedById[song.videoId],
@@ -423,10 +431,12 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                     if (playableDeviceCount > 0)
                       Center(
                         child: _playControls(locals,
-                            play: () => _playDevice(deviceSongs, title),
+                            play: () =>
+                                _play(() => _playDevice(deviceSongs, title)),
                             shuffle: playableDeviceCount > 1
-                                ? () => _playDevice(deviceSongs, title,
-                                    shuffle: true)
+                                ? () => _play(() => _playDevice(
+                                    deviceSongs, title,
+                                    shuffle: true))
                                 : null),
                       ),
                   ],
@@ -437,9 +447,13 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                 itemBuilder: (context, index) {
                   final song = deviceSongs[index];
                   final device = _deviceEntry(song);
+                  final occurrence =
+                      _occurrence(song.id, device?.title ?? song.title);
                   return ListTile(
                     key: ValueKey('music-automatic-track-${song.id}'),
-                    leading: const Icon(Icons.audio_file_outlined),
+                    leading: MusicSelectionRowIndicator(
+                        occurrence: occurrence,
+                        child: const Icon(Icons.audio_file_outlined)),
                     title: Text(device?.title ?? song.title),
                     subtitle: Text(device == null
                         ? locals.localMusicHiddenFileUnavailable
@@ -449,8 +463,13 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                         ? () => selection.toggle(song.id)
                         : device == null
                             ? null
-                            : () =>
-                                _playDevice(deviceSongs, title, from: song.id),
+                            : () => selectMusicRow(
+                                this.context,
+                                occurrence,
+                                (_) => _playDevice(deviceSongs, title,
+                                    from: song.id),
+                                isCurrent: () =>
+                                    mounted && widget.session.isCurrent),
                     onLongPress: () => selection.start(song.id),
                     trailing: _selectionActions(
                         selection, song.id, _liked ? song : null),
@@ -495,10 +514,12 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
       );
 
   Widget _songRow(Video song,
-      {required VoidCallback play,
+      {required Future<void> Function() play,
       required MusicDerivedSongSelectionState selection,
       MusicLibraryEntry? liked}) {
     final music = song.musicMetadata;
+    final title = music?.title ?? song.title ?? song.videoId;
+    final occurrence = _occurrence(song.videoId, title);
     final artist = music?.artist ?? song.author ?? '';
     final images = displaySongThumbnails(
         song.videoId, music?.thumbnails ?? const [], song.videoThumbnails,
@@ -506,7 +527,10 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
     return ListTile(
       key: ValueKey('music-automatic-track-${song.videoId}'),
       selected: selection.selected(song.videoId) ?? false,
-      onTap: selection.active ? () => selection.toggle(song.videoId) : play,
+      onTap: selection.active
+          ? () => selection.toggle(song.videoId)
+          : () => selectMusicRow(context, occurrence, (_) => play(),
+              isCurrent: () => mounted && widget.session.isCurrent),
       onLongPress: () => selection.start(song.videoId),
       leading: ExcludeSemantics(
         child: SizedBox.square(
@@ -523,8 +547,10 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                 ),
         ),
       ),
-      title: Text(music?.title ?? song.title ?? song.videoId,
-          maxLines: 2, overflow: TextOverflow.ellipsis),
+      title: MusicSelectionRowIndicator(
+          occurrence: occurrence,
+          preserveChild: true,
+          child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis)),
       subtitle: artist.isEmpty
           ? null
           : Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis),

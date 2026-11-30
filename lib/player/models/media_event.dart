@@ -6,7 +6,14 @@ class MediaEvent<T> {
   const MediaEvent({this.type, required this.state, this.value});
 }
 
-enum PlaybackFailureReason { separateMediaHost, temporaryStreamFailure }
+enum PlaybackFailureReason {
+  separateMediaHost,
+  temporaryStreamFailure,
+  uploadUnavailable,
+  chooseMusicUpload,
+  instanceUnavailable,
+  rateLimited,
+}
 
 enum MediaEventType {
   aspectRatioChanged,

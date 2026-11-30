@@ -273,20 +273,32 @@ class _DownloadModalSheetState extends State<DownloadModalSheet> {
 
 class _SheetBody extends StatelessWidget {
   final List<Widget> children;
+  final Widget? action;
 
-  const _SheetBody({required this.children});
+  const _SheetBody({required this.children, this.action});
 
   @override
   Widget build(BuildContext context) => ConstrainedBox(
         constraints:
             BoxConstraints(maxHeight: MediaQuery.sizeOf(context).height * .8),
-        child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(24, 8, 24, 24),
-          child: Column(
-              mainAxisSize: MainAxisSize.min,
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: children),
-        ),
+        child: Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Flexible(
+                  child: SingleChildScrollView(
+                padding:
+                    EdgeInsets.fromLTRB(24, 8, 24, action == null ? 24 : 0),
+                child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: children),
+              )),
+              if (action != null)
+                Padding(
+                    padding: const EdgeInsets.fromLTRB(24, 12, 24, 16),
+                    child: action),
+            ]),
       );
 }
 
@@ -339,16 +351,19 @@ class _SponsorBlockDownloadChoice extends StatelessWidget {
       {required this.policy, required this.onChanged});
 
   @override
-  Widget build(BuildContext context) => CheckboxListTile(
-        contentPadding: EdgeInsets.zero,
-        title: Text(AppLocalizations.of(context)!
-            .musicDownloadExportRemoveSponsorSegments),
-        value: policy.removeSponsorSegments,
-        onChanged: (value) {
-          if (value == null) return;
-          onChanged(policy.copyWith(removeSponsorSegments: value));
-        },
-      );
+  Widget build(BuildContext context) {
+    final locals = AppLocalizations.of(context)!;
+    return CheckboxListTile(
+      contentPadding: EdgeInsets.zero,
+      title: Text(locals.musicDownloadExportRemoveSponsorSegments),
+      subtitle: Text(locals.downloadRemoveSponsorSegmentsHint),
+      value: policy.removeSponsorSegments,
+      onChanged: (value) {
+        if (value == null) return;
+        onChanged(policy.copyWith(removeSponsorSegments: value));
+      },
+    );
+  }
 }
 
 class MusicOfflinePolicyFields extends StatelessWidget {
@@ -472,67 +487,68 @@ class _PlaylistDownloadSheetState extends State<_PlaylistDownloadSheet> {
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
-    return _SheetBody(children: [
-      Text(
-          widget.musicAudioOnly
-              ? locals.musicDownloadAudio
-              : locals.downloadPlaylist,
-          style: Theme.of(context).textTheme.titleLarge),
-      if (widget.musicAudioOnly) ...[
-        Text(locals
-            .musicDownloadOutput(MusicDownloadFormat.forDatabase(db).label)),
-        MusicOfflinePolicyFields(
-            policy: _musicPolicy,
-            onChanged: (policy) => setState(() => _musicPolicy = policy),
-            inPlayer: widget.inPlayer),
-      ] else ...[
-        SwitchListTile(
-            contentPadding: EdgeInsets.zero,
-            title: Text(locals.videoDownloadAudioOnly),
-            value: _audioOnly,
-            onChanged: (value) => setState(() => _audioOnly = value)),
-        if (_audioOnly)
-          _SponsorBlockDownloadChoice(
-              policy: _musicPolicy,
-              onChanged: (policy) => setState(() => _musicPolicy = policy)),
-      ],
-      _ContainerChoice(
-          value: _container,
-          audioOnly: _audioOnly,
-          musicAudioOnly: widget.musicAudioOnly,
-          inPlayer: widget.inPlayer,
-          containers: DownloadContainer.values,
-          onChanged: (value) => setState(() => _container = value)),
-      if (!_audioOnly)
-        _Choice<String>(
-            label: locals.quality,
-            value: _quality,
-            onChanged: (value) => setState(() => _quality = value ?? _quality),
-            items: [
-              for (final quality in [
-                '144p',
-                '240p',
-                '360p',
-                '480p',
-                '720p',
-                '1080p',
-                '1440p',
-                '2160p'
-              ])
-                DropdownMenuItem(value: quality, child: Text(quality)),
-            ]),
-      Text(widget.musicAudioOnly
-          ? locals.musicDownloadQualityHelp
-          : locals.downloadPlaylistQualityHelp),
-      const SizedBox(height: 16),
-      FilledButton.icon(
-          onPressed: () => Navigator.of(context).pop(PlaylistDownloadOptions(
+    return _SheetBody(
+        children: [
+          Text(
+              widget.musicAudioOnly
+                  ? locals.musicDownloadAudio
+                  : locals.downloadPlaylist,
+              style: Theme.of(context).textTheme.titleLarge),
+          if (widget.musicAudioOnly) ...[
+            Text(locals.musicDownloadOutput(
+                MusicDownloadFormat.forDatabase(db).label)),
+            MusicOfflinePolicyFields(
+                policy: _musicPolicy,
+                onChanged: (policy) => setState(() => _musicPolicy = policy),
+                inPlayer: widget.inPlayer),
+          ] else ...[
+            SwitchListTile(
+                contentPadding: EdgeInsets.zero,
+                title: Text(locals.videoDownloadAudioOnly),
+                value: _audioOnly,
+                onChanged: (value) => setState(() => _audioOnly = value)),
+            if (_audioOnly)
+              _SponsorBlockDownloadChoice(
+                  policy: _musicPolicy,
+                  onChanged: (policy) => setState(() => _musicPolicy = policy)),
+          ],
+          _ContainerChoice(
+              value: _container,
               audioOnly: _audioOnly,
-              quality: _quality,
-              container: _container,
-              musicPolicy: _musicPolicy)),
-          icon: const Icon(Icons.download),
-          label: Text(locals.download)),
-    ]);
+              musicAudioOnly: widget.musicAudioOnly,
+              inPlayer: widget.inPlayer,
+              containers: DownloadContainer.values,
+              onChanged: (value) => setState(() => _container = value)),
+          if (!_audioOnly)
+            _Choice<String>(
+                label: locals.quality,
+                value: _quality,
+                onChanged: (value) =>
+                    setState(() => _quality = value ?? _quality),
+                items: [
+                  for (final quality in [
+                    '144p',
+                    '240p',
+                    '360p',
+                    '480p',
+                    '720p',
+                    '1080p',
+                    '1440p',
+                    '2160p'
+                  ])
+                    DropdownMenuItem(value: quality, child: Text(quality)),
+                ]),
+          Text(widget.musicAudioOnly
+              ? locals.musicDownloadQualityHelp
+              : locals.downloadPlaylistQualityHelp),
+        ],
+        action: FilledButton.icon(
+            onPressed: () => Navigator.of(context).pop(PlaylistDownloadOptions(
+                audioOnly: _audioOnly,
+                quality: _quality,
+                container: _container,
+                musicPolicy: _musicPolicy)),
+            icon: const Icon(Icons.download),
+            label: Text(locals.download)));
   }
 }

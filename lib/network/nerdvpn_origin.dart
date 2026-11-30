@@ -11,12 +11,14 @@ bool isNerdVpnOnionUrl(String value) {
           (uri.scheme == 'https' && uri.port == 443));
 }
 
-bool isNerdVpnUrl(String value) {
+bool isNerdVpnPublicUrl(String value) {
   final uri = Uri.tryParse(value);
-  return isNerdVpnOnionUrl(value) ||
-      (uri != null &&
-          uri.scheme == 'https' &&
-          uri.host == 'invidious.nerdvpn.de' &&
-          uri.port == 443 &&
-          uri.userInfo.isEmpty);
+  return uri != null &&
+      uri.scheme == 'https' &&
+      uri.host == 'invidious.nerdvpn.de' &&
+      uri.port == 443 &&
+      uri.userInfo.isEmpty;
 }
+
+bool isNerdVpnUrl(String value) =>
+    isNerdVpnPublicUrl(value) || isNerdVpnOnionUrl(value);

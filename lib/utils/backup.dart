@@ -457,7 +457,7 @@ class UserBackup {
       musicResumeOnVolumeRiseSettingName,
       musicAutoReconnectSettingName,
       musicResumeOnBluetoothReconnectSettingName,
-      musicSkipAfterRetryExhaustionSettingName,
+      skipUnavailableSongsDuringAutoplaySettingName,
       musicRememberQueueAfterRestartSettingName,
       musicScreenPrivacySettingName,
       preserveAlbumTransitionsSettingName,
@@ -524,6 +524,8 @@ class UserBackup {
           number <= maximum;
     }
     return switch (name) {
+      musicQueuePrefetchCountSettingName =>
+        parseMusicQueuePrefetchCount(value) != null,
       songTransitionModeSettingName =>
         SongTransitionMode.fromStorage(value) != null,
       musicStreamingQualitySettingName =>

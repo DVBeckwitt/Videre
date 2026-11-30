@@ -20,6 +20,7 @@ import '../components/device_music_song_selection.dart';
 import '../components/music_collection_panes.dart';
 import '../components/music_fast_scroll.dart';
 import '../components/music_library_actions.dart';
+import '../components/music_selection_row.dart';
 import 'music.dart';
 import 'music_device_artist.dart';
 
@@ -137,6 +138,7 @@ class _DeviceCollectionPageState extends State<_DeviceCollectionPage> {
             collectionDetail: widget.kind == MusicDeviceCollection.playlists);
       }
     } catch (_) {
+      if (expectedTrackId != null) rethrow;
       if (!context.mounted || !_active) return;
       ScaffoldMessenger.of(context).showSnackBar(SnackBar(
           content: Text(AppLocalizations.of(context)!.musicPlaybackError)));
@@ -347,23 +349,37 @@ class _DeviceCollectionPageState extends State<_DeviceCollectionPage> {
               final songIndex = index - songStart;
               final track = tracks[songIndex];
               final selected = selection.contains(songIndex);
+              final occurrence = MusicSelectionOccurrence(
+                  source: (widget.kind, widget.selectionId, key),
+                  id: isGenre
+                      ? track.playbackId
+                      : (songIndex, track.playbackId),
+                  title: track.title);
               return ListTile(
                 key: isGenre
                     ? ValueKey(('song', track.playbackId))
                     : ValueKey((track.playbackId, songIndex)),
                 selected: selected,
-                leading: Icon(selection.active
-                    ? (selected
-                        ? Icons.check_box
-                        : Icons.check_box_outline_blank)
-                    : Icons.music_note_outlined),
+                leading: MusicSelectionRowIndicator(
+                    occurrence: occurrence,
+                    child: Icon(selection.active
+                        ? (selected
+                            ? Icons.check_box
+                            : Icons.check_box_outline_blank)
+                        : Icons.music_note_outlined)),
                 title: Text(track.title,
                     maxLines: 2, overflow: TextOverflow.ellipsis),
                 subtitle: track.artist == null ? null : Text(track.artist!),
                 onTap: selection.active
                     ? () => selection.toggle(songIndex)
-                    : () => _play(context, key, title,
-                        index: songIndex, expectedTrackId: track.playbackId),
+                    : () => selectMusicRow(
+                        context,
+                        occurrence,
+                        (_) => _play(context, key, title,
+                            index: songIndex,
+                            expectedTrackId: track.playbackId),
+                        isCurrent: () =>
+                            mounted && _active && widget.collectionKey == key),
                 onLongPress: () => selection.start(songIndex),
               );
             },

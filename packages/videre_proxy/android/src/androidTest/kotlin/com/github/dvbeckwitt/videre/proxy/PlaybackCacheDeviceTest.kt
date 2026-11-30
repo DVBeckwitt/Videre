@@ -155,6 +155,71 @@ class PlaybackCacheDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun musicPreparationFillsOnlyMissingOpeningBytesAndPlaybackReusesThem() {
+        val window = 256 * 1024
+        val audio = ByteArray(2 * window) { (it % 251).toByte() }
+        val upstream = CountingFactory(mapOf("/videoplayback" to audio))
+        val values = songDescriptor(size = audio.size.toLong())
+        val song = factory(upstream, values)
+        // Standby's ordinary player cache has already read some of the start.
+        read(song, length = 1024)
+        assertEquals("missing", PlaybackMediaCache.warmMusicOpening(media, values, upstream, cacheOnly = true))
+        assertEquals(1, upstream.opens.get())
+        assertEquals("buffered", PlaybackMediaCache.warmMusicOpening(media, values, upstream))
+        assertEquals(window.toLong(), upstream.bytes.get())
+        assertEquals("buffered", PlaybackMediaCache.musicOpening(values, "fixture"))
+        assertEquals("missing", PlaybackMediaCache.musicOpening(values + ("accountId" to "other"), "fixture"))
+        assertTrue(PlaybackMediaCache.cachedMusicSongs(values).isEmpty())
+
+        val refreshed = "$origin/videoplayback?sig=new"
+        val fresh = songDescriptor(refreshed, audio.size.toLong()) + ("sessionId" to "next-session")
+        val opens = upstream.opens.get()
+        assertEquals("buffered", PlaybackMediaCache.warmMusicOpening(refreshed, fresh, upstream))
+        val switched = factory(upstream, fresh, refreshed)
+        assertArrayEquals(audio.copyOf(window), read(switched, refreshed, length = window.toLong()).bytes)
+        assertEquals(opens, upstream.opens.get())
+
+        assertArrayEquals(audio, read(switched, refreshed).bytes)
+        assertEquals(audio.size.toLong(), upstream.bytes.get())
+        assertTrue(PlaybackMediaCache.cachedMusicSongs(fresh).isEmpty())
+        PlaybackMediaCache.confirmDecodedMusic(switched)
+        assertEquals("complete", PlaybackMediaCache.musicOpening(fresh, "fixture"))
+        assertEquals("fixture", PlaybackMediaCache.cachedMusicSongs(fresh).single()["videoId"])
+    }
+
+    @Test(timeout = 15000)
+    fun cancelledMusicPreparationCannotAdvertiseAReadyOpening() {
+        val audio = ByteArray(512 * 1024)
+        val counted = CountingFactory(mapOf("/videoplayback" to audio))
+        val upstream = DataSource.Factory {
+            val source = counted.createDataSource()
+            object : DataSource by source {
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int =
+                    source.read(buffer, offset, minOf(8192, length))
+            }
+        }
+        val values = songDescriptor(size = audio.size.toLong())
+        assertThrows(IOException::class.java) {
+            PlaybackMediaCache.warmMusicOpening(media, values, upstream) {
+                if (counted.bytes.get() > 0) throw IOException("Fixture queue changed")
+            }
+        }
+        assertTrue(counted.bytes.get() in 1L..8192L)
+        assertEquals("missing", PlaybackMediaCache.musicOpening(values, "fixture"))
+        assertEquals("buffered", PlaybackMediaCache.warmMusicOpening(media, values, upstream))
+    }
+
+    @Test(timeout = 15000)
+    fun musicPreparationRejectsForeignSourceBeforeReadingBytes() {
+        val upstream = CountingFactory(mapOf("/videoplayback" to payload))
+        val foreign = "https://other.example/videoplayback"
+        assertThrows(IOException::class.java) {
+            PlaybackMediaCache.warmMusicOpening(foreign, songDescriptor(foreign), upstream)
+        }
+        assertEquals(0, upstream.opens.get())
+    }
+
+    @Test(timeout = 15000)
     fun onlyCompleteDecoderConfirmedSongsAreListedAndReadCacheOnly() {
         val upstream = CountingFactory(mapOf("/videoplayback" to payload))
         val values = songDescriptor()
@@ -797,10 +862,16 @@ class PlaybackCacheDeviceTest {
         val upstream = PatternFactory(size)
         val first = "$origin/large-first"
         val second = "$origin/large-second"
+        val opening = songDescriptor(size = size)
+        assertEquals("buffered", PlaybackMediaCache.warmMusicOpening(media, opening, upstream))
         val cached = factory(upstream, descriptor(listOf(resource(first, "first:40MiB"),
             resource(second, "second:40MiB"))), first)
         assertEquals(size, drain(cached, first))
         assertEquals(size, drain(cached, second))
+        assertEquals("missing", PlaybackMediaCache.musicOpening(opening, "fixture"))
+        val beforeProbe = upstream.opens.get()
+        assertEquals("missing", PlaybackMediaCache.warmMusicOpening(media, opening, upstream, cacheOnly = true))
+        assertEquals(beforeProbe, upstream.opens.get())
         assertTrue((PlaybackMediaCache.status()["usedBytes"] as Long) <= quota)
         val opens = upstream.opens.get()
         read(cached, second, length = 1024)

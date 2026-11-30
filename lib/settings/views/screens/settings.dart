@@ -184,6 +184,14 @@ class SettingsScreen extends StatelessWidget {
                   ),
                 ]),
                 SettingsSection(title: Text(locals.ytMusicSettings), tiles: [
+                  SettingsTile.navigation(
+                    key: const ValueKey('music-sponsorblock-settings'),
+                    leading: const Icon(Icons.dangerous),
+                    title: const Text('SponsorBlock'),
+                    description: Text(locals.sponsorBlockSharedCategories),
+                    onPressed: (context) => AutoRouter.of(context)
+                        .push(const SponsorBlockSettingsRoute()),
+                  ),
                   CustomSettingsTile(child: const MusicProviderSettings()),
                 ]),
                 SettingsSection(tiles: [

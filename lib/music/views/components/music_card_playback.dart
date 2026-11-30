@@ -4,6 +4,15 @@ import 'package:clipious/player/states/player.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import 'music_selection_row.dart';
+
+MusicSelectionOccurrence musicCardOccurrence(
+        MusicCardOrigin origin, String title) =>
+    MusicSelectionOccurrence(
+        source: (origin.surface, origin.collectionId),
+        id: origin.entryId!,
+        title: title);
+
 bool? watchMusicCardPlaying(BuildContext context, MusicCardOrigin origin) =>
     context.select((PlayerCubit? player) => player?.musicCardPlaying(origin));
 

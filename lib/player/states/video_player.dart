@@ -1122,6 +1122,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     unawaited(_nativePositionSubscription?.cancel());
     _nativePositionSubscription = null;
     if (!_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex)) return;
+    player.beginSponsorPlaybackSource();
     _sourceBackendRetryable = false;
     _nativeStartupTransportFailure = null;
     _sourceMediaOriginBlocked = false;
@@ -1879,6 +1880,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         (_terminalErrorSent ||
             !_playbackInitialized ||
             _backendRecoveryPending)) {
+      // Replay belongs to the decoder that skipped the segment.
+      if (command.canExecute != null) return;
       // The base handler publishes Play immediately. A failed or loading
       // source must first complete admission before claiming playback.
       play();

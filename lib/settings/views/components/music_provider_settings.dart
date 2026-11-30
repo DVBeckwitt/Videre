@@ -25,6 +25,7 @@ import '../../../music/views/components/music_starter_artists.dart';
 import '../../../player/models/music_audio_quality.dart';
 import '../../../player/states/player.dart';
 import '../../../utils.dart' show selectKeys;
+import '../../models/db/settings.dart' show musicQueuePrefetchCounts;
 import '../../states/settings.dart';
 import 'music_artwork_cache_settings.dart';
 
@@ -55,6 +56,8 @@ class MusicProviderSettings extends StatelessWidget {
     final settings = context.read<SettingsCubit>();
     final quality = context.select(
         (SettingsCubit settings) => settings.state.musicStreamingQuality);
+    final prefetchCount = context.select(
+        (SettingsCubit settings) => settings.state.musicQueuePrefetchCount);
     final (songTapScope, collectionDetailTapScope, retainShuffle) =
         context.select((SettingsCubit settings) => (
               settings.state.musicSongTapQueueScope,
@@ -73,14 +76,14 @@ class MusicProviderSettings extends StatelessWidget {
       resumeOnVolumeRise,
       autoReconnect,
       resumeOnBluetoothReconnect,
-      skipAfterRetryExhaustion,
+      skipUnavailable,
     ) = context.select((SettingsCubit settings) => (
           settings.state.musicResumeAfterAudioFocusLoss,
           settings.state.musicPauseAtZeroVolume,
           settings.state.musicResumeOnVolumeRise,
           settings.state.musicAutoReconnect,
           settings.state.musicResumeOnBluetoothReconnect,
-          settings.state.musicSkipAfterRetryExhaustion,
+          settings.state.skipUnavailableSongsDuringAutoplay,
         ));
     final (rememberQueueAfterRestart, taskRemoval, audioOffload) =
         context.select((SettingsCubit settings) => (
@@ -189,6 +192,20 @@ class MusicProviderSettings extends StatelessWidget {
         },
         optionKey: (value) => ValueKey('music-streaming-quality-${value.name}'),
         save: settings.setMusicStreamingQuality,
+      ),
+      _MusicChoice<int>(
+        tileKey: const ValueKey('music-queue-prefetch-setting'),
+        focusNode: _focusFor('music-queue-prefetch-setting'),
+        icon: Icons.playlist_play_rounded,
+        title: locals.musicQueuePrefetchSetting,
+        dialogHelp: locals.musicQueuePrefetchHelp,
+        values: musicQueuePrefetchCounts,
+        read: () => prefetchCount,
+        label: (value) => value == 0
+            ? locals.musicQueuePrefetchOff
+            : locals.musicTrackCount(value),
+        optionKey: (value) => ValueKey('music-queue-prefetch-$value'),
+        save: settings.setMusicQueuePrefetchCount,
       ),
       _MusicChoice<MusicSongTapQueueScope>(
         tileKey: const ValueKey('music-song-tap-queue-setting'),
@@ -308,18 +325,21 @@ class MusicProviderSettings extends StatelessWidget {
           optionKey: (resume) => ValueKey('music-bluetooth-reconnect-$resume'),
           save: settings.setMusicResumeOnBluetoothReconnect,
         ),
-      _MusicChoice<bool>(
-        tileKey: const ValueKey('music-retry-exhaustion-setting'),
-        focusNode: _focusFor('music-retry-exhaustion-setting'),
-        icon: Icons.skip_next_outlined,
-        title: locals.musicRetryExhaustionSetting,
-        values: const [false, true],
-        read: () => skipAfterRetryExhaustion,
-        label: (skip) => skip
-            ? locals.musicRetryExhaustionSkip
-            : locals.musicRetryExhaustionStay,
-        optionKey: (skip) => ValueKey('music-retry-exhaustion-$skip'),
-        save: settings.setMusicSkipAfterRetryExhaustion,
+      Shortcuts(
+        shortcuts: {
+          for (final key in selectKeys)
+            SingleActivator(key): const ActivateIntent()
+        },
+        child: SwitchListTile(
+          key: const ValueKey('music-skip-unavailable-setting'),
+          focusNode: _focusFor('music-skip-unavailable-setting'),
+          secondary: const Icon(Icons.playlist_play),
+          title: Text(locals.skipUnavailableSongsDuringAutoplay),
+          subtitle: Text(locals.skipUnavailableSongsDuringAutoplayHelp),
+          value: skipUnavailable,
+          onChanged: onPreferenceChanged(
+              settings.setSkipUnavailableSongsDuringAutoplay),
+        ),
       ),
       Shortcuts(
         shortcuts: {

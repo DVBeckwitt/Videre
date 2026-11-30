@@ -23,6 +23,7 @@ import '../../models/on_device_music_entry.dart';
 import '../../services/cached_music.dart';
 import '../components/cached_music_library.dart';
 import '../components/music_download_removal.dart';
+import '../components/music_selection_row.dart';
 import '../components/music_song_selection_bar.dart';
 import 'music.dart';
 
@@ -162,7 +163,7 @@ class _VerifiedDownloads extends StatefulWidget {
 class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
   late Future<List<MusicFileProbe>> _files;
   final _selection = MusicSongSelection<String>();
-  bool _opening = false;
+  bool _openingSelection = false;
 
   @override
   void initState() {
@@ -207,8 +208,9 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
   }
 
   Future<void> _open(MusicFileProbe selected,
-      {List<MusicFileProbe>? selection}) async {
-    if (_opening) return;
+      {List<MusicFileProbe>? selection,
+      bool Function()? selectionCurrent}) async {
+    if (_openingSelection) return;
     final ownerCurrent = _captureOwner();
     final player = context.read<PlayerCubit?>();
     final manager = widget.manager;
@@ -218,12 +220,13 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
     var openingTvPlayer = false;
     bool current() =>
         ownerCurrent() &&
+        (selectionCurrent?.call() ?? true) &&
         (openingTvPlayer
             ? route?.isActive != false
             : route?.isCurrent != false);
 
     if (player == null || player.isClosed || !current()) return;
-    setState(() => _opening = true);
+    if (selection != null) setState(() => _openingSelection = true);
     try {
       final downloads = manager.state.videos;
       final checked = await _probe(downloads);
@@ -251,7 +254,7 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
       }
       final index =
           queue.indexWhere((file) => _fileId(file) == _fileId(selected));
-      if (index < 0) return;
+      if (index < 0) throw StateError('Selected download is unavailable');
       openingTvPlayer = isTv;
       await MusicScreen.playOnDeviceTracks(
         context,
@@ -266,7 +269,6 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
         startIndex: index,
         queueTitle: locals.downloads,
         isCurrent: () =>
-            _opening &&
             current() &&
             (selection == null
                 ? manager.state.videos.contains(selected.download)
@@ -274,12 +276,14 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
                     (file) => manager.state.videos.contains(file.download))),
       );
     } catch (_) {
+      if (selectionCurrent != null) rethrow;
       if (current() && messenger?.mounted == true) {
         messenger!
             .showSnackBar(SnackBar(content: Text(locals.musicPlaybackError)));
       }
     } finally {
-      if (mounted) setState(() => _opening = false);
+      if (selection != null && mounted)
+        setState(() => _openingSelection = false);
     }
   }
 
@@ -380,6 +384,10 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
                           final file = files[index];
                           final id = _fileId(file);
                           final song = file.download.musicMetadata!;
+                          final occurrence = MusicSelectionOccurrence(
+                              source: 'offline-downloads',
+                              id: id,
+                              title: song.title);
                           final seconds = file.download.lengthSeconds;
                           final selecting = _selection.active;
                           final selected = _selection.contains(id);
@@ -389,7 +397,9 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
                           return ListTile(
                             key: ValueKey(id),
                             selected: selected,
-                            leading: const Icon(Icons.music_note),
+                            leading: MusicSelectionRowIndicator(
+                                occurrence: occurrence,
+                                child: const Icon(Icons.music_note)),
                             title: Text(song.title),
                             subtitle:
                                 song.artist.isEmpty ? null : Text(song.artist),
@@ -399,19 +409,25 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
                                 if (seconds > 0)
                                   Text(prettyDurationCustom(
                                       Duration(seconds: seconds))),
-                                if (!_opening)
+                                if (!_openingSelection)
                                   MusicSongSelectButton(
                                     selected: selecting ? selected : null,
                                     onPressed: select,
                                   ),
                               ],
                             ),
-                            onTap: _opening
+                            onTap: _openingSelection
                                 ? null
                                 : selecting
                                     ? select
-                                    : () => unawaited(_open(file)),
-                            onLongPress: _opening || selecting ? null : select,
+                                    : () => selectMusicRow(
+                                        this.context,
+                                        occurrence,
+                                        (current) => _open(file,
+                                            selectionCurrent: current),
+                                        isCurrent: _captureOwner()),
+                            onLongPress:
+                                _openingSelection || selecting ? null : select,
                           );
                         },
                       ),

@@ -4,6 +4,7 @@ import 'package:clipious/channels/models/channel.dart';
 import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_album.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_page.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
@@ -13,6 +14,7 @@ import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/song_artwork.dart';
+import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_video_match.dart';
@@ -22,6 +24,8 @@ import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/network/youtube_privacy.dart';
+import 'package:clipious/player/media_source.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
@@ -33,11 +37,13 @@ import 'package:clipious/utils/invidious_image.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/video_post_processing.dart'
     show privateVideoString;
+import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:crypto/crypto.dart';
 
 part 'saved_music_playlist_cache.dart';
+part 'alternate_upload_preparation.dart';
 
 /// Music browsing through the selected Invidious instance's standard API.
 /// Unsupported YouTube Music feeds never fall back to Google's catalog.
@@ -45,11 +51,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   final Service? _service;
   final DateTime Function() _now;
   _SavedPlaylistScope? _savedPlaylists;
-  ({
-    Object owner,
-    BackendPlayback route,
-    DateTime until
-  })? _artistReleaseCooldown;
+  final _artistReleaseCooldown = _ArtistPageCooldown();
+  final _artistUploadsCooldown = _ArtistPageCooldown();
+  ({Object owner, BackendPlayback route, DateTime until})? _alternateCooldown;
 
   InvidiousMusicCatalogService({Service? api, DateTime Function()? now})
       : _service = api,
@@ -996,6 +1000,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   }
 
   @override
+  Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
+          {required bool Function() isCurrent, Server? expectedServer}) =>
+      this._prepareAlternate(original, expectedServer, isCurrent);
+
+  @override
   Future<Video?> findMusicVideo(Video song,
       {required bool Function() isCurrent}) async {
     final connection = song.backendPlayback ?? song.playbackConnection;
@@ -1445,13 +1454,14 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   Future<MusicArtistUploads> getArtistUploadsPage(
     String id, {
     String? continuation,
+    Server? expectedServer,
     List<MusicTrack>? topicRecentUploads,
     bool Function()? isCurrent,
   }) {
     if (!_channelId.hasMatch(id)) {
       throw const MusicCatalogException('Invalid music artist.');
     }
-    if (continuation != null && !_validArtistUploadCursor(continuation)) {
+    if (continuation != null && !_validArtistCursor(continuation)) {
       throw const MusicCatalogException('Invalid artist uploads continuation.');
     }
     _requireCurrentDiscovery(isCurrent);
@@ -1460,14 +1470,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         id,
         api,
         server,
-        () => _checkDiscovery(check, isCurrent),
+        check,
         continuation: continuation,
         topicRecentUploads: topicRecentUploads,
+        isCurrent: isCurrent,
       ),
+      expectedServer: expectedServer,
     );
   }
 
-  static bool _validArtistUploadCursor(String token) =>
+  static bool _validArtistCursor(String token) =>
       token.isNotEmpty &&
       token.length <= 8192 &&
       !RegExp(r'[\s\x00-\x1f\x7f]').hasMatch(token);
@@ -1476,16 +1488,24 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     String id,
     Service api,
     Server server,
-    Future<void> Function() check, {
+    Future<void> Function() checkSession, {
     String? continuation,
     List<MusicTrack>? topicRecentUploads,
+    bool Function()? isCurrent,
   }) async {
+    Future<void> check() => _checkDiscovery(checkSession, isCurrent);
     await check();
     final canRecover = continuation == null && topicRecentUploads != null;
     var emptyPopularPage = false;
     try {
-      final videos = await api.getMusicChannelVideos(id, server, check,
-          continuation: continuation);
+      late List<Video> source;
+      final videos = await _artistUploadsCooldown.request(
+          server,
+          _now,
+          checkSession,
+          () => api.getMusicChannelVideos(id, server, check,
+              continuation: continuation,
+              onSourceVideos: (videos) => source = videos));
       await check();
       final covers = _savedCovers(server);
       final next = videos.continuation;
@@ -1493,9 +1513,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         songs: [
           for (final video in videos.videos) _track(video, covers, server)
         ],
-        continuation: next != null &&
+        sourceSignature:
+            _artistPageSignature(source.map((video) => video.videoId)),
+        continuation: source.isNotEmpty &&
+                next != null &&
                 next != continuation &&
-                _validArtistUploadCursor(next)
+                _validArtistCursor(next)
             ? next
             : null,
       );
@@ -1513,7 +1536,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     // Auto-generated channels can lack both a profile and a Videos tab while
     // their standard uploads playlist still contains playable recordings.
     try {
-      return await _topicUploadsPlaylistPage(id, api, server, check, 1);
+      return await _topicUploadsPlaylistPage(id, api, server, checkSession, 1,
+          isCurrent: isCurrent);
     } on InvidiousServiceError catch (error) {
       await check();
       if (_unavailableArtistProfile(error) &&
@@ -1534,9 +1558,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     await checkPage();
     final uploadsId = 'UU${id.substring(2)}';
     late List<Video> source;
-    final playlist = await api.getMusicPlaylistPage(
-        uploadsId, page, server, checkPage,
-        onSourceVideos: (videos) => source = videos);
+    final playlist = await _artistUploadsCooldown.request(
+        server,
+        _now,
+        check,
+        () => api.getMusicPlaylistPage(uploadsId, page, server, checkPage,
+            onSourceVideos: (videos) => source = videos));
     await checkPage();
     if (playlist.playlistId != uploadsId ||
         (playlist.authordId?.isNotEmpty == true && playlist.authordId != id)) {
@@ -1556,11 +1583,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       for (final video in source)
         if (_videoId.hasMatch(video.videoId)) video.videoId
     };
-    final signature = sha256
-        .convert(utf8.encode(jsonEncode([
-          for (final video in source) [video.index, video.videoId],
-        ])))
-        .toString();
+    final signature =
+        _artistPageSignature(source.map((video) => video.videoId));
     final reachedCount = count > 0 &&
         (source.any((video) => video.index == count - 1) ||
             videos.length >= count);
@@ -1570,6 +1594,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         page >= _maximumPlaylistPages;
     return MusicArtistUploads(
       songs: _ownedUploads(id, playlist.videos, server),
+      sourceSignature: signature,
       recent: true,
       loadMorePlaylist: done
           ? null
@@ -1585,6 +1610,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 isCurrent: current,
               ),
     );
+  }
+
+  static String _artistPageSignature(Iterable<String> ids) {
+    final sorted = ids.toSet().toList()..sort();
+    return sha256.convert(utf8.encode(jsonEncode(sorted))).toString();
   }
 
   List<MusicTrack> _ownedUploads(String id, List<Video> videos, Server server) {
@@ -1622,8 +1652,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     if (text.isEmpty) return const MusicArtistSongSearchPage();
     return _inSession((api, server, checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
+      final sourceIds = <String>{};
       final result = await api.searchChannelVideos(artistId, text,
-          server: server, page: page, beforeRequest: check);
+          server: server,
+          page: page,
+          beforeRequest: check, onSourceRows: (rows) {
+        for (final row in rows.whereType<Map<String, Object?>>()) {
+          if (_searchIdentity(row) case (final type, final id)) {
+            sourceIds.add(MusicCatalogSearchHit.keyFor(type, id));
+          }
+        }
+      });
       await check();
       final covers = _savedCovers(server);
       return MusicArtistSongSearchPage(
@@ -1637,6 +1676,13 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               _track(video, covers, server),
         ],
         hasMore: result.rawCount > 0 && page < Service.channelSearchMaximumPage,
+        sourceIds: {
+          ...sourceIds,
+          // Some channel instances omit the type on ordinary video rows.
+          for (final video in result.videos)
+            MusicCatalogSearchHit.keyFor(
+                MusicCatalogSearchType.songs, video.videoId),
+        }.toList(),
       );
     }, expectedServer: expectedServer);
   }
@@ -1653,25 +1699,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     return _inSession((api, server, checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
       await check();
-      final remaining = _artistReleaseDeadline(server)?.difference(_now());
-      if (remaining != null && remaining > Duration.zero) {
-        throw InvidiousServiceError('The releases endpoint is cooling down.',
-            statusCode: 429, retryAfter: remaining);
-      }
       Map<String, dynamic> data;
       try {
-        data = await api.getMusicChannelReleases(id, server, check,
-            continuation: continuation);
+        data = await _artistReleaseCooldown.request(
+            server,
+            _now,
+            checkSession,
+            () => api.getMusicChannelReleases(id, server, check,
+                continuation: continuation));
       } on InvidiousServiceError catch (error) {
-        await checkSession();
-        final delay = error.localRetryAfterFor(server.url);
-        if (delay != null && delay > Duration.zero) {
-          final until = _now().add(delay);
-          if (_artistReleaseDeadline(server)?.isAfter(until) != true) {
-            _artistReleaseCooldown =
-                (owner: db, route: BackendPlayback(server), until: until);
-          }
-        }
         await check();
         // Older instances may omit the route. Genuine access failures and
         // cooldowns must remain visible to callers.
@@ -1684,7 +1720,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       await check();
       final releases = <MusicCollection>[];
       final seen = <String>{};
-      for (final entry in data['playlists'] as List) {
+      final source = data['playlists'] as List;
+      for (final entry in source) {
         if (entry
             case {'playlistId': final String id, 'title': final String title}) {
           final playlistId = id.startsWith('VL') ? id.substring(2) : id;
@@ -1715,10 +1752,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final next = data['continuation'];
       return MusicArtistReleases(
         releases: releases,
-        continuation:
-            next is String && next.trim().isNotEmpty && next != continuation
-                ? next
-                : null,
+        sourceSignature: _artistPageSignature([
+          for (final entry in source)
+            if (entry case {'playlistId': final String id}) id,
+        ]),
+        continuation: source.isNotEmpty &&
+                next is String &&
+                _validArtistCursor(next) &&
+                next != continuation
+            ? next
+            : null,
       );
     }, expectedServer: expectedServer);
   }
@@ -1726,15 +1769,6 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   static String? _nonBlank(String? value) {
     final text = value?.trim();
     return text == null || text.isEmpty ? null : text;
-  }
-
-  DateTime? _artistReleaseDeadline(Server server) {
-    final cooldown = _artistReleaseCooldown;
-    return cooldown != null &&
-            identical(cooldown.owner, db) &&
-            cooldown.route.matchesConnection(server)
-        ? cooldown.until
-        : null;
   }
 
   @override
@@ -2066,5 +2100,41 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
     throw const MusicCatalogException(
         'The music playlist could not finish loading.');
+  }
+}
+
+/// Keep each artist endpoint's Retry-After across listings on that connection.
+class _ArtistPageCooldown {
+  ({Object owner, BackendPlayback route, DateTime until})? _cooldown;
+
+  DateTime? _deadline(Server server) {
+    final cooldown = _cooldown;
+    return cooldown != null &&
+            identical(cooldown.owner, db) &&
+            cooldown.route.matchesConnection(server)
+        ? cooldown.until
+        : null;
+  }
+
+  Future<T> request<T>(Server server, DateTime Function() now,
+      Future<void> Function() checkSession, Future<T> Function() load) async {
+    final remaining = _deadline(server)?.difference(now());
+    if (remaining != null && remaining > Duration.zero) {
+      throw InvidiousServiceError('The artist endpoint is cooling down.',
+          statusCode: 429, retryAfter: remaining);
+    }
+    try {
+      return await load();
+    } on InvidiousServiceError catch (error) {
+      await checkSession();
+      final delay = error.localRetryAfterFor(server.url);
+      if (delay != null && delay > Duration.zero) {
+        final until = now().add(delay);
+        if (_deadline(server)?.isAfter(until) != true) {
+          _cooldown = (owner: db, route: BackendPlayback(server), until: until);
+        }
+      }
+      rethrow;
+    }
   }
 }

@@ -2,8 +2,12 @@ part of 'player.dart';
 
 class _AdjacentSong {
   final IdedVideo entry;
-  late final Future<IdedVideo?> preparation;
+  Future<IdedVideo?>? preparation;
   IdedVideo? source;
+  Uri? preparedOpening;
+  bool stage = false;
+  bool speculativeMetadata = false;
+  (String, String)? verifiedDownload;
 
   _AdjacentSong(this.entry);
 }
@@ -15,7 +19,16 @@ class _AdjacentMusicPreparation {
   final _listeners = <ValueChanged<List<IdedVideo>>>{};
   final _songs = <String, _AdjacentSong>{};
   List<IdedVideo> _published = const [];
-  StreamSubscription<PlayerRepeat>? _repeatChanges;
+  StreamSubscription<dynamic>? _repeatChanges;
+  late final rolling = MusicQueuePreparation<IdedVideo>(
+      idOf: playbackQueueId,
+      probe: _probeOpening,
+      warm: _warmOpening,
+      preparePrevious: _preparePrevious,
+      prepareCached: _prepareCached);
+  List<IdedVideo> _neighbors = const [];
+  bool _playbackReady = false;
+  static int _openingRequest = 0;
   bool _scheduled = false;
   Video? recentlyPlayed;
 
@@ -24,10 +37,22 @@ class _AdjacentMusicPreparation {
   void add(ValueChanged<List<IdedVideo>> listener) {
     if (!_listeners.add(listener)) return;
     if (_listeners.length == 1) {
-      _repeatChanges = player.settings.stream
-          .map((settings) => settings.playerRepeatMode)
-          .distinct()
-          .listen((_) => schedule());
+      player.musicPrefetchNetworkPolicy.addListener(_policyChanged);
+      final settings = player.settings;
+      (PlayerRepeat, int, MusicStreamingQuality, bool) preferences(
+              SettingsState s) =>
+          (
+            s.playerRepeatMode,
+            s.musicQueuePrefetchCount,
+            s.musicStreamingQuality,
+            s.skipUnavailableSongsDuringAutoplay
+          );
+      var current = preferences(settings.state);
+      _repeatChanges = settings.stream.map(preferences).listen((next) {
+        if (next == current) return;
+        current = next;
+        _policyChanged();
+      });
     }
     listener(_published);
     schedule();
@@ -36,20 +61,25 @@ class _AdjacentMusicPreparation {
   void remove(ValueChanged<List<IdedVideo>> listener) {
     _listeners.remove(listener);
     if (_listeners.isEmpty) {
+      player.musicPrefetchNetworkPolicy.removeListener(_policyChanged);
       unawaited(_repeatChanges?.cancel());
       _repeatChanges = null;
       reset();
     }
   }
 
-  void reset() {
+  void reset({bool clearCooldown = false}) {
+    rolling.reset(clearCooldown: clearCooldown);
+    _neighbors = const [];
     _songs.clear();
     recentlyPlayed = null;
     _publish();
   }
 
   void dispose() {
+    player.musicPrefetchNetworkPolicy.removeListener(_policyChanged);
     reset();
+    rolling.dispose();
     _listeners.clear();
     unawaited(_repeatChanges?.cancel());
   }
@@ -79,9 +109,16 @@ class _AdjacentMusicPreparation {
       if (player._sessionTransitionPending) return;
       final wanted = [
         for (final previous in [false, true])
-          if (player.adjacentMusicEntry(previous: previous) case final entry?)
+          if (player.adjacentMusicEntry(previous: previous, automatic: true)
+              case final entry?
+              when !player._skipUnavailableId(playbackQueueId(entry), true))
             entry,
       ];
+      _neighbors = wanted;
+      if (player.awaitMusicStandby != null && PlaybackCache.supported) {
+        _scheduleRolling(wanted);
+        return;
+      }
       _songs.removeWhere((id, song) => !wanted.any((e) => e == song.entry));
       for (final entry in wanted) {
         final id = playbackQueueId(entry);
@@ -96,7 +133,10 @@ class _AdjacentMusicPreparation {
   void _publish() {
     final ready = [
       for (final song in _songs.values)
-        if (song.source case final source?) source,
+        if (song.stage &&
+            _neighbors.contains(song.entry) &&
+            song.source != null)
+          song.source!,
     ];
     if (listEquals(ready, _published)) return;
     _published = List.unmodifiable(ready);
@@ -110,7 +150,8 @@ class _AdjacentMusicPreparation {
       route.backendRetryLimit ==
           PlaybackInstanceFallback.backendRetries(database);
 
-  Future<IdedVideo?> _prepare(_AdjacentSong song) async {
+  Future<IdedVideo?> _prepare(_AdjacentSong song,
+      {MusicPreparationToken? token}) async {
     final entry = song.entry;
     final id = playbackQueueId(entry);
     final database = db;
@@ -118,6 +159,7 @@ class _AdjacentMusicPreparation {
     final proxy = NetworkProxy.instance.config;
     bool current() =>
         _active &&
+        (token == null || _mayWarm(token)) &&
         identical(_songs[id], song) &&
         identical(database, db) &&
         db.profileId == profile &&
@@ -151,45 +193,80 @@ class _AdjacentMusicPreparation {
         if (!current()) return null;
         final playing = player.state.currentlyPlaying;
         final route = playing?.playbackConnection ?? playing?.backendPlayback;
-        if (route == null || !route.matches(selected)) return null;
-        final saved = await prepareDownloadedPlaybackVideo(
-            database: database,
-            video: entry,
-            server: selected,
-            audioOnly: true,
-            isCurrent: current);
+        if (route != null && !route.matches(selected) ||
+            route == null && token == null) return null;
+        // The rolling worker already verified the bytes of any local
+        // candidate before asking this method for a remote rendition.
+        final saved = token != null
+            ? null
+            : await prepareDownloadedPlaybackVideo(
+                database: database,
+                video: entry,
+                server: selected,
+                audioOnly: true,
+                isCurrent: current);
         if (!current()) return null;
         if (saved != null) {
           resolved = saved;
         } else {
-          if (entry.downloadPlaybackOnly) return null;
+          // Publishing even a resolved remote URL starts a speculative read
+          // in the standby decoder. Saved and local sources resolve above.
+          if (entry.downloadPlaybackOnly ||
+              player.musicPrefetchNetworkPolicy.value !=
+                  MusicPrefetchAdmission.allowed) {
+            return null;
+          }
           final recent = recentlyPlayed;
-          final cached =
-              recent != null && playbackQueueId(recent) == id ? recent : entry;
+          final cached = switch (song.source) {
+            final Video prepared
+                when !prepared.downloadPlaybackOnly &&
+                    CachedMusicPlayback.of(prepared) == null =>
+              prepared,
+            _ =>
+              recent != null && playbackQueueId(recent) == id ? recent : entry,
+          };
           final connection =
               cached.playbackConnection ?? cached.backendPlayback;
           final video = !cached.downloadPlaybackOnly &&
                   cached.adaptiveFormats != null &&
-                  cached.formatStreams != null &&
+                  (cached.formatStreams != null ||
+                      cached.playbackSourceId is MusicAlternateUpload) &&
                   connection != null &&
                   connection.matches(selected) &&
                   _hasCurrentRetryLimit(connection, database)
               ? cached
-              : await service.getMusicVideo(entry.videoId,
-                  onBackendRequest: (request) {
-                  // The active account may change between the local probe
-                  // and the metadata service choosing its request route.
-                  if (!current() || !request.matches(selected)) {
-                    throw StateError('The Music playback connection changed.');
-                  }
-                },
-                  loadObserver:
-                      VideoLoadObserver(isCurrent: current, onRetry: () {}));
+              : token != null
+                  ? await service.getCatalogSongVideo(entry.videoId, selected,
+                      VideoLoadObserver(isCurrent: current, onRetry: () {}),
+                      () async {
+                      if (!current() ||
+                          !BackendPlayback(selected).matches(
+                              await database.getCurrentlySelectedServer()) ||
+                          !current()) {
+                        throw StateError(
+                            'The Music preparation route changed.');
+                      }
+                    })
+                  : await service.getMusicVideo(entry.videoId,
+                      onBackendRequest: (request) {
+                      // The active account may change between the local probe
+                      // and the metadata service choosing its request route.
+                      if (!current() || !request.matches(selected)) {
+                        throw StateError(
+                            'The Music playback connection changed.');
+                      }
+                    },
+                      loadObserver: VideoLoadObserver(
+                          isCurrent: current, onRetry: () {}));
           if (!current() || video.videoId != entry.videoId) return null;
+          if (token != null && video.title == privateVideoString) {
+            throw InvidiousServiceError('Video unavailable',
+                statusCode: 404, errorCode: 'Video unavailable');
+          }
           final activeServer = await database.getCurrentlySelectedServer();
           final loadedRoute = video.playbackConnection ?? video.backendPlayback;
           if (!current() ||
-              !route.matches(activeServer) ||
+              route != null && !route.matches(activeServer) ||
               loadedRoute == null ||
               !loadedRoute.matches(activeServer) ||
               !_hasCurrentRetryLimit(loadedRoute, database)) {
@@ -200,9 +277,11 @@ class _AdjacentMusicPreparation {
       }
       if (!current()) return null;
       song.source = resolved;
+      song.stage = token == null;
       _publish();
       return resolved;
     } catch (_) {
+      if (token != null) rethrow;
       // Speculation never changes the playing item. A real selection can use
       // its ordinary retry, error, download and backend recovery paths.
       return null;
@@ -219,10 +298,17 @@ class _AdjacentMusicPreparation {
     // A newly finished download wins immediately, even while a speculative
     // online request is still in flight. Keep native identity when it is the
     // same complete and freshly admitted saved rendition.
-    final source = downloaded == null ? await song.preparation : song.source;
+    final source = downloaded == null &&
+            song.preparation != null &&
+            !song.speculativeMetadata
+        ? await song.preparation
+        : song.source;
     if (source is! Video || !_active || !identical(_songs[id], song)) {
       return downloaded;
     }
+    // Matching metadata alone cannot promote a speculative replacement.
+    if (source.playbackSourceId is MusicAlternateUpload &&
+        song.preparedOpening == null) return downloaded;
     if (downloaded != null &&
         (!source.downloadPlaybackOnly ||
             admittedMusicDownload(source) !=
@@ -230,6 +316,22 @@ class _AdjacentMusicPreparation {
       return downloaded;
     }
     if (downloaded == null && source.downloadPlaybackOnly) return null;
+    if (CachedMusicPlayback.of(source) case final cached?) {
+      final database = db;
+      final selected = await database.getCurrentlySelectedServer();
+      final owner = musicCacheOwnerDescriptor(selected);
+      final available = owner != null &&
+          cached.source(selected, source.videoId) != null &&
+          await PlaybackCache.musicOpening(owner, source.videoId,
+                  rendition: cached.rendition) ==
+              MusicOpeningState.complete;
+      return available &&
+              _active &&
+              identical(_songs[id], song) &&
+              identical(db, database)
+          ? source
+          : downloaded;
+    }
     final route = source.playbackConnection ?? source.backendPlayback;
     if (route == null) return downloaded;
     final database = db;

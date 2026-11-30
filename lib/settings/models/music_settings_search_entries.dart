@@ -53,6 +53,8 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
           locals.musicAudioQualityDataSaver,
           locals.musicAudioQualityHighest
         ]),
+    setting('music-queue-prefetch-setting', locals.musicQueuePrefetchSetting,
+        description: locals.musicQueuePrefetchHelp),
     setting('music-song-tap-queue-setting', locals.musicSongTapQueueSetting,
         keywords: [locals.musicSongTapCollection, locals.musicSongTapSongOnly]),
     setting('music-retain-shuffle-on-song-tap-setting',
@@ -73,12 +75,9 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
       locals.musicReconnectAuto,
       locals.musicReconnectManual
     ]),
-    setting(
-        'music-retry-exhaustion-setting', locals.musicRetryExhaustionSetting,
-        keywords: [
-          locals.musicRetryExhaustionSkip,
-          locals.musicRetryExhaustionStay
-        ]),
+    setting('music-skip-unavailable-setting',
+        locals.skipUnavailableSongsDuringAutoplay,
+        description: locals.skipUnavailableSongsDuringAutoplayHelp),
     setting('music-remember-queue-after-restart-setting',
         locals.musicRememberQueueAfterRestartSetting,
         description: locals.musicRememberQueueAfterRestartHelp,

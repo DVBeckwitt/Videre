@@ -1,3 +1,4 @@
+import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'dart:async';
 import 'dart:io';
 
@@ -40,7 +41,9 @@ class _App extends Cubit<AppState> implements AppCubit {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   List<LocalMusicTrack> queue = [];

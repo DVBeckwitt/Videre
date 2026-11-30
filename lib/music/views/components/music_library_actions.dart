@@ -20,6 +20,7 @@ import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_song_row_swipe_action.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
+import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/local_music_video_pairings.dart';
@@ -333,7 +334,7 @@ class MusicLibrarySession {
         !await manager.prepareMusicDownloads()) {
       return result();
     }
-    for (final video in songs) {
+    for (final (index, video) in songs.indexed) {
       _requireCurrent();
       if (canStart?.call() == false) break;
       final before = _playlistOwner.getDownloadByVideoId(video.videoId);
@@ -341,10 +342,16 @@ class MusicLibrarySession {
         conflicts++;
         continue;
       }
+      final request = policy.queueRequest;
       final added = await manager.addDownload(video.videoId,
           audioOnly: true,
           quality: highestAudioDownloadQuality,
-          musicPolicy: policy,
+          musicPolicy: request == null
+              ? policy
+              : policy.copyWith(queueRequest: (
+                  sourceOwner: request.sourceOwner,
+                  order: request.order + index
+                )),
           container: container,
           video: video);
       _requireCurrent();
@@ -2263,11 +2270,17 @@ class MusicLibraryActions extends StatefulWidget {
   }
 
   static Future<int> download(BuildContext context, List<Video> videos,
-      {bool inPlayer = false, bool Function()? canDownload}) async {
+      {bool inPlayer = false,
+      bool upcomingQueue = false,
+      bool Function()? canDownload}) async {
     videos = videos.where((v) => !isLocalMusicPlaybackId(v.videoId)).toList();
     if (isTv || videos.isEmpty) return 0;
     final session = MusicLibrarySession(context.read<AppCubit>());
     if (!session.isCurrent) return 0;
+    final source = session._initial.server;
+    final requiredOwner =
+        upcomingQueue && source != null ? cachedMusicOwner(source) : null;
+    if (upcomingQueue && requiredOwner == null) return 0;
     final locals = AppLocalizations.of(context)!;
     try {
       final options = await DownloadModalSheet.showPlaylistOptions(context,
@@ -2281,7 +2294,12 @@ class MusicLibraryActions extends StatefulWidget {
       final result = await session._admitDownloads(
           context.read<DownloadManagerCubit>(), videos,
           container: options.container,
-          policy: options.musicPolicy,
+          policy: requiredOwner == null
+              ? options.musicPolicy
+              : options.musicPolicy.copyWith(queueRequest: (
+                  sourceOwner: requiredOwner,
+                  order: DateTime.now().microsecondsSinceEpoch,
+                )),
           canStart: canDownload);
       if (context.mounted &&
           session.isCurrent &&

@@ -22,6 +22,7 @@ import '../components/local_music_album_tag_editor.dart';
 import '../components/music_collection_panes.dart';
 import '../components/music_fast_scroll.dart';
 import '../components/music_screen_privacy.dart';
+import '../components/music_selection_row.dart';
 import 'music.dart';
 import 'music_device_artist.dart';
 
@@ -150,6 +151,7 @@ class _MusicDeviceAlbumPageState extends State<MusicDeviceAlbumPage> {
           songTap: id != null,
           collectionDetail: true);
     } catch (_) {
+      if (id != null) rethrow;
       if (mounted && _album != null) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(AppLocalizations.of(context)!.musicPlaybackError)));
@@ -327,6 +329,11 @@ class _MusicDeviceAlbumPageState extends State<MusicDeviceAlbumPage> {
                                     widget.albumKey
                                   )),
                                   tracks: tracks,
+                                  source: (
+                                    'device-album',
+                                    widget.selectionId,
+                                    widget.albumKey
+                                  ),
                                   aliases: aliases,
                                   discHeadings: album.discHeadings,
                                   anchorId: widget.playbackId,
@@ -364,6 +371,7 @@ class _AlbumTracks extends StatefulWidget {
   const _AlbumTracks(
       {super.key,
       required this.tracks,
+      required this.source,
       required this.aliases,
       required this.discHeadings,
       required this.anchorId,
@@ -371,11 +379,12 @@ class _AlbumTracks extends StatefulWidget {
       required this.play});
 
   final List<LocalMusicTrack> tracks;
+  final Object source;
   final MusicLibraryService aliases;
   final Map<int, ({int number, String? subtitle})> discHeadings;
   final String? anchorId;
   final DeviceMusicSongSelectionState selection;
-  final ValueChanged<String> play;
+  final Future<void> Function(String) play;
 
   @override
   State<_AlbumTracks> createState() => _AlbumTracksState();
@@ -436,27 +445,31 @@ class _AlbumTracksState extends State<_AlbumTracks> {
               : index == anchorIndex;
           final discNumber = track.discNumber;
           final trackNumber = track.trackNumber;
+          final occurrence = MusicSelectionOccurrence(
+              source: widget.source, id: track.playbackId, title: track.title);
           final tile = ListTile(
             key: ValueKey(track.playbackId),
             selected: selected,
             autofocus: isTv && index == math.max(anchorIndex, 0),
-            leading: SizedBox(
-                width: 40,
-                child: selection.active
-                    ? Icon(selected
-                        ? Icons.check_box
-                        : Icons.check_box_outline_blank)
-                    : trackNumber == null
+            leading: MusicSelectionRowIndicator(
+                occurrence: occurrence,
+                child: SizedBox(
+                    width: 40,
+                    child: selection.active
                         ? Icon(selected
-                            ? Icons.music_note
-                            : Icons.audiotrack_outlined)
-                        : Text(
-                            discNumber == null
-                                ? '$trackNumber'
-                                : '$discNumber.$trackNumber',
-                            textAlign: TextAlign.center,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis)),
+                            ? Icons.check_box
+                            : Icons.check_box_outline_blank)
+                        : trackNumber == null
+                            ? Icon(selected
+                                ? Icons.music_note
+                                : Icons.audiotrack_outlined)
+                            : Text(
+                                discNumber == null
+                                    ? '$trackNumber'
+                                    : '$discNumber.$trackNumber',
+                                textAlign: TextAlign.center,
+                                maxLines: 1,
+                                overflow: TextOverflow.ellipsis))),
             title:
                 Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis),
             subtitle: artist == null
@@ -464,7 +477,8 @@ class _AlbumTracksState extends State<_AlbumTracks> {
                 : Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis),
             onTap: selection.active
                 ? () => selection.toggle(index)
-                : () => widget.play(track.playbackId),
+                : () => selectMusicRow(
+                    context, occurrence, (_) => widget.play(track.playbackId)),
             onLongPress: () => selection.start(index),
           );
           final heading = headings[index];

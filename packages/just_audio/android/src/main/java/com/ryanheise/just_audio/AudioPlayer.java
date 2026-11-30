@@ -60,6 +60,7 @@ import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.HttpDataSource;
 import com.github.dvbeckwitt.videre.proxy.MediaOriginFailure;
+import com.github.dvbeckwitt.videre.proxy.NativeHttpRetryPolicy;
 import com.github.dvbeckwitt.videre.proxy.NerdVpnMediaLoadErrorPolicy;
 import com.github.dvbeckwitt.videre.proxy.ProxyDataSource;
 import com.github.dvbeckwitt.videre.proxy.PlaybackMediaCache;
@@ -473,9 +474,13 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         } else {
             Log.e(TAG, "default PlaybackException: " + error.getMessage());
         }
+        final Long retryAfterMillis = NativeHttpRetryPolicy.retryAfterMillis(error);
         sendError(code, error.getMessage(), mapOf(
                 "index", currentIndex,
                 "mediaOriginBlocked", MediaOriginFailure.isBlocked(error),
+                "retryAfterMillis", retryAfterMillis,
+                "hasInstanceCooldown", retryAfterMillis != null,
+                "uploadUnavailable", BackendRetryability.isMissingUpload(error, player.getCurrentMediaItem()),
                 "backendRetryable", BackendRetryability.isRetryable(error)));
     }
 

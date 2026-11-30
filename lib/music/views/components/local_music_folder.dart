@@ -47,6 +47,7 @@ import 'music_file_sharing.dart';
 import 'music_song_selection_bar.dart';
 import 'music_song_row_swipe.dart';
 import 'music_ringtone.dart';
+import 'music_selection_row.dart';
 
 bool get supportsLocalMusicFolders =>
     !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -309,6 +310,7 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
                     _library.acceptsSessionSelection(selection)));
       }
     } catch (_) {
+      if (songTap) rethrow;
       if (mounted && context.mounted) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(AppLocalizations.of(context)!.musicPlaybackError)));
@@ -345,12 +347,13 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
                       required onToggleSelection,
                       required onStartSelection}) =>
                   _buildTrack(context, tracks[index], sort, profile,
-                      library.selectionId, () {
+                      library.selectionId, () async {
                 if (isCurrent()) {
-                  unawaited(_play(tracks, index,
-                      routeContext: context, folder: folder, songTap: true));
+                  await _play(tracks, index,
+                      routeContext: context, folder: folder, songTap: true);
                 }
               },
+                      folder: folder,
                       showFileName: true,
                       autofocus: autofocus,
                       selected: selected,
@@ -997,7 +1000,8 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
     LocalMusicTrackSort sort,
     Object? profile,
     String? selection,
-    VoidCallback play, {
+    Future<void> Function() play, {
+    LocalMusicFolderLocation? folder,
     bool showFileName = false,
     bool autofocus = false,
     bool? selected,
@@ -1163,23 +1167,30 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
     final placeholder = Icon(entry.download == null
         ? Icons.music_note_outlined
         : Icons.offline_pin_outlined);
+    final occurrence = MusicSelectionOccurrence(
+        source: ('device-library', selection, folder?.key),
+        id: entry.id,
+        title: entry.title);
     final tile = ListTile(
       autofocus: autofocus,
-      leading: SizedBox.square(
-        dimension: 48,
-        child: track == null
-            ? placeholder
-            : ClipRRect(
-                borderRadius: BorderRadius.circular(6),
-                child: DeviceMusicArtwork(
-                    track: track, placeholder: placeholder, thumbnail: true),
-              ),
-      ),
+      leading: MusicSelectionRowIndicator(
+          occurrence: occurrence,
+          child: SizedBox.square(
+            dimension: 48,
+            child: track == null
+                ? placeholder
+                : ClipRRect(
+                    borderRadius: BorderRadius.circular(6),
+                    child: DeviceMusicArtwork(
+                        track: track,
+                        placeholder: placeholder,
+                        thumbnail: true),
+                  ),
+          )),
       title: title,
       subtitle: subtitle,
-      onTap: () {
-        if (currentSource()) play();
-      },
+      onTap: () => selectMusicRow(context, occurrence, (_) => play(),
+          isCurrent: currentSource),
       onLongPress: onStartSelection,
       trailing: PopupMenuButton<_TrackAction>(
         tooltip: locals.localMusicSongActions(entry.title),

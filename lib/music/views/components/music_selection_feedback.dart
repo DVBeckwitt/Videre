@@ -1,11 +1,77 @@
 import 'dart:async';
 
+import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../player/models/music_selection_feedback.dart';
 import '../../../player/states/player.dart';
 import '../../../settings/views/components/profile_picker.dart';
+import '../../../videos/models/video.dart';
+import 'music_alternate_upload_button.dart';
+import 'previous_music_queue_action.dart';
+import 'music_playback_backup_button.dart';
+
+String musicSelectionStatusLabel(
+        AppLocalizations locals, MusicSelectionStatus selection) =>
+    selection.failed
+        ? locals.musicSelectionFailed(selection.occurrence.title)
+        : locals.musicSelectionLoading(selection.occurrence.title);
+
+/// The requested song can change while transport still controls the active song.
+class MusicSelectionNotice extends StatelessWidget {
+  const MusicSelectionNotice({super.key, this.fallback, this.compact = false});
+
+  final Widget? fallback;
+  final bool compact;
+
+  @override
+  Widget build(BuildContext context) {
+    final player = context.select((PlayerCubit? player) => player);
+    if (player == null) return fallback ?? const SizedBox.shrink();
+    final locals = AppLocalizations.of(context)!;
+    return ValueListenableBuilder(
+      valueListenable: player.musicSelectionFeedback,
+      builder: (context, selection, _) {
+        if (selection == null) return fallback ?? const SizedBox.shrink();
+        final label = musicSelectionStatusLabel(locals, selection);
+        return Material(
+          color: Theme.of(context).colorScheme.surfaceContainerHigh,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+            child: Row(children: [
+              if (!selection.failed)
+                const ExcludeSemantics(
+                  child: SizedBox.square(
+                      dimension: 18,
+                      child: CircularProgressIndicator(strokeWidth: 2)),
+                ),
+              const SizedBox(width: 8),
+              Expanded(
+                child: Semantics(
+                  liveRegion: true,
+                  child: Text(label,
+                      maxLines: compact ? 1 : 3,
+                      overflow: TextOverflow.ellipsis),
+                ),
+              ),
+              if (selection.failed)
+                IconButton(
+                    tooltip: locals.retry,
+                    icon: const Icon(Icons.refresh),
+                    onPressed: () => player.retryMusicSelection(selection)),
+              if (!compact &&
+                  selection.failed &&
+                  player.canConfigureMusicSelectionBackup)
+                const Flexible(child: MusicPlaybackBackupButton()),
+            ]),
+          ),
+        );
+      },
+    );
+  }
+}
 
 /// Shows a failed song selection above both the browsing route and the player.
 /// The expanded phone player sits over the Navigator's page Scaffolds, while
@@ -22,15 +88,31 @@ class MusicSelectionFeedback extends StatefulWidget {
 
 class _MusicSelectionFeedbackState extends State<MusicSelectionFeedback> {
   ValueNotifier<int>? _failures;
+  ValueListenable<List<Video>>? _choices;
   OverlayEntry? _notice;
+  bool _showingChoice = false;
   Timer? _dismiss;
+
+  void _choicesChanged() {
+    final player = context.read<PlayerCubit>();
+    if (player.hasStagedAlternateMusicUploadChoice &&
+        player.alternateMusicUploadChoices.value.isNotEmpty) {
+      _show();
+    } else if (_showingChoice) {
+      _removeNotice();
+    }
+  }
 
   void _show() {
     _removeNotice();
     final locals = AppLocalizations.of(context)!;
     final player = context.read<PlayerCubit>();
     final message = locals.musicPlaybackError;
-    if (player.canConfigureMusicSelectionBackup) {
+    final choices = player.alternateMusicUploadChoices.value;
+    final choose =
+        choices.isNotEmpty && player.hasStagedAlternateMusicUploadChoice;
+    if (!choose && player.musicSelectionFeedback.value != null) return;
+    if (choose || player.canConfigureMusicSelectionBackup) {
       final app = player.settings.appCubit;
       final session = app.state.sessionRevision;
       final profile = app.state.profileId;
@@ -46,19 +128,39 @@ class _MusicSelectionFeedbackState extends State<MusicSelectionFeedback> {
                       child: MaterialBanner(
                         content: Text(message),
                         actions: [
-                          TextButton(
-                            onPressed: () {
-                              _removeNotice();
-                              if (!app.isClosed &&
-                                  app.state.sessionRevision == session &&
-                                  app.state.profileId == profile) {
-                                unawaited(showPlaybackBackupSetting(context));
-                              }
-                            },
-                            child: Text(locals.playbackBackupInstance),
-                          ),
+                          if (choose)
+                            TextButton(
+                              onPressed: () {
+                                _removeNotice();
+                                unawaited(showMusicAlternateUploads(
+                                    context, player, choices));
+                              },
+                              child: Text(locals.musicChooseAnotherVersion),
+                            )
+                          else
+                            TextButton(
+                              onPressed: () {
+                                _removeNotice();
+                                if (!app.isClosed &&
+                                    app.state.sessionRevision == session &&
+                                    app.state.profileId == profile) {
+                                  unawaited(showPlaybackBackupSetting(context));
+                                }
+                              },
+                              child: Text(locals.playbackBackupInstance),
+                            ),
                           IconButton(
-                              onPressed: _removeNotice,
+                              onPressed: () {
+                                _removeNotice();
+                                if (choose &&
+                                    !player.isClosed &&
+                                    identical(
+                                        player
+                                            .alternateMusicUploadChoices.value,
+                                        choices)) {
+                                  player.dismissAlternateMusicUploadChoice();
+                                }
+                              },
                               icon: const Icon(Icons.close),
                               tooltip: MaterialLocalizations.of(context)
                                   .closeButtonLabel),
@@ -67,8 +169,9 @@ class _MusicSelectionFeedbackState extends State<MusicSelectionFeedback> {
                     )),
               ));
       _notice = entry;
+      _showingChoice = choose;
       Overlay.of(context, rootOverlay: true).insert(entry);
-      if (!MediaQuery.accessibleNavigationOf(context)) {
+      if (!choose && !MediaQuery.accessibleNavigationOf(context)) {
         _dismiss = Timer(const Duration(seconds: 8), _removeNotice);
       }
       return;
@@ -105,6 +208,7 @@ class _MusicSelectionFeedbackState extends State<MusicSelectionFeedback> {
   }
 
   void _removeNotice() {
+    _showingChoice = false;
     _dismiss?.cancel();
     _dismiss = null;
     final entry = _notice;
@@ -116,6 +220,7 @@ class _MusicSelectionFeedbackState extends State<MusicSelectionFeedback> {
   @override
   void dispose() {
     _failures?.removeListener(_show);
+    _choices?.removeListener(_choicesChanged);
     _removeNotice();
     super.dispose();
   }
@@ -124,11 +229,22 @@ class _MusicSelectionFeedbackState extends State<MusicSelectionFeedback> {
   Widget build(BuildContext context) {
     final failures = context
         .select((PlayerCubit player) => player.musicSelectionFailureRevision);
+    final choices = context
+        .select((PlayerCubit player) => player.alternateMusicUploadChoices);
     if (!identical(failures, _failures)) {
       _failures?.removeListener(_show);
       _removeNotice();
       _failures = failures..addListener(_show);
     }
-    return widget.child;
+    if (!identical(choices, _choices)) {
+      _choices?.removeListener(_choicesChanged);
+      _choices = choices..addListener(_choicesChanged);
+    }
+
+    final player = context.read<PlayerCubit>();
+    return PreviousMusicQueueAction(
+        offers: player.previousMusicQueueOffer,
+        restore: player.restorePreviousMusicQueue,
+        child: widget.child);
   }
 }

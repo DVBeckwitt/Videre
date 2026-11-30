@@ -6,13 +6,30 @@ import 'package:clipious/settings/views/components/community_filter_choice.dart'
 import 'package:clipious/settings/views/screens/community_filter_settings.dart';
 import 'package:clipious/settings/views/screens/network_proxy.dart';
 import 'package:clipious/settings/views/screens/search_history_settings.dart';
+import 'package:clipious/settings/views/screens/sponsor_block_settings.dart';
 import 'package:clipious/settings/views/tv/screens/search_history_settings.dart';
+import 'package:clipious/settings/views/tv/screens/sponsor_block_settings.dart';
+import 'package:clipious/videos/models/sponsor_segment_types.dart';
 
 List<SettingsSearchEntry> generalSettingsSearchEntries(
   AppLocalizations locals, {
   required bool television,
 }) {
   return [
+    SettingsSearchEntry(
+      id: 'sponsorblock-settings',
+      title: 'SponsorBlock',
+      category: '${locals.ytMusicSettings} · ${locals.videoPlayer}',
+      description: locals.sponsorBlockSharedCategories,
+      keywords: [
+        locals.sponsorBlockDescription,
+        for (final type in SponsorSegmentType.values)
+          SponsorSegmentType.getLabel(type, locals),
+      ],
+      destination: (_, focusNode) => television
+          ? TvSponsorBlockSettingsScreen.focused(focusNode)
+          : SponsorBlockSettingsScreen.focused(focusNode),
+    ),
     for (final control in SearchHistoryControl.values)
       SettingsSearchEntry(
         id: control.id,

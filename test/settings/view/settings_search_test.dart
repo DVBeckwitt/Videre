@@ -32,6 +32,14 @@ void main() {
       const ValueKey('settings-search-result-music-artwork-swipe-setting'));
   final offChip = find.byKey(const ValueKey('music-replaygain-off'));
   final trackChip = find.byKey(const ValueKey('music-replaygain-track'));
+  final musicSponsorBlock =
+      find.byKey(const ValueKey('music-sponsorblock-settings'));
+  final videoSponsorBlock =
+      find.byKey(const ValueKey('video-sponsorblock-settings'));
+  final sponsorBlockResult = find
+      .byKey(const ValueKey('settings-search-result-sponsorblock-settings'));
+  const sponsorPreference = 'sponsor-block-sponsor';
+  final sponsorCategory = find.byKey(const ValueKey(sponsorPreference));
 
   late bool previousTv;
   late TestAppCubit app;
@@ -72,6 +80,9 @@ void main() {
         path: '/',
       ),
       AutoRoute(page: TvTextFieldRoute.page),
+      AutoRoute(page: VideoPlayerSettingsRoute.page),
+      AutoRoute(page: SponsorBlockSettingsRoute.page),
+      AutoRoute(page: TvSponsorBlockSettingsRoute.page),
     ]);
     addTearDown(router.dispose);
     await tester.pumpWidget(MultiBlocProvider(
@@ -109,6 +120,113 @@ void main() {
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
   }
+
+  Future<void> scrollTo(WidgetTester tester, Finder target,
+      {double delta = 400}) async {
+    await tester.scrollUntilVisible(target, delta,
+        scrollable: find.byType(Scrollable).first);
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('YT Music and Video player edit the same SponsorBlock category',
+      (tester) async {
+    await mountSettings(tester);
+    await scrollTo(tester, musicSponsorBlock);
+    await tester.tap(musicSponsorBlock);
+    await tester.pumpAndSettle();
+
+    final locals = AppLocalizations.of(tester.element(sponsorCategory))!;
+    expect(find.text(locals.sponsorBlockSharedCategories), findsOneWidget);
+    final toggle =
+        find.descendant(of: sponsorCategory, matching: find.byType(Switch));
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+
+    Future<void> toggleAndCheckSaved(bool enabled) async {
+      await tester.runAsync(() async {
+        final saved = settings.stream.firstWhere(
+            (state) => state.settings[sponsorPreference]?.value == '$enabled');
+        await tester.tap(toggle);
+        await saved.timeout(const Duration(seconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(db.getSettings(sponsorPreference)?.value, '$enabled');
+      expect(tester.widget<Switch>(toggle).value, enabled);
+    }
+
+    await toggleAndCheckSaved(false);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    final videoPlayer = find.text(locals.videoPlayer);
+    await scrollTo(tester, videoPlayer, delta: -400);
+    await tester.tap(videoPlayer);
+    await tester.pumpAndSettle();
+    await scrollTo(tester, videoSponsorBlock);
+    await tester.tap(videoSponsorBlock);
+    await tester.pumpAndSettle();
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+    await toggleAndCheckSaved(true);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('a localized category name finds SponsorBlock on a phone',
+      (tester) async {
+    await mountSettings(tester, locale: const Locale('es'));
+    final locals = AppLocalizations.of(tester.element(entry))!;
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, locals.sponsorBlockCategoryMusicOffTopic);
+    await tester.pumpAndSettle();
+    await tester.tap(sponsorBlockResult);
+    await tester.pumpAndSettle();
+    expect(sponsorCategory.hitTestable(), findsOneWidget);
+    expect(find.text(locals.sponsorBlockSharedCategories), findsOneWidget);
+  });
+
+  testWidgets(
+      'TV search focuses a SponsorBlock category and Back restores focus',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    await submitTvQuery(tester, 'SponsorBlock');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(hasPrimaryFocus(tester, sponsorBlockResult), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
+    await tester.runAsync(() async {
+      final saved = settings.stream.firstWhere(
+          (state) => state.settings[sponsorPreference]?.value == 'false');
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await saved.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
+    expect(db.getSettings(sponsorPreference)?.value, 'false');
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(hasPrimaryFocus(tester, sponsorBlockResult), isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('both TV settings sections open SponsorBlock with Select',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    for (final target in [videoSponsorBlock, musicSponsorBlock]) {
+      for (var step = 0; step < 60; step++) {
+        if (target.evaluate().isNotEmpty && hasPrimaryFocus(tester, target)) {
+          break;
+        }
+        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+        await tester.pumpAndSettle();
+      }
+      expect(hasPrimaryFocus(tester, target), isTrue);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(hasPrimaryFocus(tester, target), isTrue);
+    }
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('phone finds and opens the actual ReplayGain preference',
       (tester) async {

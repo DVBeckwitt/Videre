@@ -9,6 +9,7 @@ import 'package:clipious/music/services/music_rule_playlist_store.dart';
 import 'package:clipious/music/views/components/music_derived_song_selection.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_offline_filter.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/utils.dart' show selectKeys;
@@ -139,6 +140,7 @@ class _RulePlaylistsPage extends StatelessWidget {
           songTap: songId != null,
           collectionDetail: true);
     } catch (_) {
+      if (songId != null) rethrow;
       if (context.mounted && session.isCurrent) {
         _showError(context, playback: true);
       }
@@ -270,6 +272,7 @@ class _RulePlaylistsPage extends StatelessWidget {
                 startIndex: index ?? 0,
                 isCurrent: isCurrent);
           } catch (_) {
+            if (index != null) rethrow;
             if (context.mounted && isCurrent()) {
               _showError(context, playback: true);
             }
@@ -312,17 +315,29 @@ class _RulePlaylistsPage extends StatelessWidget {
                         itemCount: visible.length,
                         itemBuilder: (context, index) {
                           final song = visible[index].song;
+                          final occurrence = MusicSelectionOccurrence(
+                              source: ('rule-playlist', playlist.id),
+                              id: song.id,
+                              title: song.title);
                           return ListTile(
                             key: ValueKey(
                                 'music-rule-playlist-track-${song.id}'),
-                            title: Text(song.title),
+                            title: MusicSelectionRowIndicator(
+                                occurrence: occurrence,
+                                preserveChild: true,
+                                child: Text(song.title)),
                             subtitle: song.subtitle.isEmpty
                                 ? null
                                 : Text(song.subtitle),
                             selected: selection.selected(song.id) ?? false,
                             onTap: selection.active
                                 ? () => selection.toggle(song.id)
-                                : () => play(index),
+                                : () => selectMusicRow(
+                                    context, occurrence, (_) => play(index),
+                                    isCurrent: () =>
+                                        session.isCurrent &&
+                                        (!offline.enabled ||
+                                            offline.isCurrent())),
                             onLongPress: () => selection.start(song.id),
                             trailing: MusicSongSelectButton(
                               selected: selection.selected(song.id),

@@ -22,6 +22,7 @@ import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
 import 'package:clipious/player/views/components/remote_control.dart';
 import 'package:clipious/player/views/components/system_setting_slider.dart';
 import 'package:clipious/player/views/components/seek_preview.dart';
+import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/player/views/components/subtitle_failure_notice.dart';
 import 'package:clipious/player/views/components/subtitle_size_picker.dart';
 import 'package:clipious/player/views/components/subtitle_timing_picker.dart';
@@ -584,13 +585,10 @@ class _PlayerControlsState extends State<PlayerControls> {
             final indicatorLineHeight = MediaQuery.textScalerOf(context)
                     .scale(indicatorStyle?.fontSize ?? 12) *
                 (indicatorStyle?.height ?? 1.33);
-            final requestIndicatorTop = max(
+            final requestIndicatorTop =
                 playerState.fullScreenState == FullScreenState.fullScreen
                     ? 52.0
-                    : 8.0,
-                playerState.showSponsorBlocked
-                    ? indicatorLineHeight + 34
-                    : 8.0);
+                    : 8.0;
             final showRequestedBackend =
                 requestedBackend != null && !isMini && !isPip;
             final retryTop = showRequestedBackend && playerState.displayControls
@@ -726,55 +724,6 @@ class _PlayerControlsState extends State<PlayerControls> {
                     fit: StackFit.expand,
                     alignment: Alignment.topCenter,
                     children: [
-                      if (!isMini && playerState.showSponsorBlocked)
-                        Positioned(
-                            top: 10,
-                            left: 10,
-                            child: MotionAnimation(
-                                builder: (context, controller) => Container(
-                                      padding: const EdgeInsets.all(8),
-                                      decoration: BoxDecoration(
-                                          color: Colors.black
-                                              .withValues(alpha: 0.5),
-                                          borderRadius:
-                                              BorderRadius.circular(20)),
-                                      child: Row(
-                                        children: [
-                                          const Icon(
-                                            Icons.fast_forward,
-                                            color: Colors.white,
-                                            size: 15,
-                                          ),
-                                          const SizedBox(
-                                            width: 5,
-                                          ),
-                                          Text(
-                                            locals.sponsorSkipped,
-                                            style: textTheme.bodySmall
-                                                ?.copyWith(color: Colors.white),
-                                          ),
-                                        ],
-                                      ),
-                                    )
-                                        .animate(controller: controller)
-                                        .slideX(
-                                            duration:
-                                                AppMotion.duration(context),
-                                            curve: Curves.easeInOutQuad)
-                                        .fadeIn(
-                                            duration:
-                                                AppMotion.fadeDuration(context))
-                                        .fadeOut(
-                                            delay: const Duration(seconds: 1),
-                                            duration:
-                                                AppMotion.fadeDuration(context))
-                                        .slideX(
-                                            end: -0.5,
-                                            duration:
-                                                AppMotion.duration(context),
-                                            curve: Curves.easeInOutQuad,
-                                            delay:
-                                                const Duration(seconds: 1)))),
                       if (!isMini && !isPip)
                         Positioned(
                             left: 0,
@@ -1340,6 +1289,19 @@ class _PlayerControlsState extends State<PlayerControls> {
                               duration: AppMotion.fadeDuration(
                                   context, animationDuration * 0.75),
                               curve: animationCurve),
+                      if (!isMini &&
+                          !isPip &&
+                          !playerState.errored &&
+                          !failedRecovery &&
+                          failureReason == null)
+                        Positioned(
+                          left: 0,
+                          right: 0,
+                          top: playerState.displayControls
+                              ? max(48.0, retryTop)
+                              : 0,
+                          child: const Center(child: SponsorSkipNoticeView()),
+                        ),
                       // Recovery status stays visible when the controls fade.
                       if (recovery != null && !failedRecovery)
                         Positioned.fill(

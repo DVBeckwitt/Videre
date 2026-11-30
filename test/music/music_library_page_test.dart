@@ -165,9 +165,12 @@ class _Downloads extends Cubit<DownloadManagerState>
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   final offline = <DownloadedVideo>[];
   final online = <Video>[];
+  Completer<void>? holdPlaylist;
   final collections = <({List<Video> entries, int startIndex, String title})>[];
   final recapFiles = <OnDeviceMusicEntry>[];
   String? recapQueueTitle;
@@ -324,6 +327,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
     source = reference;
     shuffledPlaylist = shuffleOnce;
     online.addAll(entries);
+    await holdPlaylist?.future;
   }
 
   @override
@@ -1232,9 +1236,21 @@ void main() {
         .singleWhere((item) => item.playlistId == playlist.playlistId)
         .videos;
     final secondCopy = find.byKey(ValueKey(source.last.queueEntryId!));
+    final firstCopy = find.byKey(ValueKey(source[2].queueEntryId!));
     await tester.ensureVisible(secondCopy);
+    // Both rows display the same recording. Only the tapped source occurrence
+    // is loading while the player prepares the replacement.
+    final loading = find.byType(CircularProgressIndicator);
+    player.holdPlaylist = Completer<void>();
     await tester.tap(secondCopy);
+    await tester.pump();
+    expect(find.descendant(of: secondCopy, matching: loading), findsOneWidget);
+    expect(find.descendant(of: firstCopy, matching: loading), findsNothing);
+    await tester.tap(secondCopy);
+    expect(player.online, hasLength(4));
+    player.holdPlaylist!.complete();
     await tester.pumpAndSettle();
+    expect(find.descendant(of: secondCopy, matching: loading), findsNothing);
     expect(player.source?.playlistId, playlist.playlistId);
     final queue = assignPlaylistEntryIds(player.online);
     final expected = source.where((entry) => entry.musicMetadata != null);

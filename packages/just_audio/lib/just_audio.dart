@@ -379,6 +379,8 @@ class AudioPlayer {
               index: event.currentIndex,
               backendRetryable: event.backendRetryable,
               mediaOriginBlocked: event.mediaOriginBlocked,
+              uploadUnavailable: event.uploadUnavailable,
+              hasInstanceCooldown: event.hasInstanceCooldown,
             ))
         .distinct()
         .where((error) => error.code != null)
@@ -388,6 +390,8 @@ class AudioPlayer {
               error.index,
               backendRetryable: error.backendRetryable,
               mediaOriginBlocked: error.mediaOriginBlocked,
+              uploadUnavailable: error.uploadUnavailable,
+              hasInstanceCooldown: error.hasInstanceCooldown,
             )));
     _playerStateSubject.addStream(playerEventStream
         .map((event) =>
@@ -1858,6 +1862,8 @@ class AudioPlayer {
           errorMessage: message.errorMessage,
           backendRetryable: matchingError?.backendRetryable ?? false,
           mediaOriginBlocked: matchingError?.mediaOriginBlocked ?? false,
+          uploadUnavailable: matchingError?.uploadUnavailable ?? false,
+          hasInstanceCooldown: matchingError?.hasInstanceCooldown ?? false,
         );
         _loadFuture = Future.value(newPlaybackEvent.duration);
         if (newPlaybackEvent == playbackEvent) {
@@ -2098,9 +2104,15 @@ class AudioPlayer {
     } else if (code == kInterruptedErrorCode) {
       return PlayerInterruptedException(e.message);
     } else {
+      final retryAfterMillis = details?['retryAfterMillis'];
       return PlayerException(code, e.message, index,
+          retryAfter: retryAfterMillis is int && retryAfterMillis >= 0
+              ? Duration(milliseconds: retryAfterMillis)
+              : null,
           backendRetryable: details?['backendRetryable'] == true,
-          mediaOriginBlocked: details?['mediaOriginBlocked'] == true);
+          mediaOriginBlocked: details?['mediaOriginBlocked'] == true,
+          uploadUnavailable: details?['uploadUnavailable'] == true,
+          hasInstanceCooldown: details?['hasInstanceCooldown'] == true);
     }
   }
 }
@@ -2128,8 +2140,21 @@ class PlayerException implements Exception {
   /// True when the instance's media request crossed its allowed origin.
   final bool mediaOriginBlocked;
 
+  /// Server cooldown reported when an Android audio source fails to load.
+  final Duration? retryAfter;
+
+  /// The progressive upload returned a classified missing-media response.
+  final bool uploadUnavailable;
+
+  /// The server rate-limited playback or supplied a Retry-After header.
+  final bool hasInstanceCooldown;
+
   PlayerException(this.code, this.message, this.index,
-      {this.backendRetryable = false, this.mediaOriginBlocked = false});
+      {this.backendRetryable = false,
+      this.mediaOriginBlocked = false,
+      this.uploadUnavailable = false,
+      this.hasInstanceCooldown = false,
+      this.retryAfter});
 
   @override
   String toString() => "($code) $message";
@@ -2306,6 +2331,9 @@ class PlaybackEvent {
   /// Whether the native transport blocked a different media origin.
   final bool mediaOriginBlocked;
 
+  final bool uploadUnavailable;
+  final bool hasInstanceCooldown;
+
   PlaybackEvent({
     this.processingState = ProcessingState.idle,
     DateTime? updateTime,
@@ -2319,6 +2347,8 @@ class PlaybackEvent {
     this.errorMessage,
     this.backendRetryable = false,
     this.mediaOriginBlocked = false,
+    this.uploadUnavailable = false,
+    this.hasInstanceCooldown = false,
   }) : updateTime = updateTime ?? DateTime.now();
 
   /// Returns a copy of this event with given properties replaced.
@@ -2335,6 +2365,8 @@ class PlaybackEvent {
     String? errorMessage,
     bool? backendRetryable,
     bool? mediaOriginBlocked,
+    bool? uploadUnavailable,
+    bool? hasInstanceCooldown,
   }) =>
       PlaybackEvent(
         processingState: processingState ?? this.processingState,
@@ -2350,6 +2382,8 @@ class PlaybackEvent {
         errorMessage: errorMessage ?? this.errorMessage,
         backendRetryable: backendRetryable ?? this.backendRetryable,
         mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
+        uploadUnavailable: uploadUnavailable ?? this.uploadUnavailable,
+        hasInstanceCooldown: hasInstanceCooldown ?? this.hasInstanceCooldown,
       );
 
   @override
@@ -2366,6 +2400,8 @@ class PlaybackEvent {
         errorMessage,
         backendRetryable,
         mediaOriginBlocked,
+        uploadUnavailable,
+        hasInstanceCooldown,
       );
 
   @override
@@ -2383,7 +2419,9 @@ class PlaybackEvent {
       errorCode == other.errorCode &&
       errorMessage == other.errorMessage &&
       backendRetryable == other.backendRetryable &&
-      mediaOriginBlocked == other.mediaOriginBlocked;
+      mediaOriginBlocked == other.mediaOriginBlocked &&
+      uploadUnavailable == other.uploadUnavailable &&
+      hasInstanceCooldown == other.hasInstanceCooldown;
 
   @override
   String toString() =>

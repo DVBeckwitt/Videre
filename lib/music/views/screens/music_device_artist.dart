@@ -26,6 +26,7 @@ import '../components/device_music_artwork.dart';
 import '../components/device_music_song_selection.dart';
 import '../components/music_collection_panes.dart';
 import '../components/music_fast_scroll.dart';
+import '../components/music_selection_row.dart';
 import 'music.dart';
 import 'music_artist_search.dart';
 import 'music_device_album.dart';
@@ -202,14 +203,14 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
     return artist == null ? null : _songOrder.order(artist.tracks);
   }
 
-  Future<void> _play(String? id,
-      {BuildContext? source, List<LocalMusicTrack>? matching}) async {
+  Future<void> _play(LocalMusicTrack? song,
+      {BuildContext? searchContext}) async {
     final artist = _checking ? null : _currentArtist;
     if (artist == null) return;
-    final tracks = matching ?? _songOrder.order(artist.tracks);
-    final index = id == null ? 0 : tracks.indexWhere((t) => t.playbackId == id);
-    if (index < 0) return;
-    final playbackContext = source ?? context;
+    final tracks = searchContext != null && song != null
+        ? [song]
+        : _songOrder.order(artist.tracks);
+    final playbackContext = searchContext ?? context;
     final library = _library;
     final selection = widget.selectionId;
     bool current() =>
@@ -221,16 +222,30 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
         tracks.every((track) =>
             identical(library.visibleTrackById(track.playbackId), track));
     try {
+      if (searchContext != null && song != null) {
+        await MusicScreen.playOnDeviceResultSong(
+          searchContext,
+          OnDeviceMusicEntry.device(song),
+          queueTitle: artist.name,
+          isCurrent: current,
+        );
+        return;
+      }
+      final index = song == null
+          ? 0
+          : tracks.indexWhere((track) => track.playbackId == song.playbackId);
+      if (index < 0) return;
       await MusicScreen.playOnDeviceTracks(
         playbackContext,
         tracks.map(OnDeviceMusicEntry.device).toList(),
         startIndex: index,
         queueTitle: artist.name,
-        songTap: id != null,
+        songTap: song != null,
         retainQueueOrder: _songOrder.isSorted,
         isCurrent: current,
       );
     } catch (_) {
+      if (song != null) rethrow;
       if (playbackContext.mounted && current()) {
         ScaffoldMessenger.of(playbackContext).showSnackBar(SnackBar(
             content: Text(
@@ -397,12 +412,10 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
                     if (songs.isNotEmpty) ...[
                       ListTile(title: Text(locals.musicSongs)),
                       for (final song in songs)
-                        _artistTrackTile(locals, scopedArtist, song, onTap: () {
-                          if (current()) {
-                            _play(song.playbackId,
-                                source: context, matching: songs);
-                          }
-                        }),
+                        _artistTrackTile(context, locals, scopedArtist, song,
+                            searchQuery: query,
+                            isCurrent: current,
+                            play: () => _play(song, searchContext: context)),
                     ],
                     if (releases.isNotEmpty) ...[
                       ListTile(title: Text(locals.musicArtistReleases)),
@@ -499,14 +512,15 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
           final trackIndex = split ? index : index - 1;
           final track = members[trackIndex];
           return _artistTrackTile(
+            context,
             locals,
             artist,
             track,
             autofocus: isTv && trackIndex == 0,
             checked: selection.active ? selection.contains(trackIndex) : null,
-            onTap: selection.active
-                ? () => selection.toggle(trackIndex)
-                : () => _play(track.playbackId),
+            play: () => _play(track),
+            toggle:
+                selection.active ? () => selection.toggle(trackIndex) : null,
             onLongPress: () => selection.start(trackIndex),
           );
         },
@@ -515,22 +529,32 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
   }
 
   Widget _artistTrackTile(
+    BuildContext context,
     AppLocalizations locals,
     LocalMusicArtist artist,
     LocalMusicTrack track, {
     bool autofocus = false,
-    required VoidCallback onTap,
+    required Future<void> Function() play,
+    String? searchQuery,
+    bool Function()? isCurrent,
+    VoidCallback? toggle,
     bool? checked,
     VoidCallback? onLongPress,
   }) {
     final selected = checked ?? (track.playbackId == widget.anchorId);
+    final occurrence = MusicSelectionOccurrence(
+        source: ('device-artist', widget.selectionId, artist.key, searchQuery),
+        id: track.playbackId,
+        title: track.title);
     return ListTile(
       key: ValueKey(track.playbackId),
       autofocus: autofocus,
       selected: selected,
-      leading: Icon(checked != null
-          ? (checked ? Icons.check_box : Icons.check_box_outline_blank)
-          : (selected ? Icons.music_note : Icons.audiotrack_outlined)),
+      leading: MusicSelectionRowIndicator(
+          occurrence: occurrence,
+          child: Icon(checked != null
+              ? (checked ? Icons.check_box : Icons.check_box_outline_blank)
+              : (selected ? Icons.music_note : Icons.audiotrack_outlined))),
       title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis),
       subtitle: Text(
         [
@@ -542,7 +566,9 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
         maxLines: 2,
         overflow: TextOverflow.ellipsis,
       ),
-      onTap: onTap,
+      onTap: toggle ??
+          () => selectMusicRow(context, occurrence, (_) => play(),
+              isCurrent: isCurrent),
       onLongPress: onLongPress,
     );
   }

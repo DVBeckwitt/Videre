@@ -1,3 +1,4 @@
+import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'dart:async';
 import 'dart:convert';
 
@@ -35,7 +36,9 @@ class _App extends AppCubit {
       profileId: id, sessionRevision: state.sessionRevision + 1));
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   final queues = <List<String>>[];

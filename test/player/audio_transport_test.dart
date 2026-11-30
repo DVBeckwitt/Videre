@@ -8,9 +8,12 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/media_handler.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/song_transition.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_prefetch_network_policy.dart';
+import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
@@ -51,7 +54,10 @@ class _AudioWithoutAutostart extends AudioPlayerCubit {
 }
 
 class _SessionPlayer extends PlayerCubit {
-  _SessionPlayer(super.initialState, super.settings, {super.ownAudioDecoder});
+  _SessionPlayer(super.initialState, super.settings, {super.ownAudioDecoder})
+      : super(
+            musicPrefetchNetworkPolicy:
+                ValueNotifier(MusicPrefetchAdmission.allowed));
 
   @override
   Future<void> onReady() async {}
@@ -311,6 +317,73 @@ void main() {
     final revoked = await resolve();
     expect((revoked.sources.single as UriAudioSource).mediaCompanions, isNull);
     expect(samePreparedAudioSource(prepared, revoked), isFalse);
+  });
+
+  test('alternate uploads open only progressive selected-instance audio',
+      () async {
+    mockMediaCompanionTransport();
+    final platform = debugDefaultTargetPlatformOverride;
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+    db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const instance = Server(
+        url: 'https://instance.example/invidious',
+        customHeaders: {'X-Private-Test': 'account-only'});
+    await db.upsertServer(instance);
+    await db.useServer(instance);
+    await db.setMediaCompanionOrigin(instance, 'https://media.example',
+        enabled: true);
+    final server = await db.getCurrentlySelectedServer();
+    final original = _playableVideo('original001', server, music: true);
+    final upload = _playableVideo('another0001', server, music: true);
+    final format = upload.adaptiveFormats!.single.toJson();
+    final blocked = [
+      for (final url in [
+        'https://media.example/videoplayback',
+        'https://r1.googlevideo.com/videoplayback',
+        'http://instance.example/invidious/videoplayback',
+        'https://instance.example:444/videoplayback',
+        '${server.url}/audio.m3u',
+        '${server.url}/audio.m3u8',
+      ])
+        AdaptiveFormat.fromJson({...format, 'url': url}),
+    ];
+    Future<AudioPlaybackSources> prepare(List<AdaptiveFormat> audio,
+            {VoidCallback? onBlocked}) async =>
+        (await resolveAudioPlaybackSources(
+            video: MusicAlternateUpload(upload.copyWith(
+              adaptiveFormats: audio,
+              formatStreams: [
+                FormatStream('${server.url}/muxed.mp4', '18', 'video/mp4',
+                    'medium', 'mp4', 'h264', '360p', '360p', '640x360')
+              ],
+            )).playbackFor(original),
+            offlineVideo: null,
+            sessionId: 'alternate-upload',
+            isCurrent: () => true,
+            onBlockedMediaOrigin: onBlocked))!;
+    const signed = 'videoplayback?id=another0001&sig=a%2Bb%2Fc&n=1&n=2';
+    final plan = await prepare([
+      ...blocked,
+      AdaptiveFormat.fromJson({...format, 'url': signed, 'type': 'Audio/mp4'}),
+    ]);
+    final source = plan.sources.single as ProgressiveAudioSource;
+    expect(source.uri.toString(), '${server.url}/$signed');
+    expect(source.headers?['X-Private-Test'], 'account-only');
+    expect(source.mediaCompanions, isNull);
+    expect(source.playbackCache?['contentId'], upload.videoId);
+    expect(source.playbackCache?['musicOpening'], isA<Map>());
+    expect(source.playbackCache?['adaptiveVod'], isFalse);
+    expect(source.playbackCache?['musicSong'], isNull);
+    final resources = source.playbackCache?['resources'] as List;
+    final cached = resources.single;
+    expect(cached['url'], source.uri.toString());
+    expect(cached['persistent'], isTrue);
+    var refused = false;
+    expect((await prepare(blocked, onBlocked: () => refused = true)).sources,
+        isEmpty);
+    expect(refused, isTrue);
   });
 
   group('ordinary Watch audio renditions', () {
@@ -838,7 +911,7 @@ void main() {
     app.intentDataStreamSubscription =
         const Stream<void>.empty().listen((_) {});
     final settings = TestSettingsCubit(SettingsState.init(), app);
-    final player = TestPlayerCubit(PlayerState.init(null), settings);
+    final player = _SessionPlayer(PlayerState.init(null), settings);
     player.audioSession = await AudioSession.instance;
     app_main.mediaHandler = MediaHandler(player);
     final tracks = [
@@ -945,7 +1018,7 @@ void main() {
     }
   });
 
-  testWidgets('mounted Music transports several songs with the screen off',
+  testWidgets('mounted Music rolls its preparation window with the screen off',
       (tester) async {
     _mockIdleMusicOutput(tester);
     await tester.runAsync(() async {
@@ -972,6 +1045,44 @@ void main() {
         for (var i = 1; i <= 5; i++)
           _playableVideo('locked-song-$i', server, music: true)
       ];
+      const channel = MethodChannel('videre/proxy');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      final cached = {tracks[2].videoId};
+      final networkReads = <String>[];
+      final fourthStarted = Completer<void>();
+      final fifthStarted = Completer<void>();
+      final releaseFourth = Completer<void>();
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'musicOpening':
+            final id = call.arguments['contentId'] as String;
+            return cached.contains(id) ? 'buffered' : 'missing';
+          case 'warmMusicOpening':
+            final id = call.arguments['playbackCache']['contentId'] as String;
+            if (cached.contains(id)) return 'buffered';
+            if (call.arguments['cacheOnly'] == true) return 'missing';
+            expect(Uri.parse(call.arguments['uri'] as String).origin,
+                Uri.parse(server.url).origin);
+            networkReads.add(id);
+            if (id == tracks[3].videoId && !fourthStarted.isCompleted) {
+              fourthStarted.complete();
+              await releaseFourth.future;
+            }
+            if (id == tracks[4].videoId && !fifthStarted.isCompleted) {
+              fifthStarted.complete();
+            }
+            cached.add(id);
+            return 'buffered';
+          case 'cachedMusicSongs':
+            return [];
+          case 'cancelMusicOpening':
+            return null;
+          case 'playbackCacheStatus':
+            return {'enabled': true, 'supported': true};
+          default:
+            throw MissingPluginException();
+        }
+      });
 
       _TransportPlayer? playing(Video track) => platform
           .loaded(track.videoId)
@@ -1024,6 +1135,17 @@ void main() {
         var rendered = false;
         tester.binding.addPostFrameCallback((_) => rendered = true);
         expect(tester.binding.framesEnabled, isFalse);
+        await fourthStarted.future.timeout(const Duration(seconds: 5));
+        final openingStatuses = player.musicQueuePreparationStatuses.value;
+        expect(
+            openingStatuses.keys, tracks.skip(1).take(3).map((s) => s.videoId));
+        expect(openingStatuses[tracks[2].videoId],
+            MusicPreparationStatus.buffered);
+        expect(networkReads, [tracks[3].videoId]);
+        final nextStandby = platform.loaded(tracks[1].videoId).single;
+        for (final distant in tracks.skip(2)) {
+          expect(platform.loaded(distant.videoId), isEmpty);
+        }
         for (var i = 1; i < tracks.length; i++) {
           if (i == 3) {
             await handler.skipToNext();
@@ -1032,12 +1154,24 @@ void main() {
                 ProcessingStateMessage.completed, const Duration(seconds: 30));
           }
           decoder = await waitFor(tracks[i]);
+          if (i == 1) {
+            // Current playback can promote its neighbor while a farther
+            // native request has yet to return, without another frame.
+            expect(
+                player.state.playQueue, tracks.skip(2).map((s) => s.videoId));
+            expect(decoder, same(nextStandby));
+            expect(decoder.loads, hasLength(1));
+            releaseFourth.complete();
+            await fifthStarted.future.timeout(const Duration(seconds: 5));
+            expect(platform.loaded(tracks[4].videoId), isEmpty);
+          }
           expect(handler.playbackState.value.playing, isTrue);
           expect(rendered, isFalse);
         }
         expect(reported, isNotEmpty);
         expect(reported.map((state) => state.playing), everyElement(isTrue));
       } finally {
+        if (!releaseFourth.isCompleted) releaseFourth.complete();
         await mediaStates?.cancel();
         WidgetsBinding.instance.removeObserver(player);
         tester.binding
@@ -1049,6 +1183,7 @@ void main() {
         await settings.close();
         await app.close();
         await db.close();
+        messenger.setMockMethodCallHandler(channel, null);
         JustAudioPlatform.instance = originalPlatform;
         debugDefaultTargetPlatformOverride = originalTarget;
       }

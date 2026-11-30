@@ -78,9 +78,10 @@ class VideoPlayerSettingsScreen extends StatelessWidget {
                 description: Text(locals.rememberVideoQualityDescription),
               ),
               SettingsTile.navigation(
+                key: const ValueKey('video-sponsorblock-settings'),
                 leading: const Icon(Icons.dangerous),
                 title: const Text('SponsorBlock'),
-                description: Text(locals.sponsorBlockDescription),
+                description: Text(locals.sponsorBlockSharedCategories),
                 onPressed: openSponsorBlockSettings,
               ),
               if (getDeviceType() == DeviceType.phone)

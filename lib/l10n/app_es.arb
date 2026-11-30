@@ -272,6 +272,9 @@
   "@sponsorBlockDescription": {
     "description": "Sponsorblock setting description"
   },
+  "sponsorBlockSharedCategories": "Elige las categorías de segmentos que se omitirán tanto en YT Music como en el reproductor de vídeo.",
+  "musicDownloadExportRemoveSponsorSegments": "Eliminar segmentos de SponsorBlock",
+  "downloadRemoveSponsorSegmentsHint": "Esta opción está activada por defecto. Elimina del archivo de audio guardado los segmentos de las categorías seleccionadas.",
   "loggedIn": "Conectado",
   "@loggedIn": {
     "description": "Label to tell the user that he is logged in to the server"

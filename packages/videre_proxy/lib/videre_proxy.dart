@@ -31,6 +31,9 @@ class PlaybackCacheStatus {
 
 enum CachedMusicRemoval { removed, missing, inUse }
 
+/// "complete" requires the existing decoder-confirmed offline cache proof.
+enum MusicOpeningState { unavailable, missing, buffered, complete }
+
 abstract final class PlaybackCache {
   static const _channel = MethodChannel('videre/proxy');
   static bool get supported =>
@@ -60,6 +63,53 @@ abstract final class PlaybackCache {
 
   static Future<PlaybackCacheStatus> clear() =>
       _statusCall('clearPlaybackCache');
+
+  static Future<MusicOpeningState> _opening(
+      String method, Map<String, Object?> arguments) async {
+    if (!supported) return MusicOpeningState.unavailable;
+    try {
+      final value = await _channel.invokeMethod<String>(method, arguments);
+      return MusicOpeningState.values.byName(value ?? 'unavailable');
+    } on MissingPluginException {
+      return MusicOpeningState.unavailable;
+    }
+  }
+
+  /// Checks the current spans for an account's song before resolving its URL.
+  static Future<MusicOpeningState> musicOpening(
+          Map<String, Object?> owner, String contentId,
+          {String? rendition}) =>
+      _opening('musicOpening', {
+        ...owner,
+        'contentId': contentId,
+        if (rendition != null) 'rendition': rendition,
+      });
+
+  /// Uses the same progressive representation and byte cache as playback.
+  static Future<MusicOpeningState> warmMusicOpening({
+    required String uri,
+    required Map<String, dynamic> playbackCache,
+    Map<String, String>? headers,
+    required int requestId,
+    bool cacheOnly = false,
+  }) =>
+      _opening('warmMusicOpening', {
+        'uri': uri,
+        'playbackCache': playbackCache,
+        'headers': headers,
+        'requestId': requestId,
+        'cacheOnly': cacheOnly,
+      });
+
+  static Future<void> cancelMusicOpening(int requestId) async {
+    if (!supported) return;
+    try {
+      await _channel
+          .invokeMethod<void>('cancelMusicOpening', {'requestId': requestId});
+    } on MissingPluginException {
+      // This engine has no native prefetch worker.
+    }
+  }
 
   static Future<List<Object?>> cachedMusicSongs(
       Map<String, Object?> owner) async {

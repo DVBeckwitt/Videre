@@ -58,6 +58,27 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets('upcoming song buffer defaults to three and saves all choices', (
+    tester,
+  ) async {
+    await showSettings(tester);
+    final tile = find.byKey(const ValueKey('music-queue-prefetch-setting'));
+    expect(
+      find.descendant(of: tile, matching: find.text('3 songs')),
+      findsOneWidget,
+    );
+    for (final count in [0, 5, 1, 3]) {
+      await tester.ensureVisible(tile);
+      await tester.tap(tile);
+      await tester.pumpAndSettle();
+      final option = find.byKey(ValueKey('music-queue-prefetch-$count'));
+      await tester.ensureVisible(option);
+      await tester.tap(option);
+      await tester.pumpAndSettle();
+      expect(SettingsState.init().musicQueuePrefetchCount, count);
+    }
+  });
+
   testWidgets('selects the mini-player layout and shortcut independently',
       (tester) async {
     await showSettings(tester);
@@ -299,7 +320,7 @@ void main() {
     app.isTv = true;
     await showSettings(tester);
     expect(find.text('Streaming audio quality'), findsOneWidget);
-    expect(find.text('Default song taps (including Search)'), findsOneWidget);
+    expect(find.text('Default song taps in your library'), findsOneWidget);
     expect(find.text('Song taps in albums and playlists'), findsOneWidget);
     expect(find.text('Keep shuffle when playing a song'), findsOneWidget);
     expect(find.text('Mini-player layout'), findsNothing);
@@ -413,11 +434,6 @@ void main() {
       ('audio-focus-return', 'Resume playback', 'Stay paused'),
       ('volume-zero', 'Keep playing', 'Pause playback'),
       ('reconnect', 'Retry automatically', 'Retry manually'),
-      (
-        'retry-exhaustion',
-        'Stay on the failed track',
-        'Skip to the next track'
-      ),
     ]) {
       final tile = find.byKey(ValueKey('music-$key-setting'));
       expect(find.descendant(of: tile, matching: find.text(initial)),
@@ -442,7 +458,12 @@ void main() {
     expect(settings.state.musicResumeAfterAudioFocusLoss, isFalse);
     expect(settings.state.musicPauseAtZeroVolume, isTrue);
     expect(settings.state.musicAutoReconnect, isFalse);
-    expect(settings.state.musicSkipAfterRetryExhaustion, isTrue);
+    final skip = find.byKey(const ValueKey('music-skip-unavailable-setting'));
+    expect(tester.widget<SwitchListTile>(skip).value, isFalse);
+    await tester.ensureVisible(skip);
+    await tester.tap(skip);
+    await tester.pumpAndSettle();
+    expect(settings.state.skipUnavailableSongsDuringAutoplay, isTrue);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('selects independent Android background playback choices',

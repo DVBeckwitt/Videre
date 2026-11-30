@@ -8,8 +8,8 @@ import 'package:clipious/main.dart' show darkColorScheme;
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
+import 'package:clipious/player/models/sponsor_skip_notice.dart';
 import 'package:clipious/player/states/player.dart';
-import 'package:clipious/player/states/player_controls.dart';
 import 'package:clipious/player/states/tv_player_controls.dart';
 import 'package:clipious/player/views/components/backend_retry_notice.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
@@ -26,6 +26,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/motion_binding.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -43,6 +44,35 @@ class _BackendPlayerCubit extends TestPlayerCubit {
   _BackendPlayerCubit(super.initialState, super.settings);
 
   int retryCalls = 0;
+  @override
+  final ValueNotifier<SponsorSkipNotice?> sponsorSkipNotice =
+      ValueNotifier<SponsorSkipNotice?>(null);
+  SponsorSkipNotice? replayed;
+
+  SponsorSkipNotice showSkip({bool canReplay = true}) {
+    final notice = SponsorSkipNotice(
+      startMs: 10000,
+      endMs: 15000,
+      categories: canReplay ? [SponsorSegmentType.intro] : [],
+      canReplay: canReplay,
+      createdAt: DateTime.now(),
+    );
+    sponsorSkipNotice.value = notice;
+    return notice;
+  }
+
+  @override
+  bool playSponsorOnce(SponsorSkipNotice notice) {
+    replayed = notice;
+    sponsorSkipNotice.value = null;
+    return true;
+  }
+
+  @override
+  Future<void> close() async {
+    await super.close();
+    sponsorSkipNotice.dispose();
+  }
 
   @override
   Future<void> retryCurrentVideo() async {
@@ -260,21 +290,20 @@ void main() {
     testWidgets('${motion.name}: sponsor notice remains readable before expiry',
         (tester) async {
       await tester.pumpWidget(host(const PlayerControls(), motion: motion));
-      final context = tester.element(find
-          .descendant(
-              of: find.byType(PlayerControls),
-              matching: find.byType(LayoutBuilder))
-          .first);
-      context.read<PlayerControlsCubit>().onStreamEvent(const MediaEvent(
-          state: MediaState.playing, type: MediaEventType.sponsorSkipped));
+      final locals =
+          AppLocalizations.of(tester.element(find.byType(PlayerControls)))!;
+      player.showSkip();
       for (var i = 0; i < 4; i++) {
         await tester.pump(const Duration(milliseconds: 16));
       }
       await tester.pump(const Duration(milliseconds: 600));
-      final notice = find.text(AppLocalizations.of(context)!.sponsorSkipped);
+      final notice = find.text(
+          locals.sponsorSkippedCategory(locals.sponsorBlockCategoryIntro));
       expect(notice, findsOneWidget);
-      expect(opacity(tester, notice), 1);
-      await tester.pump(const Duration(seconds: 1));
+      expect(paintedOpacity(tester, notice), 1);
+      await tester.pump(const Duration(seconds: 5));
+      expect(find.text(locals.sponsorPlayOnce).hitTestable(), findsOneWidget);
+      await tester.pump(const Duration(seconds: 6));
       expect(notice, findsNothing);
       await tester.pumpWidget(const SizedBox.shrink());
     });
@@ -301,6 +330,70 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('Video touch notice replays only the displayed interval',
+      (tester) async {
+    await tester.pumpWidget(host(const PlayerControls()));
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(PlayerControls)))!;
+    final action = find.text(locals.sponsorPlayOnce);
+    player.showSkip(canReplay: false);
+    await pumpRecoveryFrame(tester);
+    expect(find.text(locals.sponsorSkippedSegment), findsOneWidget);
+    expect(action, findsNothing);
+    final expected = player.showSkip();
+    await pumpRecoveryFrame(tester);
+    await tester.tap(action);
+    await pumpRecoveryFrame(tester);
+    expect(player.replayed, same(expected));
+    expect(action, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('accessible video notice keeps its action at large text',
+      (tester) async {
+    await tester.pumpWidget(host(Builder(builder: (context) {
+      return MediaQuery(
+        data: MediaQuery.of(context).copyWith(
+            accessibleNavigation: true, textScaler: TextScaler.linear(2)),
+        child:
+            const SizedBox(width: 360, height: 202.5, child: PlayerControls()),
+      );
+    })));
+    final expected = player.showSkip();
+    await pumpRecoveryFrame(tester);
+    await tester.pump(const Duration(seconds: 11));
+    final action = find.text('Play once');
+    final controls = tester.getRect(find.byType(PlayerControls));
+    expect(controls.contains(tester.getCenter(action)), isTrue);
+    expect(action.hitTestable(), findsOneWidget);
+    await tester.tap(action);
+    expect(player.replayed, same(expected));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('TV remote can reach and activate the skip notice',
+      (tester) async {
+    await tester.pumpWidget(host(const TvPlayerControls()));
+    await tester.pump();
+    final initialFocus = FocusManager.instance.primaryFocus;
+    final expected = player.showSkip();
+    await pumpRecoveryFrame(tester);
+    expect(FocusManager.instance.primaryFocus, same(initialFocus));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 11));
+    expect(find.text('Play once'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await pumpRecoveryFrame(tester);
+    expect(player.replayed, same(expected));
+    expect(find.text('Play once'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
 
   for (final mode in ['video', 'audio', 'TV']) {
     testWidgets(

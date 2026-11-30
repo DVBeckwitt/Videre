@@ -16,6 +16,8 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_content_advisory.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/music/views/components/music_audio_quality_button.dart';
@@ -87,14 +89,28 @@ class _HeldServerDb extends IDbClient {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
+class _MissingMusicCatalog extends MusicCatalogService {
+  final MusicAlternateUploadStatus status;
+
+  _MissingMusicCatalog([this.status = MusicAlternateUploadStatus.exhausted]);
+
+  final originals = <Video>[];
+
+  @override
+  Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
+      {required bool Function() isCurrent, Server? expectedServer}) async {
+    if (isCurrent()) originals.add(original);
+    return MusicAlternateUploadResult(status);
+  }
+}
+
 class _RecordingPlayer extends TestPlayerCubit {
   final events = <MediaEvent>[];
   int refreshCalls = 0;
   Video? refreshedVideo;
   Object? refreshError;
   Completer<void>? refreshGate;
-  bool refreshBudgetExhausted = false;
-  int exhaustionSkipCalls = 0;
+  final unavailableOccurrences = <({int generation, String occurrenceId})>[];
   bool interrupted = false;
   int requestedSwitches = 0;
   final recoveryProgress = <Duration>[];
@@ -110,11 +126,10 @@ class _RecordingPlayer extends TestPlayerCubit {
       super.backendPlaybackGeneration + requestedSwitches;
 
   @override
-  bool get playbackRefreshExhausted => refreshBudgetExhausted;
-
-  @override
-  bool trySkipMusicAfterRetryExhaustion() {
-    exhaustionSkipCalls++;
+  bool trySkipUnavailableMusicOccurrence(
+      {required int generation, required String occurrenceId}) {
+    unavailableOccurrences
+        .add((generation: generation, occurrenceId: occurrenceId));
     return true;
   }
 
@@ -631,6 +646,21 @@ void main() {
       _video(file.videoId, preferred).copyWith(
           musicMetadata: file.musicMetadata,
           explicitMusicDownload: musicDownloadFingerprint(file));
+
+  test('ordinary saved audio opens a manifest-named SAF document as one file',
+      () async {
+    final file = explicitFile.copyWith(
+        profileId: db.profileId, folderUri: 'content://documents/tree/music');
+    await db.upsertDownload(file);
+
+    final plan = await resolveAudioPlaybackSources(
+        video: null,
+        offlineVideo: file,
+        sessionId: 'saved-audio',
+        isCurrent: () => true);
+    final source = plan!.sources.single as ProgressiveAudioSource;
+    expect(source.uri, Uri.parse(file.storageUri!));
+  });
 
   for (final music in [true, false]) {
     test(
@@ -1243,7 +1273,7 @@ void main() {
     test('manual Music reconnect retains the native playhead, stalled=$stalled',
         () async {
       await settings.setMusicAutoReconnect(false);
-      await settings.setMusicSkipAfterRetryExhaustion(true);
+      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       final source = _video('song', preferred).copyWith(
           musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
           queueEntryId: 'song-occurrence');
@@ -1268,7 +1298,7 @@ void main() {
 
       expect(player.refreshCalls, 0);
       expect(retryService.retryCalls, 0);
-      expect(player.exhaustionSkipCalls, 0);
+      expect(player.unavailableOccurrences, isEmpty);
       expect(native.sources, hasLength(1));
       expect(native.nativePlaying, isFalse);
       expect(audio.state.audioPosition, const Duration(seconds: 37));
@@ -1283,7 +1313,7 @@ void main() {
   test('Music reconnect setting leaves initial source fallback intact',
       () async {
     await settings.setMusicAutoReconnect(false);
-    await settings.setMusicSkipAfterRetryExhaustion(true);
+    await settings.setSkipUnavailableSongsDuringAutoplay(true);
     final source = _video('song', preferred).copyWith(
         musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
     final native = _NativeAudio()..errors.add(_retryable());
@@ -1291,15 +1321,32 @@ void main() {
     await audio.playVideo(false);
 
     expect(retryService.retryCalls, 1);
-    expect(player.exhaustionSkipCalls, 0);
+    expect(player.unavailableOccurrences, isEmpty);
     expect(native.sources, hasLength(2));
     expect(native.nativePlaying, isTrue);
   });
 
-  for (final outcome in ['exhausted', 'paused', 'unauthorized']) {
-    test('Music automatic retry exhaustion handles $outcome', () async {
-      await settings.setMusicSkipAfterRetryExhaustion(true);
+  for (final outcome in [
+    'unavailable',
+    'paused',
+    'unauthorized',
+    'outage',
+    'ambiguous',
+    'cooldown'
+  ]) {
+    test('Music terminal refresh failure handles $outcome', () async {
+      final previousCatalog = musicCatalogService;
+      final catalog = _MissingMusicCatalog(switch (outcome) {
+        'ambiguous' => MusicAlternateUploadStatus.choose,
+        'cooldown' => MusicAlternateUploadStatus.rateLimited,
+        _ => MusicAlternateUploadStatus.exhausted,
+      });
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previousCatalog);
+      player.emit(player.state.copyWith(isHidden: false));
+      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       final source = _video('song', preferred).copyWith(
+          queueEntryId: 'song-occurrence',
           backendPlayback: null,
           playbackConnection: BackendPlayback(preferred),
           musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
@@ -1307,11 +1354,13 @@ void main() {
       final audio = create(native, video: source);
       await audio.playVideo(false);
       player.refreshGate = Completer<void>();
-      player.refreshBudgetExhausted = true;
-      player.refreshError = outcome == 'unauthorized'
-          ? InvidiousServiceError('Refused', statusCode: 401)
-          : InvidiousServiceError('Temporary upstream failure',
-              statusCode: 500);
+      player.refreshError = switch (outcome) {
+        'unauthorized' => InvidiousServiceError('Refused', statusCode: 401),
+        'outage' =>
+          InvidiousServiceError('Temporary upstream failure', statusCode: 500),
+        _ => InvidiousServiceError('Video unavailable',
+            statusCode: 404, errorCode: 'Video unavailable'),
+      };
       audio.onPlaybackError(_retryable());
       await _flush();
       if (outcome == 'paused') player.pause();
@@ -1320,8 +1369,20 @@ void main() {
 
       expect(player.refreshCalls, 1);
       expect(native.nativePlaying, isFalse);
-      expect(player.exhaustionSkipCalls, outcome == 'exhausted' ? 1 : 0);
-      expect(audio.state.error, outcome == 'exhausted' ? isNull : isNotNull);
+      expect(player.unavailableOccurrences, [
+        if (outcome == 'unavailable')
+          (
+            generation: player.backendPlaybackGeneration,
+            occurrenceId: 'song-occurrence'
+          ),
+      ]);
+      expect(audio.state.error, outcome == 'unavailable' ? isNull : isNotNull);
+      expect(catalog.originals, [
+        if (outcome != 'outage' && outcome != 'unauthorized') source,
+      ]);
+      if (outcome == 'cooldown') {
+        expect(player.events.last.value, PlaybackFailureReason.rateLimited);
+      }
     });
   }
 
@@ -2272,6 +2333,81 @@ void main() {
       expect(retryService.retryCalls, 0);
     });
   }
+
+  for (final duringPlayback in [false, true]) {
+    test(
+        'Music tries remaining renditions before another upload, during playback=$duringPlayback',
+        () async {
+      final previousCatalog = musicCatalogService;
+      final catalog = _MissingMusicCatalog();
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previousCatalog);
+      player.emit(player.state.copyWith(isHidden: false));
+      final missing =
+          PlayerException(2004, 'Source error', 0, uploadUnavailable: true);
+      final native = _NativeAudio();
+      if (!duringPlayback) native.errors.add(missing);
+      final source = _video('song', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+          adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
+      final audio = create(native, video: source);
+      const position = Duration(seconds: 21);
+      await audio.playVideo(false, startAt: position);
+      if (duringPlayback) {
+        audio.onPlaybackError(missing);
+        await _flush();
+      }
+      expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path),
+          ['/audio', '/song.mp4']);
+      expect(catalog.originals, isEmpty);
+      audio.onPlaybackError(missing);
+      await _flush();
+      expect(catalog.originals, [source]);
+      expect(native.sourcePositions, everyElement(position));
+      expect(player.events.last.value, PlaybackFailureReason.uploadUnavailable);
+      expect(retryService.instanceFallbackCalls, 0);
+      expect(player.unavailableOccurrences, isEmpty);
+    });
+  }
+
+  test('alternate upload label follows a delayed native ready event', () async {
+    player.emit(player.state.copyWith(isHidden: false));
+    final original = _video('original001', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final alternate = MusicAlternateUpload(_video('another0001', preferred)
+        .copyWith(adaptiveFormats: [_adaptive('${preferred.url}/audio')]));
+    final native = _NativeAudio()
+      ..nativeProcessingState = ProcessingState.buffering;
+    final audio = create(native, video: alternate.playbackFor(original));
+    await audio.playVideo(false);
+    expect(native.sources, hasLength(1));
+    expect(player.playingAnotherMusicUpload, isFalse);
+    native.nativeProcessingState = ProcessingState.ready;
+    audio.onStateStreamChange(
+        native_audio.PlayerState(true, ProcessingState.ready));
+    expect(player.playingAnotherMusicUpload, isTrue);
+  });
+
+  test(
+      'a missing rendition following a blocked rendition does not trigger upload recovery',
+      () async {
+    final previousCatalog = musicCatalogService;
+    final catalog = _MissingMusicCatalog();
+    musicCatalogService = catalog;
+    addTearDown(() => musicCatalogService = previousCatalog);
+    player.emit(player.state.copyWith(isHidden: false));
+    final native = _NativeAudio()
+      ..errors.addAll([
+        PlayerException(0, 'Blocked', 0, mediaOriginBlocked: true),
+        PlayerException(2004, 'Gone', 0, uploadUnavailable: true),
+      ]);
+    final source = _video('song', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+        adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
+    await create(native, video: source).playVideo(false);
+    expect(player.events.last.value, PlaybackFailureReason.separateMediaHost);
+    expect(catalog.originals, isEmpty);
+  });
 
   test('direct audio metadata on an unapproved media host reports its cause',
       () async {

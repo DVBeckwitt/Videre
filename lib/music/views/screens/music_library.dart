@@ -59,6 +59,7 @@ import 'package:clipious/music/views/components/music_screen_privacy.dart';
 import 'package:clipious/music/views/components/music_playlist_hidden_songs.dart';
 import 'package:clipious/music/views/components/music_playlist_undo.dart';
 import 'package:clipious/music/views/components/music_saved_song_removal.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_status_title.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
@@ -446,6 +447,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           songTap: songTap,
           collectionDetail: collectionDetail);
     } catch (_) {
+      if (songTap) rethrow;
       if (mounted && session.isCurrent) _error();
     }
   }
@@ -453,6 +455,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   Future<void> _playOffline(List<Video> videos, MusicOfflineView offline,
       {required String title,
       int startIndex = 0,
+      bool songTap = false,
       PlaylistReference? reference}) async {
     if (!offline.isCurrent() ||
         videos.isEmpty ||
@@ -468,6 +471,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
               : List<PlaylistReference?>.filled(videos.length, reference),
           isCurrent: offline.isCurrent);
     } catch (_) {
+      if (songTap) rethrow;
       if (mounted && offline.isCurrent()) _error();
     }
   }
@@ -666,10 +670,19 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         fallback: fallback);
   }
 
+  MusicSelectionOccurrence _savedOccurrence(MusicLibraryEntry entry) =>
+      MusicSelectionOccurrence(
+          source: ('library-songs', _filter),
+          id: entry.id,
+          title: entry.displayTitle);
+
   Widget _bookmarkTitle(MusicLibraryEntry? entry, Widget title) {
     if (entry == null) return title;
     return entry.kind == MusicLibraryKind.song
-        ? MusicStatusTitle.song(video: entry.toVideo(), child: title)
+        ? MusicSelectionRowIndicator(
+            occurrence: _savedOccurrence(entry),
+            preserveChild: true,
+            child: MusicStatusTitle.song(video: entry.toVideo(), child: title))
         : MusicStatusTitle.bookmark(
             kind: entry.kind, id: entry.id, child: title);
   }
@@ -1368,6 +1381,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         return _playOffline(offlineQueue(visible), offline,
             title: title,
             startIndex: visible.indexOf(index),
+            songTap: songTap,
             reference: reference);
       }
       return _play(songs,
@@ -1748,6 +1762,10 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                         final device = isLocalMusicPlaybackId(song.videoId);
                         final playable = available(song);
                         final id = keys[index].value;
+                        final occurrence = MusicSelectionOccurrence(
+                            source: reference.key,
+                            id: id,
+                            title: displayTitle(song));
                         final picked = selection.contains(id);
                         final tile = ListTile(
                             selected: picked,
@@ -1776,13 +1794,18 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                                       VideoWatchProgress(videoId: song.videoId),
                                     ]),
                             ),
-                            title: MusicStatusTitle.song(
-                                video: song,
-                                child: Text(displayTitle(song),
-                                    maxLines: layout.explicitTitleLines,
-                                    overflow: layout.explicitTitleLines == null
-                                        ? null
-                                        : TextOverflow.ellipsis)),
+                            title: MusicSelectionRowIndicator(
+                                occurrence: occurrence,
+                                preserveChild: true,
+                                child: MusicStatusTitle.song(
+                                    video: song,
+                                    child:
+                                        Text(displayTitle(song),
+                                            maxLines: layout.explicitTitleLines,
+                                            overflow:
+                                                layout.explicitTitleLines == null
+                                                    ? null
+                                                    : TextOverflow.ellipsis))),
                             subtitle: Text(device
                                 ? [
                                     if (music.artist.isNotEmpty) music.artist,
@@ -1802,26 +1825,21 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                                     localPlaylistId: playlist.isEditLocked
                                         ? null
                                         : playlist.playlistId,
-                                    replacementPlaylist:
-                                        !playlist.isEditLocked &&
-                                                playlist.playlistId !=
-                                                    localWatchLaterId &&
-                                                !isLocalMusicPlaybackId(
-                                                    song.videoId)
-                                            ? reference
-                                            : null,
+                                    replacementPlaylist: !playlist
+                                                .isEditLocked &&
+                                            playlist.playlistId !=
+                                                localWatchLaterId &&
+                                            !isLocalMusicPlaybackId(song.videoId)
+                                        ? reference
+                                        : null,
                                     playlistVisibility: reference,
                                     recommendationSource: reference,
-                                    onPlay: playable
-                                        ? () => playSong(index, visible)
-                                        : null),
-                            onLongPress: _playlistSelecting
-                                ? null
-                                : () => _startPlaylistSelection(id),
+                                    onPlay: playable ? () => playSong(index, visible) : null),
+                            onLongPress: _playlistSelecting ? null : () => _startPlaylistSelection(id),
                             onTap: _playlistSelecting
                                 ? () => setState(() => _playlistSelection.toggle(id))
                                 : playable
-                                    ? () => playSong(index, visible, songTap: true)
+                                    ? () => selectMusicRow(context, occurrence, (_) => playSong(index, visible, songTap: true), isCurrent: () => mounted && !_playlistSelecting && (widget.source?.playlistId ?? _playlistId) == playlist.playlistId && (!offline.enabled || offline.isCurrent()))
                                     : null);
                         return MusicSongRowSwipe(
                           key: keys[index],
@@ -2496,6 +2514,17 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         _resetPlaylistSearch();
         _playlistId = playlist.playlistId;
       });
+    } else if (songTap && item.bookmark?.kind == MusicLibraryKind.song) {
+      final entry = item.bookmark!;
+      final session = MusicLibrarySession(context.read<AppCubit>());
+      final filter = _filter;
+      await selectMusicRow(
+          context,
+          _savedOccurrence(entry),
+          (_) => onOpenSong != null
+              ? onOpenSong(item)
+              : _openBookmark(entry, items, songTap: true),
+          isCurrent: () => mounted && session.isCurrent && _filter == filter);
     } else if (onOpenSong != null) {
       await onOpenSong(item);
     } else {
@@ -2953,8 +2982,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     );
   }
 
-  Future<void> _downloadAction(DownloadedVideo video,
-      Future<void> Function(DownloadManagerCubit) action) async {
+  Future<void> _downloadAction(
+      DownloadedVideo video, Future<void> Function(DownloadManagerCubit) action,
+      {bool songTap = false}) async {
     final session = MusicLibrarySession(context.read<AppCubit>());
     if (!session.isCurrent || video.profileId != session.library.profileId) {
       return;
@@ -2962,6 +2992,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
     try {
       await action(context.read<DownloadManagerCubit>());
     } catch (_) {
+      if (songTap) rethrow;
       if (mounted && session.isCurrent) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
             content: Text(AppLocalizations.of(context)!.musicDownloadError)));
@@ -3005,7 +3036,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         }
         await context.read<PlayerCubit>().playOfflineVideos(completed,
             fromMusic: true, startIndex: index, songTap: songTap);
-      });
+      }, songTap: songTap);
 
   Video _downloadSong(DownloadedVideo video) {
     final music = video.musicMetadata!;
@@ -3187,12 +3218,19 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
         );
       }
 
+      final occurrence = MusicSelectionOccurrence(
+          source: ('library-downloads', video.profileId),
+          id: video.videoId,
+          title: video.musicMetadata!.title);
       final tile = ListTile(
           key: ValueKey('music-download-${video.videoId}'),
           selected: selected ?? false,
           leading: Icon(ready ? Icons.audio_file_outlined : Icons.downloading),
-          title: MusicStatusTitle.download(
-              file: video, child: Text(video.musicMetadata!.title)),
+          title: MusicSelectionRowIndicator(
+              occurrence: occurrence,
+              preserveChild: true,
+              child: MusicStatusTitle.download(
+                  file: video, child: Text(video.musicMetadata!.title))),
           subtitle: Text(status()),
           onLongPress: selected == null
               ? () => _startLibrarySelection(_LibraryFilter.downloads,
@@ -3201,7 +3239,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
           onTap: selected != null
               ? () => _toggleLibrarySelection(video.videoId)
               : ready
-                  ? () => _playMusicDownload(video, songTap: true)
+                  ? () => selectMusicRow(context, occurrence,
+                      (_) => _playMusicDownload(video, songTap: true),
+                      isCurrent: () => _currentMusicDownload(video) != null)
                   : null,
           trailing: selected != null
               ? ExcludeSemantics(

@@ -95,6 +95,7 @@ class _MusicAbRepeatPlayback {
             return false;
           }
           owner._transition.stop();
+          owner.player.invalidateSponsorReplay();
           _publish(decoder, start: start, end: position);
           unawaited(_rewindToStart(decoder, _controls!));
         }

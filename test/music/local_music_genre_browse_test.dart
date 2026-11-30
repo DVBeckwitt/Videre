@@ -1,3 +1,5 @@
+import '../test_player_cubit.dart' show TestMusicRowSelection;
+import 'dart:async';
 import 'dart:io';
 
 import 'package:clipious/app/states/app.dart';
@@ -30,13 +32,16 @@ class _App extends Cubit<AppState> implements AppCubit {
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   final queues = <({List<LocalMusicTrack> tracks, int start, String? title})>[];
   final copies = <({List<String> titles, bool next})>[];
   bool? lastSongTap;
   bool? lastRetainQueueOrder;
+  Completer<void>? preparing;
 
   @override
   final musicSelectionFailureRevision = ValueNotifier(0);
@@ -76,6 +81,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
       bool collectionDetail = false}) async {
     queues.add((tracks: List.of(tracks), start: startIndex, title: queueTitle));
     lastSongTap = songTap;
+    if (preparing case final pending?) await pending.future;
   }
 
   @override
@@ -1002,7 +1008,15 @@ void main() {
     expect(find.text('1 selected'), findsNothing);
     expect(find.text('Road set'), findsOneWidget);
 
+    final preparation = player.preparing = Completer<void>();
     await tester.tap(repeated.at(1));
+    await tester.pump();
+    final loading = find.byType(CircularProgressIndicator);
+    expect(find.descendant(of: occurrences.at(0), matching: loading),
+        findsNothing);
+    expect(find.descendant(of: occurrences.at(1), matching: loading),
+        findsOneWidget);
+    preparation.complete();
     await tester.pumpAndSettle();
     final queue = player.queues.single;
     expect(player.lastSongTap, isTrue);

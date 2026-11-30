@@ -1,6 +1,17 @@
 import '../../settings/models/errors/invidious_service_error.dart';
 import 'backend_playback.dart';
 
+/// Invidious also returns 404 for missing endpoints. Only its structured
+/// recording-specific response establishes that this upload is unavailable.
+bool isUnavailableMusicVideo(Object error) =>
+    error is InvidiousServiceError &&
+    (error.statusCode == 404 || error.statusCode == 410) &&
+    error.errorCode == 'Video unavailable' &&
+    !error.responseWasHtml &&
+    !error.isGatewayAccessFailure &&
+    !error.retryAfterIsInvalid &&
+    error.retryAfter == null;
+
 /// Shared by every decoder for one queue occurrence, including mode changes.
 class PlaybackRecoveryBudget {
   int _attempts = 0;

@@ -157,6 +157,7 @@ void main() {
       (tester) async {
     player.canSave = true;
     await show(tester, const MusicQueue(), textScale: 1.5);
+    await tap(tester, find.byKey(const ValueKey('music-queue-options')));
     await tap(tester, find.byKey(const ValueKey('music-queue-saved-queues')));
     expect(find.text('Previous queue'), findsOneWidget);
     await tap(tester, find.text('Save current queue'));

@@ -32,6 +32,7 @@ import 'package:clipious/network/connectivity.dart';
 import 'package:clipious/podcasts/services/podcast_downloads.dart';
 
 import '../../music/services/cached_music.dart';
+import '../../music/services/music_prefetch_network_policy.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/states/player.dart';
 import '../../network/gateway_session_bridge.dart';
@@ -129,6 +130,7 @@ class MusicDownloadDeletionApproval {
 
 class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   final PlayerCubit player;
+  final MusicPrefetchNetworkPolicy? musicPrefetchPolicy;
   final DownloadStorage storage;
   final Future<DownloadConnectivity> Function() _readConnectivity;
   final Stream<DownloadConnectivity>? _networkChanges;
@@ -185,6 +187,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
   DownloadManagerCubit(super.initialState, this.player,
       {DownloadStorage? storage,
+      this.musicPrefetchPolicy,
       this.encodeMusic = runMusicDownloadMux,
       AudioExportProbe audioExportProbe = probeAudioExport,
       Future<void> Function(List<String>, CancelToken) audioExportMux =
@@ -249,6 +252,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   /// can finish only in its original library; switching waits for all writers.
   Future<void> pauseForProfileSwitch() async {
     _switchingProfile = true;
+    musicPrefetchPolicy?.suspend();
     if (!_closing) _discoveryOfflineChanges.value++;
     _keepingCachedMusic?.cancel();
     for (final export in _exports.values) {
@@ -392,6 +396,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     _connectivity = connectivity;
     _networkReady = true;
     if (!_current || _switchingProfile) return;
+    musicPrefetchPolicy?.update(connectivity, wifiOnly: state.wifiOnly);
     emit(state.copyWith(
         networkConnected: connectivity.online,
         wifiConnected: connectivity.wifi,
@@ -1182,6 +1187,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     try {
       final existing = library.getDownloadByVideoId(videoId);
       if (existing != null) {
+        // Another action may already own this row by the time the bulk
+        // request enters the mutation queue. Keep its file and transfer policy.
+        if (musicPolicy?.queueRequest != null) return false;
         if (managedOffline || !audioOnly || !existing.audioOnly) return false;
         final wasPlaylistOnly = library.isPlaylistOwnedMusicDownload(videoId);
         final wasDiscoveryManaged = _isDiscoveryManaged(videoId);
@@ -1221,6 +1229,10 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       }
       final account = await library.getCurrentlySelectedServer();
       if (!current()) return false;
+      final requiredOwner = musicPolicy?.queueRequest?.sourceOwner;
+      if (requiredOwner != null && cachedMusicOwner(account) != requiredOwner) {
+        return false;
+      }
       if (managedOffline &&
           !_discoveryWants(videoId) &&
           _playlistSongsInUse()?.containsKey(videoId) != true) {
@@ -1304,20 +1316,18 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     final finished = _drainFinished = Completer<void>();
     try {
       while (_canDrain) {
-        final next = _library
-            .getAllDownloads()
-            .where((v) =>
-                !v.downloadComplete &&
-                !v.downloadFailed &&
-                !v.authenticationRequired &&
-                !state.waitingForWifiFor(v) &&
-                !state.spaceBlockedVideoIds.contains(v.videoId) &&
-                !state.pausedVideoIds.contains(v.videoId) &&
-                !_deleting.contains(v.videoId) &&
-                (!_library.isPlaylistOwnedMusicDownload(v.videoId) ||
-                    _discoveryWants(v.videoId) ||
-                    _playlistSongsInUse()?.containsKey(v.videoId) == true))
-            .firstOrNull;
+        final eligible = _library.getAllDownloads().where((v) =>
+            !v.downloadComplete &&
+            !v.downloadFailed &&
+            !v.authenticationRequired &&
+            !state.waitingForWifiFor(v) &&
+            !state.spaceBlockedVideoIds.contains(v.videoId) &&
+            !state.pausedVideoIds.contains(v.videoId) &&
+            !_deleting.contains(v.videoId) &&
+            (!_library.isPlaylistOwnedMusicDownload(v.videoId) ||
+                _discoveryWants(v.videoId) ||
+                _playlistSongsInUse()?.containsKey(v.videoId) == true));
+        final next = _nextDownload(eligible);
         if (next == null) break;
         _activeId = next.videoId;
         _activeJob = _download(next);
@@ -1339,6 +1349,25 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       finished.complete();
       _drainFinished = null;
     }
+  }
+
+  DownloadedVideo? _nextDownload(Iterable<DownloadedVideo> eligible) {
+    final jobs = eligible.iterator;
+    if (!jobs.moveNext()) return null;
+    var next = jobs.current;
+    final firstOrder = next.musicPolicy?.queueRequest?.order;
+    if (firstOrder == null) return next;
+    var order = firstOrder;
+    // Other download types retain their existing scheduling. When the slot
+    // belongs to an upcoming song, choose the earliest admitted queue entry.
+    while (jobs.moveNext()) {
+      final candidate = jobs.current.musicPolicy?.queueRequest?.order;
+      if (candidate != null && candidate < order) {
+        order = candidate;
+        next = jobs.current;
+      }
+    }
+    return next;
   }
 
   Future<void> _download(DownloadedVideo video) async {
@@ -1400,6 +1429,11 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       final account = library.getAccount(video.accountId!);
       if (account == null || account.profileId != library.profileId) {
         throw StateError('The download account is no longer available');
+      }
+      final requiredOwner = video.musicPolicy?.queueRequest?.sourceOwner;
+      if (requiredOwner != null && cachedMusicOwner(account) != requiredOwner) {
+        failureStage = DownloadFailureReason.origin;
+        throw StateError('The download instance has changed');
       }
       if (token.isCancelled) throw token.cancelError!;
       final maximumBytes = await _remainingDiscoveryBytes(video.videoId);
@@ -2810,6 +2844,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   Future<void> _closeDownloads() async {
     NetworkProxy.instance.removeBeforeApply(_proxyChanging);
     _closing = true;
+    musicPrefetchPolicy?.suspend();
     _keepingCachedMusic?.cancel();
     for (final export in _exports.values) {
       export.token.cancel();

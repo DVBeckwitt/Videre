@@ -1,4 +1,5 @@
 import 'package:flutter/foundation.dart';
+import 'package:uuid/uuid.dart';
 import 'package:freezed_annotation/freezed_annotation.dart'
     show DeepCollectionEquality;
 import 'package:just_audio/just_audio.dart';
@@ -10,6 +11,7 @@ import '../downloads/services/explicit_music_download.dart';
 import '../extensions.dart';
 import '../globals.dart';
 import '../music/models/device_playlist_track.dart';
+import '../music/models/music_alternate_upload.dart';
 import '../music/services/cached_music.dart';
 import '../music/models/replay_gain.dart';
 import '../music/models/local_music_track.dart';
@@ -27,6 +29,23 @@ import 'models/playback_queue.dart';
 import 'models/watch_audio_track.dart';
 
 typedef LocalMusicSourceTag = ({String occurrenceId, ReplayGain? replayGain});
+
+// A new metadata response receives a fresh playbackSourceId. Only that
+// admitted response and its copies may share an unidentified rendition
+// between the prefetch reader, standby, and foreground player.
+final _musicCacheSessions = Expando<String>();
+
+String _musicCacheSession(Video video) {
+  final source = video.playbackSourceId;
+  final key = source == null ||
+          source is String ||
+          source is num ||
+          source is bool ||
+          source is Record
+      ? video
+      : source;
+  return _musicCacheSessions[key] ??= const Uuid().v4();
+}
 
 String? editedDownloadSourcePin(AudioSource? source) => switch (source) {
       ProgressiveAudioSource(tag: (:final String editedPin)) => editedPin,
@@ -108,6 +127,8 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   BackendPlayback? qualityRoute,
   WatchAudioPreference? watchAudio,
   bool skipDownload = false,
+  bool selectedOriginOnly = false,
+  Uri? preparedOpening,
   bool verifyPinnedCompletion = true,
   void Function()? onBlockedMediaOrigin,
 }) async {
@@ -216,10 +237,14 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         ? managed.storageUri!
         : await offlineVideo.effectivePath;
     if (!isCurrent()) return null;
-    sources.add(Uri.tryParse(path)?.scheme == 'content'
-        ? AudioSource.uri(Uri.parse(path))
-        : AudioSource.file(path));
+    final uri = Uri.tryParse(path);
+    // A saved file or document is a single source. Its name must not select
+    // a manifest decoder that could follow nested URLs.
+    sources.add(ProgressiveAudioSource(
+        uri != null && uri.scheme == 'content' ? uri : Uri.file(path)));
   } else {
+    final alternate = video?.playbackSourceId;
+    final isAlternate = alternate is MusicAlternateUpload;
     final selectedServer = await db.getCurrentlySelectedServer();
     if (!isCurrent()) return null;
     if (qualityRoute != null &&
@@ -227,6 +252,14 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       return null;
     }
     final playback = video?.backendPlayback ?? video?.playbackConnection;
+    if (isAlternate &&
+        (kIsWeb ||
+            defaultTargetPlatform != TargetPlatform.android ||
+            NetworkProxy.instance.isChanging ||
+            playback == null ||
+            playback.isInstanceFallback)) {
+      throw StateError('The selected-instance audio transport is unavailable');
+    }
     if (playback != null &&
         !playback.matchesPlaybackConnection(db, selectedServer)) {
       throw StateError('Playback context changed');
@@ -236,11 +269,14 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     final crossProfile =
         instanceFallback && server.profileId != selectedServer.profileId;
     final mediaServer = instanceFallback ? server : selectedServer;
+    if (selectedOriginOnly && instanceFallback) return null;
     playbackRoute = playback ?? BackendPlayback(selectedServer);
-    final companions =
-        !kIsWeb && defaultTargetPlatform == TargetPlatform.android
-            ? mediaCompanionContext(mediaServer)
-            : null;
+    final companions = !isAlternate &&
+            !selectedOriginOnly &&
+            !kIsWeb &&
+            defaultTargetPlatform == TargetPlatform.android
+        ? mediaCompanionContext(mediaServer)
+        : null;
     if (video == null) return null;
     final music = watchAudio == null && video.musicMetadata != null;
     if (music) {
@@ -248,7 +284,10 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       streamingQuality =
           streamingQualityOverride ?? MusicStreamingQuality.forDatabase(db);
     }
-    final local = instanceFallback || skipDownload || qualityPreference != null
+    final local = isAlternate ||
+            instanceFallback ||
+            skipDownload ||
+            qualityPreference != null
         ? null
         : await resolveDownloadPlaybackSource(
             database: db,
@@ -259,10 +298,24 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             isCurrent: isCurrent);
     if (!isCurrent()) return null;
     var blockedMediaOrigin = false;
-    String? admit(String candidate) =>
-        proxiedPlaybackMediaUrl(candidate, mediaServer,
-            onBlockedMediaOrigin: () => blockedMediaOrigin = true);
+    String? admit(String candidate) {
+      if (isAlternate) {
+        final url = alternateMusicAudioUrl(candidate, selectedServer);
+        if (url == null) blockedMediaOrigin = true;
+        return url;
+      }
+      if (selectedOriginOnly) {
+        final url = parseMediaUrl(candidate);
+        return url == null
+            ? null
+            : validatedMediaUrl(
+                proxyMediaUrl(url, mediaServer), selectedServer);
+      }
+      return proxiedPlaybackMediaUrl(candidate, mediaServer,
+          onBlockedMediaOrigin: () => blockedMediaOrigin = true);
+    }
 
+    final media = alternate is MusicAlternateUpload ? alternate.upload : video;
     final audioByUrl = <String, AdaptiveFormat>{};
     final watchMetadata = <String, List<AudioTrack?>>{};
     void rememberTrack(String url, AudioTrack? track) {
@@ -271,8 +324,10 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       }
     }
 
-    final adaptive = (video.adaptiveFormats ?? <AdaptiveFormat>[])
-        .where((format) => format.type.startsWith('audio/'))
+    final adaptive = (media.adaptiveFormats ?? <AdaptiveFormat>[])
+        .where((format) =>
+            (isAlternate ? format.type.toLowerCase() : format.type)
+                .startsWith('audio/'))
         .sortByReversed((format) => int.tryParse(format.bitrate ?? '') ?? 0);
     for (final format in adaptive) {
       final url = admit(format.url);
@@ -281,12 +336,14 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       rememberTrack(url, format.audioTrack);
     }
     final combined = <String>{};
-    for (final stream in (video.formatStreams ?? []).reversed) {
-      if (stream.isLegacyHd720) continue;
-      final url = admit(stream.url);
-      if (url == null) continue;
-      combined.add(url);
-      rememberTrack(url, stream.audioTrack);
+    if (!isAlternate) {
+      for (final stream in (media.formatStreams ?? []).reversed) {
+        if (stream.isLegacyHd720) continue;
+        final url = admit(stream.url);
+        if (url == null) continue;
+        combined.add(url);
+        rememberTrack(url, stream.audioTrack);
+      }
     }
     // Bitrate changes must keep the same audio language. Untagged
     // streams are the original/default track on ordinary instances.
@@ -335,7 +392,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
       // Ordinary Watch can use an opportunistic local copy when its proven
       // remote rendition is among the chosen track's admitted candidates.
       if (watchPlan == null || useDownloadOnly || candidates.contains(remote)) {
-        final source = AudioSource.uri(Uri.parse(local.uri),
+        final source = ProgressiveAudioSource(Uri.parse(local.uri),
             playbackCache: local.playbackCache);
         sources.add(source);
         if (watchPlan?.trackIds[remote] case final id?) {
@@ -343,25 +400,51 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         }
       }
     }
-    for (final url in candidates) {
-      final source = AudioSource.uri(Uri.parse(url),
-          headers: mediaHeaders(server, url),
-          mediaCompanions: companions,
-          playbackCache: crossProfile
-              ? null
-              : playbackCacheIdentity(
-                  video: video,
-                  server: server,
-                  sourceUrl: url,
-                  sessionId: sessionId,
-                  mediaCompanions: companions != null,
-                  progressiveMusicAudio:
-                      music && !instanceFallback ? audioByUrl[url] : null,
-                ));
+    void addRemote(String url, Map<String, Object?>? companionGrant) {
+      final cache = crossProfile
+          ? null
+          : playbackCacheIdentity(
+              video: media,
+              server: server,
+              sourceUrl: url,
+              sessionId: music && audioByUrl[url] != null
+                  ? _musicCacheSession(video)
+                  : sessionId,
+              mediaCompanions: companionGrant != null,
+              alternateMusicUpload: isAlternate,
+              openingFor: isAlternate ? video : null,
+              progressiveMusicAudio:
+                  music && !instanceFallback ? audioByUrl[url] : null,
+            );
+      final uri = Uri.parse(url);
+      final headers = mediaHeaders(server, url);
+      final source = isAlternate
+          ? ProgressiveAudioSource(uri, headers: headers, playbackCache: cache)
+          : AudioSource.uri(uri,
+              headers: headers,
+              mediaCompanions: companionGrant,
+              playbackCache: cache);
       sources.add(source);
       final quality = qualityByUrl[url];
       if (quality != null) sourceQualities[source] = quality;
       if (watchPlan?.trackIds[url] case final id?) watchTrackIds[source] = id;
+    }
+
+    // On promotion keep the prepared source's redirect restrictions and byte
+    // cache key. A foreground open still has the account's normal fallbacks.
+    final prepared = preparedOpening?.toString();
+    if (music &&
+        !instanceFallback &&
+        companions != null &&
+        prepared != null &&
+        candidates.contains(prepared) &&
+        (qualityPreference == null ||
+            qualityByUrl[prepared] == qualityPreference) &&
+        validatedMediaUrl(prepared, selectedServer) != null) {
+      addRemote(prepared, null);
+    }
+    for (final url in candidates) {
+      addRemote(url, companions);
       if (sources.length >= 10) break;
     }
     if (sources.isEmpty && blockedMediaOrigin) onBlockedMediaOrigin?.call();

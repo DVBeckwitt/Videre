@@ -10,6 +10,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../videos/models/video.dart';
 import '../../models/on_device_music_entry.dart';
 import '../screens/music.dart';
+import 'music_selection_row.dart';
 
 class MusicDiscoveryOffline extends StatelessWidget {
   const MusicDiscoveryOffline({
@@ -182,7 +183,13 @@ class _OfflineSelectionState extends State<_OfflineSelection>
         content: Text(AppLocalizations.of(context)!.musicLibraryActionError)));
   }
 
-  Future<void> _play(List<MusicFileProbe> files, int index) async {
+  MusicSelectionOccurrence _occurrence(MusicFileProbe file) =>
+      MusicSelectionOccurrence(
+          source: 'offline-discovery:${widget.profileId}',
+          id: file.download.videoId,
+          title: file.download.title);
+
+  Future<void> _play(List<MusicFileProbe> files, {bool songTap = false}) async {
     if (!_canAct) return;
     final sessionIsCurrent = widget.isCurrent;
     final ids = widget.ids;
@@ -193,16 +200,22 @@ class _OfflineSelectionState extends State<_OfflineSelection>
         mounted &&
         sessionIsCurrent() &&
         listEquals(ids, manager.offlineDiscoveryIds(profileId));
-    try {
-      await MusicScreen.playOnDeviceTracks(
+    final tracks = [
+      for (final file in files)
+        OnDeviceMusicEntry.download(file.download, file.identity),
+    ];
+    final title = AppLocalizations.of(context)!.musicDiscoveryOffline;
+    if (songTap) {
+      return selectMusicRow(
           context,
-          [
-            for (final file in files)
-              OnDeviceMusicEntry.download(file.download, file.identity),
-          ],
-          startIndex: index,
-          queueTitle: AppLocalizations.of(context)!.musicDiscoveryOffline,
+          _occurrence(files.single),
+          (active) => MusicScreen.playOnDeviceResultSong(context, tracks.single,
+              queueTitle: title, isCurrent: active),
           isCurrent: current);
+    }
+    try {
+      await MusicScreen.playOnDeviceTracks(context, tracks,
+          queueTitle: title, isCurrent: current);
     } catch (_) {
       if (mounted && _canAct && current()) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -257,7 +270,7 @@ class _OfflineSelectionState extends State<_OfflineSelection>
                       key: const ValueKey('music-discovery-play-offline'),
                       icon: const Icon(Icons.play_arrow_rounded),
                       label: Text(locals.musicDiscoveryOfflinePlay),
-                      onPressed: _busy ? null : () => _play(available, 0),
+                      onPressed: _busy ? null : () => _play(available),
                     ),
                   if (widget.selectedSongs != null)
                     OutlinedButton.icon(
@@ -276,14 +289,16 @@ class _OfflineSelectionState extends State<_OfflineSelection>
                     ),
                 ],
               ),
-              for (final (index, file) in available.indexed)
+              for (final file in available)
                 ListTile(
                   key: ValueKey(
                       'music-discovery-offline-${file.download.videoId}'),
-                  leading: const Icon(Icons.offline_pin_outlined),
+                  leading: MusicSelectionRowIndicator(
+                      occurrence: _occurrence(file),
+                      child: const Icon(Icons.offline_pin_outlined)),
                   title: Text(file.download.title,
                       maxLines: 1, overflow: TextOverflow.ellipsis),
-                  onTap: _busy ? null : () => _play(available, index),
+                  onTap: _busy ? null : () => _play([file], songTap: true),
                 ),
             ],
           );

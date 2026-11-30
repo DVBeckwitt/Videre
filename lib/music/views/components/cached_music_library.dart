@@ -14,6 +14,7 @@ import '../../../utils.dart' show prettyDurationCustom;
 import '../../../utils/motion.dart';
 import '../../models/music_song_selection.dart';
 import '../../services/cached_music.dart';
+import 'music_selection_row.dart';
 import 'music_song_selection_bar.dart';
 
 class CachedMusicLibrary extends StatefulWidget {
@@ -161,6 +162,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
     CachedMusicSong? selected,
     List<CachedMusicSong>? playInOrder,
     List<CachedMusicSong> remove = const [],
+    bool Function()? selectionCurrent,
   }) async {
     final server = widget.server;
     if (!_visible || server == null) return;
@@ -172,11 +174,14 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
     final locals = AppLocalizations.of(context)!;
     final viewIsCurrent = _captureCurrentView(server);
     final request = ++_request;
-    bool current() => request == _request && viewIsCurrent();
+    bool current() =>
+        request == _request &&
+        viewIsCurrent() &&
+        (selectionCurrent?.call() ?? true);
 
     if (!current()) return;
     setState(() {
-      _checking = true;
+      _checking = selectionCurrent == null;
       _failed = false;
       _songEvicted = false;
     });
@@ -214,6 +219,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
     try {
       songs = await listCachedMusicSongs(server);
     } catch (_) {
+      if (selectionCurrent != null) rethrow;
       if (current()) {
         setState(() {
           _songs = null;
@@ -242,10 +248,14 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
       if (remove.isNotEmpty && !byId.keys.any(_selection.contains)) {
         _selection.clear();
       }
-      _checking = index >= 0;
+      _checking = index >= 0 && selectionCurrent == null;
       _songEvicted = selected != null && index < 0;
     });
-    if (index < 0) return;
+    if (index < 0) {
+      if (selectionCurrent != null)
+        throw StateError('Selected cache entry is unavailable');
+      return;
+    }
     try {
       if (onPlay != null) {
         await onPlay(
@@ -264,6 +274,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
         );
       }
     } catch (_) {
+      if (selectionCurrent != null) rethrow;
       if (current() && messenger?.mounted == true) {
         messenger!.showSnackBar(
           SnackBar(content: Text(locals.musicPlaybackError)),
@@ -429,6 +440,10 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                   itemBuilder: (context, index) {
                     final song = songs[index];
                     final id = _songId(song);
+                    final occurrence = MusicSelectionOccurrence(
+                        source: ('cached', server.accountId),
+                        id: id,
+                        title: song.title);
                     final selected = _selection.contains(id);
                     void toggle() => setState(() => _selection.toggle(id));
                     return ListTile(
@@ -437,7 +452,9 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                       leading: selecting
                           ? MusicSongSelectButton(
                               selected: selected, onPressed: toggle)
-                          : const Icon(Icons.music_note),
+                          : MusicSelectionRowIndicator(
+                              occurrence: occurrence,
+                              child: const Icon(Icons.music_note)),
                       title: Text(song.title),
                       subtitle: song.artist.isEmpty ? null : Text(song.artist),
                       trailing: Row(
@@ -455,7 +472,13 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                           ? null
                           : selecting
                               ? toggle
-                              : () => unawaited(_refresh(selected: song)),
+                              : () => selectMusicRow(
+                                  this.context,
+                                  occurrence,
+                                  (current) => _refresh(
+                                      selected: song,
+                                      selectionCurrent: current),
+                                  isCurrent: viewIsCurrent),
                       onLongPress: selecting || _checking || _keeping
                           ? null
                           : () => _startSelection(song),

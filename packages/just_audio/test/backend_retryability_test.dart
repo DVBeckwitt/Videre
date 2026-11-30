@@ -119,7 +119,50 @@ void main() {
     final error = PlayerException(0, 'Source error', 0);
     expect(error.backendRetryable, isFalse);
     expect(error.mediaOriginBlocked, isFalse);
+    expect(error.uploadUnavailable, isFalse);
+    expect(error.hasInstanceCooldown, isFalse);
   });
+
+  for (final classification in ['uploadUnavailable', 'hasInstanceCooldown']) {
+    test('load errors deliver $classification', () async {
+      final details = {'index': 0, classification: true};
+      final source =
+          AudioSource.uri(Uri.parse('https://instance.example/videoplayback'));
+      platform.loadError = PlatformException(
+          code: '0', message: 'Source error', details: details);
+      final matcher = isA<PlayerException>()
+          .having((e) => e.uploadUnavailable, 'uploadUnavailable',
+              classification == 'uploadUnavailable')
+          .having((e) => e.hasInstanceCooldown, 'hasInstanceCooldown',
+              classification == 'hasInstanceCooldown');
+      await expectLater(player.setAudioSource(source), throwsA(matcher));
+    });
+    test('runtime event carries $classification only for its matching source',
+        () async {
+      final source =
+          AudioSource.uri(Uri.parse('https://instance.example/videoplayback'));
+      await player.setAudioSource(source);
+      final native = platform.player!;
+      final result = player.errorStream.first;
+      native.events.addError(PlatformException(
+          code: '0',
+          message: 'Source error',
+          details: {'index': 0, classification: true}));
+      native.events
+          .add(native.event(errorCode: 0, errorMessage: 'Source error'));
+      final error = await result;
+      expect(error.uploadUnavailable, classification == 'uploadUnavailable');
+      expect(
+          error.hasInstanceCooldown, classification == 'hasInstanceCooldown');
+      await player.setAudioSource(source);
+      final next = player.errorStream.first;
+      platform.player!.events.add(
+          platform.player!.event(errorCode: 0, errorMessage: 'Source error'));
+      final unrelated = await next;
+      expect(unrelated.uploadUnavailable, isFalse);
+      expect(unrelated.hasInstanceCooldown, isFalse);
+    });
+  }
 
   for (final extension in ['webm', 'mpd', 'm3u8']) {
     test(

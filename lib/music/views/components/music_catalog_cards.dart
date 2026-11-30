@@ -1,6 +1,7 @@
 import 'package:clipious/music/models/music_card_origin.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/views/components/music_card_playback.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
@@ -77,6 +78,18 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
                 instanceOnly: true,
                 decoration: BoxDecoration(borderRadius: radius),
               );
+    final playbackIcon = ExcludeSemantics(
+      child: CircleAvatar(
+        radius: 18,
+        backgroundColor:
+            playing == null ? Colors.black54 : colors.primaryContainer,
+        foregroundColor:
+            playing == null ? Colors.white : colors.onPrimaryContainer,
+        child: Icon(
+            playing == true ? Icons.pause_rounded : Icons.play_arrow_rounded,
+            size: 22),
+      ),
+    );
     final card = Semantics(
       button: true,
       selected: widget.selected,
@@ -111,39 +124,30 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
               children: [
                 AspectRatio(
                   aspectRatio: 1,
-                  child: ExcludeSemantics(
-                    child: Stack(fit: StackFit.expand, children: [
-                      if (song == null)
-                        artwork
-                      else
-                        CommunityMusicArtwork(
-                          videoId: song.videoId,
-                          music: song.musicMetadata,
-                          durationSeconds: song.durationSeconds,
-                          fallback: artwork,
-                        ),
-                      if (widget.selected == null &&
-                          (widget.showPlayIndicator || playing != null))
-                        PositionedDirectional(
-                          end: 8,
-                          bottom: 8,
-                          child: CircleAvatar(
-                            radius: 18,
-                            backgroundColor: playing == null
-                                ? Colors.black54
-                                : colors.primaryContainer,
-                            foregroundColor: playing == null
-                                ? Colors.white
-                                : colors.onPrimaryContainer,
-                            child: Icon(
-                                playing == true
-                                    ? Icons.pause_rounded
-                                    : Icons.play_arrow_rounded,
-                                size: 22),
-                          ),
-                        ),
-                    ]),
-                  ),
+                  child: Stack(fit: StackFit.expand, children: [
+                    ExcludeSemantics(
+                        child: song == null
+                            ? artwork
+                            : CommunityMusicArtwork(
+                                videoId: song.videoId,
+                                music: song.musicMetadata,
+                                durationSeconds: song.durationSeconds,
+                                fallback: artwork,
+                              )),
+                    if (widget.selected == null &&
+                        (widget.showPlayIndicator || playing != null))
+                      PositionedDirectional(
+                        end: 8,
+                        bottom: 8,
+                        child: song != null && origin?.entryId != null
+                            ? MusicSelectionRowIndicator(
+                                occurrence:
+                                    musicCardOccurrence(origin!, song.title),
+                                child: playbackIcon,
+                              )
+                            : playbackIcon,
+                      ),
+                  ]),
                 ),
                 const SizedBox(height: 6),
                 Text(

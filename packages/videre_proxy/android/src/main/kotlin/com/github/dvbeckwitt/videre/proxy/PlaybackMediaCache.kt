@@ -163,6 +163,95 @@ object PlaybackMediaCache {
         }
     }
 
+    /** Probe the owner's real spans before asking Invidious for a stream URL. */
+    internal fun musicOpening(values: Map<*, *>, contentId: String): String {
+        require(contentId.length in 1..4096)
+        val owner = PlaybackCacheOwner.parse(values)
+        val pinned = if (values.containsKey("rendition")) CachedMusicSelection.parse(values) else null
+        val admission = ReaderAdmission(owner.profileKey, owner.gateway)
+        admission.requireCurrent()
+        return synchronized(lock) {
+            admission.requireEpochLocked()
+            if (!enabled) return@synchronized "unavailable"
+            val local = cacheLocked()
+            val prefix = "p:${owner.profileKey}:${owner.scope(contentId)}:"
+            var found = "missing"
+            for (key in pinned?.let { setOf(it.key) } ?: local.keys) {
+                if (!key.startsWith(prefix)) continue
+                if (CachedMusicSong.complete(local, owner, key) != null) return@synchronized "complete"
+                if (CachedMusicSong.hasOpening(local, key, owner)) found = "buffered"
+            }
+            found
+        }
+    }
+
+    /** Read one bounded progressive audio range through the exact playback key
+     * and LRU cache. No decoder is allocated or offline proof issued here. */
+    internal fun warmMusicOpening(uri: String, values: Map<*, *>, upstream: DataSource.Factory,
+                                  cacheOnly: Boolean = false, checkCurrent: () -> Unit = {}): String {
+        checkCurrent()
+        val identity = PlaybackCacheIdentity.parse(values, uri)
+        if (!identity.knownMediaResource(uri)) return "unavailable"
+        val key = identity.key(uri) ?: return "unavailable"
+        val opening = values["musicOpening"] as? Map<*, *>
+        val declaredLength = if (opening != null) {
+            val raw = opening["byteLength"]
+            if (raw == null) null else {
+                val number = raw as? Number ?: return "unavailable"
+                val size = number.toLong()
+                if (size <= 0 || number.toDouble() != size.toDouble()) return "unavailable"
+                size
+            }
+        } else {
+            CachedMusicSong.fromSource(values["musicSong"], identity, uri)?.byteLength ?: return "unavailable"
+        }
+        val admission = ReaderAdmission(identity.profileKey, identity.gateway)
+        admission.requireCurrent()
+        val length = minOf(declaredLength ?: CachedMusicSong.OPENING_LIMIT, CachedMusicSong.OPENING_LIMIT)
+        fun inspect(expected: Long): String = synchronized(lock) {
+            admission.requireEpochLocked()
+            if (!enabled) return@synchronized "unavailable"
+            val local = cacheLocked()
+            if (key.startsWith("p:") && CachedMusicSong.complete(local, identity.owner, key) != null) {
+                return@synchronized "complete"
+            }
+            val recorded = CachedMusicSong.hasOpening(local, key, identity.owner)
+            if (declaredLength == null && recorded) return@synchronized "buffered"
+            if (expected <= 0 || !CachedMusicSong.openingBytesIntact(local, key, expected)) {
+                return@synchronized "missing"
+            }
+            if (!recorded) CachedMusicSong.recordOpening(local, key, identity.owner, expected)
+            "buffered"
+        }
+        val existing = inspect(length)
+        if (existing != "missing" || cacheOnly) return existing
+        // Playback may already be writing this range. It always has priority.
+        if (synchronized(lock) { readers.any { it.cacheKeyInUse == key } }) return "missing"
+        val source = GuardedSource(upstream, identity, admission, uri, PlaybackCacheRequest.PROGRESSIVE,
+            null, null, openingOnly = true)
+        val buffer = ByteArray(16 * 1024)
+        var expected = length
+        try {
+            checkCurrent()
+            source.open(DataSpec.Builder().setUri(uri).setLength(length).build())
+            var remaining = length
+            while (remaining > 0) {
+                checkCurrent()
+                val count = source.read(buffer, 0, minOf(remaining, buffer.size.toLong()).toInt())
+                if (count == C.RESULT_END_OF_INPUT) {
+                    if (declaredLength == null) expected = length - remaining
+                    break
+                }
+                if (count <= 0) break
+                remaining -= count
+            }
+        } finally {
+            source.close()
+        }
+        checkCurrent()
+        return inspect(expected)
+    }
+
     internal fun removeCachedMusicSong(values: Map<*, *>): String {
         val selection = CachedMusicSelection.parse(values)
         val admission = ReaderAdmission(selection.owner.profileKey, selection.owner.gateway)
@@ -407,6 +496,7 @@ object PlaybackMediaCache {
         private val companions: MediaCompanions?,
         private val musicProof: MusicProof? = null,
         private val cachedMusic: CachedMusicSelection? = null,
+        private val openingOnly: Boolean = false,
     ) : DataSource {
         val profileKey: String? get() = admission.profileKey
         val accountKey: String? get() = admission.accountKey
@@ -452,6 +542,9 @@ object PlaybackMediaCache {
             var writingCache: SimpleCache? = null
             val selected = try { synchronized(lock) {
                 admission.requireEpochLocked()
+                if (openingOnly && (!enabled || key == null || readers.any { it.cacheKeyInUse == key })) {
+                    throw IOException("Playback cache is unavailable for preparation.")
+                }
                 readers.add(this)
                 if (cachedMusic != null) {
                     cachedSource(cachedMusic, dataSpec).also { cacheKeyInUse = cachedMusic.key }
@@ -463,7 +556,7 @@ object PlaybackMediaCache {
                 } else if (enabled && key != null && dataSpec.httpMethod == DataSpec.HTTP_METHOD_GET) {
                     // Evictable storage is optional. A disk/index failure may
                     // use only the same guarded upstream, after admission above.
-                    val localCache = try { cacheLocked() } catch (_: Exception) { null }
+                    val localCache = if (openingOnly) cacheLocked() else try { cacheLocked() } catch (_: Exception) { null }
                     if (localCache == null) checkNotNull(upstream).createDataSource() else {
                         writingCache = localCache
                         CacheDataSource.Factory().setCache(withoutRedirectMetadata(localCache))
@@ -471,7 +564,7 @@ object PlaybackMediaCache {
                             .setCacheWriteDataSinkFactory(CacheDataSink.Factory().setCache(localCache)
                                 .setFragmentSize(2L * 1024 * 1024))
                             .setCacheKeyFactory { key }
-                            .setFlags(CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
+                            .setFlags(if (openingOnly) 0 else CacheDataSource.FLAG_IGNORE_CACHE_ON_ERROR)
                             .createDataSource().also { cacheKeyInUse = key }
                     }
                 } else checkNotNull(upstream).createDataSource()

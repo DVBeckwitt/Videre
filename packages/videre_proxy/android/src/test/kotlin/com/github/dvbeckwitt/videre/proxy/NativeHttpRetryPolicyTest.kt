@@ -1,10 +1,33 @@
 package com.github.dvbeckwitt.videre.proxy
 
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeHttpRetryPolicyTest {
+    @Test fun `only missing media without gateway content or cooldown identifies the upload`() {
+        for ((code, message) in listOf(404 to "Not Found", 410 to "410 Gone")) {
+            assertTrue(NativeHttpRetryPolicy.isMissingUploadResponse(code, emptyMap(), byteArrayOf()))
+            assertTrue(NativeHttpRetryPolicy.isMissingUploadResponse(code,
+                mapOf("Content-Type" to listOf("text/plain; charset=utf-8")), message.toByteArray()))
+            for (contentType in listOf("text/html", "application/json")) {
+                assertFalse(NativeHttpRetryPolicy.isMissingUploadResponse(code,
+                    mapOf("content-type" to listOf(contentType)), byteArrayOf()))
+            }
+            assertFalse(NativeHttpRetryPolicy.isMissingUploadResponse(code, emptyMap(), "<html>".toByteArray()))
+            for (value in listOf("0", "", "invalid", "60")) {
+                val headers = mapOf<String?, List<String>>("reTRY-after" to listOf(value))
+                assertTrue(NativeHttpRetryPolicy.hasCooldown(code, headers))
+                assertFalse(NativeHttpRetryPolicy.isMissingUploadResponse(code, headers, byteArrayOf()))
+            }
+        }
+        for (code in listOf(302, 401, 403, 429, 500, 502, 503)) {
+            assertFalse(NativeHttpRetryPolicy.isMissingUploadResponse(code, emptyMap(), byteArrayOf()))
+            assertEquals(code == 429, NativeHttpRetryPolicy.hasCooldown(code, emptyMap()))
+        }
+    }
+
     @Test fun `only known transient HTTP statuses can enter native recovery`() {
         for (status in listOf(502, 503, 504)) {
             assertTrue(NativeHttpRetryPolicy.allowsTransientResponse(status, emptyMap()))

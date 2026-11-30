@@ -1,3 +1,4 @@
+import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/app/views/tv/screens/tv_home.dart';
 import 'package:clipious/globals.dart';
@@ -120,7 +121,9 @@ class _Service extends Service {
   }
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   @override
   bool? musicCardPlaying(MusicCardOrigin origin) => null;
 

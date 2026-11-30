@@ -13,14 +13,14 @@ import 'music_collection_panes.dart';
 import 'music_discovery_snooze.dart';
 import 'music_discovery_song_selection.dart';
 import 'music_library_actions.dart';
+import 'music_selection_row.dart';
 import 'music_status_title.dart';
 import 'music_song_row_swipe.dart';
 import 'music_song_selection_bar.dart';
 import 'music_screen_privacy.dart';
 
-/// A recommendation shelf opens as a playable collection, following Muzza's
-/// LocalPlaylistScreen queue behavior. Tracks form a normal Videre queue and
-/// have no pretend catalog playlist ID.
+/// A recommendation shelf opens as a playable collection with no catalog
+/// playlist ID.
 class MusicRecommendationCollection extends StatefulWidget {
   final String title;
   final String? collectionId;
@@ -70,23 +70,35 @@ class _MusicRecommendationCollectionState
   }
 
   Future<void> _play(
-      {String? from, bool shuffle = false, bool songTap = false}) async {
+      {String? from,
+      int ordinal = 0,
+      bool shuffle = false,
+      MusicSelectionOccurrence? selection}) async {
     if (!_current) return;
     final tracks = _tracks;
     if (tracks.isEmpty) return;
     final videos = [for (final track in tracks) track.toVideo()];
     if (shuffle) videos.shuffle();
-    final index =
-        from == null ? 0 : videos.indexWhere((v) => v.videoId == from);
-    if (index < 0) return;
-    final origin = shuffle ? null : _origin(from);
+    final index = from == null
+        ? 0
+        : videos.indexed
+            .where((row) => row.$2.videoId == from)
+            .elementAtOrNull(ordinal)
+            ?.$1;
+    if (index == null) return;
+    final origin = shuffle || ordinal > 0 ? null : _origin(from);
     final request = ++_playRequest;
+    if (selection != null) {
+      return selectMusicRow(
+          context,
+          selection,
+          (active) => MusicScreen.playResultSong(context, videos[index],
+              queueTitle: widget.title, cardOrigin: origin, isCurrent: active),
+          isCurrent: widget.isCurrent);
+    }
     try {
       await MusicScreen.playTracks(context, videos,
-          queueTitle: widget.title,
-          startIndex: index,
-          cardOrigin: origin,
-          songTap: songTap);
+          queueTitle: widget.title, startIndex: index, cardOrigin: origin);
     } catch (_) {
       if (mounted && request == _playRequest && _current) {
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
@@ -139,6 +151,12 @@ class _MusicRecommendationCollectionState
               builder: (context, _) {
                 final locals = AppLocalizations.of(context)!;
                 final tracks = _tracks;
+                final counts = <String, int>{};
+                final ordinals = [
+                  for (final track in tracks)
+                    counts.update(track.videoId, (n) => n + 1,
+                        ifAbsent: () => 0)
+                ];
                 final playAll = _origin();
                 final playing = playAll == null
                     ? null
@@ -205,14 +223,24 @@ class _MusicRecommendationCollectionState
                                 onSnooze: () => showMusicDiscoverySnooze(
                                     context, visibility, song, () => _current),
                               );
-                        final origin = _origin(song.videoId);
+                        final ordinal = ordinals[index];
+                        final origin =
+                            ordinal == 0 ? _origin(song.videoId) : null;
+                        final occurrence = MusicSelectionOccurrence(source: (
+                          MusicCardSurface.recommendationCollection,
+                          widget.collectionId ?? widget.title
+                        ), id: (
+                          song.videoId,
+                          ordinal
+                        ), title: song.title);
                         final playing = origin == null
                             ? null
                             : watchMusicCardPlaying(context, origin);
                         final indicator = musicCardPlaybackIcon(playing);
-                        Future<void> start() => _play(from: song.videoId);
-                        Future<void> tap() =>
-                            _play(from: song.videoId, songTap: true);
+                        Future<void> tap() => _play(
+                            from: song.videoId,
+                            ordinal: ordinal,
+                            selection: occurrence);
                         void activate() {
                           if (!_current) return;
                           if (origin == null) {
@@ -235,7 +263,9 @@ class _MusicRecommendationCollectionState
                                 .secondaryContainer,
                             onTap: selected == null ? activate : select,
                             onLongPress: select,
-                            leading: _art(song, size: 48, songRow: true),
+                            leading: MusicSelectionRowIndicator(
+                                occurrence: occurrence,
+                                child: _art(song, size: 48, songRow: true)),
                             title: MusicStatusTitle.song(
                                 video: video,
                                 child: Text(song.title,
@@ -253,7 +283,7 @@ class _MusicRecommendationCollectionState
                                 MusicLibraryActions(
                                   videos: [video],
                                   recommendation: recommendation,
-                                  onPlay: start,
+                                  onPlay: tap,
                                   onSelectSong: select,
                                 ),
                               ] else
@@ -263,7 +293,9 @@ class _MusicRecommendationCollectionState
                           ),
                         );
                         return MusicSongRowSwipe(
-                          key: ValueKey('music-collection-${song.videoId}'),
+                          key: ValueKey(ordinal == 0
+                              ? 'music-collection-${song.videoId}'
+                              : 'music-collection-${song.videoId}-$ordinal'),
                           onAction: selected == null
                               ? (action) => MusicLibraryActions.queueSong(
                                   context, video, action)

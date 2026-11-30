@@ -2,6 +2,11 @@ import 'package:http/http.dart' as http;
 
 import 'native_proxy_http_client.dart';
 
+/// No request was dispatched to the proposed redirect target.
+class InstanceRedirectRefused extends http.ClientException {
+  InstanceRedirectRefused(super.message);
+}
+
 /// Instance access controls may use arbitrary header names. Keep all supplied
 /// headers on their original origin instead of relying on the transport's list
 /// of standard credentials to strip during redirects. Instance requests also
@@ -50,10 +55,10 @@ class OriginScopedHttpClient extends http.BaseClient {
       if (!const {'http', 'https'}.contains(target.scheme) ||
           target.host.isEmpty ||
           target.userInfo.isNotEmpty) {
-        throw http.ClientException('Invalid HTTP redirect.');
+        throw InstanceRedirectRefused('Invalid HTTP redirect.');
       }
       if (sameOriginOnly && target.origin != request.url.origin) {
-        throw http.ClientException(
+        throw InstanceRedirectRefused(
             'Redirects must stay on the selected Invidious instance.');
       }
       final next = http.Request(

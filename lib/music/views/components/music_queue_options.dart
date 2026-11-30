@@ -1,0 +1,231 @@
+import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+import '../../../app/states/app.dart';
+import '../../../downloads/models/downloaded_video.dart';
+import '../../../downloads/states/download_manager.dart';
+import '../../../globals.dart' show db;
+import '../../../l10n/generated/app_localizations.dart';
+import '../../../player/models/playback_queue.dart';
+import '../../../player/states/player.dart';
+import '../../../player/views/components/player_modal_back_handler.dart';
+import '../../../settings/models/db/server.dart';
+import '../../../videos/models/ided_video.dart';
+import '../../../videos/models/video.dart';
+import '../../services/cached_music.dart';
+import '../../services/music_offline_collection.dart';
+import '../../services/music_queue_preparation.dart';
+import 'music_library_actions.dart';
+import 'music_saved_queues.dart';
+
+List<IdedVideo> _upcoming(PlayerCubit player) {
+  final state = player.state;
+  final source = state.videos.isNotEmpty ? state.videos : state.offlineVideos;
+  final byId = {for (final entry in source) playbackQueueId(entry): entry};
+  final opening = player.openingMusicEntry;
+  if (opening != null) byId.remove(playbackQueueId(opening));
+  byId.remove(state.currentQueueId);
+  return [
+    for (final id in state.playQueue)
+      if (byId.remove(id) case final row?) row,
+  ];
+}
+
+bool _canDownload(Video row, Server server) {
+  if (row.filtered ||
+      row.filterHide ||
+      row.liveNow == true ||
+      row.isUpcoming == true ||
+      row.explicitMusicDownload != null ||
+      row.downloadPlaybackOnly ||
+      CachedMusicPlayback.of(row) != null ||
+      !DownloadedVideo.isSafeFileId(row.videoId)) {
+    return false;
+  }
+  final connection = row.playbackConnection ?? row.backendPlayback;
+  return (connection == null || connection.matchesConnection(server)) &&
+      db.getDownloadByVideoId(row.videoId) == null;
+}
+
+Future<void> showMusicQueueOptions(BuildContext context,
+    {required bool Function() isCurrent,
+    required bool television,
+    required bool showPrepare}) async {
+  final player = context.read<PlayerCubit>();
+  final app = context.read<AppCubit>();
+  final manager = context.read<DownloadManagerCubit?>();
+  final command = await showDialog<Future<void> Function()>(
+    context: context,
+    useRootNavigator: false,
+    builder: (_) => MultiBlocProvider(
+      providers: [
+        BlocProvider.value(value: player),
+        BlocProvider.value(value: app),
+        if (manager != null) BlocProvider.value(value: manager),
+      ],
+      child: _QueueOptions(
+        television: television,
+        showPrepare: showPrepare,
+        isCurrent: isCurrent,
+        savedQueues: () => showMusicSavedQueues(context),
+        download: (entries, songs) async {
+          bool current() =>
+              isCurrent() && listEquals(entries, _upcoming(player));
+          if (!current()) return;
+          await MusicLibraryActions.download(context, songs,
+              inPlayer: true, upcomingQueue: true, canDownload: current);
+        },
+      ),
+    ),
+  );
+  if (command != null && context.mounted && isCurrent()) await command();
+}
+
+class _QueueOptions extends StatefulWidget {
+  const _QueueOptions({
+    required this.television,
+    required this.showPrepare,
+    required this.isCurrent,
+    required this.savedQueues,
+    required this.download,
+  });
+
+  final bool television;
+  final bool showPrepare;
+  final bool Function() isCurrent;
+  final Future<void> Function() savedQueues;
+  final Future<void> Function(List<IdedVideo>, List<Video>) download;
+
+  @override
+  State<_QueueOptions> createState() => _QueueOptionsState();
+}
+
+class _QueueOptionsState extends State<_QueueOptions>
+    with WidgetsBindingObserver {
+  List<IdedVideo>? _checked;
+  List<DownloadedVideo>? _downloads;
+  Future<Set<String>>? _probe;
+
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) setState(() => _checked = null);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final labels = AppLocalizations.of(context)!;
+    final session = context.watch<AppCubit>().state;
+    final player = context.read<PlayerCubit>();
+    final entries = context.select((PlayerCubit player) => _upcoming(player));
+    final manager = context.read<DownloadManagerCubit?>();
+    final downloads = context
+        .select((DownloadManagerCubit? manager) => manager?.state.videos);
+    final current = widget.isCurrent() && db.profileId == session.profileId;
+    if (!current) {
+      _checked = null;
+      _probe = null;
+    } else if (!listEquals(_checked, entries) ||
+        !listEquals(_downloads, downloads)) {
+      _checked = entries;
+      _downloads = downloads;
+      _probe = Future.microtask(() => verifiedOfflineMusicQueueIds(
+            database: db,
+            session: session,
+            entries: entries,
+            isCurrent: () =>
+                mounted && identical(_checked, entries) && widget.isCurrent(),
+          ));
+    }
+    return PlayerModalBackHandler(
+      priority: 5,
+      child: SimpleDialog(
+        title: Text(labels.musicQueueOptions),
+        children: [
+          if (widget.showPrepare && entries.isNotEmpty)
+            ValueListenableBuilder(
+              valueListenable: player.musicQueuePreparationStatuses,
+              builder: (context, statuses, _) => ListTile(
+                key: const ValueKey('music-queue-prepare'),
+                leading: const Icon(Icons.cloud_sync_outlined),
+                title: Text(labels.musicQueuePrepare),
+                enabled: current &&
+                    player.settings.state.musicQueuePrefetchCount > 0 &&
+                    !statuses.containsValue(MusicPreparationStatus.preparing),
+                onTap: () {
+                  if (widget.isCurrent()) player.prepareUpcomingMusic();
+                  Navigator.pop(context);
+                },
+              ),
+            ),
+          FutureBuilder<Set<String>>(
+            future: _probe,
+            builder: (context, snapshot) {
+              final ready = snapshot.connectionState == ConnectionState.done
+                  ? snapshot.data
+                  : null;
+              final source = session.server;
+              final songs = <Video>[
+                if (current &&
+                    !widget.television &&
+                    manager != null &&
+                    source != null &&
+                    cachedMusicOwner(source) != null &&
+                    ready != null)
+                  for (final row in entries.whereType<Video>())
+                    if (!ready.contains(playbackQueueId(row)) &&
+                        _canDownload(row, source))
+                      row,
+              ];
+              return ListTile(
+                key: const ValueKey('music-queue-download-upcoming'),
+                leading: const Icon(Icons.download_outlined),
+                title: Text(labels.musicQueueDownloadUpcoming),
+                subtitle: !current
+                    ? null
+                    : Text(snapshot.hasError
+                        ? labels.musicDownloadError
+                        : ready == null
+                            ? labels.musicDiscoveryOfflineChecking
+                            : labels.musicQueueUpcomingOffline(
+                                ready.length, entries.length)),
+                enabled: songs.isNotEmpty,
+                onTap: songs.isEmpty
+                    ? null
+                    : () {
+                        if (widget.isCurrent() &&
+                            listEquals(entries, _upcoming(player))) {
+                          final download = widget.download;
+                          Navigator.pop(
+                              context, () => download(entries, songs));
+                        }
+                      },
+              );
+            },
+          ),
+          ListTile(
+            key: const ValueKey('music-queue-saved-queues'),
+            leading: const Icon(Icons.bookmarks_outlined),
+            title: Text(labels.musicSavedQueues),
+            enabled: current,
+            onTap: current
+                ? () => Navigator.pop(context, widget.savedQueues)
+                : null,
+          ),
+        ],
+      ),
+    );
+  }
+}

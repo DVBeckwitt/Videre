@@ -8,6 +8,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/music_ab_repeat.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -41,6 +42,10 @@ class _SponsorService extends Service {
 
 class _SponsorPlayer extends TestPlayerCubit {
   _SponsorPlayer(super.initialState, super.settings);
+
+  bool seekAvailable = true;
+  @override
+  bool get canSeekCurrentMedia => seekAvailable && super.canSeekCurrentMedia;
 
   void seed(Video video) => emit(state.copyWith(
       videos: [video],
@@ -145,6 +150,124 @@ void main() {
     expect(identical(player.state.mediaCommand, seek), isTrue);
   });
 
+  for (final audio in [true, false]) {
+    test('Play once replays a merged skip once in ${audio ? 'Music' : 'Video'}',
+        () async {
+      player.seed(audio ? song : song.copyWith(musicMetadata: null));
+      source.segments = [
+        segment(10.25, 15),
+        segment(13, 17.75, category: SponsorSegmentType.musicOffTopic),
+        segment(20, 22),
+      ];
+      await player.setSponsorBlock();
+      await player.onProgress(const Duration(seconds: 11));
+      final skipped = player.sponsorSkipNotice.value!;
+      expect(skipped.canReplay, isTrue);
+      expect((skipped.startMs, skipped.endMs), (10250, 17750));
+      expect(
+          skipped.categories,
+          unorderedEquals(
+              [SponsorSegmentType.sponsor, SponsorSegmentType.musicOffTopic]));
+      expect(player.state.position, const Duration(milliseconds: 17750));
+
+      player.pause();
+      expect(player.playSponsorOnce(skipped), isTrue);
+      expect(player.state.position, const Duration(milliseconds: 10250));
+      expect(player.requestedPlaying, isTrue);
+      expect(player.sponsorSkipNotice.value, isNull);
+      expect(player.playSponsorOnce(skipped), isFalse);
+
+      // A queued decoder tick from before the backward seek can still arrive.
+      await player.onProgress(const Duration(milliseconds: 17750));
+      for (final ms in [10250, 13000, 15000, 17749, 17750]) {
+        await player.onProgress(Duration(milliseconds: ms));
+        expect(player.state.position, Duration(milliseconds: ms));
+        expect(player.sponsorSkipNotice.value, isNull);
+      }
+      await player.onProgress(const Duration(seconds: 20));
+      expect(player.state.position, const Duration(seconds: 22));
+      final later = player.sponsorSkipNotice.value!;
+      expect(later.categories, [SponsorSegmentType.sponsor]);
+      expect(player.playSponsorOnce(skipped), isFalse);
+      player.seek(const Duration(seconds: 11));
+      expect(player.sponsorSkipNotice.value, isNull);
+      expect(player.playSponsorOnce(later), isFalse);
+      await player.onProgress(const Duration(seconds: 11));
+      expect(player.state.position, const Duration(milliseconds: 17750));
+      expect(db.getSettings(SponsorSegmentType.sponsor.settingsName()), isNull);
+      expect(db.getSettings(SponsorSegmentType.musicOffTopic.settingsName()),
+          isNull);
+    });
+  }
+
+  test('an active A–B loop owns its passage until the listener clears it',
+      () async {
+    source.segments = [segment(10, 20)];
+    await player.setSponsorBlock();
+    player.reportMusicAbRepeatControls(MusicAbRepeatControls(
+      generation: player.backendPlaybackGeneration,
+      sourceRevision: 1,
+      start: const Duration(seconds: 8),
+      end: const Duration(seconds: 14),
+      mark: () => false,
+      clear: () {},
+    ));
+    await player.onProgress(const Duration(seconds: 11));
+    expect(player.state.position, const Duration(seconds: 11));
+    expect(player.sponsorSkipNotice.value, isNull);
+
+    player.reportMusicAbRepeatControls(null);
+    await player.onProgress(const Duration(seconds: 12));
+    final notice = player.sponsorSkipNotice.value!;
+    expect(player.state.position, const Duration(seconds: 20));
+    expect(player.playSponsorOnce(notice), isTrue);
+    expect(player.state.position, const Duration(seconds: 10));
+  });
+
+  test('a user seek within the replayed interval restores normal skipping',
+      () async {
+    source.segments = [segment(10, 20)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 11));
+    expect(player.playSponsorOnce(player.sponsorSkipNotice.value!), isTrue);
+    await player.onProgress(const Duration(seconds: 11));
+    player.seek(const Duration(seconds: 15));
+    await player.onProgress(const Duration(seconds: 15));
+    expect(player.state.position, const Duration(seconds: 20));
+    expect(player.sponsorSkipNotice.value, isNotNull);
+  });
+
+  test('replacing the media source on the same occurrence expires its action',
+      () async {
+    final original =
+        song.copyWith(queueEntryId: 'first', playbackSourceId: Object());
+    player.seed(original);
+    source.segments = [segment(5, 10)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 5));
+    final skipped = player.sponsorSkipNotice.value!;
+
+    player.seed(original.copyWith(playbackSourceId: Object()));
+    expect(player.state.currentQueueId, 'first');
+    expect(player.sponsorSkipNotice.value, isNull);
+    expect(player.playSponsorOnce(skipped), isFalse);
+    expect(player.state.position, Duration.zero);
+  });
+
+  test('a source without seek support cannot offer or execute Play once',
+      () async {
+    source.segments = [segment(10, 20)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 11));
+    final oldNotice = player.sponsorSkipNotice.value!;
+    player.seekAvailable = false;
+    expect(player.playSponsorOnce(oldNotice), isFalse);
+    final command = player.state.mediaCommand;
+    await player.onProgress(const Duration(seconds: 11));
+    expect(player.state.mediaCommand, same(command));
+    expect(player.sponsorSkipNotice.value?.canReplay ?? false, isFalse);
+  });
+
   test('end segments skip without looping or adding extra song time', () async {
     source.segments = [segment(58.5, 60.5)];
     await player.setSponsorBlock();
@@ -230,10 +353,37 @@ void main() {
     expect((player.state.mediaCommand?.value as SwitchVideoValue).startAt,
         const Duration(seconds: 10));
     expect(source.requests, hasLength(1));
+    await player.onProgress(player.state.startAt);
+    final firstNotice = player.sponsorSkipNotice.value!;
+    expect((firstNotice.startMs, firstNotice.endMs), (0, 10000));
 
     await player.playVideo([loaded], audio: true);
     expect(player.state.startAt, const Duration(seconds: 10));
     expect(source.requests, hasLength(1));
+    await player.onProgress(player.state.startAt);
+    final nextNotice = player.sponsorSkipNotice.value!;
+    expect(player.playSponsorOnce(firstNotice), isFalse);
+    expect(player.playSponsorOnce(nextNotice), isTrue);
+    expect(player.state.position, Duration.zero);
+  });
+
+  test('replay suppression ends at another queue occurrence of the same song',
+      () async {
+    app_main.isTv = true;
+    player.audioSession = await AudioSession.instance;
+    source.segments = [segment(10, 20)];
+    final loaded = song.copyWith(formatStreams: [], adaptiveFormats: []);
+    for (final occurrence in ['first', 'second']) {
+      await player
+          .playVideo([loaded.copyWith(queueEntryId: occurrence)], audio: true);
+      expect(player.state.currentQueueId, occurrence);
+      expect(player.sponsorSkipNotice.value, isNull);
+      await player.onProgress(const Duration(seconds: 11));
+      expect(player.state.position, const Duration(seconds: 20));
+      if (occurrence == 'first') {
+        expect(player.playSponsorOnce(player.sponsorSkipNotice.value!), isTrue);
+      }
+    }
   });
 
   test(
@@ -332,12 +482,19 @@ void main() {
 
   test('an edited download cannot apply original intervals a second time',
       () async {
+    source.segments = [segment(1, 5)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 2));
+    final onlineNotice = player.sponsorSkipNotice.value!;
+    source.requests.clear();
     player.seedOffline([segment(1, 5)], editSignature: 'edited');
     await player.setSponsorBlock();
     await player.onProgress(const Duration(seconds: 2));
     expect(player.state.hasEditedDownloadTimeline, isTrue);
     expect(player.state.sponsorSegments, isEmpty);
     expect(player.state.position, const Duration(seconds: 2));
+    expect(player.sponsorSkipNotice.value, isNull);
+    expect(player.playSponsorOnce(onlineNotice), isFalse);
     expect(source.requests, isEmpty);
   });
 }

@@ -1604,6 +1604,24 @@ void main() {
       expect(settings.state.playerShuffleMode, isTrue);
     });
 
+    test('a device search match stays alone with the saved all-songs scope',
+        () async {
+      final songs = await openDeviceFolder();
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      await settings.setMusicSongTapQueueScope(MusicSongTapQueueScope.allSongs);
+      expect(SettingsState.init().musicSongTapQueueScope,
+          MusicSongTapQueueScope.allSongs);
+
+      await player.playOnDeviceResultSong(OnDeviceMusicEntry.device(songs.last),
+          queueTitle: 'Search');
+
+      expect(player.state.offlineVideos.map(playbackQueueId),
+          [songs.last.playbackId]);
+      expect(player.state.currentQueueId, songs.last.playbackId);
+      expect(player.state.playQueue, isEmpty);
+    });
+
     test('artist tap uses existing credits and catalog order', () async {
       final songs = await openDeviceFolder(catalog: {
         'Zulu': {'artist': 'Band'},
@@ -2623,16 +2641,25 @@ void main() {
 
       player.audioSession = await AudioSession.instance;
       app_main.mediaHandler = MediaHandler(player);
-      await settings.setMusicSongTapQueueScope(MusicSongTapQueueScope.songOnly);
-      await settings.setMusicCollectionDetailSongTapQueueScope(
+      await settings
+          .setMusicSongTapQueueScope(MusicSongTapQueueScope.collection);
+      expect(SettingsState.init().musicSongTapQueueScope,
           MusicSongTapQueueScope.collection);
 
-      await player.playVideo(songs,
-          audio: true, fromMusic: true, songTap: true);
+      await player.playMusicResultSong(first, queueTitle: 'Search');
       expect(player.state.currentlyPlaying?.videoId, first.videoId);
       expect(player.state.videos.map((song) => song.videoId), [first.videoId]);
       expect(player.state.playQueue, isEmpty);
 
+      final third = first.copyWith(videoId: 'track-three', title: 'Third');
+      expect(await player.enqueueMusicSongs([third], next: false), isTrue);
+      expect(await player.enqueueMusicSongs([second], next: true), isTrue);
+      expect(player.state.currentlyPlaying?.videoId, first.videoId);
+      expect(player.state.playQueue, [second.videoId, third.videoId]);
+
+      await settings.setMusicSongTapQueueScope(MusicSongTapQueueScope.songOnly);
+      await settings.setMusicCollectionDetailSongTapQueueScope(
+          MusicSongTapQueueScope.collection);
       await player.playPlaylist(songs,
           reference: reference,
           audio: true,
@@ -2657,6 +2684,218 @@ void main() {
       expect(player.state.currentlyPlaying?.videoId, first.videoId);
       expect(player.state.videos.map((song) => song.videoId), [first.videoId]);
       expect(player.state.playQueue, isEmpty);
+    });
+
+    group('restore previous Music queue', () {
+      const metadata = MusicMetadata(title: 'Song', artist: 'Artist');
+      const song = Video(
+        videoId: 'repeat',
+        lengthSeconds: 120,
+        musicMetadata: metadata,
+        formatStreams: [],
+        adaptiveFormats: [],
+      );
+      const playlist = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        playlistId: 'PLoriginal',
+        profileId: 'default',
+      );
+      final single = song.copyWith(videoId: 'single');
+      final extra = song.copyWith(videoId: 'extra');
+      const position = Duration(milliseconds: 15250);
+
+      Future<void> tap(Video selected) =>
+          player.playVideo([selected], fromMusic: true, songTap: true);
+
+      setUp(() async {
+        player.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = MediaHandler(player);
+        await settings.setMusicSongTapQueueScope(
+          MusicSongTapQueueScope.songOnly,
+        );
+        await settings.setMusicRetainShuffleOnSongTap(false);
+        await settings.setShuffle(true);
+        await player.playPlaylist(
+          [song, song, extra],
+          reference: playlist,
+          fromMusic: true,
+          startIndex: 1,
+        );
+        player.seek(position);
+      });
+
+      for (final paused in [false, true]) {
+        test(
+          'restores the occurrence, order and play intent (paused=$paused)',
+          () async {
+            if (paused) player.pause();
+            final occurrences =
+                player.state.videos.map(playbackQueueId).toList();
+            final next = player.state.playQueue.toList();
+            expect(occurrences[0], isNot(occurrences[1]));
+            expect(player.state.currentQueueId, occurrences[1]);
+            expect(player.musicQueueShuffled, isTrue);
+
+            await tap(single);
+            expect(player.state.videos.map(playbackQueueId), [single.videoId]);
+            expect(player.musicQueueShuffled, isFalse);
+            expect(settings.state.playerShuffleMode, isFalse);
+            final offer = player.previousMusicQueueOffer.value!;
+            expect(await player.restorePreviousMusicQueue(offer), isTrue);
+            expect(player.state.videos.map(playbackQueueId), occurrences);
+            expect(player.state.currentQueueId, occurrences[1]);
+            expect(player.state.position, position);
+            expect(player.state.startAt, position);
+            expect(player.state.playQueue, next);
+            expect(player.playlistReference, playlist);
+            expect(player.musicQueueShuffled, isTrue);
+            expect(settings.state.playerShuffleMode, isTrue);
+            expect(player.intendsPlayback, !paused);
+            expect(player.previousMusicQueueOffer.value, isNull);
+            expect(await player.restorePreviousMusicQueue(offer), isFalse);
+          },
+        );
+      }
+
+      test('failed metadata leaves the paused session intact', () async {
+        player.pause();
+        final before = player.state;
+        final guest = service as _GuestService;
+        guest.metadataFails = true;
+        const missing = Video(videoId: 'missing', musicMetadata: metadata);
+        await tap(missing);
+        expect(guest.requestedVideoIds, contains(missing.videoId));
+        expect(player.previousMusicQueueOffer.value, isNull);
+        expect(player.state.currentQueueId, before.currentQueueId);
+        expect(player.state.videos, before.videos);
+        expect(player.state.playQueue, before.playQueue);
+        expect(player.state.mediaCommand, same(before.mediaCommand));
+        expect(player.state.position, position);
+        expect(player.playlistReference, playlist);
+        expect(player.intendsPlayback, isFalse);
+        expect(player.musicQueueShuffled, isTrue);
+      });
+
+      test('a device song tap restores the displaced device occurrences',
+          () async {
+        final tracks = await openDeviceFolder();
+        await player.playLocalMusic([tracks.last, tracks.first, tracks.last],
+            startIndex: 2);
+        final occurrences =
+            player.state.offlineVideos.map(playbackQueueId).toList();
+        final next = player.state.playQueue.toList();
+        expect(occurrences.first, isNot(occurrences.last));
+        player.seek(position);
+
+        await player.playLocalMusic(tracks, songTap: true);
+        expect(player.state.offlineVideos.single.storageUri, tracks.first.uri);
+        final offer = player.previousMusicQueueOffer.value!;
+        expect(await player.restorePreviousMusicQueue(offer), isTrue);
+        expect(player.state.offlineVideos.map(playbackQueueId), occurrences);
+        expect(player.state.currentQueueId, occurrences.last);
+        expect(
+            player.state.offlineCurrentlyPlaying?.storageUri, tracks.last.uri);
+        expect(player.state.position, position);
+        expect(player.state.playQueue, next);
+      });
+
+      test('playing a one-song collection does not offer restoration',
+          () async {
+        await player.playVideo([single], fromMusic: true);
+        expect(player.state.currentQueueId, single.videoId);
+        expect(player.previousMusicQueueOffer.value, isNull);
+      });
+
+      test(
+        'native preparation offers restoration only after a commit',
+        () async {
+          player.reportDecoderPlay();
+          final before = player.state;
+          for (final commit in [false, true]) {
+            final preparer = HeldMusicPreparer();
+            player.manualMusicPreparer = preparer;
+            final selecting = tap(single);
+            await preparer.started.future.timeout(const Duration(seconds: 3));
+            expect(player.state.currentQueueId, before.currentQueueId);
+            expect(player.previousMusicQueueOffer.value, isNull);
+            preparer.requests[single.videoId]!.complete(commit);
+            await selecting;
+            expect(
+              player.previousMusicQueueOffer.value,
+              commit ? isNotNull : isNull,
+            );
+            expect(
+              player.state.currentQueueId,
+              commit ? single.videoId : before.currentQueueId,
+            );
+          }
+        },
+      );
+
+      test(
+        'a later selection of the same song invalidates the offer',
+        () async {
+          await tap(single);
+          final offer = player.previousMusicQueueOffer.value!;
+          await tap(single);
+          expect(player.previousMusicQueueOffer.value, isNull);
+          expect(await player.restorePreviousMusicQueue(offer), isFalse);
+          expect(player.state.videos.map(playbackQueueId), [single.videoId]);
+        },
+      );
+
+      test('a queue edit supersedes an in-flight restoration', () async {
+        await tap(single);
+        player.reportDecoderPlay();
+        final preparer = HeldMusicPreparer();
+        player.manualMusicPreparer = preparer;
+        final offer = player.previousMusicQueueOffer.value!;
+        final restoring = player.restorePreviousMusicQueue(offer);
+        final prior = await preparer.started.future.timeout(
+          const Duration(seconds: 3),
+        );
+        expect(player.previousMusicQueueOffer.value, isNull);
+        expect(await player.enqueueMusicSongs([extra], next: false), isTrue);
+        preparer.requests[playbackQueueId(prior)]!.complete(true);
+        expect(await restoring, isFalse);
+        expect(player.state.currentQueueId, single.videoId);
+        expect(player.state.playQueue, [extra.videoId]);
+      });
+
+      test('a profile switch expires the offer', () async {
+        final database = db as SembastSqfDb;
+        final other = await database.createProfile('Other listener');
+        await tap(single);
+        final offer = player.previousMusicQueueOffer.value!;
+        await player.prepareForProfileSwitch();
+        await database.useProfile(other.id);
+        await player.reloadForProfile();
+        expect(player.previousMusicQueueOffer.value, isNull);
+        expect(await player.restorePreviousMusicQueue(offer), isFalse);
+        expect(player.state.hasVideo, isFalse);
+      });
+
+      test('ignoring the offer keeps the single song', () async {
+        await tap(single);
+        final offers = player.previousMusicQueueOffer;
+        final offer = offers.value!;
+        final expired = Completer<void>();
+        void observe() {
+          if (offers.value == null && !expired.isCompleted) expired.complete();
+        }
+
+        offers.addListener(observe);
+        try {
+          await expired.future.timeout(
+            PlayerCubit.previousMusicQueueOfferDuration +
+                const Duration(seconds: 3),
+          );
+        } finally {
+          offers.removeListener(observe);
+        }
+        expect(await player.restorePreviousMusicQueue(offer), isFalse);
+        expect(player.state.videos.map(playbackQueueId), [single.videoId]);
+      });
     });
 
     test('a single-song playlist tap resumes the chosen duplicate', () async {

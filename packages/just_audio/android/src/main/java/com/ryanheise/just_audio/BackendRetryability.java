@@ -1,5 +1,6 @@
 package com.ryanheise.just_audio;
 
+import androidx.media3.common.MediaItem;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
@@ -22,6 +23,22 @@ import javax.net.ssl.SSLException;
 /** Classifies backend failures without treating every source error as a retry. */
 final class BackendRetryability {
     private BackendRetryability() {}
+
+    static boolean isMissingUpload(PlaybackException error, MediaItem item) {
+        if (!(error instanceof ExoPlaybackException)
+                || ((ExoPlaybackException) error).type != ExoPlaybackException.TYPE_SOURCE
+                || error.errorCode != PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS
+                || !(error.getCause() instanceof HttpDataSource.InvalidResponseCodeException)) {
+            return false;
+        }
+        final HttpDataSource.InvalidResponseCodeException response =
+                (HttpDataSource.InvalidResponseCodeException) error.getCause();
+        // Only the opened progressive upload counts. A missing manifest child,
+        // a stale source, and an account or gateway refusal cannot identify it.
+        final MediaItem.LocalConfiguration source = item == null ? null : item.localConfiguration;
+        return source != null && source.mimeType == null
+                && NativeHttpRetryPolicy.isMissingProgressiveUpload(source.uri, response);
+    }
 
     static boolean isRetryable(PlaybackException error) {
         if (error instanceof ExoPlaybackException

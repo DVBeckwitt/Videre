@@ -16,6 +16,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_globals;
+import 'package:clipious/music/models/music_card_origin.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
@@ -163,6 +164,7 @@ class _PlaybackPlayer extends TestPlayerCubit {
     bool fromMusic,
   })>[];
   final offlineCalls = <List<DownloadedVideo>>[];
+  final resultSongs = <Video>[];
   int queueReplacements = 0;
   Zone? enqueueZone;
   PlaylistReference? enqueuedRecommendationSource;
@@ -210,6 +212,15 @@ class _PlaybackPlayer extends TestPlayerCubit {
       startAt: startAt,
       fromMusic: fromMusic,
     ));
+  }
+
+  @override
+  Future<void> playMusicResultSong(Video song,
+      {Duration? startAt,
+      String? queueTitle,
+      MusicCardOrigin? cardOrigin,
+      bool Function()? isCurrent}) async {
+    if (isCurrent?.call() != false) resultSongs.add(song);
   }
 
   @override
@@ -2048,11 +2059,9 @@ void main() {
 
     await tester.tap(find.byKey(const ValueKey('music-song-play')));
     await tester.pumpAndSettle();
-    expect(current.calls, hasLength(1));
-    expect(current.calls.single.videos.map((song) => song.videoId),
-        tracks.map((track) => track.videoId));
-    expect(current.calls.single.audio, isTrue);
-    expect(current.calls.single.startIndex, 1);
+    expect(
+        current.resultSongs.map((song) => song.videoId), [tracks[1].videoId]);
+    expect(current.calls, isEmpty);
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -2326,16 +2335,21 @@ void main() {
           await tester.tap(find.text('M4A (AAC)').hitTestable().last);
           await tester.pumpAndSettle();
           expect(find.text('Save as Opus'), findsOneWidget);
+          expect(find.text('Download').hitTestable(), findsOneWidget);
           await tester.tap(find.text('Download'));
           await tester.pumpAndSettle();
         }
-        await Future.doWhile(() async {
+        final wait = Stopwatch()..start();
+        while (!tester
+            .widget<PopupMenuButton<dynamic>>(
+                find.byWidgetPredicate((widget) => widget is PopupMenuButton))
+            .enabled) {
+          if (wait.elapsed >= const Duration(seconds: 5)) {
+            throw TimeoutException('Music action did not finish: $action');
+          }
           await Future<void>.delayed(const Duration(milliseconds: 1));
           await tester.pump();
-          final button = tester.widget<PopupMenuButton<dynamic>>(
-              find.byWidgetPredicate((widget) => widget is PopupMenuButton));
-          return !button.enabled;
-        }).timeout(const Duration(seconds: 5));
+        }
       });
       await tester.pumpAndSettle();
 

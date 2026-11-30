@@ -287,12 +287,17 @@ void main() {
     expect(switched.startAt, const Duration(seconds: 8));
     expect(source.requests, hasLength(1));
     final command = switched.mediaCommand;
+    await player.onProgress(switched.position);
+    final savedNotice = player.sponsorSkipNotice.value!;
+    expect((savedNotice.startMs, savedNotice.endMs), (0, 8000));
     pending.complete([_segment(0, 3)]);
     await primed;
     await loading;
     expect(source.requests, hasLength(1));
     expect(player.state.mediaCommand, same(command));
     expect(player.state.sponsorSegments.map((pair) => pair.last), [3000]);
+    expect(player.sponsorSkipNotice.value, isNull);
+    expect(player.playSponsorOnce(savedNotice), isFalse);
   });
 
   test('current disabled categories filter saved fallback before source setup',

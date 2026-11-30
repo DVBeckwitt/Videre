@@ -1,4 +1,6 @@
 import '../../content_filter/community_filter.dart';
+import '../../content_filter/community_models.dart'
+    show channelIdFromAuthorUrl, normalizeChannelId;
 import '../../globals.dart' show db;
 import '../../utils/video_post_processing.dart' show privateVideoString;
 import '../../videos/models/video.dart';
@@ -32,6 +34,10 @@ final _uploadSuffix = RegExp(
     r'(?:\s*[\[(]\s*(?:official (?:music video|video|audio)|music video|audio|lyrics?(?: video)?|official lyrics?(?: video)?|(?:4k|hd)(?: remaster(?:ed)?)?)\s*[\])]|'
     r'\s+[-–—|]\s*(?:official (?:music video|video|audio)|music video|lyrics?))\s*$',
     caseSensitive: false);
+final _audioUploadSuffix = RegExp(
+    r'(?:\s*[\[(]\s*(?:audio only|(?:official )?visuali[sz]er)\s*[\])]|'
+    r'\s+[-–—|]\s*(?:audio(?: only)?|(?:official )?visuali[sz]er))\s*$',
+    caseSensitive: false);
 final _artistPrefix = RegExp(r'\s+[-–—]\s+');
 final _channelSuffix = RegExp(r'(?:\s+-\s+Topic|VEVO)$', caseSensitive: false);
 final _whitespace = RegExp(r'\s+');
@@ -43,18 +49,29 @@ String _artistKey(String? text) => (text ?? '')
     .replaceAll(_whitespace, '')
     .replaceAll('’', "'");
 
-String _recordingTitle(String label, Set<String> artists) {
+String _recordingTitle(String label, Set<String> artists,
+    {bool audio = false}) {
   var title = label.trim();
   final split = _artistPrefix.firstMatch(title);
   if (split != null &&
       artists.contains(_artistKey(title.substring(0, split.start)))) {
     title = title.substring(split.end);
   }
-  while (_uploadSuffix.hasMatch(title)) {
-    title = title.replaceFirst(_uploadSuffix, '').trimRight();
+  while (true) {
+    final suffix = _uploadSuffix.firstMatch(title) ??
+        (audio ? _audioUploadSuffix.firstMatch(title) : null);
+    if (suffix == null ||
+        (audio && suffix[0]!.toLowerCase().contains('remaster'))) {
+      break;
+    }
+    title = title.substring(0, suffix.start).trimRight();
   }
   return title.replaceAll(_whitespace, ' ');
 }
+
+String _titleKey(String text) => text.toLowerCase().replaceAll('’', "'");
+
+enum AudioUploadMatch { rejected, possible, preferred }
 
 /// Stock Invidious does not distinguish moving videos from static uploads by
 /// stream type. Both commonly advertise video frames for the entire song.
@@ -77,17 +94,17 @@ bool hasMusicVideoLabel(Video video) {
           author.toUpperCase().endsWith('VEVO'));
 }
 
-/// A separate video must match this recording closely enough to accompany
-/// the current, independently playing audio. Preserve mix/version qualifiers.
+/// Recording identity shared by visual accompaniment and audio recovery.
+/// Each caller applies the admission rules appropriate to its use of the upload.
 class MusicVideoRecording {
   final String title;
   final String artist;
   final Set<String> _artistNames;
   final Set<String> _channelIds;
-  final int _seconds;
+  final Video _song;
 
-  MusicVideoRecording._(this.title, this.artist, this._artistNames,
-      this._channelIds, this._seconds);
+  MusicVideoRecording._(
+      this.title, this.artist, this._artistNames, this._channelIds, this._song);
 
   static MusicVideoRecording? fromSong(Video song) {
     final music = song.musicMetadata;
@@ -116,7 +133,7 @@ class MusicVideoRecording {
           for (final credit in music.artistCredits)
             if (credit.id?.isNotEmpty == true) credit.id!,
         },
-        seconds);
+        song);
   }
 
   bool matches(Video candidate, {required bool fullMetadata}) {
@@ -125,7 +142,9 @@ class MusicVideoRecording {
     if (label.isEmpty ||
         (candidate.author ?? '').trim().toLowerCase().endsWith(' - topic') ||
         _audioLabel.hasMatch(label) ||
-        (seconds == null ? fullMetadata : (seconds - _seconds).abs() > 2)) {
+        (seconds == null
+            ? fullMetadata
+            : (seconds - _song.lengthSeconds!).abs() > 2)) {
       return false;
     }
     final uploader = _artistKey(candidate.author);
@@ -133,8 +152,77 @@ class MusicVideoRecording {
         !_channelIds.contains(candidate.authorId)) {
       return false;
     }
-    String key(String text) => text.toLowerCase().replaceAll('’', "'");
-    return key(_recordingTitle(label, {..._artistNames, uploader})) ==
-        key(title);
+    return _titleKey(_recordingTitle(label, {..._artistNames, uploader})) ==
+        _titleKey(title);
+  }
+
+  /// Rank search rows, then classify the upload again using its raw detail.
+  /// Playback URLs, instance origin and user/community filters are admitted
+  /// by the caller before presenting or playing a candidate.
+  AudioUploadMatch matchAudio(Video candidate, {required bool fullMetadata}) {
+    final label = candidate.title?.trim() ?? '';
+    final seconds = candidate.lengthSeconds;
+    final difference =
+        seconds == null ? null : (seconds - _song.lengthSeconds!).abs();
+    if (candidate.videoId == _song.videoId ||
+        candidate.filtered ||
+        candidate.filterHide ||
+        !musicVideoAvailable(candidate) ||
+        candidate.paid == true ||
+        candidate.premium == true ||
+        label.isEmpty ||
+        label.length > 512 ||
+        _controls.hasMatch(label) ||
+        (seconds == null ? fullMetadata : seconds <= 0 || difference! > 5)) {
+      return AudioUploadMatch.rejected;
+    }
+
+    String key(String text) =>
+        _titleKey(_recordingTitle(text, _artistNames, audio: true));
+    final sourceMusic = _song.musicMetadata!;
+    final songTitle = key(sourceMusic.title);
+    if (key(label) != songTitle) return AudioUploadMatch.rejected;
+    final namedUploader = _artistNames.contains(_artistKey(candidate.author));
+    final prefix = _artistPrefix.firstMatch(label);
+    final namedPrefix = prefix != null &&
+        _artistNames.contains(_artistKey(label.substring(0, prefix.start)));
+    final music = candidate.musicMetadata;
+    if (music != null &&
+        (key(music.title) != songTitle ||
+            _artistKey(music.artist) != _artistKey(sourceMusic.artist))) {
+      return AudioUploadMatch.rejected;
+    }
+    if (!namedUploader && !namedPrefix && music == null) {
+      return AudioUploadMatch.rejected;
+    }
+
+    // Display names, including a "- Topic" or VEVO suffix, can be imitated.
+    // Match the actual uploader against an artist identity from the queue.
+    final uploader = normalizeChannelId(candidate.authorId) ??
+        channelIdFromAuthorUrl(candidate.authorUrl);
+    final creditedIds = sourceMusic.artistCredits
+        .map((credit) => normalizeChannelId(credit.id))
+        .whereType<String>()
+        .toSet();
+    final sourceUploader = normalizeChannelId(_song.authorId) ??
+        channelIdFromAuthorUrl(_song.authorUrl);
+    final artistChannel = uploader != null &&
+        (creditedIds.isEmpty
+            ? _artistNames.contains(_artistKey(_song.author)) &&
+                uploader == sourceUploader
+            : creditedIds.contains(uploader));
+    final confirmedMusic = !fullMetadata ||
+        candidate.genre?.trim().toLowerCase() == 'music' ||
+        music != null;
+    if (artistChannel &&
+        namedUploader &&
+        confirmedMusic &&
+        (sourceMusic.artistCredits.length <= 1 ||
+            music != null ||
+            _artistKey(candidate.author) == _artistKey(sourceMusic.artist)) &&
+        (difference == null || difference <= 2)) {
+      return AudioUploadMatch.preferred;
+    }
+    return AudioUploadMatch.possible;
   }
 }

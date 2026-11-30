@@ -16,6 +16,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/views/components/music_mini_player.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/states/player.dart';
@@ -157,6 +158,36 @@ void main() {
   }
 
   Finder key(String value) => find.byKey(ValueKey(value));
+
+  testWidgets(
+      'pending selection identifies the song while mini transport works',
+      (tester) async {
+    const occurrence =
+        MusicSelectionOccurrence(source: 'queue', id: 'next#2', title: 'Next');
+    await pump(tester);
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(MusicMiniPlayer)))!;
+    player.musicSelectionFeedback.value =
+        const MusicSelectionStatus(occurrence);
+    await tester.pump();
+    final loading = locals.musicSelectionLoading('Next');
+    expect(find.text(loading), findsOneWidget);
+    expect(find.bySemanticsLabel(RegExp(RegExp.escape(loading))), findsWidgets);
+    expect(find.text('Song'), findsOneWidget);
+    await tester.tap(key('music-mini-play'));
+    expect(player.state.mediaCommand?.type, MediaCommandType.play);
+    expect(player.state.currentlyPlaying, song);
+
+    player.musicSelectionFeedback.value =
+        const MusicSelectionStatus(occurrence, failed: true);
+    await tester.pump();
+    expect(find.text(locals.musicSelectionFailed('Next')), findsOneWidget);
+    expect(key('music-mini-selection-retry').hitTestable(), findsOneWidget);
+    player.musicSelectionFeedback.value = null;
+    await tester.pump();
+    expect(key('music-mini-selection-retry'), findsNothing);
+    expect(find.text('Singer'), findsOneWidget);
+  });
 
   Future<void> tapBookmark(WidgetTester tester, Finder control, String id,
       {required bool saved}) async {

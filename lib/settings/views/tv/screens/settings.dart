@@ -398,8 +398,9 @@ class TVSettingsScreen extends StatelessWidget {
                       Switch(onChanged: (value) {}, value: state.autoplayQueue),
                 ),
                 SettingsTile(
+                  key: const ValueKey('video-sponsorblock-settings'),
                   title: 'SponsorBlock',
-                  description: locals.sponsorBlockDescription,
+                  description: locals.sponsorBlockSharedCategories,
                   onSelected: openSponsorBlockSettings,
                 ),
                 SettingsTile(
@@ -450,6 +451,12 @@ class TVSettingsScreen extends StatelessWidget {
                       Switch(onChanged: (value) {}, value: state.forceTvUi),
                 ),
                 SettingsTitle(title: locals.ytMusicSettings),
+                SettingsTile(
+                  key: const ValueKey('music-sponsorblock-settings'),
+                  title: 'SponsorBlock',
+                  description: locals.sponsorBlockSharedCategories,
+                  onSelected: openSponsorBlockSettings,
+                ),
                 const MusicProviderSettings(),
                 SettingsTitle(title: locals.about),
                 SettingsTile(

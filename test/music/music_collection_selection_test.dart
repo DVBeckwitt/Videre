@@ -1,3 +1,4 @@
+import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'dart:async';
 import 'dart:convert';
 
@@ -90,7 +91,9 @@ class _Catalog extends MusicCatalogService {
   }
 }
 
-class _Player extends Cubit<PlayerState> implements PlayerCubit {
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   final plays = <({List<Video> tracks, bool shuffle})>[];

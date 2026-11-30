@@ -13,7 +13,7 @@ import '../../player/media_source.dart';
 final _digest = RegExp(r'^[0-9a-f]{64}$');
 final _contentId = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
 
-Map<String, Object?>? _owner(Server server) {
+Map<String, Object?>? musicCacheOwnerDescriptor(Server server) {
   final url = parseMediaUrl(server.url);
   if (url == null ||
       server.profileId.isEmpty ||
@@ -35,7 +35,7 @@ Map<String, Object?>? _owner(Server server) {
 }
 
 String? cachedMusicOwner(Server server) {
-  final owner = _owner(server);
+  final owner = musicCacheOwnerDescriptor(server);
   if (owner == null) return null;
   return sha256
       .convert(utf8.encode(jsonEncode([
@@ -95,7 +95,7 @@ class CachedMusicSong {
 }
 
 Future<List<CachedMusicSong>> listCachedMusicSongs(Server server) async {
-  final owner = _owner(server);
+  final owner = musicCacheOwnerDescriptor(server);
   if (owner == null) return const [];
   final values = await PlaybackCache.cachedMusicSongs(owner);
   final songs = <String, CachedMusicSong>{};
@@ -108,7 +108,7 @@ Future<List<CachedMusicSong>> listCachedMusicSongs(Server server) async {
 
 Future<CachedMusicRemoval> removeCachedMusicSong(
     Server server, CachedMusicSong song) async {
-  final owner = _owner(server);
+  final owner = musicCacheOwnerDescriptor(server);
   if (owner == null) return CachedMusicRemoval.missing;
   return PlaybackCache.removeCachedMusicSong({
     ...owner,
@@ -158,7 +158,7 @@ class CachedMusicPlayback {
     }
     return {
       'cachedMusic': {
-        ..._owner(server)!,
+        ...musicCacheOwnerDescriptor(server)!,
         'contentId': videoId,
         'rendition': rendition,
       },

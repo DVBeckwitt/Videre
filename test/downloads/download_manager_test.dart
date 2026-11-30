@@ -14,6 +14,7 @@ import 'package:clipious/downloads/services/download_rename.dart';
 import 'package:clipious/downloads/services/download_storage.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/services/cached_music.dart';
+import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/connectivity.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
@@ -416,6 +417,62 @@ void main() {
     expect(manager.state.waitingForWifi, true);
     expect(manager.state.downloadProgresses, isEmpty);
     expect(manager.state.totalProgress, 0);
+  });
+
+  test('Music prefetch follows live Wi-Fi and the active profile preference',
+      () async {
+    await manager.close();
+    await db.deleteDownload(video);
+    final changes =
+        StreamController<DownloadConnectivity>.broadcast(sync: true);
+    addTearDown(changes.close);
+    final initialRead = Completer<DownloadConnectivity>();
+    final policy = MusicPrefetchNetworkPolicy();
+    manager = DownloadManagerCubit(const DownloadManagerState(), _Player(),
+        musicPrefetchPolicy: policy,
+        readConnectivity: () => initialRead.future,
+        connectivityChanges: changes.stream);
+    const wifi = (wifi: true, online: true);
+    const mobile = (wifi: false, online: true);
+    expect(policy.value, MusicPrefetchAdmission.unavailable);
+    changes.add(wifi);
+    expect(policy.value, MusicPrefetchAdmission.allowed);
+    changes.add(mobile);
+    expect(policy.value, MusicPrefetchAdmission.waitingForWifi);
+    // A slow startup read cannot replace a newer native event.
+    initialRead.complete(wifi);
+    await Future<void>.delayed(Duration.zero);
+    expect(policy.value, MusicPrefetchAdmission.waitingForWifi);
+    changes.add(wifi);
+    expect(policy.value, MusicPrefetchAdmission.allowed);
+
+    changes.add(mobile);
+    await manager.setWifiOnly(false);
+    expect(policy.value, MusicPrefetchAdmission.allowed);
+    changes.add((wifi: false, online: false));
+    expect(policy.value, MusicPrefetchAdmission.unavailable);
+    changes.add(mobile);
+    await manager.setWifiOnly(true);
+    expect(policy.value, MusicPrefetchAdmission.waitingForWifi);
+
+    final firstProfile = db.profileId;
+    final pausing = manager.pauseForProfileSwitch();
+    expect(policy.value, MusicPrefetchAdmission.unavailable);
+    changes.add(wifi);
+    expect(policy.value, MusicPrefetchAdmission.unavailable);
+    await pausing;
+    final other = await db.createProfile('Another listener');
+    await db.useProfile(other.id);
+    changes.add(mobile);
+    await manager.reloadForProfile();
+    expect(policy.value, MusicPrefetchAdmission.allowed);
+    await manager.pauseForProfileSwitch();
+    await db.useProfile(firstProfile);
+    await manager.reloadForProfile();
+    expect(policy.value, MusicPrefetchAdmission.waitingForWifi);
+    await manager.close();
+    changes.add(wifi);
+    expect(policy.value, MusicPrefetchAdmission.unavailable);
   });
 
   test('Music admissions keep Watch downloads and seed Music job labels',
@@ -4237,6 +4294,69 @@ void main() {
         await File(await video.copyWith(audioOnly: true).downloadPath)
             .readAsBytes(),
         [0, 1, 2, 3, 4, 5, 6, 7]);
+  });
+
+  test('upcoming Music jobs keep the initiating account and origin', () async {
+    await manager.deleteVideo(video);
+    final initiating =
+        (await db.getCurrentlySelectedServer()).copyWith(id: 'queue-account');
+    await db.useServer(initiating);
+    final policy = MusicOfflinePolicy(
+        queueRequest: (sourceOwner: cachedMusicOwner(initiating)!, order: 1));
+    Future<bool> queue() => manager.addDownload(video.videoId,
+        audioOnly: true,
+        quality: highestAudioDownloadQuality,
+        musicPolicy: policy);
+
+    await db.useServer(initiating.copyWith(id: 'other-account'));
+    expect(await queue(), isFalse);
+    expect(db.getDownloadByVideoId(video.videoId), isNull);
+
+    await db.useServer(initiating);
+    expect(await Future.wait([queue(), queue()]), [true, false]);
+    final job = manager.state.videos.single;
+    expect(job.accountId, initiating.accountId);
+    expect(job.musicPolicy, policy);
+    expect(job.musicPolicy!.removeSponsorSegments, isTrue);
+    expect(manager.state.waitingForWifiFor(job), isTrue);
+    await manager.close();
+    await db.upsertServer(initiating.copyWith(url: 'https://changed.invalid'));
+    await openManager();
+
+    var requests = 0;
+    service = _DownloadService((_) async {
+      requests++;
+      throw StateError('Unexpected metadata request');
+    });
+    await manager.setWifiOnly(false);
+    await waitFor((state) => state.videos.single.downloadFailed);
+    expect(manager.state.videos.single.downloadFailureReason,
+        DownloadFailureReason.origin);
+    expect(requests, 0);
+  });
+
+  test('waiting upcoming songs retain their transfer order after restart',
+      () async {
+    await manager.deleteVideo(video);
+    final owner = cachedMusicOwner(await db.getCurrentlySelectedServer())!;
+    const ids = ['z-song', 'a-song', 'm-song'];
+    for (final (order, id) in ids.indexed) {
+      await manager.addDownload(id,
+          audioOnly: true,
+          quality: highestAudioDownloadQuality,
+          musicPolicy: MusicOfflinePolicy(
+              queueRequest: (sourceOwner: owner, order: order)));
+    }
+    await manager.close();
+    await openManager();
+    final requests = <String>[];
+    service = _DownloadService((id) async {
+      requests.add(id);
+      throw StateError('Unavailable song');
+    });
+    await manager.setWifiOnly(false);
+    await waitFor((state) => state.videos.every((row) => row.downloadFailed));
+    expect(requests, ids);
   });
 
   test('a queued download retains its account after a same-server switch',
