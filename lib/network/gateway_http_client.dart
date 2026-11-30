@@ -33,6 +33,16 @@ typedef NerdVpnRecovery = Future<NerdVpnAccessStatus> Function(String context,
 class GatewayHttpClient implements HttpClient {
   static final _manifestProbeKey = Object();
   static final _discoveryKey = Object();
+  static final _downloadKey = Object();
+
+  /// Binds a download to this exact initial GET. Companion consent is looked
+  /// up again for each connection and while delivering its response body.
+  static Future<T> withDownloadMedia<T>(Server server, Uri source,
+      bool Function(Uri) admitsCompanion, Future<T> Function() send) async {
+    final scope = _DownloadMediaScope(server, source, admitsCompanion);
+    scope.checkInitial('GET', source);
+    return runZoned(send, zoneValues: {_downloadKey: scope});
+  }
 
   /// Setup may inspect a media redirect without following it. The optional
   /// probe uses the current account without applying its response to the jar
@@ -115,11 +125,21 @@ class GatewayHttpClient implements HttpClient {
 
   @override
   Future<HttpClientRequest> open(
-          String method, String host, int port, String path) =>
-      _wrap(_delegate.open(method, host, port, path));
+      String method, String host, int port, String path) {
+    if (Zone.current[_downloadKey] != null) {
+      return openUrl(
+          method, Uri(scheme: 'http', host: host, port: port).resolve(path));
+    }
+    return _wrap(_delegate.open(method, host, port, path));
+  }
+
   @override
-  Future<HttpClientRequest> openUrl(String method, Uri url) =>
-      _wrap(_delegate.openUrl(method, url));
+  Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    final scope = Zone.current[_downloadKey] as _DownloadMediaScope?;
+    scope?.checkInitial(method, url);
+    return _GatewayRequest(this, await _delegate.openUrl(method, url), scope);
+  }
+
   @override
   Future<HttpClientRequest> get(String host, int port, String path) =>
       open('GET', host, port, path);
@@ -208,9 +228,80 @@ class GatewayHttpClient implements HttpClient {
   void close({bool force = false}) => _delegate.close(force: force);
 }
 
+class _DownloadMediaScope {
+  final Server server;
+  final Uri source;
+  final bool Function(Uri) admitsCompanion;
+  final Uri instance;
+  final GatewayRequestContext? account;
+  _DownloadMediaScope(this.server, this.source, this.admitsCompanion)
+      : instance = Uri.parse(server.url),
+        account = GatewayRequestContext.forAccount(
+            server.profileId, server.accountId, server.url);
+
+  bool isInstance(Uri uri) =>
+      uri.userInfo.isEmpty &&
+      const {'http', 'https'}.contains(uri.scheme) &&
+      uri.host.isNotEmpty &&
+      uri.origin == instance.origin;
+
+  bool allowsCompanion(Uri uri) =>
+      isMediaCompanionEligibleServer(server) &&
+      uri.scheme == 'https' &&
+      uri.host.isNotEmpty &&
+      uri.userInfo.isEmpty &&
+      !uri.hasFragment &&
+      parseMediaCompanionOrigin(uri.origin) != null &&
+      !isInstance(uri) &&
+      !isMediaCompanionAccountRoute(uri) &&
+      admitsCompanion(uri);
+
+  void checkInitial(String method, Uri uri) {
+    if (method != 'GET' ||
+        uri != source ||
+        !(isInstance(uri) || allowsCompanion(uri))) {
+      throw const InstanceRedirectRefused();
+    }
+  }
+
+  bool allowsRedirect(Uri from, Uri target) {
+    if (isInstance(from) && isInstance(target)) return true;
+    return !isMediaCompanionAccountRoute(from) &&
+        (isInstance(from) || from.origin == target.origin) &&
+        allowsCompanion(target);
+  }
+
+  bool isMediaHandoff(Uri from, String location) {
+    final target = from.resolve(location);
+    return isInstance(target)
+        ? isMediaCompanionPlaybackRoute(from) &&
+            isMediaCompanionPlaybackRoute(target)
+        : allowsRedirect(from, target);
+  }
+
+  void checkCompanion(Uri uri) {
+    if (!allowsCompanion(uri)) throw const InstanceRedirectRefused();
+  }
+
+  Stream<List<int>> checkedBody(Uri uri, HttpClientResponse response) {
+    return response
+        .transform(StreamTransformer.fromHandlers(handleData: (chunk, sink) {
+      // The immutable URL was validated before opening this response.
+      try {
+        if (!admitsCompanion(uri)) throw const InstanceRedirectRefused();
+        sink.add(chunk);
+      } catch (error, stack) {
+        sink.addError(error, stack);
+        sink.close();
+      }
+    }));
+  }
+}
+
 class _GatewayRequest implements HttpClientRequest {
   final GatewayHttpClient _client;
   final HttpClientRequest _delegate;
+  final _DownloadMediaScope? _download;
   final _result = Completer<HttpClientResponse>();
   Future<void> _writes = Future.value();
   Future<void>? _preparing;
@@ -222,7 +313,7 @@ class _GatewayRequest implements HttpClientRequest {
   bool _addingStream = false;
   bool _startedWriting = false;
 
-  _GatewayRequest(this._client, this._delegate) {
+  _GatewayRequest(this._client, this._delegate, [this._download]) {
     // Observe connection failures immediately, even while session resolution is
     // pending. close()/done still expose the error to the caller.
     _delegate.done.then((response) async {
@@ -245,6 +336,7 @@ class _GatewayRequest implements HttpClientRequest {
   void _fail(Object error, [StackTrace? stack]) {
     if (!_result.isCompleted) _result.completeError(error, stack);
     _aborted = true;
+    _exchange?.abortDownload(error, stack);
     _delegate.abort(error, stack);
   }
 
@@ -253,17 +345,25 @@ class _GatewayRequest implements HttpClientRequest {
         final origins = _delegate.headers[instanceOriginHeader];
         _delegate.headers.removeAll(gatewayContextHeader);
         _delegate.headers.removeAll(instanceOriginHeader);
-        if (markers == null && origins == null) return;
+        final download = _download;
+        download?.checkInitial(method, uri);
+        if (markers == null && origins == null && download == null) return;
+        final companion = download != null && !download.isInstance(uri);
         final context = markers != null && markers.length == 1
             ? GatewayRequestContext.tryParse(markers.single)
             : null;
         final origin = origins != null && origins.length == 1
             ? Uri.tryParse(origins.single)
             : null;
-        if (markers != null && (context == null || !context.allows(uri))) {
+        if (!companion &&
+            markers != null &&
+            (context == null ||
+                !context.allows(uri) ||
+                (download != null && context.key != download.account?.key))) {
           throw const HttpException('Invalid gateway request context.');
         }
-        if (origins != null &&
+        if (!companion &&
+            origins != null &&
             (origin == null ||
                 !const {'http', 'https'}.contains(origin.scheme) ||
                 origin.host.isEmpty ||
@@ -282,9 +382,9 @@ class _GatewayRequest implements HttpClientRequest {
               .join('; '));
           cookies.clear();
         }
-        final exchange = _GatewayExchange(_client, context, original,
-            followRedirects, maxRedirects, persistentConnection,
-            origin: origin);
+        final exchange = _GatewayExchange(_client, companion ? null : context,
+            original, followRedirects, maxRedirects, persistentConnection,
+            origin: download?.instance ?? origin, download: download);
         _exchange = exchange;
         _requestedRedirects = _delegate.followRedirects;
         _delegate.followRedirects = false;
@@ -305,6 +405,9 @@ class _GatewayRequest implements HttpClientRequest {
         // Header mutation during the asynchronous native lookup must never
         // cause internal metadata to reach the wire.
         if (!_startedWriting) {
+          if (_download != null && !_download.isInstance(uri)) {
+            _exchange!.prepareCompanion(_delegate);
+          }
           final marker = _delegate.headers[gatewayContextHeader];
           if (marker != null) {
             _delegate.headers.removeAll(gatewayContextHeader);
@@ -432,8 +535,11 @@ class _GatewayExchange {
   final bool followRedirects;
   final int maxRedirects;
   final bool persistentConnection;
+  final _DownloadMediaScope? download;
   final redirects = <RedirectInfo>[];
   final visited = <Uri>{};
+  HttpClientRequest? _downloadRedirect;
+  bool _downloadAborted = false;
   String? _apiKey;
   int? _apiKeyRevision;
   int? _apiKeyIntent;
@@ -448,10 +554,47 @@ class _GatewayExchange {
 
   _GatewayExchange(this.client, this.context, this.originalHeaders,
       this.followRedirects, this.maxRedirects, this.persistentConnection,
-      {Uri? origin})
+      {Uri? origin, this.download})
       : origin = origin ?? context!.origin;
 
+  void abortDownload(Object error, StackTrace? stack) {
+    if (download == null) return;
+    _downloadAborted = true;
+    _downloadRedirect?.abort(error, stack);
+  }
+
+  void prepareCompanion(HttpClientRequest request) {
+    final scope = download!;
+    scope.checkCompanion(request.uri);
+    final names = <String>[];
+    request.headers.forEach((name, _) => names.add(name));
+    for (final name in names) {
+      request.headers.removeAll(name);
+    }
+    request.cookies.clear();
+    request.headers.set(HttpHeaders.hostHeader, request.uri.authority);
+    request.headers.set(HttpHeaders.userAgentHeader, 'Videre');
+    request.headers.set(HttpHeaders.acceptEncodingHeader, 'identity');
+    final suppliedRange = scope.server.customHeaders.entries
+        .where((entry) => entry.key.toLowerCase() == HttpHeaders.rangeHeader)
+        .map((entry) => entry.value);
+    for (final entry in originalHeaders.entries) {
+      if (entry.key.toLowerCase() == HttpHeaders.rangeHeader &&
+          entry.value.length == 1) {
+        final range = entry.value.single;
+        if (RegExp(r'^bytes=[0-9]+-[0-9]*$').hasMatch(range) &&
+            !suppliedRange.contains(range)) {
+          request.headers.set(HttpHeaders.rangeHeader, range);
+        }
+      }
+    }
+  }
+
   Future<int?> authenticate(HttpClientRequest request) async {
+    if (download != null && !_allows(request.uri)) {
+      prepareCompanion(request);
+      return null;
+    }
     request.headers.removeAll(gatewayContextHeader);
     request.headers.removeAll(instanceOriginHeader);
     final context = this.context;
@@ -506,6 +649,16 @@ class _GatewayExchange {
       HttpClientResponse response, Uri uri, String method,
       {bool? follow, int? revision}) async {
     visited.add(uri);
+    final scope = download;
+    final companion = scope != null && !scope.isInstance(uri);
+    if (companion) {
+      try {
+        scope.checkCompanion(uri);
+      } catch (_) {
+        await response.listen(null).cancel();
+        rethrow;
+      }
+    }
     final context = this.context;
     final discovery = context != null &&
         method == 'GET' &&
@@ -517,9 +670,12 @@ class _GatewayExchange {
         final location = response.headers.value(HttpHeaders.locationHeader);
         // An HTML redirect body describes the handoff, not a login page.
         // Native ingestion still checks Location and applies every Set-Cookie.
-        final handoff = !(follow ?? followRedirects) &&
-            GatewayHttpClient._isManifestHandoff(
-                context, uri, method, response, location);
+        final handoff = (response.isRedirect &&
+                location != null &&
+                scope?.isMediaHandoff(uri, location) == true) ||
+            !(follow ?? followRedirects) &&
+                GatewayHttpClient._isManifestHandoff(
+                    context, uri, method, response, location);
         await client._ingest(context.encoded, uri,
             response.headers[HttpHeaders.setCookieHeader] ?? const [],
             statusCode: response.statusCode,
@@ -599,10 +755,15 @@ class _GatewayExchange {
         throw RedirectException(
             'Maximum HTTP redirects exceeded.', List.of(redirects));
       }
-      await response.drain<void>();
+      if (companion) {
+        await response.listen(null).cancel();
+      } else {
+        await response.drain<void>();
+      }
       return redirect(uri, method, status, uri.resolve(location), false);
     }
-    return _GatewayResponse(response, this, uri, method);
+    return _GatewayResponse(response, this, uri, method,
+        body: companion ? scope.checkedBody(uri, response) : null);
   }
 
   Future<HttpClientResponse> redirect(
@@ -612,7 +773,14 @@ class _GatewayExchange {
         target.userInfo.isNotEmpty) {
       throw const HttpException('Invalid HTTP redirect.');
     }
-    if (!_allows(target)) {
+    final scope = download;
+    if (scope != null && redirects.length >= maxRedirects) {
+      throw RedirectException(
+          'Maximum HTTP redirects exceeded.', List.of(redirects));
+    }
+    if (scope != null
+        ? method != 'GET' || !scope.allowsRedirect(from, target)
+        : !_allows(target)) {
       throw const InstanceRedirectRefused();
     }
     if (!followLoops && visited.contains(target)) {
@@ -624,6 +792,7 @@ class _GatewayExchange {
   }
 
   Future<HttpClientResponse> _send(Uri target, String method) async {
+    if (_downloadAborted) throw const HttpException('Download was aborted.');
     final request = await client._delegate.openUrl(method, target);
     // Authentication can abort before close() observes the request's error.
     unawaited(
@@ -646,7 +815,10 @@ class _GatewayExchange {
       }
     }
     try {
+      if (download != null) _downloadRedirect = request;
+      if (_downloadAborted) throw const HttpException('Download was aborted.');
       final revision = await authenticate(request);
+      if (_downloadAborted) throw const HttpException('Download was aborted.');
       return process(await request.close(), target, method, revision: revision);
     } catch (error, stack) {
       request.abort(error, stack);

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/gateway_http_client.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/instance_redirect_refused.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/player/dash_manifest_resolver.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -126,10 +127,13 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
   @override
   final _Headers headers = _Headers();
   final List<int> body;
+  final Stream<List<int>>? stream;
   bool listened = false;
 
   _Response(this.statusCode,
-      {Map<String, Object> headers = const {}, String body = 'response'})
+      {Map<String, Object> headers = const {},
+      String body = 'response',
+      this.stream})
       : body = utf8.encode(body) {
     headers.forEach(this.headers.set);
   }
@@ -138,7 +142,7 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
   StreamSubscription<List<int>> listen(void Function(List<int>)? onData,
       {Function? onError, void Function()? onDone, bool? cancelOnError}) {
     listened = true;
-    return Stream.value(body).listen(onData,
+    return (stream ?? Stream.value(body)).listen(onData,
         onError: onError, onDone: onDone, cancelOnError: cancelOnError);
   }
 
@@ -173,10 +177,12 @@ class _Response extends Stream<List<int>> implements HttpClientResponse {
 class _Client extends Fake implements HttpClient {
   final List<_Response> responses;
   final requests = <_Request>[];
-  _Client(this.responses);
+  final Future<void> Function(Uri)? beforeOpen;
+  _Client(this.responses, {this.beforeOpen});
 
   @override
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
+    await beforeOpen?.call(url);
     final request = _Request(method, url, responses[requests.length]);
     requests.add(request);
     return request;
@@ -209,6 +215,179 @@ void main() {
     request.headers.set(gatewayContextHeader, context.encoded);
     return request;
   }
+
+  group('download media companions', () {
+    const account = Server(
+        url: 'https://instance.example',
+        profileId: 'person-a',
+        id: 'account-a',
+        customHeaders: {'X-Instance': 'private'});
+    final media = Uri.parse('https://media.example:8443/audio');
+    final frontend = origin.resolve('/videoplayback');
+    bool approved(Uri uri) => uri.origin == media.origin;
+
+    test('direct and redirected GETs send only a clean media range', () async {
+      for (final direct in [false, true]) {
+        final raw = _Client([
+          if (!direct)
+            _Response(307, headers: {
+              'location': '/videoplayback?shard=2',
+              'content-type': 'text/html',
+              'set-cookie': 'renew=instance',
+            }),
+          if (!direct)
+            _Response(302, headers: {
+              'location': media.toString(),
+              'content-type': 'text/html',
+            }),
+          _Response(302,
+              headers: {'location': '/final', 'set-cookie': 'bad=1'}),
+          _Response(206, headers: {'set-cookie': 'bad=2'}, body: 'bytes')
+        ]);
+        final resolved = <Uri>[];
+        final ingested = <Uri>[];
+        final client = GatewayHttpClient(raw, resolve: (key, uri) {
+          resolved.add(uri);
+          return resolve(key, uri);
+        }, ingest: (_, uri, cookies,
+            {required statusCode, contentType, location, revision}) async {
+          ingested.add(uri);
+          expect(contentType, isNull);
+        });
+        final source = direct ? media : frontend;
+        final response = await GatewayHttpClient.withDownloadMedia(
+            account, source, approved, () async {
+          final req = await client.getUrl(source);
+          req.headers.set(gatewayContextHeader, context.encoded);
+          req.headers.set(HttpHeaders.authorizationHeader, 'Bearer private');
+          req.headers.set('X-Instance', 'private');
+          req.headers.set(HttpHeaders.userAgentHeader, 'Instance agent');
+          req.headers.set(HttpHeaders.cookieHeader, 'header=private');
+          req.cookies.add(Cookie('session', 'private'));
+          req.headers.set(HttpHeaders.rangeHeader, 'bytes=123-');
+          req.headers.set(HttpHeaders.acceptEncodingHeader, 'gzip');
+          return req.close();
+        });
+        expect(await response.transform(utf8.decoder).join(), 'bytes');
+        final onInstance = direct
+            ? <Uri>[]
+            : [frontend, origin.resolve('/videoplayback?shard=2')];
+        expect(resolved, onInstance);
+        expect(ingested, onInstance);
+        for (final request in raw.requests.where((r) => approved(r.uri))) {
+          expect(request.cookies, isEmpty);
+          expect(request.headers.values, {
+            'host': [media.authority],
+            'range': ['bytes=123-'],
+            'user-agent': ['Videre'],
+            'accept-encoding': ['identity']
+          });
+        }
+        for (final req in raw.requests.where((r) => !approved(r.uri))) {
+          expect(req.headers.value('X-Instance'), 'private');
+          expect(
+              req.headers.value(HttpHeaders.userAgentHeader), 'Instance agent');
+          expect(req.headers.value('Cookie'), contains('gateway=session'));
+        }
+      }
+    });
+
+    test('binds the grant to the initial GET and exact host and port',
+        () async {
+      for (final (method, source, target) in [
+        ('GET', media, media.replace(path: '/other')),
+        ('HEAD', media, media),
+        ('GET', media.replace(port: 443), media.replace(port: 443)),
+        ('GET', media.replace(scheme: 'http'), media.replace(scheme: 'http')),
+        ('GET', media.resolve('/oauth/login'), media.resolve('/oauth/login')),
+      ]) {
+        final raw = _Client([]);
+        final client = GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
+        await expectLater(
+            GatewayHttpClient.withDownloadMedia(account, source, approved,
+                () async => (await client.openUrl(method, target)).close()),
+            throwsA(isA<InstanceRedirectRefused>()));
+        expect(raw.requests, isEmpty);
+      }
+    });
+
+    test('a companion cannot return to the instance or hop to another grant',
+        () async {
+      for (final next in [
+        frontend,
+        Uri.parse('https://also-approved.example/audio'),
+        media.resolve('/login')
+      ]) {
+        final raw = _Client([
+          _Response(307, headers: {'location': next.toString()})
+        ]);
+        final client = GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
+        await expectLater(
+            GatewayHttpClient.withDownloadMedia(account, media, (_) => true,
+                () async => (await client.getUrl(media)).close()),
+            throwsA(isA<InstanceRedirectRefused>()));
+        expect(raw.requests.map((r) => r.uri), [media]);
+      }
+    });
+
+    test('revocation before delivery cancels the response body', () async {
+      var enabled = true;
+      final raw = _Client([_Response(200)]);
+      final client = GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
+      final response = await GatewayHttpClient.withDownloadMedia(account, media,
+          (_) => enabled, () async => (await client.getUrl(media)).close());
+      enabled = false;
+      await expectLater(
+          response,
+          emitsInOrder(
+              [emitsError(isA<InstanceRedirectRefused>()), emitsDone]));
+    });
+
+    test('cancelling a stalled companion body closes its upstream subscription',
+        () async {
+      var cancelled = false;
+      final source =
+          StreamController<List<int>>(onCancel: () => cancelled = true);
+      final raw = _Client([_Response(200, stream: source.stream)]);
+      final client = GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
+      final response = await GatewayHttpClient.withDownloadMedia(account, media,
+          approved, () async => (await client.getUrl(media)).close());
+      await response.listen(null).cancel().timeout(const Duration(seconds: 2));
+      expect(cancelled, isTrue);
+      await source.close();
+    });
+
+    test('cancelling a pending redirect never sends the delayed request',
+        () async {
+      final opening = Completer<void>();
+      final release = Completer<void>();
+      final raw = _Client([
+        _Response(307, headers: {'location': media.toString()}),
+        _Response(200)
+      ], beforeOpen: (uri) async {
+        if (uri == media) {
+          opening.complete();
+          await release.future;
+        }
+      });
+      final client = GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
+      late HttpClientRequest request;
+      final finished = GatewayHttpClient.withDownloadMedia(
+          account, frontend, approved, () async {
+        request = await client.getUrl(frontend);
+        return request.close();
+      });
+      await opening.future;
+      final failed = expectLater(finished, throwsA(isA<HttpException>()));
+      request.abort();
+      release.complete();
+      await failed;
+      await Future<void>.delayed(Duration.zero);
+      expect(raw.requests.last.uri, media);
+      expect(raw.requests.last.sent, isFalse);
+      expect(raw.requests.last.aborted, isTrue);
+    });
+  });
 
   group('read-only companion discovery', () {
     const account = Server(

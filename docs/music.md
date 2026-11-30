@@ -771,7 +771,8 @@ Community cover lookups have their own consent and use a local cache for Music
 screens. Music notifications use stock or already saved download artwork.
 Optional SponsorBlock playback support retains its separate setting.
 
-Videre video, audio, and built-in downloads use the selected Invidious media proxy.
+Videre video, audio, and built-in downloads use the selected Invidious media proxy by default.
+To download audio or video from an approved companion, enable **Allow downloads from approved media hosts** in that instance’s settings.
 The direct-playback switch has been removed. Previous `use-proxy=false` settings
 and imported backups cannot restore direct Google playback. App transport rejects
 official YouTube destinations, including redirects and adaptive stream children,

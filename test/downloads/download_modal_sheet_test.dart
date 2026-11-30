@@ -11,6 +11,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -18,6 +19,8 @@ import 'package:clipious/videos/states/download_modal_sheet.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/media_companion_transport.dart';
 
 class _Metadata extends Service {
   final Future<Video> Function() fetch;
@@ -108,6 +111,51 @@ void main() {
     expect(cubit.canSelectVideo, isFalse);
     expect(await cubit.canStartDownload(), isTrue);
   });
+
+  for (final progressive in [false, true]) {
+    test('picker honors companion download opt-in (progressive: $progressive)',
+        () async {
+      mockMediaCompanionTransport();
+      const origin = 'https://media.example';
+      final granted =
+          await db.setMediaCompanionOrigin(account, origin, enabled: true);
+      final media = progressive
+          ? Video(videoId: 'video', formatStreams: [
+              FormatStream('$origin/videoplayback', '18', 'video/mp4', 'medium',
+                  'mp4', 'h264', '360p', '360p', null)
+            ])
+          : Video(videoId: 'video', adaptiveFormats: [
+              _format(url: '$origin/videoplayback'),
+              _format(
+                  type: 'video/webm',
+                  quality: '720p',
+                  url: '$origin/videoplayback'),
+              _format(
+                  type: 'video/webm',
+                  quality: '1080p',
+                  url: 'https://unknown.example/videoplayback')
+            ]);
+      service = _Metadata(() async => media);
+      for (final enabled in [false, true]) {
+        if (enabled) {
+          await setMediaCompanionDownloads(db, granted, enabled: true);
+        }
+        final cubit = DownloadModalSheetCubit(
+            const DownloadModalSheetState(), const Video(videoId: 'video'));
+        addTearDown(cubit.close);
+        await _loaded(cubit);
+        expect(cubit.state.failed, !enabled);
+        expect(await cubit.canStartDownload(), enabled);
+        if (enabled) {
+          expect(cubit.canSelectVideo, !progressive);
+          expect(
+              cubit.state.availableQualities
+                  .map((format) => format.qualityLabel),
+              progressive ? isEmpty : ['720p']);
+        }
+      }
+    });
+  }
 
   for (final failure in ['unavailable', 'missing audio', 'foreign media']) {
     test('picker recovers on another backend after $failure', () async {

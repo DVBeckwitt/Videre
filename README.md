@@ -70,9 +70,11 @@ Some Invidious instances use a separate HTTPS server, called a *media companion*
 2. Choose **Find media hosts** to check one sample video on Android. Videre shows the addresses it finds and lets you choose which to allow. The advanced check when adding a server can also suggest hosts. Other videos on the same instance may use a different host.
 3. If the sample misses a host, ask the instance operator for its public HTTPS address. For example, if they give you `https://media.example.org:8443/companion`, enter `https://media.example.org:8443`. If you run the instance, look up `invidious_companion.public_url` in your configuration. A companion served at the instance’s own origin needs no separate approval. [Invidious Companion configuration](https://docs.invidious.io/installation/#advanced-improve-performance)
 
-For ChocolateMoo, setup and **Find media hosts** offer the six known hosts unchecked. When you select a ChocolateMoo backend, Videre requests fresh video details from that backend. ChocolateMoo chooses the host that delivers the stream. Videre downloads only from the selected instance. If that backend redirects a download to a separate host, Videre can try an eligible alternate backend on the same instance. If the instance still cannot proxy the media, the download shows why it stopped.
+4. To let these hosts serve video and audio downloads, turn on **Allow downloads from approved media hosts**. This switch starts off. When it is off, downloads use the selected instance. Remove a host to revoke its permission, or turn off the switch to stop using all companion hosts for downloads.
 
-An approved host can see the media it serves and the IP address used to reach it. Instance credentials, downloads, artwork, and browsing stay with the selected instance. Accounts on the same instance share their approvals within a Videre profile. Another profile, instance port, or instance path has its own approvals.
+For ChocolateMoo, setup and **Find media hosts** offer the six known hosts unchecked. When you select a ChocolateMoo backend, Videre requests fresh video details from that backend. ChocolateMoo chooses the host that delivers the media.
+
+An approved host can see the media it serves and the IP address used to reach it. Account credentials, artwork and browsing stay with the selected instance. Accounts on the same instance share host approvals and the download switch within a Videre profile. Another profile, port, or instance path has its own settings.
 
 ## Useful tips
 

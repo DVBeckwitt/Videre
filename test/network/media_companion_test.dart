@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:clipious/network/media_companion.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -135,6 +136,59 @@ void main() {
     const third = 'https://third.example';
     await db.setMediaCompanionOrigins(account, {other, third}, enabled: true);
     expect(db.mediaCompanionDecision(account), {origin, other, third});
+  });
+
+  test(
+      'download consent needs a current host and follows the exact instance and profile',
+      () async {
+    mockMediaCompanionTransport();
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    final first = account.copyWith(url: '${account.url}/inv/');
+    final sibling = first.copyWith(id: 'second', url: '${account.url}/inv');
+    final differentPath =
+        first.copyWith(id: 'nested', url: '${account.url}/another');
+    final differentPort =
+        first.copyWith(id: 'port', url: '${account.url}:8443/inv');
+    final media = Uri.parse('$origin/videoplayback');
+    for (final entry in [first, sibling, differentPath, differentPort]) {
+      await db.upsertServer(entry);
+    }
+    await expectLater(
+        setMediaCompanionDownloads(db, first, enabled: true), throwsStateError);
+    for (final entry in [first, differentPath, differentPort]) {
+      await db.setMediaCompanionOrigin(entry, origin, enabled: true);
+    }
+    expect(allowsMediaCompanionDownloadUrl(db, first, media), isFalse);
+    await setMediaCompanionDownloads(db, first, enabled: true);
+    expect(allowsMediaCompanionDownloadUrl(db, sibling, media), isTrue);
+    expect(allowsMediaCompanionDownloadUrl(db, differentPath, media), isFalse);
+    expect(allowsMediaCompanionDownloadUrl(db, differentPort, media), isFalse);
+    expect(
+        allowsMediaCompanionDownloadUrl(
+            db, first, Uri.parse('$other/videoplayback')),
+        isFalse);
+    expect(
+        allowsMediaCompanionDownloadUrl(db, first, Uri.parse('$origin/login')),
+        isFalse);
+    expect((await db.exportBackup()).encode(),
+        isNot(contains('media-companion-downloads-')));
+
+    final profile = await db.createProfile('Someone else');
+    final otherOwner = db.forProfile(profile.id);
+    final otherPerson = first.copyWith(profileId: profile.id);
+    await otherOwner.upsertServer(otherPerson);
+    await otherOwner.setMediaCompanionOrigin(otherPerson, origin,
+        enabled: true);
+    expect(allowsMediaCompanionDownloadUrl(otherOwner, otherPerson, media),
+        isFalse);
+    expect(allowsMediaCompanionDownloadUrl(otherOwner, first, media), isFalse);
+
+    await db.setMediaCompanionOrigin(sibling, origin, enabled: false);
+    expect(allowsMediaCompanionDownloadUrl(db, first, media), isFalse);
+    await setMediaCompanionDownloads(db, sibling, enabled: false);
+    await db.setMediaCompanionOrigin(first, origin, enabled: true);
+    expect(allowsMediaCompanionDownloads(db, first), isFalse);
   });
 
   test('queued consent edits merge on their latest account row', () async {

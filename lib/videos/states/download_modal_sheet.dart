@@ -11,6 +11,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/caption.dart';
@@ -90,10 +91,14 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
             route: route, checkCurrent: checkSelected);
         checkSelected();
         stage = DownloadFailureReason.formats;
+        bool admitsCompanion(Uri target) =>
+            allowsMediaCompanionDownloadUrl(_owner, route.server, target);
         vid = vid.copyWith(
             adaptiveFormats: vid.adaptiveFormats
                 ?.where((format) =>
-                    downloadMediaUrl(format.url, route.server) != null)
+                    downloadMediaUrl(format.url, route.server,
+                        admitsCompanion: admitsCompanion) !=
+                    null)
                 .toList());
         var discoveryFailed = false;
         try {
@@ -118,7 +123,9 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
         final hasAdaptiveAudio =
             DownloadFormats(vid.adaptiveFormats).audioContainer != null;
         final hasProgressiveAudio = !hasAdaptiveAudio &&
-            progressiveDownloadAudio(vid, route.server) != null;
+            progressiveDownloadAudio(vid, route.server,
+                    admitsCompanion: admitsCompanion) !=
+                null;
         if (!hasAdaptiveAudio && !hasProgressiveAudio) {
           throw const DownloadFormatsUnavailable();
         }

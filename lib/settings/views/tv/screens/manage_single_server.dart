@@ -1,5 +1,6 @@
 import 'package:clipious/settings/views/components/server_account_dialogs.dart';
 import 'package:clipious/settings/views/components/media_companion_dialog.dart';
+import 'package:clipious/settings/views/components/media_companion_download_tile.dart';
 import 'package:clipious/network/media_companion.dart';
 import 'package:auto_route/annotations.dart';
 import 'package:flutter/material.dart';
@@ -281,6 +282,7 @@ class TvManageSingleServerScreen extends StatelessWidget {
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     child: Text(locals.mediaCompanionSettingsScope(instance)),
                   ),
+                  MediaCompanionDownloadTile(server, television: true),
                   for (final origin in companions)
                     SettingsTile(
                       title: origin,

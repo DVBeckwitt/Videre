@@ -30,6 +30,7 @@ import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -4246,6 +4247,130 @@ void main() {
       expect(saved.downloadComplete, allowed);
       expect(saved.downloadFailed, !allowed);
       if (allowed) {
+        expect(await File(await saved.downloadPath).readAsBytes(), bytes);
+      } else {
+        expect(saved.downloadFailureReason, DownloadFailureReason.origin);
+        expect(await File(await saved.downloadPath).exists(), isFalse);
+      }
+    });
+  }
+
+  for (final (enabled, direct) in [
+    (false, false),
+    (true, false),
+    (true, true)
+  ]) {
+    test(
+        'queued audio checks companion download consent (enabled=$enabled, direct=$direct)',
+        () async {
+      mockMediaCompanionTransport();
+      const tls =
+          'submodules/flutter/packages/flutter_tools/test/data/asset_test/tls_cert';
+      final fixture = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          SecurityContext()
+            ..useCertificateChain('$tls/dummy-cert.pem')
+            ..usePrivateKey('$tls/dummy-key.pem'));
+      addTearDown(() => fixture.close(force: true));
+      final server = Server(
+          id: 'companion-download',
+          url: 'https://watch.example:${fixture.port}',
+          customHeaders: {
+            'X-Instance-Key': 'fixture',
+            HttpHeaders.userAgentHeader: 'Instance agent',
+          });
+      final companion = 'https://media.example:${fixture.port}';
+      await db.useServer(server);
+      await db.setMediaCompanionOrigin(server, companion, enabled: true);
+      if (enabled) {
+        await setMediaCompanionDownloads(db, server, enabled: true);
+      }
+      final job = video.copyWith(accountId: server.accountId, audioOnly: true);
+      await db.upsertDownload(job);
+      const bytes = [32, 12, 23, 34];
+      final destinations = <String>[];
+      final headers = <(String?, String?, String?, String?)>[];
+      fixture.listen((request) async {
+        final host = request.headers.value(HttpHeaders.hostHeader)!;
+        destinations.add(host);
+        headers.add((
+          request.headers.value('X-Instance-Key'),
+          request.headers.value(HttpHeaders.cookieHeader),
+          request.headers.value(HttpHeaders.userAgentHeader),
+          request.headers.value(HttpHeaders.acceptEncodingHeader)
+        ));
+        if (host.startsWith('watch.example')) {
+          request.response.statusCode = HttpStatus.temporaryRedirect;
+          request.response.headers
+              .set(HttpHeaders.locationHeader, '$companion/videoplayback');
+        } else if (request.headers.value(HttpHeaders.userAgentHeader) ==
+            'Videre') {
+          request.response.headers.contentType = ContentType('audio', 'webm');
+          request.response.add(bytes);
+        } else {
+          request.response.statusCode = HttpStatus.forbidden;
+        }
+        await request.response.close();
+      });
+      service = _DownloadService((id) async => Video(
+            videoId: id,
+            adaptiveFormats: [
+              AdaptiveFormat(
+                  null,
+                  '128000',
+                  null,
+                  '${direct ? companion : server.url}/videoplayback',
+                  '251',
+                  'audio/webm',
+                  '4',
+                  '1',
+                  '',
+                  'webm',
+                  'opus',
+                  null,
+                  null)
+            ],
+          ));
+
+      await HttpOverrides.runZoned(() async {
+        await manager.setWifiOnly(false);
+        await waitFor((state) =>
+            state.videos.single.downloadComplete ||
+            state.videos.single.downloadFailed);
+      }, createHttpClient: (context) {
+        final client = _DirectHttpOverrides().createHttpClient(context);
+        client.findProxy = (_) => 'DIRECT';
+        client.connectionFactory = (uri, _, __) async {
+          expect(uri.port, fixture.port);
+          expect(uri.host, isIn(['watch.example', 'media.example']));
+          final socket = await Socket.startConnect(
+              InternetAddress.loopbackIPv4, fixture.port);
+          return ConnectionTask.fromSocket(
+              socket.socket.then((value) => SecureSocket.secure(value,
+                  host: uri.host, onBadCertificate: (_) => true)),
+              socket.cancel);
+        };
+        return GatewayHttpClient(client,
+            resolve: (_, __) async => const GatewayResolvedSession(
+                enabled: true, needsSignIn: false, cookies: 'SID=fixture'),
+            updateSessionFromResponse: false);
+      });
+
+      final saved = db.getDownloadByVideoId(job.videoId)!;
+      expect(
+          destinations,
+          [
+            if (!direct) 'watch.example:${fixture.port}',
+            if (enabled) 'media.example:${fixture.port}',
+          ],
+          reason: '${saved.downloadFailureReason}');
+      expect(headers, [
+        if (!direct) ('fixture', 'SID=fixture', 'Instance agent', 'identity'),
+        if (enabled) (null, null, 'Videre', 'identity'),
+      ]);
+      expect(saved.downloadComplete, enabled);
+      if (enabled) {
         expect(await File(await saved.downloadPath).readAsBytes(), bytes);
       } else {
         expect(saved.downloadFailureReason, DownloadFailureReason.origin);

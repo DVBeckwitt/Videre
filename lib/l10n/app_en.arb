@@ -1050,7 +1050,7 @@
   "downloadFailureIncompleteMedia": "The media transfer ended before Videre received the entire file.",
   "downloadFailureInvalidRange": "The selected instance returned an invalid byte range for the media file.",
   "downloadFailureConnection": "Could not connect to the selected instance or keep the connection open.",
-  "downloadFailureOrigin": "The instance sent this download to another host. Videre stopped the download.",
+  "downloadFailureOrigin": "The instance sent this download to a host that is not allowed for downloads. Review Media companion hosts in Manage servers.",
   "downloadFailureEncoding": "Could not prepare the downloaded media file.",
   "downloadFailureSponsorEdit": "Could not retrieve or apply the SponsorBlock segments. Retry the download.",
   "downloadFailureSave": "Could not save the download. Check the destination and available space.",
@@ -1440,6 +1440,8 @@
   "customHeaders": "Custom headers",
   "customHeadersExplanation": "Set custom headers to be sent to the invidious server",
   "mediaCompanionHosts": "Media companion hosts",
+  "mediaCompanionDownloads": "Allow downloads from approved media hosts",
+  "mediaCompanionDownloadsHelp": "These hosts can see which files you download and the IP address you connect from. Your account credentials stay on the instance.",
   "mediaCompanionHelpTitle": "How do I find this address?",
   "mediaCompanionExplain": "Some instances send video and audio from a separate server called a media companion. If playback works, you can leave this list empty.",
   "mediaCompanionWhere": "Choose Find media hosts to check one sample video on this instance. You can review any addresses it reveals before allowing them. For other videos, ask your instance operator for the public HTTPS address they use to serve streams.",
@@ -1463,7 +1465,7 @@
       "count": {"type": "int"}
     }
   },
-  "mediaCompanionSetupPrivacy": "A host you allow can see your playback requests and the IP address you connect from. Your account credentials stay on {instance}.",
+  "mediaCompanionSetupPrivacy": "A host you allow can see your playback requests and the IP address you connect from. It can also serve downloads if you enable companion downloads for this instance. Your account credentials stay on {instance}.",
   "@mediaCompanionSetupPrivacy": {
     "placeholders": {
       "instance": {"type": "String"}
@@ -1486,7 +1488,7 @@
   "mediaCompanionSetupAllowSelected": "Allow selected hosts",
   "mediaCompanionAdd": "Allow a media host",
   "mediaCompanionAddress": "HTTPS host address",
-  "mediaCompanionHelp": "Enter the HTTPS address supplied by the operator of {instance}. Allowing this host lets every account on this instance in this profile use it for playback. The host can see playback requests and the IP address you connect from. Your instance credentials stay on {instance}.",
+  "mediaCompanionHelp": "Enter the HTTPS address supplied by the operator of {instance}. Every account on this instance in this profile can use the host for playback. It can also serve downloads if you enable companion downloads. The host sees the media it serves and the IP address you connect from. Your instance credentials stay on {instance}.",
   "@mediaCompanionHelp": {
     "placeholders": {
       "instance": {"type": "String"}

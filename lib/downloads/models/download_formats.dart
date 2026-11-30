@@ -10,11 +10,13 @@ import 'music_offline_policy.dart';
 /// Stored in the download job's quality field for Music's audio-only action.
 const highestAudioDownloadQuality = 'highest-audio';
 
-String? downloadMediaUrl(String source, Server server) {
+String? downloadMediaUrl(String source, Server server,
+    {bool Function(Uri)? admitsCompanion}) {
   final parsed = parseMediaUrl(source);
-  return parsed == null
-      ? null
-      : validatedMediaUrl(proxyMediaUrl(parsed, server), server);
+  if (parsed == null) return null;
+  final local = validatedMediaUrl(proxyMediaUrl(parsed, server), server);
+  if (local != null) return local;
+  return admitsCompanion?.call(Uri.parse(parsed)) == true ? parsed : null;
 }
 
 final _codecParameter = RegExp(
@@ -32,8 +34,8 @@ List<String> _declaredCodecs(String type) {
 
 /// A progressive MP4 can supply default audio when an instance has no separate
 /// audio. Only a completed recording is suitable for local audio extraction.
-({String url, int? size})? progressiveDownloadAudio(
-    Video video, Server server) {
+({String url, int? size})? progressiveDownloadAudio(Video video, Server server,
+    {bool Function(Uri)? admitsCompanion}) {
   if (video.liveNow == true || video.isUpcoming == true) return null;
   for (final stream in video.formatStreams ?? const <FormatStream>[]) {
     if (stream.isLegacyHd720 ||
@@ -47,7 +49,8 @@ List<String> _declaredCodecs(String type) {
     final hasAacAudio =
         codecs.isEmpty ? stream.itag == '18' : codecs.any(_aacCodec.hasMatch);
     if (!hasAacAudio) continue;
-    final url = downloadMediaUrl(stream.url, server);
+    final url =
+        downloadMediaUrl(stream.url, server, admitsCompanion: admitsCompanion);
     if (url == null) continue;
     final size = int.tryParse(Uri.parse(url).queryParameters['clen'] ?? '');
     return (url: url, size: size != null && size > 0 ? size : null);

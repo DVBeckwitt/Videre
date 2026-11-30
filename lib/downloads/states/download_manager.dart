@@ -35,11 +35,13 @@ import '../../music/services/cached_music.dart';
 import '../../music/services/music_prefetch_network_policy.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/states/player.dart';
+import '../../network/gateway_http_client.dart';
 import '../../network/gateway_session_bridge.dart';
 import '../services/download_failure.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../playlists/models/playlist.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
+import '../../settings/services/media_companion_downloads.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/dearrow.dart';
@@ -1444,6 +1446,11 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       BackendPlayback? audioRoute;
       final unavailableAudioItags = <String>{};
       bool Function()? selectNextAudio;
+      bool admitsCompanion(Server server, Uri target) {
+        recovery.checkCurrent();
+        return allowsMediaCompanionDownloadUrl(library, server, target);
+      }
+
       Future<void> downloadFrom(BackendPlayback route) async {
         showPhase(DownloadPhase.preparing);
         if (!identical(audioRoute, route)) {
@@ -1453,6 +1460,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         selectNextAudio = null;
         failureStage = DownloadFailureReason.metadata;
         final server = route.server;
+        bool allowsCompanion(Uri target) => admitsCompanion(server, target);
         final artworkToken = _activeArtworkToken = CancelToken();
         Future<void>? artwork;
         try {
@@ -1468,7 +1476,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           final needsDefaultAudio = video.audioTrackId == null &&
               !(vid.adaptiveFormats ?? const <AdaptiveFormat>[]).any((format) =>
                   DownloadContainer.forAudio(format) != null &&
-                  downloadMediaUrl(format.url, server) != null);
+                  downloadMediaUrl(format.url, server,
+                          admitsCompanion: allowsCompanion) !=
+                      null);
           if ((video.audioTrackId?.startsWith('dash:') ?? false) ||
               needsDefaultAudio) {
             vid = await Future.any([
@@ -1484,7 +1494,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           // URL cannot hide a usable track from the selected instance.
           final mediaUrls = <AdaptiveFormat, String>{};
           for (final format in vid.adaptiveFormats ?? <AdaptiveFormat>[]) {
-            final url = downloadMediaUrl(format.url, server);
+            final url = downloadMediaUrl(format.url, server,
+                admitsCompanion: allowsCompanion);
             if (url != null) mediaUrls[format] = url;
           }
           final admitted = mediaUrls.keys.toList();
@@ -1510,7 +1521,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               (savedContainer == null ||
                   savedContainer == DownloadContainer.mp4);
           final combinedAudio = acceptsDefaultMp4 && automaticAudio == null
-              ? progressiveDownloadAudio(vid, server)
+              ? progressiveDownloadAudio(vid, server,
+                  admitsCompanion: allowsCompanion)
               : null;
           final container = savedContainer ??
               (selectedVideo == null
@@ -1662,7 +1674,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             final part = parts[step];
             final rate = DownloadTransferRate();
             var partBytes = 0;
-            await downloadResumable(dio, part.url, part.path,
+            Future<void> send() => downloadResumable(dio, part.url, part.path,
                 cancelToken: token,
                 identity: part.identity,
                 beforeRequest: recovery.checkCurrent,
@@ -1687,6 +1699,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                   updateTransfer(completedPartBytes + count, totalBytes,
                       rate.observe(count, elapsed.elapsed));
                 });
+            await GatewayHttpClient.withDownloadMedia(
+                server, Uri.parse(part.url), allowsCompanion, send);
             completedPartBytes += partBytes;
             partSizes[step] = partBytes;
           }
@@ -1721,7 +1735,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                   (acceptsDefaultMp4 &&
                       audio.audioTrack?.audioIsDefault != false &&
                       remaining.audioContainer == null &&
-                      progressiveDownloadAudio(vid, server) != null);
+                      progressiveDownloadAudio(vid, server,
+                              admitsCompanion: allowsCompanion) !=
+                          null);
             };
           }
           for (var step = 0; step < parts.length; step++) {
@@ -1954,6 +1970,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       }
 
       await recovery.run<void>(downloadFrom,
+          admitsCompanion: admitsCompanion,
           selectNextAudioRendition: () => selectNextAudio?.call() == true,
           onTransportFailure: () async {
             if (_activeNeedsNetwork) await _refreshConnectivity();

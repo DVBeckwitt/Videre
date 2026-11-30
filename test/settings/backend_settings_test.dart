@@ -8,6 +8,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/services/backend_discovery.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/settings/views/components/backend_picker.dart';
 import 'package:clipious/settings/views/screens/manage_single_server.dart';
 import 'package:clipious/settings/views/tv/screens/manage_single_server.dart';
@@ -202,6 +203,11 @@ void main() {
       await confirm();
       expect(find.byType(AlertDialog), findsNothing);
       expect(db.getServer(account.accountId)!.mediaCompanionOrigins, [origin]);
+      expect(allowsMediaCompanionDownloads(db, account), isFalse);
+      await selectTile('Allow downloads from approved media hosts');
+      expect(allowsMediaCompanionDownloads(db, account), isTrue);
+      await selectTile('Allow downloads from approved media hosts');
+      expect(allowsMediaCompanionDownloads(db, account), isFalse);
       expect(db.getServer('https://other.example')!.mediaCompanionOrigins,
           isEmpty);
 
