@@ -2117,6 +2117,12 @@ void main() {
 
       player.moveQueueOccurrence(appended, beforeId: inserted);
       expect(player.state.playQueue, [appended, inserted, originalSecond]);
+      final sourceOrder =
+          player.state.offlineVideos.map(playbackQueueId).toList();
+      player.moveMusicQueueOccurrence(current, beforeId: inserted);
+      expect(player.state.offlineVideos.map(playbackQueueId), sourceOrder);
+      expect(player.state.playedVideos, [appended]);
+      expect(player.state.playQueue, [inserted, originalSecond]);
       newNames['First'] = 'Renamed First.mp3';
       newNames['Second'] = 'Renamed Second.mp3';
       final library = LocalMusicLibrary.instance;
@@ -2128,7 +2134,7 @@ void main() {
       expect(player.state.currentQueueId, current);
       expect(
           player.state.offlineCurrentlyPlaying?.storageUri, renamedFirst.uri);
-      expect(player.state.playQueue, [appended, inserted, originalSecond]);
+      expect(player.state.playQueue, [inserted, originalSecond]);
       expect(player.backendPlaybackGeneration, generation);
       expect(player.state.position, const Duration(seconds: 12));
       expect(player.state.mediaCommand, same(command));
@@ -2147,7 +2153,8 @@ void main() {
       expect(
           reopened.state.offlineCurrentlyPlaying?.storageUri, renamedFirst.uri);
       expect(reopened.state.startAt, const Duration(seconds: 12));
-      expect(reopened.state.playQueue, [appended, inserted, originalSecond]);
+      expect(reopened.state.playedVideos, [appended]);
+      expect(reopened.state.playQueue, [inserted, originalSecond]);
       expect(
         reopened.state.offlineVideos
             .where((entry) => playbackQueueId(entry) != current)
@@ -2155,11 +2162,11 @@ void main() {
         everyElement(renamedSecond.uri),
       );
       final advanced = reopened.stream
-          .firstWhere((snapshot) => snapshot.currentQueueId == appended);
+          .firstWhere((snapshot) => snapshot.currentQueueId == inserted);
       reopened.playNext();
       final next = await advanced.timeout(const Duration(seconds: 3));
       expect(next.offlineCurrentlyPlaying?.storageUri, renamedSecond.uri);
-      expect(next.playQueue, [inserted, originalSecond]);
+      expect(next.playQueue, [originalSecond]);
       expect((service as _GuestService).requestedVideoIds, isEmpty);
     });
 

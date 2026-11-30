@@ -2442,7 +2442,7 @@ class _MusicQueueState extends State<MusicQueue> {
         : playbackQueueId(opening);
   }
 
-  bool _isProtectedOccurrence(PlayerCubit player, String id) =>
+  bool _isProtectedFromRemoval(PlayerCubit player, String id) =>
       id == player.state.currentQueueId || id == _activeId(player);
 
   List<IdedVideo> _entries(PlayerCubit player) {
@@ -2665,8 +2665,11 @@ class _MusicQueueState extends State<MusicQueue> {
   }
 
   @override
-  Widget build(BuildContext context) =>
-      MusicPlaybackTitles(builder: _buildQueue);
+  Widget build(BuildContext context) => ListenableBuilder(
+        // A pending song selection can end without changing the mounted song.
+        listenable: context.select((PlayerCubit p) => p.musicSelectionFeedback),
+        builder: (_, __) => MusicPlaybackTitles(builder: _buildQueue),
+      );
 
   Widget _buildQueue(BuildContext context, MusicPlaybackLabels labels) {
     final player = context.read<PlayerCubit>();
@@ -2805,7 +2808,7 @@ class _MusicQueueState extends State<MusicQueue> {
     bool removeOccurrences(Set<String> selectedIds) {
       if (!current() ||
           settings.state.musicQueueLocked ||
-          selectedIds.any((id) => _isProtectedOccurrence(player, id))) {
+          selectedIds.any((id) => _isProtectedFromRemoval(player, id))) {
         return false;
       }
       final undo = player.removeInactiveQueueOccurrences(selectedIds);
@@ -2891,7 +2894,7 @@ class _MusicQueueState extends State<MusicQueue> {
               inPlayer: true);
         case _QueueSelectionAction.remove:
           final removable = requested.keys
-              .where((id) => !_isProtectedOccurrence(player, id))
+              .where((id) => !_isProtectedFromRemoval(player, id))
               .toSet();
           if (removable.isEmpty || settings.state.musicQueueLocked) return;
           final confirmed = await showDialog<bool>(
@@ -2944,9 +2947,9 @@ class _MusicQueueState extends State<MusicQueue> {
       if (index < 0 || library?.isCurrent == false) return;
       final item = latest[index];
       final isActive = _activeId(player) == id;
-      final canEdit = !_isProtectedOccurrence(player, id) &&
-          _selection == null &&
-          !settings.state.musicQueueLocked;
+      final canMove = _selection == null &&
+          !settings.state.musicQueueLocked &&
+          player.canMoveMusicQueueOccurrence(id);
       final song = _catalogSong(item);
       switch (action) {
         case _QueueRowAction.retryPreparation:
@@ -3005,19 +3008,19 @@ class _MusicQueueState extends State<MusicQueue> {
                 inPlayer: true, isCurrent: current);
           }
         case _QueueRowAction.moveUp:
-          if (canEdit && index > 0) {
+          if (canMove && index > 0) {
             player.moveMusicQueueOccurrence(id,
                 beforeId: playbackQueueId(latest[index - 1]));
           }
         case _QueueRowAction.moveDown:
-          if (canEdit && index < latest.length - 1) {
+          if (canMove && index < latest.length - 1) {
             player.moveMusicQueueOccurrence(id,
                 beforeId: index + 2 < latest.length
                     ? playbackQueueId(latest[index + 2])
                     : null);
           }
         case _QueueRowAction.remove:
-          if (canEdit) removeOccurrences({id});
+          if (_selection == null) removeOccurrences({id});
       }
     }
 
@@ -3067,7 +3070,6 @@ class _MusicQueueState extends State<MusicQueue> {
           return;
         }
         final moving = expectedOrder[from];
-        if (_isProtectedOccurrence(player, moving)) return;
         final before = to == expectedOrder.length ? null : expectedOrder[to];
         player.moveMusicQueueOccurrence(moving, beforeId: before);
       },
@@ -3087,7 +3089,7 @@ class _MusicQueueState extends State<MusicQueue> {
                 ? locals.onDevice
                 : artist;
         final isActive = id == currentId;
-        final canEdit = editing && !_isProtectedOccurrence(player, id);
+        final canMove = editing && player.canMoveMusicQueueOccurrence(id);
         final isEarlier = active >= 0 && index < active;
         final mountedVideo = state.currentlyPlaying;
         final artworkVideo = isActive &&
@@ -3100,8 +3102,8 @@ class _MusicQueueState extends State<MusicQueue> {
         final isPlaying = player.openingMusicEntry == null &&
             state.isPlaying &&
             player.playbackStatus == MediaState.playing;
-        final canMoveUp = index > 0;
-        final canMoveDown = index < order.length - 1;
+        final canMoveUp = canMove && index > 0;
+        final canMoveDown = canMove && index < order.length - 1;
         final found = id == _foundId;
         final colors = Theme.of(context).colorScheme;
         return ListenableBuilder(
@@ -3244,7 +3246,7 @@ class _MusicQueueState extends State<MusicQueue> {
                       semanticLabel: title,
                     )
                   : Row(mainAxisSize: MainAxisSize.min, children: [
-                      if (canEdit && (canMoveUp || canMoveDown))
+                      if (canMoveUp || canMoveDown)
                         ReorderableDragStartListener(
                           key: ValueKey(
                               'music-queue-drag-${playbackQueueId(item)}'),
@@ -3326,16 +3328,16 @@ class _MusicQueueState extends State<MusicQueue> {
                                     !LocalMusicLibrary.instance.busy)
                                   _QueueRowAction.rename:
                                       locals.localMusicRename,
-                                if (canEdit) ...{
-                                  if (canMoveUp)
-                                    _QueueRowAction.moveUp:
-                                        locals.musicQueueMoveUp,
-                                  if (canMoveDown)
-                                    _QueueRowAction.moveDown:
-                                        locals.musicQueueMoveDown,
+                                if (canMoveUp)
+                                  _QueueRowAction.moveUp:
+                                      locals.musicQueueMoveUp,
+                                if (canMoveDown)
+                                  _QueueRowAction.moveDown:
+                                      locals.musicQueueMoveDown,
+                                if (editing &&
+                                    !_isProtectedFromRemoval(player, id))
                                   _QueueRowAction.remove:
                                       locals.musicQueueRemove,
-                                },
                               },
                               (action) => perform(
                                   () => rowAction(action, id, library)));
@@ -3729,8 +3731,8 @@ class _MusicQueueState extends State<MusicQueue> {
                         _QueueSelectionAction.download:
                             locals.musicDownloadAudio,
                       if (!locked &&
-                          requested.keys
-                              .any((id) => !_isProtectedOccurrence(player, id)))
+                          requested.keys.any(
+                              (id) => !_isProtectedFromRemoval(player, id)))
                         _QueueSelectionAction.remove:
                             locals.musicQueueRemoveSelected,
                     },

@@ -272,7 +272,10 @@ The queue stays in place when the next playing row is already visible. If the
 row is offscreen, the list waits for an active scroll or drag to finish before
 revealing it. Tap **Jump to current song** in the queue to return to that row.
 Each queue row has a song menu, including the current song and rows in a
-locked queue. The lock protects moving and removing entries. Use **Select all**
+locked queue. The lock protects moving and removing entries. With the queue
+unlocked, drag the current song by its handle or choose **Move up** or **Move down**
+from its menu. Playback continues from the same position, and **Previous** and
+**Next** follow the new order. Use **Select all**
 and **Deselect all** to change a selection without leaving selection mode.
 With at least two upcoming songs and the queue unlocked, use **Sort upcoming**
 to order the next tracks by title or artist in either direction, including
