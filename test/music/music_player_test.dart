@@ -1885,13 +1885,17 @@ void main() {
             await db.useProfile(profile.id);
             app.profileChanged(profile.id);
           case 'playlist entries':
+            final entry = player.currentLocalPlaylistEntry!;
+            final source = player.playlistReference!;
             await storeActionPlaylists(
-                songActionsPlaylist.copyWith(videoCount: 3, videos: const [
-                  songActionsTrack,
-                  songActionsTrack,
+                songActionsPlaylist.copyWith(videoCount: 3, videos: [
+                  songActionsTrack.copyWith(indexId: 'source-membership-3'),
+                  songActionsTrack.copyWith(indexId: 'source-membership-4'),
                   songActionsNext,
                 ]),
                 other);
+            expect(
+                service.getLocalPlaylistWithUniqueEntry(source, entry), isNull);
           case 'playlist membership':
             await service.deleteUserPlaylistVideo(
                 songActionsPlaylist.playlistId, songActionsTrack.videoId);
@@ -5208,9 +5212,12 @@ void main() {
     Finder row(String id) => find.byKey(ValueKey('music-queue-$id'));
     Finder loading(String id) => find.descendant(
         of: row(id), matching: find.byType(CircularProgressIndicator));
+    final currentHandle = find.byKey(ValueKey('music-queue-drag-${ids.first}'));
+    expect(currentHandle.hitTestable(), findsOneWidget);
 
     await tester.tap(row(ids[1]));
     await tester.pump();
+    expect(currentHandle, findsNothing);
     expect(loading(ids.first), findsNothing);
     expect(loading(ids[1]), findsOneWidget);
     expect(loading(ids.last), findsNothing);
@@ -5230,6 +5237,7 @@ void main() {
     held.requests[ids.last]!.complete(false);
     await tester.pump();
     expect(loading(ids.last), findsNothing);
+    expect(currentHandle.hitTestable(), findsOneWidget);
     final retry =
         find.descendant(of: row(ids.last), matching: find.byTooltip('Retry'));
     expect(retry, findsOneWidget);
@@ -5806,6 +5814,10 @@ void main() {
         await tester.tap(find.byKey(const ValueKey('music-player-queue')));
         await finishMenuAnimation();
         for (final protected in [song, next]) {
+          expect(
+              find.byKey(
+                  ValueKey('music-queue-drag-${playbackQueueId(protected)}')),
+              findsNothing);
           await tap(tester, 'music-queue-menu-${playbackQueueId(protected)}');
           await finishMenuAnimation();
           expect(find.text('Save to playlist'), findsOneWidget);
@@ -6199,6 +6211,19 @@ void main() {
     expect(find.text('Save to playlist'), findsOneWidget);
     expect(find.text('Download audio'), findsOneWidget);
     expect(find.text('Remove from queue'), findsNothing);
+    await tester.tap(find.text('Move down'));
+    await tester.pumpAndSettle();
+    expect(player.state.playedVideos, [playbackQueueId(next)]);
+    expect(player.state.playQueue, isEmpty);
+    await tester.tap(current);
+    await tester.pumpAndSettle();
+    expect(find.text('Remove from queue'), findsNothing);
+    await tester.tap(find.text('Move up'));
+    await tester.pumpAndSettle();
+    expect(player.state.playedVideos, isEmpty);
+    expect(player.state.playQueue, [playbackQueueId(next)]);
+    await tester.tap(current);
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Pause'));
     await tester.pumpAndSettle();
     expect(player.state.mediaCommand?.type, MediaCommandType.pause);
@@ -6659,7 +6684,6 @@ void main() {
     await pump(tester, size: const Size(1024, 720));
     final handle = find.byKey(ValueKey('music-queue-drag-$previous'));
     expect(handle.hitTestable(), findsOneWidget);
-    expect(find.byKey(ValueKey('music-queue-drag-$currentId')), findsNothing);
 
     await tap(tester, 'music-queue-lock');
     expect(handle, findsNothing);
@@ -6675,6 +6699,53 @@ void main() {
     expect(player.state.currentQueueId, currentId);
     expect(player.state.currentlyPlaying, same(current));
     expect(player.state.position, position);
+    expect(player.sought, isNull);
+  });
+
+  testWidgets('the current song can be dragged down and up in the phone queue',
+      (tester) async {
+    final songs = assignPlaybackQueueIds([song, song, next]);
+    final current = songs.first;
+    final currentId = playbackQueueId(current);
+    final duplicateId = playbackQueueId(songs[1]);
+    await player.seed(player.state.copyWith(
+      videos: songs,
+      currentlyPlaying: current,
+      playQueue: ListQueue.of([duplicateId, next.videoId]),
+      isPlaying: true,
+      mediaEvent: const MediaEvent(state: MediaState.playing),
+    ));
+    await pump(tester);
+    await tap(tester, 'music-player-queue');
+    final handle = find.byKey(ValueKey('music-queue-drag-$currentId'));
+    final row = find.byKey(ValueKey('music-queue-$currentId'));
+    final duplicate = find.byKey(ValueKey('music-queue-$duplicateId'));
+    final rowHeight = tester.getSize(row).height;
+    final before = player.state;
+
+    await tap(tester, 'music-queue-lock');
+    expect(handle, findsNothing);
+    await tap(tester, 'music-queue-lock');
+    expect(handle.hitTestable(), findsOneWidget);
+
+    await tester.drag(handle, Offset(0, rowHeight * 0.9));
+    await tester.pumpAndSettle();
+    expect(
+        tester.getCenter(row).dy, greaterThan(tester.getCenter(duplicate).dy));
+    expect(player.state.playedVideos, [duplicateId]);
+    expect(player.state.playQueue.toList(), [next.videoId]);
+    expect(player.state.currentlyPlaying, same(current));
+    expect(player.state.position, before.position);
+    expect(player.state.isPlaying, isTrue);
+
+    await tester.drag(handle, Offset(0, -rowHeight * 0.9));
+    await tester.pumpAndSettle();
+    expect(tester.getCenter(row).dy, lessThan(tester.getCenter(duplicate).dy));
+    expect(player.state.playedVideos, isEmpty);
+    expect(player.state.playQueue.toList(), [duplicateId, next.videoId]);
+    expect(player.state.currentlyPlaying, same(current));
+    expect(player.state.position, before.position);
+    expect(player.state.mediaCommand, same(before.mediaCommand));
     expect(player.sought, isNull);
   });
 

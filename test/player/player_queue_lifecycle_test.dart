@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 
 import 'package:clipious/app/states/app.dart';
@@ -193,6 +194,40 @@ void main() {
     player.moveMusicQueueOccurrence('c');
     expect(player.state.playQueue, ['d', 'a', 'e', 'f', 'c']);
     expect(player.state.currentlyPlaying, same(active));
+  });
+
+  test('moving the current Music song only schedules the rows it crosses', () {
+    player.seedQueue(unscheduled: const [
+      Video(videoId: 'd'),
+      Video(videoId: 'e'),
+    ]);
+    final active = player.state.currentlyPlaying;
+    player.moveMusicQueueOccurrence('b', beforeId: 'e');
+    expect(player.state.videos.map(playbackQueueId), ['a', 'c', 'd', 'b', 'e']);
+    expect(player.state.playedVideos, ['a', 'c', 'd']);
+    expect(player.state.playQueue, isEmpty);
+
+    player.moveMusicQueueOccurrence('b', beforeId: 'c');
+    expect(player.state.videos.map(playbackQueueId), ['a', 'b', 'c', 'd', 'e']);
+    expect(player.state.playedVideos, ['a']);
+    expect(player.state.playQueue, ['c', 'd']);
+    expect(player.state.currentlyPlaying, same(active));
+  });
+
+  test('a new Music selection retires a move of the still-mounted song',
+      () async {
+    player.seedQueue();
+    final release = Completer<void>();
+    final selection = player.selectMusicOccurrence(
+        player.musicQueueSelectionOccurrence(player.state.videos.last),
+        (_) => release.future);
+    final before = player.state;
+    expect(player.canMoveMusicQueueOccurrence('b'), isFalse);
+    player.moveMusicQueueOccurrence('b');
+    expect(player.state, same(before));
+    release.complete();
+    await selection;
+    expect(player.canMoveMusicQueueOccurrence('b'), isTrue);
   });
 
   test('removing one repeated song leaves the current occurrence intact', () {

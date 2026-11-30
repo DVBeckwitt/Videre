@@ -9526,16 +9526,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
   }
 
+  bool canMoveMusicQueueOccurrence(String id) =>
+      !isClosed &&
+      !_switchingProfile &&
+      !_sessionTransitionPending &&
+      !state.isClosing &&
+      (id != state.currentQueueId || !_preparingSelectedSong);
+
   /// Moves a song in the Music timeline without switching the mounted item.
   void moveMusicQueueOccurrence(String movedId, {String? beforeId}) {
+    if (!canMoveMusicQueueOccurrence(movedId)) return;
     final currentId = state.currentQueueId;
-    if (isClosed ||
-        _switchingProfile ||
-        _sessionTransitionPending ||
-        state.isClosing ||
-        movedId == currentId) {
-      return;
-    }
     final currentUpcoming = state.playQueue;
     if (currentId == null) {
       moveQueueOccurrence(movedId, beforeId: beforeId);
@@ -9550,28 +9551,47 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return;
     }
 
-    // Restored sessions can contain visible tail entries with no saved next
-    // slot. Queue only the ones that must precede the explicitly moved song.
-    final scheduled = currentUpcoming.toSet();
-    final tail = to > active
-        ? ids
-            .getRange(active + 1, to)
-            .where((id) => id != movedId && !scheduled.contains(id))
-        : const <String>[];
-    if (scheduled.contains(movedId) &&
-        beforeId != currentId &&
-        (scheduled.contains(beforeId) || (beforeId == null && tail.isEmpty))) {
-      moveQueueOccurrence(movedId, beforeId: beforeId);
-      return;
+    final previous = state.playedVideos.toList();
+    final upcoming = currentUpcoming.toList();
+    if (movedId == currentId) {
+      // Only rows that cross the playing song change sides. Keep any
+      // unscheduled restored tail and explicit repeats outside that range.
+      final earlier = to < from;
+      final crossed =
+          earlier ? ids.getRange(to, from) : ids.getRange(from + 1, to);
+      final crossedIds = crossed.toSet();
+      previous.removeWhere(crossedIds.contains);
+      if (earlier) {
+        upcoming.insertAll(0, crossed);
+      } else {
+        upcoming.removeWhere(crossedIds.contains);
+        previous.addAll(crossed);
+      }
+    } else {
+      // Restored sessions can contain visible tail entries with no saved next
+      // slot. Queue only the ones that must precede the explicitly moved song.
+      final scheduled = currentUpcoming.toSet();
+      final tail = to > active
+          ? ids
+              .getRange(active + 1, to)
+              .where((id) => id != movedId && !scheduled.contains(id))
+          : const <String>[];
+      if (scheduled.contains(movedId) &&
+          beforeId != currentId &&
+          (scheduled.contains(beforeId) ||
+              (beforeId == null && tail.isEmpty))) {
+        moveQueueOccurrence(movedId, beforeId: beforeId);
+        return;
+      }
+      previous.removeWhere((id) => id == movedId);
+      upcoming.removeWhere((id) => id == movedId);
+      upcoming.addAll(tail);
+      final destination = to <= active ? previous : upcoming;
+      final slot = beforeId == null || beforeId == currentId
+          ? -1
+          : destination.indexOf(beforeId);
+      destination.insert(slot < 0 ? destination.length : slot, movedId);
     }
-
-    final previous = state.playedVideos.where((id) => id != movedId).toList();
-    final upcoming = [...currentUpcoming.where((id) => id != movedId), ...tail];
-    final destination = to <= active ? previous : upcoming;
-    final slot = beforeId == null || beforeId == currentId
-        ? -1
-        : destination.indexOf(beforeId);
-    destination.insert(slot < 0 ? destination.length : slot, movedId);
     final entry = timeline.removeAt(from);
     timeline.insert(to > from ? to - 1 : to, entry);
     final shuffled = musicQueueShuffled;
