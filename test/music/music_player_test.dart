@@ -1885,13 +1885,17 @@ void main() {
             await db.useProfile(profile.id);
             app.profileChanged(profile.id);
           case 'playlist entries':
+            final entry = player.currentLocalPlaylistEntry!;
+            final source = player.playlistReference!;
             await storeActionPlaylists(
-                songActionsPlaylist.copyWith(videoCount: 3, videos: const [
-                  songActionsTrack,
-                  songActionsTrack,
+                songActionsPlaylist.copyWith(videoCount: 3, videos: [
+                  songActionsTrack.copyWith(indexId: 'source-membership-3'),
+                  songActionsTrack.copyWith(indexId: 'source-membership-4'),
                   songActionsNext,
                 ]),
                 other);
+            expect(
+                service.getLocalPlaylistWithUniqueEntry(source, entry), isNull);
           case 'playlist membership':
             await service.deleteUserPlaylistVideo(
                 songActionsPlaylist.playlistId, songActionsTrack.videoId);
