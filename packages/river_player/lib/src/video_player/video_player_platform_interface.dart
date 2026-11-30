@@ -285,7 +285,7 @@ class DataSource {
   /// Shorten eligible Android DASH startup retries when a fallback is available.
   final bool fastDashStartupFallback;
 
-  /// Identifies an individual load when the platform reports its start position.
+  /// Identifies the load that produced a platform playback event.
   final int? loadId;
 
   /// **Android only**. String representation of a formatHint.

@@ -118,12 +118,83 @@ class MediaRangeResponseGuardTest {
         assertEquals(1, fixture.requests.size)
     }
 
-    @Test fun ignoresApiRequestsAndMediaWithoutAnHttpRange() {
-        for (other in listOf(request.newBuilder().tag(MediaCallScope::class.java, null).build(),
-            request.newBuilder().removeHeader("Range").build())) {
-            val fixture = Fixture(206 to "bytes 0-3/8")
-            fixture.client.newCall(other).execute().use { assertEquals("aaaa", it.body!!.string()) }
+    @Test fun partialBodyWithOkStatusRetriesInsteadOfSkippingWithinAnEarlierRange() {
+        val fixture = Fixture(200 to "bytes 0-7/12", 206 to "bytes 4-7/12")
+        fixture.client.newCall(request).execute().use { assertEquals("bbbb", it.body!!.string()) }
+        assertEquals(2, fixture.requests.size)
+    }
+
+    @Test fun unrequestedPartialCannotBecomeTheOpeningOfAMediaFile() {
+        val whole = request.newBuilder().removeHeader("Range").build()
+        val fixture = Fixture(206 to "bytes 4-7/8", 200 to null)
+        fixture.client.newCall(whole).execute().use { assertEquals("aaaabbbb", it.body!!.string()) }
+        assertEquals(2, fixture.requests.size)
+    }
+
+    @Test fun anExplicitUrlSliceUsesItsOwnFirstByteWithoutAnHttpRange() {
+        for (url in listOf("https://media.example/videoplayback?range=4-7",
+            "https://media.example/videoplayback/mime/audio/mp4/range/4-7")) {
+            val slice = request.newBuilder().url(url).removeHeader("Range").build()
+            val fixture = Fixture(206 to "bytes 0-3/12", 206 to "bytes 4-7/12")
+            fixture.client.newCall(slice).execute().use { assertEquals("bbbb", it.body!!.string()) }
+            assertEquals(2, fixture.requests.size)
+            assertTrue(fixture.requests.all { it.header("Range") == null })
+        }
+    }
+
+    @Test fun aWholeBodyWithARedundantRangeHeaderRemainsUsable() {
+        for (code in listOf(200, 206)) {
+            val fixture = Fixture(code to "bytes 0-7/8").apply { bodyFor = { "aaaabbbb".toResponseBody() } }
+            val whole = request.newBuilder().removeHeader("Range").build()
+            fixture.client.newCall(whole).execute().use { assertEquals("aaaabbbb", it.body!!.string()) }
             assertEquals(1, fixture.requests.size)
         }
+    }
+
+    @Test fun explicitUrlSliceCanBeServedAsItsOwnCompleteResource() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .removeHeader("Range").build()
+        for (code in listOf(200, 206)) {
+            val fixture = Fixture(code to "bytes 0-3/4").apply { bodyFor = { "bbbb".toResponseBody() } }
+            fixture.client.newCall(slice).execute().use { assertEquals("bbbb", it.body!!.string()) }
+            assertEquals(1, fixture.requests.size)
+        }
+    }
+
+    @Test fun unknownLengthBodyCannotSupplyBytesBeyondItsAdvertisedRange() {
+        val open = request.newBuilder().header("Range", "bytes=4-").build()
+        val fixture = Fixture(206 to "bytes 4-7/8").apply { bodyFor = { unknownLengthBody("bbbbaaaa") } }
+        fixture.client.newCall(open).execute().use { assertEquals("bbbb", it.body!!.string()) }
+    }
+
+    @Test fun prematureEndOfUnknownLengthBodyIsAnError() {
+        val fixture = Fixture(206 to "bytes 4-7/8").apply { bodyFor = { unknownLengthBody("bbb") } }
+        fixture.client.newCall(request).execute().use {
+            assertThrows(IOException::class.java) { it.body!!.string() }
+        }
+    }
+
+    @Test fun identicalContentAtDifferentValidOffsetsIsAllowed() {
+        val fixture = Fixture(206 to "bytes 0-3/8", 206 to "bytes 4-7/8")
+            .apply { bodyFor = { "aaaa".toResponseBody() } }
+        for (range in listOf("bytes=0-3", "bytes=4-7")) {
+            val next = request.newBuilder().header("Range", range).build()
+            fixture.client.newCall(next).execute().use { assertEquals("aaaa", it.body!!.string()) }
+        }
+        assertEquals(2, fixture.requests.size)
+    }
+
+    @Test fun ignoresApiRequests() {
+        val untagged = request.newBuilder().tag(MediaCallScope::class.java, null).build()
+        val fixture = Fixture(206 to "bytes 0-3/8")
+        fixture.client.newCall(untagged).execute().use { assertEquals("aaaa", it.body!!.string()) }
+        assertEquals(1, fixture.requests.size)
+    }
+
+    private fun unknownLengthBody(value: String) = object : ResponseBody() {
+        private val buffer = Buffer().writeUtf8(value)
+        override fun contentType() = null
+        override fun contentLength() = -1L
+        override fun source() = buffer
     }
 }

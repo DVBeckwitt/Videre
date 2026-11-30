@@ -1491,12 +1491,17 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       _selectPreparedQualitySource(source, onQualityFailure: onQualityFailure);
       return;
     }
-    final newState = state.copyWith();
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
     final useDash = !isUsingDash();
     await player.saveProgress(position().inSeconds);
+    if (!_isCurrentAttempt(generation, sourceIndex)) return;
     await settings.toggleDash(useDash);
-    emit(newState);
-    playVideo(false);
+    if (!_isCurrentAttempt(generation, sourceIndex)) return;
+    await playVideo(false,
+        startAt: _pendingSeek ??
+            (_playbackInitialized ? position() : _playbackStartAt),
+        preservePlaybackIntent: true);
   }
 
   @override
@@ -1625,6 +1630,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         }
       }
 
+      _playbackStartAt = startAt ?? Duration.zero;
+      _waitingForInitialSeek = _playbackStartAt > Duration.zero;
       if (offline) {
         final downloaded = newState.offlineVideo!;
         final videoPath = await downloaded.effectivePath;
@@ -1799,9 +1806,6 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           newState = newState.copyWith(selectedNonDashTrack: selectedTrack);
         }
       }
-      _playbackStartAt = startAt ?? Duration.zero;
-      _waitingForInitialSeek = _playbackStartAt > Duration.zero;
-
       WakelockPlus.enable();
 
       final reusedController = videoController != null;

@@ -33,6 +33,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/caption.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
@@ -1246,6 +1247,29 @@ void main() {
     }
   });
 
+  for (final startAt in [const Duration(seconds: 11), null]) {
+    test(
+        'a saved video removed before decoder setup retains its ${startAt == null ? 'history' : 'requested'} position',
+        () async {
+      final saved = await savedVideo(metadataFree: true);
+      final video = savedCubit(saved.current);
+      await db.deleteDownload(db.getDownloadByVideoId(saved.current.videoId)!);
+      await db.saveProgress(Progress(0.25, saved.current.videoId));
+      player.refreshResults.add(saved.remote);
+      try {
+        await video.playVideo(false, startAt: startAt);
+        await _flush();
+        final resume = startAt ?? const Duration(seconds: 15);
+        expect(player.refreshRequests, [saved.current]);
+        expect(sources.single['uri'], saved.remote.formatStreams!.first.url);
+        expect(sources.single['initialPositionMs'], resume.inMilliseconds);
+        expect(nativePosition, resume.inMilliseconds);
+      } finally {
+        await video.close();
+      }
+    });
+  }
+
   test('pause during saved-only fallback preserves the latest seek and intent',
       () async {
     final saved = await savedVideo(metadataFree: true);
@@ -1314,6 +1338,33 @@ void main() {
       expect(playCalls, 1);
       expect(retryService.retriedVideos, isEmpty);
       expect(player.state.requestedBackend?.label, 'Backend A');
+    } finally {
+      await video.close();
+    }
+  });
+
+  test('switching an online video to DASH retains its clock and paused state',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final remote = _video('video', BackendPlayback(preferred))
+        .copyWith(dashUrl: 'https://instance.example/manifest.mpd');
+    retryService.httpClient.close();
+    service = retryService = _RetryService(
+        httpClient:
+            MockClient((_) async => http.Response(_staticDashManifest, 200)));
+    final video = savedCubit(remote);
+    try {
+      await video.playVideo(false);
+      await _flush();
+      video.pause();
+      const nearEnd = Duration(milliseconds: 55400);
+      await video.seek(nearEnd);
+      await video.toggleDash();
+      await _flush();
+      expect(sources.last['formatHint'], 'dash');
+      expect(sources.last['initialPositionMs'], nearEnd.inMilliseconds);
+      expect(nativePlaying, isFalse);
     } finally {
       await video.close();
     }

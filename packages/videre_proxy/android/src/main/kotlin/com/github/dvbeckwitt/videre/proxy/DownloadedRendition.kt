@@ -53,13 +53,16 @@ internal data class DownloadedRenditionDescriptor(
     }
 }
 
-/** One selection's proof. Hashing happens on the loader thread, once, from the same handle read later. */
+private const val DOWNLOAD_BLOCK_BYTES = 64 * 1024
+
+/** One full hash per selection. Fixed-size block hashes also cover files with coarse timestamps. */
 internal class DownloadedRendition(
     private val context: Context,
     private val identity: PlaybackCacheIdentity,
     private val descriptor: DownloadedRenditionDescriptor,
 ) {
     private var verified: DownloadFileStamp? = null
+    private var blockHashes: List<ByteArray> = emptyList()
     internal var verificationCount = 0
         private set
 
@@ -67,6 +70,9 @@ internal class DownloadedRendition(
         private var opened: OpenDownload? = null
         private var position = 0L
         private var remaining = 0L
+        private val block = ByteArray(DOWNLOAD_BLOCK_BYTES)
+        private val digest = MessageDigest.getInstance("SHA-256")
+        private var blockStart = -1L
 
         override fun open(dataSpec: DataSpec): Long {
             admit()
@@ -81,8 +87,10 @@ internal class DownloadedRendition(
                     if (handle.length != descriptor.byteLength) throw LocalDownloadUnavailable()
                     val previous = verified
                     if (previous == null) {
-                        val digest = hashDownload(handle, admit)
-                        if (digest != descriptor.sha256 || handle.stamp() != initial) throw LocalDownloadUnavailable()
+                        val hashes = mutableListOf<ByteArray>()
+                        val fullHash = hashDownload(handle, hashes, admit)
+                        if (fullHash != descriptor.sha256 || handle.stamp() != initial) throw LocalDownloadUnavailable()
+                        blockHashes = hashes
                         verified = initial
                         verificationCount++
                     } else if (previous != initial) {
@@ -93,6 +101,7 @@ internal class DownloadedRendition(
                 admit()
                 handle.checkCurrent()
                 opened = handle
+                blockStart = -1L
                 position = dataSpec.position
                 remaining = descriptor.byteLength - position
                 if (dataSpec.length != C.LENGTH_UNSET.toLong()) remaining = minOf(remaining, dataSpec.length)
@@ -110,9 +119,21 @@ internal class DownloadedRendition(
             handle.checkCurrent()
             if (length == 0) return 0
             if (remaining == 0L) return C.RESULT_END_OF_INPUT
-            val count = handle.read(buffer, offset, minOf(length.toLong(), remaining).toInt(), position)
-            if (count <= 0) throw LocalDownloadUnavailable()
+            val withinBlock = (position % DOWNLOAD_BLOCK_BYTES).toInt()
+            val start = position - withinBlock
+            if (start != blockStart) {
+                // Invalidate the previous block before replacing the private buffer.
+                blockStart = -1L
+                val size = handle.readBlock(block, start, admit)
+                digest.update(block, 0, size)
+                val expected = blockHashes[(start / DOWNLOAD_BLOCK_BYTES).toInt()]
+                if (!MessageDigest.isEqual(expected, digest.digest())) throw LocalDownloadUnavailable()
+                blockStart = start
+            }
             handle.checkCurrent()
+            admit()
+            val count = minOf(minOf(length, block.size - withinBlock).toLong(), remaining).toInt()
+            block.copyInto(buffer, offset, withinBlock, withinBlock + count)
             position += count
             remaining -= count
             bytesTransferred(count)
@@ -124,6 +145,7 @@ internal class DownloadedRendition(
         override fun close() {
             val previous = opened
             opened = null
+            blockStart = -1L
             if (previous != null) {
                 try { previous.close() } finally { transferEnded() }
             }
@@ -265,16 +287,33 @@ private fun openDocument(
     } catch (error: Exception) { input.close(); throw error }
 }
 
-private fun hashDownload(handle: OpenDownload, admit: () -> Unit): String {
-    val digest = MessageDigest.getInstance("SHA-256")
-    val buffer = ByteArray(64 * 1024)
-    var position = 0L
-    while (position < handle.length) {
+/** Storage providers can return a short read before the end of a block. */
+private fun OpenDownload.readBlock(buffer: ByteArray, position: Long, admit: () -> Unit): Int {
+    val size = minOf(buffer.size.toLong(), length - position).toInt()
+    var copied = 0
+    while (copied < size) {
         admit()
         if (Thread.currentThread().isInterrupted) throw LocalDownloadUnavailable()
-        val count = handle.read(buffer, 0, minOf(buffer.size.toLong(), handle.length - position).toInt(), position)
+        val count = read(buffer, copied, size - copied, position + copied)
         if (count <= 0) throw LocalDownloadUnavailable()
+        copied += count
+    }
+    return size
+}
+
+private fun hashDownload(handle: OpenDownload, blockHashes: MutableList<ByteArray>? = null, admit: () -> Unit): String {
+    val digest = MessageDigest.getInstance("SHA-256")
+    val blockDigest = blockHashes?.let { MessageDigest.getInstance("SHA-256") }
+    if (blockHashes != null && handle.length > Int.MAX_VALUE.toLong() * DOWNLOAD_BLOCK_BYTES) throw LocalDownloadUnavailable()
+    val buffer = ByteArray(DOWNLOAD_BLOCK_BYTES)
+    var position = 0L
+    while (position < handle.length) {
+        val count = handle.readBlock(buffer, position, admit)
         digest.update(buffer, 0, count)
+        if (blockDigest != null) {
+            blockDigest.update(buffer, 0, count)
+            blockHashes?.add(blockDigest.digest())
+        }
         position += count
     }
     handle.checkCurrent()

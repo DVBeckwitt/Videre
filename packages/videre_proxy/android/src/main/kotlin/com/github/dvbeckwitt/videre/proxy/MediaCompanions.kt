@@ -39,11 +39,16 @@ internal class MediaCompanions private constructor(val account: MediaCompanionAc
             .add("Accept-Encoding", "identity")
         // Media3 uses single byte ranges for reads/seeks. A configured instance
         // header with that name is still an account-owned value.
-        val range = request.headers.values("Range").singleOrNull()
-        if (range != null && range.matches(byteRange) && instanceHeaderNames.none { it.equals("Range", true) }) {
+        val ranges = request.headers.values("Range")
+        val range = ranges.singleOrNull()?.takeIf {
+            it.matches(byteRange) && instanceHeaderNames.none { name -> name.equals("Range", true) }
+        }
+        if (range != null) {
             headers.add("Range", range)
-            // Revalidate a mismatched response without forwarding instance headers.
-            if (request.tag(MediaRangeRetry::class.java) != null) headers.add("Cache-Control", "no-cache")
+        }
+        // Generate this directive locally even when retrying a whole-file request.
+        if (request.tag(MediaRangeRetry::class.java) != null && (range != null || ranges.isEmpty())) {
+            headers.add("Cache-Control", "no-cache")
         }
         return request.newBuilder().headers(headers.build())
             .tag(GatewayRequestScope::class.java, null)

@@ -822,6 +822,25 @@ class PlaybackCacheDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun consecutivePathAddressedAudioSegmentsRenderDistinctCachedBytes() {
+        val manifest = "$origin/audio.mpd"
+        val first = "/videoplayback/itag/140/mime/audio/mp4/sq/1"
+        val second = "/videoplayback/itag/140/mime/audio/mp4/sq/2"
+        val opening = byteArrayOf(0, 1, 2, 3)
+        val following = byteArrayOf(4, 5, 6, 7)
+        val upstream = CountingFactory(mapOf(first to opening, second to following))
+        val segments = listOf(resource(manifest, manifest = true), resource(origin + first), resource(origin + second))
+        val cached = PlaybackMediaCache.factory(context, upstream, manifest, descriptor(segments),
+            PlaybackCacheRequest.ADAPTIVE_MEDIA)
+        repeat(2) {
+            assertArrayEquals(opening, read(cached, origin + first).bytes)
+            assertArrayEquals("The next audio segment replayed the opening bytes",
+                following, read(cached, origin + second).bytes)
+        }
+        assertEquals("Each segment should be fetched once", 2, upstream.opens.get())
+    }
+
+    @Test(timeout = 15000)
     fun typedManifestsAndEncryptionKeysNeverReadOrWriteCachedBytes() {
         val manifest = "$origin/opaque-playlist"
         val key = "$origin/opaque-key"

@@ -173,5 +173,8 @@ class MediaCompanionsTest {
         assertEquals("bytes=4-7", outgoing.header("Range"))
         assertEquals(listOf("no-cache"), outgoing.headers.values("Cache-Control"))
         assertNull(policy.prepareRequest(retry, setOf("Range")).header("Cache-Control"))
+        val wholeFile = policy.prepareRequest(retry.newBuilder().removeHeader("Range").build(), emptySet())
+        assertEquals(listOf("no-cache"), wholeFile.headers.values("Cache-Control"))
+        assertNull(wholeFile.header("Range"))
     }
 }

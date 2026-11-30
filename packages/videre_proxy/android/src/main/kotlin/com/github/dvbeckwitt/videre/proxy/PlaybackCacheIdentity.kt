@@ -84,10 +84,13 @@ internal class PlaybackCacheIdentity private constructor(
         val path = target.encodedPath.lowercase()
         if (resource?.manifest == true || path.endsWith(".mpd") || path.endsWith(".m3u8") || path.endsWith(".m3u") ||
             path.contains("/api/manifest/") || path.contains("/manifest/")) return null
-        return if (resource?.persistent == true) {
-            owner.persistentKey(contentId, digest(resource.key))
+        // Each URL-addressed section starts at byte zero, even when its
+        // declared format metadata describes the same complete audio track.
+        val whole = resource?.takeIf { mediaSliceParameters(target).isEmpty() }
+        return if (whole?.persistent == true) {
+            owner.persistentKey(contentId, digest(whole.key))
         } else {
-            "s:$profileKey:$scope:${digest(session + ":" + (resource?.key ?: digest(value)))}"
+            "s:$profileKey:$scope:${digest(session + ":" + (whole?.key ?: digest(value)))}"
         }
     }
 
