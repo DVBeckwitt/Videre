@@ -132,15 +132,24 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> settleInstances(WidgetTester tester) async {
+    // Let the database finish loading before checking the activity rows.
+    for (var attempt = 0; attempt < 8; attempt++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
   testWidgets('phone opens Instances from Settings and from the backup alias',
       (tester) async {
     await mountSettings(tester);
     await scrollTo(tester, instances);
     await tester.tap(instances);
-    await tester.pumpAndSettle();
+    await settleInstances(tester);
     expect(
         tester.widget<InstancesScreen>(find.byType(InstancesScreen)).television,
         isFalse);
+    expect(find.text('Video playback'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
 
@@ -150,8 +159,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(instancesResult, findsOneWidget);
     await tester.tap(instancesResult);
-    await tester.pumpAndSettle();
+    await settleInstances(tester);
     expect(find.byType(InstancesScreen), findsOneWidget);
+    expect(find.text('Video playback'), findsOneWidget);
   });
 
   testWidgets('search opens Playback recovery for alternate backend attempts',
@@ -178,10 +188,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(hasPrimaryFocus(tester, instancesResult), isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
+    await settleInstances(tester);
     expect(
         tester.widget<InstancesScreen>(find.byType(InstancesScreen)).television,
         isTrue);
+    expect(find.text('Video playback'), findsOneWidget);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
