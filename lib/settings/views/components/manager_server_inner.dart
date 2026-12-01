@@ -9,9 +9,8 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:settings_ui/settings_ui.dart';
 
 import '../../models/db/server.dart';
-import '../../../network/nerdvpn_access.dart';
-import '../screens/settings.dart';
 import '../screens/add_server.dart';
+import '../screens/settings.dart';
 
 class ManagerServersView extends StatelessWidget {
   final bool showAdvanced;
@@ -24,12 +23,8 @@ class ManagerServersView extends StatelessWidget {
     await cubit.refreshServers();
   }
 
-  Future<void> addServer(BuildContext context) async {
-    final server = await AddServerScreen.openSetup(context, television: false);
-    if (server != null && context.mounted && NerdVpnAccess.supports(server)) {
-      await openServer(context, server);
-    }
-  }
+  Future<void> addServer(BuildContext context) =>
+      AddServerScreen.openSetup(context, television: false);
 
   @override
   Widget build(BuildContext context) {
@@ -94,7 +89,7 @@ class ManagerServersView extends StatelessWidget {
                             .toList()
                         : [
                             SettingsTile(
-                              title: Text(locals.addServer),
+                              title: Text(locals.instancesAddInstance),
                               enabled: false,
                             )
                           ]),
@@ -109,7 +104,7 @@ class ManagerServersView extends StatelessWidget {
               right: 20,
               bottom: 20,
               child: FloatingActionButton(
-                tooltip: locals.addServer,
+                tooltip: locals.instancesAddInstance,
                 onPressed: state.switching ? null : () => addServer(context),
                 backgroundColor: colorScheme.primaryContainer,
                 child: const Icon(Icons.add),

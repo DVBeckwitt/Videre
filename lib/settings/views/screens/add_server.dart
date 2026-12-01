@@ -2,6 +2,7 @@ import 'package:clipious/utils/motion.dart';
 import 'dart:async';
 
 import 'package:auto_route/auto_route.dart';
+import 'package:clipious/app/states/app.dart';
 import 'package:clipious/content_filter/community_filter.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -23,6 +24,7 @@ import 'package:clipious/settings/views/components/media_companion_dialog.dart';
 import 'package:clipious/settings/views/components/public_instances.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/settings/views/components/add_server_options.dart';
+import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/settings/views/screens/network_proxy.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/views/components/conditional_wrap.dart';
@@ -192,9 +194,7 @@ class AddServerScreen extends StatelessWidget {
                   ));
         });
     if (manage == true && context.mounted) {
-      await AutoRouter.of(context).push(isTv
-          ? const TvSettingsManageServersRoute()
-          : const ManageServersRoute());
+      await openInstancesSettings(context, television: isTv);
     }
   }
 
@@ -202,21 +202,39 @@ class AddServerScreen extends StatelessWidget {
   /// on the route that opened setup, after the form returns successfully.
   static Future<Server?> openSetup(BuildContext context,
       {required bool television}) async {
-    final cubit = context.read<ServerListSettingsCubit>();
+    final router = AutoRouter.of(context);
+    final providedCubit = context.read<ServerListSettingsCubit?>();
+    final cubit = providedCubit ??
+        ServerListSettingsCubit(
+            ServerListSettingsState(dbServers: []), context.read<AppCubit>());
     final route = ModalRoute.of(context);
     bool current() => context.mounted && (route?.isCurrent ?? true);
-    final result = await AutoRouter.of(context).push<ValidatedSetupAccount>(
-        television ? const TvAddServerRoute() : const AddServerRoute());
-    if (result == null) return null;
     try {
-      return await cubit.saveServer(result.server,
-          isRouteCurrent: current,
-          setupDecision: result.mediaCompanionDecision);
-    } catch (error) {
-      if (context.mounted && (route?.isCurrent ?? true)) {
-        handleError(context, error);
+      final result = await router.push<ValidatedSetupAccount>(
+          television ? const TvAddServerRoute() : const AddServerRoute());
+      if (result == null) return null;
+      final Server? saved;
+      try {
+        saved = await cubit.saveServer(result.server,
+            isRouteCurrent: current,
+            setupDecision: result.mediaCompanionDecision);
+      } catch (error) {
+        if (context.mounted && (route?.isCurrent ?? true)) {
+          handleError(context, error);
+        }
+        return null;
       }
-      return null;
+      if (saved != null && current() && NerdVpnAccess.supports(saved)) {
+        if (television) {
+          await router.push(TvManageSingleServerRoute(server: saved));
+        } else {
+          await router.push(ManageSingleServerRoute(server: saved));
+        }
+        if (current()) await cubit.refreshServers();
+      }
+      return saved;
+    } finally {
+      if (providedCubit == null) await cubit.close();
     }
   }
 

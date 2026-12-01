@@ -9,6 +9,7 @@ import 'package:clipious/music/views/components/music_replay_gain_controls.dart'
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -38,6 +39,9 @@ void main() {
       find.byKey(const ValueKey('video-sponsorblock-settings'));
   final sponsorBlockResult = find
       .byKey(const ValueKey('settings-search-result-sponsorblock-settings'));
+  final instances = find.byKey(const ValueKey('open-instances-settings'));
+  final instancesResult =
+      find.byKey(const ValueKey('settings-search-result-instances'));
   const sponsorPreference = 'sponsor-block-sponsor';
   final sponsorCategory = find.byKey(const ValueKey(sponsorPreference));
 
@@ -127,6 +131,73 @@ void main() {
         scrollable: find.byType(Scrollable).first);
     await tester.pumpAndSettle();
   }
+
+  Future<void> settleInstances(WidgetTester tester) async {
+    // Let the database finish loading before checking the activity rows.
+    for (var attempt = 0; attempt < 8; attempt++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+  }
+
+  testWidgets('phone opens Instances from Settings and from the backup alias',
+      (tester) async {
+    await mountSettings(tester);
+    await scrollTo(tester, instances);
+    await tester.tap(instances);
+    await settleInstances(tester);
+    expect(
+        tester.widget<InstancesScreen>(find.byType(InstancesScreen)).television,
+        isFalse);
+    expect(find.text('Video playback'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'backup');
+    await tester.pumpAndSettle();
+    expect(instancesResult, findsOneWidget);
+    await tester.tap(instancesResult);
+    await settleInstances(tester);
+    expect(find.byType(InstancesScreen), findsOneWidget);
+    expect(find.text('Video playback'), findsOneWidget);
+  });
+
+  testWidgets('search opens Playback recovery for alternate backend attempts',
+      (tester) async {
+    await mountSettings(tester);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'alternate backend');
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(
+        const ValueKey('settings-search-result-instances-playback-recovery')));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('playback-backend-retries-setting')),
+        findsOneWidget);
+  });
+
+  testWidgets('TV finds Instances under Manage servers and restores focus',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    await submitTvQuery(tester, 'Manage servers');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(hasPrimaryFocus(tester, instancesResult), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await settleInstances(tester);
+    expect(
+        tester.widget<InstancesScreen>(find.byType(InstancesScreen)).television,
+        isTrue);
+    expect(find.text('Video playback'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(hasPrimaryFocus(tester, instancesResult), isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('YT Music and Video player edit the same SponsorBlock category',
       (tester) async {

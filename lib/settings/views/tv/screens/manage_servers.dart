@@ -2,6 +2,7 @@ import 'package:auto_route/annotations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/settings/states/server_list_settings.dart';
 import 'package:clipious/settings/views/tv/components/manage_server_inner.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
@@ -13,6 +14,9 @@ class TvSettingsManageServersScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return Scaffold(
+      appBar: AppBar(
+          title:
+              Text(AppLocalizations.of(context)!.instancesManageSavedAccounts)),
       body: BlocProvider(
           create: (BuildContext context) => ServerListSettingsCubit(
               ServerListSettingsState(dbServers: []), context.read<AppCubit>()),

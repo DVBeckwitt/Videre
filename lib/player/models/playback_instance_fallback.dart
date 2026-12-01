@@ -20,6 +20,8 @@ abstract final class PlaybackInstanceFallback {
   static final _revision = ValueNotifier(0);
   static ValueListenable<int> get revision => _revision;
 
+  static void notifyChanged() => _revision.value++;
+
   static String? preference(IDbClient owner) {
     final value = owner.getSettings(_setting)?.value;
     return value == null || value.isEmpty ? null : value;
@@ -36,7 +38,7 @@ abstract final class PlaybackInstanceFallback {
     await owner
         .forProfile(owner.profileId)
         .saveSetting(SettingsValue(_backendRetriesSetting, count.toString()));
-    _revision.value++;
+    notifyChanged();
   }
 
   static bool sharingEnabled(IDbClient owner) =>
@@ -46,7 +48,7 @@ abstract final class PlaybackInstanceFallback {
     await owner
         .forProfile(owner.profileId)
         .saveSetting(SettingsValue(_sharingSetting, enabled.toString()));
-    _revision.value++;
+    notifyChanged();
   }
 
   /// Existing local preferences retain their IDs. Encoded IDs identify both
@@ -57,8 +59,12 @@ abstract final class PlaybackInstanceFallback {
             accountId != bestSaved &&
             !accountId.startsWith(_routePrefix)
         ? accountId
-        : _encodeChoice(candidate.profileId, accountId);
+        : explicitChoiceId(candidate);
   }
+
+  /// Encodes the exact owner even for a local account.
+  static String explicitChoiceId(Server account) =>
+      _encodeChoice(account.profileId, account.accountId);
 
   /// Automatically ranked fallback never leaves the active profile.
   static Future<List<Server>> choices(IDbClient owner) =>
@@ -77,12 +83,22 @@ abstract final class PlaybackInstanceFallback {
         .where((account) => account.profileId == profile && account.inUse)
         .firstOrNull;
     if (selected == null || source.profileId != profile) return const [];
+    final available =
+        await choicesFor(owner, selected, accounts, allowShared: shared);
+    return source.profileId == profile ? available : const [];
+  }
 
+  /// List eligible backed-up destinations relative to the effective primary.
+  static Future<List<Server>> choicesFor(
+      IDbClient owner, Server selected, Iterable<Server> accounts,
+      {bool allowShared = false}) async {
+    final profile = owner.profileId;
+    if (selected.profileId != profile) return const [];
     final available = accounts
         .where((account) =>
-            account.profileId == profile && _eligible(selected, account))
+            account.profileId == profile && eligibleBackup(selected, account))
         .toList();
-    if (shared) {
+    if (allowShared) {
       for (final person in await owner.getProfiles()) {
         if (person.id == profile) continue;
         final destination = _sharedOwner(owner, person.id);
@@ -91,13 +107,14 @@ abstract final class PlaybackInstanceFallback {
           final accounts = await destination.getServers();
           if (!sharingEnabled(destination)) continue;
           available.addAll(accounts.where((account) =>
-              account.profileId == person.id && _eligible(selected, account)));
+              account.profileId == person.id &&
+              eligibleBackup(selected, account)));
         } on StateError {
           // The profile may have been removed during the lookup.
         }
       }
     }
-    return source.profileId == profile ? available : const [];
+    return owner.profileId == profile ? available : const [];
   }
 
   static Future<void> save(IDbClient owner, String? accountId) async {
@@ -112,7 +129,7 @@ abstract final class PlaybackInstanceFallback {
           (accountId == bestSaved
               ? accounts.any((candidate) =>
                   candidate.profileId == profile &&
-                  _eligible(selected, candidate))
+                  eligibleBackup(selected, candidate))
               : _resolve(source, selected, accountId) != null);
       if (!available) {
         throw StateError('The selected backup instance is unavailable.');
@@ -122,7 +139,7 @@ abstract final class PlaybackInstanceFallback {
       throw StateError('The active profile changed.');
     }
     await source.saveSetting(SettingsValue(_setting, accountId ?? ''));
-    _revision.value++;
+    notifyChanged();
   }
 
   static Server? target(
@@ -132,10 +149,19 @@ abstract final class PlaybackInstanceFallback {
     if (id == null || selected.profileId != owner.profileId) return null;
     if (id != bestSaved) return admittedTarget(owner, selected, id);
 
+    return rankedTarget(owner, selected, accounts,
+        recentlyFailed: recentlyFailed);
+  }
+
+  /// Rank one eligible account using the active profile's local history.
+  static Server? rankedTarget(
+      IDbClient owner, Server selected, Iterable<Server> accounts,
+      {bool Function(Server)? recentlyFailed}) {
+    if (selected.profileId != owner.profileId) return null;
     final ranked = [
       for (final account in accounts)
         if (account.profileId == owner.profileId &&
-            _eligible(selected, account) &&
+            eligibleBackup(selected, account) &&
             recentlyFailed?.call(account) != true)
           (
             account: account,
@@ -165,21 +191,36 @@ abstract final class PlaybackInstanceFallback {
   }
 
   static Server? _resolve(IDbClient owner, Server selected, String choiceId) {
+    if (selected.profileId != owner.profileId) return null;
+    final account = resolveChoice(owner, choiceId, allowShared: true);
+    return account != null && eligibleBackup(selected, account)
+        ? account
+        : null;
+  }
+
+  /// Look up a legacy or explicit ID using the saved account key. Shared IDs
+  /// require a live grant from the destination profile, including on retries.
+  static Server? resolveChoice(IDbClient owner, String choiceId,
+      {bool allowShared = false}) {
+    if (choiceId.isEmpty || choiceId == bestSaved) return null;
     final sourceProfile = owner.profileId;
-    if (selected.profileId != sourceProfile) return null;
     final choice = _decodeChoice(sourceProfile, choiceId);
     if (choice == null) return null;
     final destination = choice.profileId == sourceProfile
         ? owner
-        : _sharedOwner(owner, choice.profileId);
+        : allowShared
+            ? _sharedOwner(owner, choice.profileId)
+            : null;
     if (destination == null) return null;
-    final account = destination.getAccount(choice.accountId);
-    return account != null &&
-            account.profileId == choice.profileId &&
-            account.accountId == choice.accountId &&
-            _eligible(selected, account)
-        ? account
-        : null;
+    try {
+      final account = destination.getAccount(choice.accountId);
+      return account?.profileId == choice.profileId &&
+              account?.accountId == choice.accountId
+          ? account
+          : null;
+    } on StateError {
+      return null;
+    }
   }
 
   static IDbClient? _sharedOwner(IDbClient source, String profileId) {
@@ -222,9 +263,9 @@ abstract final class PlaybackInstanceFallback {
     return null;
   }
 
-  static bool _eligible(Server selected, Server candidate) {
-    final current = _origin(selected);
-    final alternate = _origin(candidate);
+  static bool eligibleBackup(Server selected, Server candidate) {
+    final current = eligibleOrigin(selected);
+    final alternate = eligibleOrigin(candidate);
     return (candidate.profileId != selected.profileId ||
             candidate.accountId != selected.accountId) &&
         current != null &&
@@ -232,7 +273,7 @@ abstract final class PlaybackInstanceFallback {
         current != alternate;
   }
 
-  static String? _origin(Server server) {
+  static String? eligibleOrigin(Server server) {
     final uri = Uri.tryParse(server.url);
     if (uri == null ||
         (uri.scheme != 'http' && uri.scheme != 'https') ||

@@ -22,7 +22,7 @@ class ManageServerState extends State<ManageServersScreen> {
     ColorScheme colorScheme = Theme.of(context).colorScheme;
     return Scaffold(
         appBar: AppBar(
-          title: Text(locals.manageServers),
+          title: Text(locals.instancesManageSavedAccounts),
         ),
         backgroundColor: colorScheme.surface,
         body: SafeArea(

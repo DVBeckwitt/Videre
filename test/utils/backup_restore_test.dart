@@ -129,7 +129,7 @@ void main() {
 
       if (tv) {
         final setup = find.descendant(
-          of: find.widgetWithText(tv_settings.SettingsTile, 'Add server'),
+          of: find.widgetWithText(tv_settings.SettingsTile, 'Add instance'),
           matching: find.byType(ListTile),
         );
         final focus = Focus.of(tester.element(setup));

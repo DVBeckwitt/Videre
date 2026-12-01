@@ -59,7 +59,7 @@ import 'package:clipious/music/views/components/music_word_timed_lyric_line.dart
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/player/models/backend_playback.dart';
-import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
@@ -692,7 +692,20 @@ void main() {
     expect(find.text(locals.playbackBackupInstance), findsNothing);
   });
 
-  testWidgets('online playback failures open the profile backup setting',
+  Future<void> openBackupEditor(WidgetTester tester) async {
+    final action = find.text('Playback backup instance');
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    final firstChoice = find.text('First choice');
+    for (var i = 0; i < 15 && firstChoice.evaluate().isEmpty; i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(firstChoice, findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Music'), findsOneWidget);
+  }
+
+  testWidgets('online playback failures open and save the Music backup order',
       (tester) async {
     const primary = Server(id: 'primary', url: 'https://primary.example');
     const backup = Server(id: 'backup', url: 'https://backup.example');
@@ -706,24 +719,27 @@ void main() {
         state: MediaState.error,
         value: PlaybackFailureReason.temporaryStreamFailure));
     await tester.pumpAndSettle();
-    final action = find.text('Playback backup instance');
-    await tester.ensureVisible(action);
-    await tester.tap(action);
+    await openBackupEditor(tester);
+    final add = find.text('Add backup');
+    await tester.ensureVisible(add);
+    await tester.tap(add);
+    await tester.pumpAndSettle();
     final choice = find.text(backup.url);
-    for (var i = 0; i < 10 && choice.evaluate().isEmpty; i++) {
-      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-      await tester.pump(const Duration(milliseconds: 100));
-    }
     expect(find.text('Best saved instance'), findsOneWidget);
     await tester.tap(choice);
     await tester.pumpAndSettle();
-    for (var i = 0;
-        i < 10 && PlaybackInstanceFallback.preference(db) == null;
-        i++) {
+    final save = find.text('Save');
+    await tester.ensureVisible(save);
+    await tester.tap(save);
+    List<String> backups(InstanceActivity activity) =>
+        InstanceActivityPreferences.preference(db, activity).backups;
+    for (var i = 0; i < 15 && backups(InstanceActivity.music).isEmpty; i++) {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
     }
-    expect(PlaybackInstanceFallback.preference(db), backup.accountId);
+    expect(backups(InstanceActivity.music),
+        [InstanceActivityPreferences.choiceId(backup)]);
+    expect(backups(InstanceActivity.video), isEmpty);
     expect((await tester.runAsync(db.getCurrentlySelectedServer))!.accountId,
         primary.accountId);
 
@@ -731,7 +747,7 @@ void main() {
         .copyWith(currentlyPlaying: song.copyWith(downloadPlaybackOnly: true)));
     await tester.pumpAndSettle();
     expect(find.text('Retry'), findsOneWidget);
-    expect(action, findsNothing);
+    expect(find.text('Playback backup instance'), findsNothing);
   });
 
   testWidgets('Music offers the checked uploads and retires a stale picker',
@@ -831,14 +847,7 @@ void main() {
     expect(taps, 1);
     final action = find.text('Playback backup instance');
     expect(action.hitTestable(), findsOneWidget);
-    await tester.tap(action);
-    for (var i = 0;
-        i < 10 && find.byType(SimpleDialog).evaluate().isEmpty;
-        i++) {
-      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
-      await tester.pump(const Duration(milliseconds: 100));
-    }
-    expect(find.byType(SimpleDialog), findsOneWidget);
+    await openBackupEditor(tester);
     expect(player.state.currentlyPlaying, song);
   });
 
