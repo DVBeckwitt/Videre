@@ -92,6 +92,18 @@ void main() {
   });
 
   test(
+      'dynamic current instance refreshes credentials and requires an exact account',
+      () async {
+    final updated = _a.copyWith(authToken: 'updated-token');
+    await database.upsertServer(updated);
+    expect(_Preferences.resolvePrimary(database, _video, _a), updated);
+
+    await database.deleteServerById(_a);
+    await database.upsertServer(_a.copyWith(id: 'replacement'));
+    expect(_Preferences.resolvePrimary(database, _video, _a), isNull);
+  });
+
+  test(
       'Best saved ranks one live local account and manual order takes priority',
       () async {
     await database
@@ -261,6 +273,7 @@ void main() {
     final path = '${directory.path}/upgrade.db';
     var owner = SembastSqfDb(await databaseFactoryIo.openDatabase(path));
     try {
+      await owner.getProfiles();
       await _saveAccounts(owner, [_a, _b, _c, _d]);
       await owner.saveSetting(SettingsValue(_legacyKey, _b.accountId));
       // The paused release row has its original legacy account key. A

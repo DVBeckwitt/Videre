@@ -7,10 +7,9 @@ import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
 
 import '../../../models/db/server.dart';
-import '../../../../network/nerdvpn_access.dart';
 import '../../../states/server_list_settings.dart';
-import '../screens/settings.dart';
 import '../../screens/add_server.dart';
+import '../screens/settings.dart';
 
 class TvManageServersInner extends StatelessWidget {
   final bool showAdvanced;
@@ -23,12 +22,8 @@ class TvManageServersInner extends StatelessWidget {
     await cubit.refreshServers();
   }
 
-  Future<void> addServer(BuildContext context) async {
-    final server = await AddServerScreen.openSetup(context, television: true);
-    if (server != null && context.mounted && NerdVpnAccess.supports(server)) {
-      await openServer(context, server);
-    }
-  }
+  Future<void> addServer(BuildContext context) =>
+      AddServerScreen.openSetup(context, television: true);
 
   @override
   Widget build(BuildContext context) {
@@ -73,7 +68,7 @@ class TvManageServersInner extends StatelessWidget {
             ]),
         SettingsTile(
           enabled: !state.switching,
-          title: locals.addServer,
+          title: locals.instancesAddInstance,
           leading: Padding(
             padding: const EdgeInsets.all(8.0),
             child: Icon(

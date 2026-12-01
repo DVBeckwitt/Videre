@@ -4,6 +4,7 @@ import 'package:clipious/settings/models/search_history_control.dart';
 import 'package:clipious/settings/models/settings_search_entry.dart';
 import 'package:clipious/settings/views/components/community_filter_choice.dart';
 import 'package:clipious/settings/views/screens/community_filter_settings.dart';
+import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/settings/views/screens/network_proxy.dart';
 import 'package:clipious/settings/views/screens/search_history_settings.dart';
 import 'package:clipious/settings/views/screens/sponsor_block_settings.dart';
@@ -16,6 +17,30 @@ List<SettingsSearchEntry> generalSettingsSearchEntries(
   required bool television,
 }) {
   return [
+    SettingsSearchEntry(
+      id: 'instances',
+      title: locals.instances,
+      category: locals.settings,
+      description: locals.instancesSummary,
+      keywords: [
+        locals.manageServers,
+        locals.playbackBackupInstance,
+        locals.playbackBackupInstanceBest,
+      ],
+      destination: (_, __) => InstancesScreen(television: television),
+    ),
+    SettingsSearchEntry(
+      id: 'instances-playback-recovery',
+      title: locals.instancesPlaybackRecovery,
+      category: locals.instances,
+      keywords: [
+        locals.playbackBackendRetries,
+        locals.playbackReliability,
+        locals.playbackBackupSharing,
+      ],
+      destination: (_, __) =>
+          InstancesScreen(television: television, recovery: true),
+    ),
     SettingsSearchEntry(
       id: 'sponsorblock-settings',
       title: 'SponsorBlock',

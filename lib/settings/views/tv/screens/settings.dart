@@ -23,6 +23,7 @@ import '../../../../downloads/views/components/download_folder.dart';
 import '../../../states/settings.dart';
 import '../../../models/theme_palette.dart';
 import '../../screens/community_filter_settings.dart';
+import '../../screens/instances.dart';
 import '../../screens/network_proxy.dart';
 import '../../screens/release_notes.dart';
 import '../../screens/settings_search.dart';
@@ -58,10 +59,6 @@ class TVSettingsScreen extends StatelessWidget {
       locals.subscriptions,
       locals.playlists
     ];
-  }
-
-  openManageServers(BuildContext context) {
-    AutoRouter.of(context).push(const TvSettingsManageServersRoute());
   }
 
   openSponsorBlockSettings(BuildContext context) {
@@ -322,11 +319,14 @@ class TVSettingsScreen extends StatelessWidget {
                         previous.server != current.server,
                     builder: (context, app) {
                       return SettingsTile(
-                          title: locals.manageServers,
+                          key: const ValueKey('open-instances-settings'),
+                          leading: const Icon(Icons.cloud_queue),
+                          title: locals.instances,
                           description: app.server != null
                               ? locals.currentServer(app.server!.url)
-                              : "",
-                          onSelected: openManageServers);
+                              : locals.instancesSummary,
+                          onSelected: (context) =>
+                              openInstancesSettings(context, television: true));
                     }),
                 SettingsTile(
                   title: locals.networkProxy,

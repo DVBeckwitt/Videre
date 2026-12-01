@@ -298,13 +298,54 @@
   "@manageServers": {
     "description": "Settings to manage servers"
   },
+  "instances": "Instances",
+  "instancesSummary": "Manage saved accounts and choose instances for Video, Music, and Downloads.",
+  "instancesVideoPlayback": "Video playback",
+  "instancesPlaybackRecovery": "Playback recovery",
+  "instancesManageSavedAccounts": "Manage saved accounts",
+  "instancesAddInstance": "Add instance",
+  "instancesFirstChoice": "First choice",
+  "instancesUseCurrent": "Use current instance",
+  "instancesNoCurrent": "No current instance",
+  "instancesBackupOrder": "Backups — try in this order",
+  "instancesAddBackup": "Add backup",
+  "instancesBackupActions": "Backup actions",
+  "instancesNoBackups": "No backups",
+  "instancesUnavailable": "Unavailable",
+  "instancesReplaceBackup": "Replace backup",
+  "instancesRemoveBackup": "Remove",
+  "instancesAutomaticReplacement": "Choosing a saved account replaces Best saved instance.",
+  "instancesNoEligibleBackup": "There are no other eligible saved instances.",
+  "instancesRepairChoices": "Replace or remove unavailable choices before saving.",
+  "instancesSaveFailed": "Could not save your instance preferences. Check the choices and try again.",
+  "instancesDownloadLimit": "New downloads use up to three attempts in total, including attempts on backup instances.",
+  "instancesChoiceSummary": "{first} first · {backup}",
+  "@instancesChoiceSummary": {
+    "placeholders": {"first": {"type": "String"}, "backup": {"type": "String"}}
+  },
+  "instancesBackupSummary": "{count, plural, one{{accounts} as backup} other{{accounts} as backups}}",
+  "@instancesBackupSummary": {
+    "placeholders": {"count": {"type": "int"}, "accounts": {"type": "String"}}
+  },
+  "instancesCurrentChoice": "{choice} ({current})",
+  "@instancesCurrentChoice": {
+    "placeholders": {"choice": {"type": "String"}, "current": {"type": "String"}}
+  },
+  "instancesBackupPosition": "{position} of {total}",
+  "@instancesBackupPosition": {
+    "placeholders": {"position": {"type": "int"}, "total": {"type": "int"}}
+  },
+  "instancesBackupMoved": "{instance} moved to position {position} of {total}.",
+  "@instancesBackupMoved": {
+    "placeholders": {"instance": {"type": "String"}, "position": {"type": "int"}, "total": {"type": "int"}}
+  },
   "playbackBackupInstance": "Playback backup instance",
   "playbackBackupInstanceOff": "Off",
   "playbackBackupInstanceUnavailable": "Selected backup instance unavailable",
   "playbackBackupInstanceHelp": "After a temporary playback failure, Music and Video can try the same recording once on a backup. Add an instance in Manage servers or use one shared by another profile. Best saved instance ranks this profile’s instances. Music searches and artist pages use the selected instance. Downloads use their original instance.",
   "playbackBackupInstanceBest": "Best saved instance",
   "playbackBackupSharing": "Share instances for playback retries",
-  "playbackBackupSharingHelp": "Other profiles on this device can select this profile’s saved instances as a playback backup.",
+  "playbackBackupSharingHelp": "Other profiles on this device can select this profile’s saved instances as backups for eligible public playback. Turn this off to revoke access.",
   "playbackBackupSharedChoice": "{profile} · {instance}",
   "@playbackBackupSharedChoice": {
     "placeholders": {
@@ -313,7 +354,7 @@
     }
   },
   "playbackBackendRetries": "Alternate backend attempts",
-  "playbackBackendRetriesHelp": "Choose 0–4 alternate backends to try on the selected instance during Music or Video playback. The default is 2. With 0, an eligible failure can go straight to your playback backup.",
+  "playbackBackendRetriesHelp": "Choose 0–4 alternate backends to try during Music or Video playback before moving to an eligible backup. The default is 2.",
   "playbackReliability": "Playback reliability",
   "playbackReliabilityEmpty": "No playback attempts recorded",
   "playbackReliabilityCounts": "{successes} started · {failures} failed",
@@ -1050,7 +1091,7 @@
   "downloadFailureIncompleteMedia": "The media transfer ended before Videre received the entire file.",
   "downloadFailureInvalidRange": "The selected instance returned an invalid byte range for the media file.",
   "downloadFailureConnection": "Could not connect to the selected instance or keep the connection open.",
-  "downloadFailureOrigin": "The instance sent this download to a host that is not allowed for downloads. Review Media companion hosts in Manage servers.",
+  "downloadFailureOrigin": "The instance sent this download to a host that is not allowed for downloads. Review Media companion hosts in Settings → Instances → Manage saved accounts.",
   "downloadFailureEncoding": "Could not prepare the downloaded media file.",
   "downloadFailureSponsorEdit": "Could not retrieve or apply the SponsorBlock segments. Retry the download.",
   "downloadFailureSave": "Could not save the download. Check the destination and available space.",
@@ -1642,7 +1683,7 @@
   "instanceRateLimitedHelp": "This instance is receiving too many requests. Wait a little, then retry, or choose another instance.",
   "instanceRetryAfterHelp": "This instance asked you to wait {seconds} seconds before retrying. You can also choose another instance.",
   "@instanceRetryAfterHelp": {"placeholders": {"seconds": {"type": "int"}}},
-  "instanceUnauthorizedHelp": "This instance requires authorization. Check its credentials in Manage servers or choose another instance.",
+  "instanceUnauthorizedHelp": "This instance requires authorization. Check its credentials in Settings → Instances → Manage saved accounts or choose another instance.",
   "instanceForbiddenHelp": "This instance denied API access. It may restrict apps or your connection. Try another instance or open it in your browser.",
   "instanceBrowserChallengeHelp": "This instance returned a browser page instead of video data. Try opening it in your browser, or choose another instance.",
   "instanceInvalidResponseHelp": "This instance returned empty or invalid video data. Retry, or choose another instance.",
@@ -1666,7 +1707,7 @@
   "setupDirectoryDescription": "Choose from the official list, then test the connection before saving.",
   "enterInstanceAddress": "Enter an instance address",
   "setupAddressDescription": "Paste a public address or enter your own server. We will test it before saving.",
-  "setupInstanceAvailability": "Public instances can be busy or unavailable. You can switch later in Settings → Manage servers. Accounts stay with the instance where you created them.",
+  "setupInstanceAvailability": "Public instances can be busy or unavailable. You can switch later in Settings → Instances → Manage saved accounts. Accounts stay with the instance where you created them.",
   "setupTvDescription": "Videre uses an Invidious instance to find and play videos. No account is required. Enter a public instance address or your own server below.",
   "remoteControlTitle": "Send to TV / remote control",
   "remoteInstructions": "Use Videre on both devices, on a trusted local Wi-Fi network. Commands use unencrypted local HTTP. Keep Videre in the foreground.",

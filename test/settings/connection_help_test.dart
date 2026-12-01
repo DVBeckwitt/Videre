@@ -1,6 +1,8 @@
 import 'dart:async';
 
+import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app;
 import 'package:clipious/network/nerdvpn_access.dart';
@@ -10,9 +12,11 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/services/gateway_auth.dart';
 import 'package:clipious/settings/views/components/server_account_dialogs.dart';
 import 'package:clipious/settings/views/screens/add_server.dart';
+import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -20,6 +24,8 @@ import 'package:http/testing.dart';
 import 'package:url_launcher_platform_interface/link.dart';
 // ignore: depend_on_referenced_packages
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
+
+import '../test_app_cubit.dart';
 
 class _Launcher extends UrlLauncherPlatform {
   final calls = <({String url, LaunchOptions options})>[];
@@ -75,8 +81,9 @@ void main() {
     await db.close();
   });
 
-  Future<void> pumpHelp(WidgetTester tester, {String? videoId}) async {
-    await tester.pumpWidget(MaterialApp(
+  Future<void> pumpHelp(WidgetTester tester,
+      {String? videoId, AppCubit? appCubit}) async {
+    final material = MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
       home: Scaffold(body: Builder(builder: (context) {
@@ -85,10 +92,34 @@ void main() {
                 AddServerScreen.showConnectionHelp(context, videoId: videoId),
             child: const Text('Help'));
       })),
-    ));
+    );
+    await tester.pumpWidget(appCubit == null
+        ? material
+        : BlocProvider.value(value: appCubit, child: material));
     await tester.tap(find.text('Help'));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('Choose instance opens Instances settings without a request',
+      (tester) async {
+    final appCubit = TestAppCubit(AppState(0, server, HomeLayout()));
+    appCubit.intentDataStreamSubscription = const Stream.empty().listen((_) {});
+    addTearDown(appCubit.close);
+    var requests = 0;
+    service = Service(httpClient: MockClient((_) async {
+      requests++;
+      return http.Response('unexpected request', 500);
+    }));
+    await pumpHelp(tester, appCubit: appCubit);
+    await tester.tap(find.text('Choose instance'));
+    for (var attempt = 0; attempt < 8; attempt++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    expect(find.byType(InstancesScreen), findsOneWidget);
+    expect(find.text('Manage saved accounts'), findsOneWidget);
+    expect(requests, 0);
+  });
 
   Future<void> pumpError(WidgetTester tester, Object error,
       {Locale? locale, bool savedAccount = false}) async {

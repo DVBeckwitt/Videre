@@ -14,6 +14,7 @@ import '../../../feedback/views/open_feedback.dart';
 import '../../../downloads/views/components/download_folder.dart';
 import '../../states/settings.dart';
 import '../components/music_provider_settings.dart';
+import 'instances.dart';
 import 'network_proxy.dart';
 import 'release_notes.dart';
 import 'settings_search.dart';
@@ -30,10 +31,6 @@ settingsTheme(ColorScheme colorScheme) => SettingsThemeData(
 @RoutePage()
 class SettingsScreen extends StatelessWidget {
   const SettingsScreen({super.key});
-
-  manageServers(BuildContext context) {
-    AutoRouter.of(context).push(const ManageServersRoute());
-  }
 
   openAppLogs(BuildContext context) {
     AutoRouter.of(context).push(const AppLogsRoute());
@@ -114,14 +111,16 @@ class SettingsScreen extends StatelessWidget {
                   ),
                   SettingsTile.navigation(
                     leading: const Icon(Icons.cloud_queue),
-                    title: Text(locals.manageServers),
+                    key: const ValueKey('open-instances-settings'),
+                    title: Text(locals.instances),
                     description: BlocBuilder<AppCubit, AppState>(
                         buildWhen: (previous, current) =>
                             previous.server != current.server,
                         builder: (context, app) => Text(app.server != null
                             ? locals.currentServer(app.server!.url)
-                            : "")),
-                    onPressed: manageServers,
+                            : locals.instancesSummary)),
+                    onPressed: (context) =>
+                        openInstancesSettings(context, television: false),
                   ),
                   SettingsTile.navigation(
                     leading: const Icon(Icons.vpn_lock_outlined),

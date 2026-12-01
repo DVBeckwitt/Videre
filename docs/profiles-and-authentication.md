@@ -23,26 +23,44 @@ a remaining profile. Saved sign-ins and background notification data are retired
 before local records are removed. Other profiles and device-wide settings are
 preserved. If cleanup fails, the profile remains listed so deletion can be retried.
 
-## Playback and subscription accounts
+## Instances and subscription accounts
+
+Open **Settings → Instances** on phone, tablet, or TV to see your current
+instance, manage saved accounts, and choose a first instance and backups for
+**Video playback**, **Music**, and **Downloads**. **Use current instance**
+follows the profile's selected account. Choosing a saved account pins that
+activity to the specific account, including when multiple accounts share one
+address. Back closes an editor without applying unsaved changes. Changes apply
+to the next operation.
+
+Video playback choices apply to starting public Watch videos and to Listen
+within that playback session. Video browsing stays with the current instance.
+Public Music search, artist pages, discovery, and playback use the Music
+first choice. Music backups apply to eligible public playback failures.
+Downloads choices apply to new eligible video and Music jobs. Existing jobs
+retain their saved source and completed files remain available.
+
+Video and Music can use **Best saved instance** to choose one eligible backup
+from the active profile. An ordered list uses the accounts you choose.
+Primary choices, Music catalog requests, and downloads use the active person's
+own saved accounts. To let another profile use your saved instances as Video or
+Music playback backups, open **Instances → Playback recovery** in your profile
+and enable **Share instances for playback retries**. Turning it off withdraws
+the grant. An unavailable backup stays visible in its activity editor, where
+you can replace or remove it.
+
+**Instances → Playback recovery** holds **Alternate backend attempts**, with
+a limit of zero to four and a default of two. These attempts try alternative
+backends within an instance. **Playback reliability** shows successful starts
+and retry-eligible failures for saved instances and their configured backends.
+Videre keeps the counts in the active profile and uses them to rank eligible
+choices for **Best saved instance**.
 
 In **Settings → Profiles**, **Subscription account** sets which saved sign-in
 provides channel follows and the subscription feed. **Use the selected
-instance** follows your playback selection. Background subscription alerts
-are available when the subscription account is also the selected instance
-account.
-
-**Alternate backend attempts** sets a limit of zero to four for the selected
-instance. The default is two. **Playback backup instance** is off by default.
-Choose a saved instance or **Best saved instance** to try the same media on
-one backup after eligible Watch, Music, or Listen recovery attempts.
-To use an instance from another profile, turn on **Share instances for
-playback retries** in that profile. Then open your active profile and
-choose that profile's instance under **Playback backup instance**. The
-active profile keeps the queue, playback history, and subscriptions. Turning
-sharing off withdraws access to that backup.
-**Playback reliability** shows successful starts and retry-eligible playback
-failures for each saved instance and its configured backends. Videre saves
-these counts in the active profile and uses them to rank eligible retries.
+instance** follows the profile's current account. Background subscription
+alerts are available when the subscription account is also the current
+instance account.
 
 ## Storage and migration
 
@@ -57,6 +75,14 @@ remain device settings.
 Identity-sensitive operations require the original account ID. Deleting a legacy
 account cannot redirect its downloads, pending authentication, or settings edits
 to another account at the same server address.
+
+On upgrade, Video and Music follow the current instance and keep any named,
+shared, or **Best saved instance** playback backup from the old Profiles
+setting. Downloads start with **Use current instance** and **No backups**.
+Each activity follows that upgrade default until you save its editor. Saving
+**No backups** overrides the old choice for that activity. Upgrading leaves
+existing download jobs and completed files with their original owners and
+sources.
 
 Asynchronous writes and downloads capture their originating person and account.
 A switch pauses playback, drains active download operations, refreshes the worker
@@ -175,8 +201,8 @@ address support managed API keys. Clearnet browser sign-in uses PKCE and the
 Existing clearnet accounts can sign in again to grant this scope, or enter a
 manual key in account settings.
 
-For an ordinary HTTPS NerdVPN account, open **Settings → Manage servers**,
-select the account, and choose **Sign in to NerdVPN**. With Videre's network
+For an ordinary HTTPS NerdVPN account, open **Settings → Instances →
+Manage saved accounts**, select the account, and choose **Sign in to NerdVPN**. With Videre's network
 proxy off, the sign-in dialog offers **Sign in with browser**. This opens Android's default browser, or its
 browser chooser when no default is set, so NerdVPN's JavaScript check can run.
 The browser uses its own cookies, network settings, and destination policy;

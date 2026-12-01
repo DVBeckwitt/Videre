@@ -105,9 +105,8 @@ abstract final class InstanceActivityPreferences {
     final choice =
         (preference ?? InstanceActivityPreferences.preference(owner, activity))
             .primaryChoice;
-    final account = choice == null
-        ? (current?.profileId == owner.profileId ? current : null)
-        : resolveChoice(owner, choice);
+    final id = choice ?? (current == null ? null : choiceId(current));
+    final account = id == null ? null : resolveChoice(owner, id);
     return account != null && _origin(account) != null ? account : null;
   }
 
