@@ -487,6 +487,16 @@
     "description": "Title to force full screen to landscape"
   },
   "downloads": "التنزيلات",
+  "music": "الموسيقى",
+  "musicSettingsSummary": "التشغيل وقائمة الانتظار والمظهر والتنزيلات",
+  "musicSettingsSummaryWithoutDownloads": "التشغيل وقائمة الانتظار والمظهر",
+  "musicSettingsPlaybackAndSound": "التشغيل والصوت",
+  "musicSettingsQueueAndControls": "قائمة الانتظار وعناصر التحكم",
+  "musicSettingsPlayerAppearance": "مظهر المشغّل",
+  "musicSettingsLibraryAndPrivacy": "المكتبة والخصوصية",
+  "musicSettingsDownloadsAndStorage": "التنزيلات والتخزين",
+  "musicSettingsInstance": "خادم الموسيقى",
+  "musicSettingsDownloadsInstance": "خادم التنزيلات",
   "@downloads": {
     "description": "Downloads"
   },

@@ -3,6 +3,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../music/models/song_transition.dart';
+import '../../../player/states/player.dart';
 import '../../../utils.dart' show selectKeys;
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../../utils/views/tv/components/tv_text_field.dart';
@@ -10,6 +11,8 @@ import '../../models/general_settings_search_entries.dart';
 import '../../models/music_settings_search_entries.dart';
 import '../../models/settings_search_entry.dart';
 import '../../states/settings.dart';
+import '../components/music_settings_instance_links.dart';
+import 'music_settings.dart';
 
 final _remoteSelectShortcuts = <ShortcutActivator, Intent>{
   for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
@@ -54,9 +57,9 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
     _inputFocus.requestFocus();
   }
 
-  void _openResult(SettingsSearchEntry entry) {
+  Future<void> _openResult(SettingsSearchEntry entry) {
     if (!widget.television) _inputFocus.unfocus();
-    Navigator.of(context).push<void>(MaterialPageRoute(
+    return Navigator.of(context).push<void>(MaterialPageRoute(
       builder: (_) => _SettingsSearchDestination(entry: entry),
     ));
   }
@@ -66,6 +69,12 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
     final locals = AppLocalizations.of(context)!;
     final television = widget.television;
     final query = _query.text.trim();
+    final instanceLinks = MusicSettingsInstanceLinks.maybeOf(context);
+    final (showTransitionDuration, showVolumeRise) =
+        context.select((SettingsCubit cubit) => (
+              cubit.state.songTransitionMode != SongTransitionMode.seamless,
+              cubit.state.musicPauseAtZeroVolume,
+            ));
     final results = query.isEmpty
         ? const <SettingsSearchEntry>[]
         : searchSettings(query, [
@@ -73,9 +82,17 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
               locals,
               television: television,
               direction: Directionality.of(context),
-              showTransitionDuration: context.select((SettingsCubit cubit) =>
-                  cubit.state.songTransitionMode !=
-                  SongTransitionMode.seamless),
+              showTransitionDuration: showTransitionDuration,
+              showVolumeRise: showVolumeRise,
+              showReplayGain: context
+                      .read<PlayerCubit?>()
+                      ?.musicSound
+                      .replayGainSupported ??
+                  false,
+              showMusicInstance: instanceLinks?.openMusic != null,
+              showDownloadsInstance:
+                  !television && instanceLinks?.openDownloads != null,
+              showDownloadFolder: showsMusicDownloadFolder,
             ),
             ...generalSettingsSearchEntries(locals, television: television),
           ]);
@@ -137,11 +154,10 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
                 itemCount: results.length,
                 itemBuilder: (context, index) {
                   final entry = results[index];
-                  return ListTile(
+                  return _SettingsSearchResult(
                     key: ValueKey('settings-search-result-${entry.id}'),
-                    title: Text(entry.title),
-                    subtitle: Text(entry.category),
-                    onTap: () => _openResult(entry),
+                    entry: entry,
+                    open: () => _openResult(entry),
                   );
                 },
               ),
@@ -158,6 +174,43 @@ class _SettingsSearchScreenState extends State<SettingsSearchScreen> {
           : content,
     );
   }
+}
+
+class _SettingsSearchResult extends StatefulWidget {
+  final SettingsSearchEntry entry;
+  final Future<void> Function() open;
+
+  const _SettingsSearchResult({
+    super.key,
+    required this.entry,
+    required this.open,
+  });
+
+  @override
+  State<_SettingsSearchResult> createState() => _SettingsSearchResultState();
+}
+
+class _SettingsSearchResultState extends State<_SettingsSearchResult> {
+  final _focusNode = FocusNode();
+
+  @override
+  void dispose() {
+    _focusNode.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => ListTile(
+        focusNode: _focusNode,
+        title: Text(widget.entry.title),
+        subtitle: Text(widget.entry.category),
+        onTap: () async {
+          await widget.open();
+          if (context.mounted && ModalRoute.of(context)?.isCurrent == true) {
+            _focusNode.requestFocus();
+          }
+        },
+      );
 }
 
 class _SettingsSearchDestination extends StatefulWidget {
