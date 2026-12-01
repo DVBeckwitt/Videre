@@ -152,6 +152,7 @@ internal class RiverPlayer(
     private val eventChannel: EventChannel,
     private val textureEntry: SurfaceTextureEntry,
     customDefaultLoadControl: CustomDefaultLoadControl?,
+    videoOutputEnabled: Boolean,
     result: MethodChannel.Result
 ) {
     private val exoPlayer: ExoPlayer?
@@ -205,7 +206,7 @@ internal class RiverPlayer(
             .build()
         workManager = WorkManager.getInstance(context)
         workerObserverMap = HashMap()
-        setupVideoPlayer(eventChannel, textureEntry, result)
+        setupVideoPlayer(eventChannel, textureEntry, videoOutputEnabled, result)
     }
 
     fun setDataSource(
@@ -597,7 +598,10 @@ internal class RiverPlayer(
     }
 
     private fun setupVideoPlayer(
-        eventChannel: EventChannel, textureEntry: SurfaceTextureEntry, result: MethodChannel.Result
+        eventChannel: EventChannel,
+        textureEntry: SurfaceTextureEntry,
+        videoOutputEnabled: Boolean,
+        result: MethodChannel.Result
     ) {
         eventChannel.setStreamHandler(
             object : EventChannel.StreamHandler {
@@ -610,7 +614,7 @@ internal class RiverPlayer(
                 }
             })
         surface = Surface(textureEntry.surfaceTexture())
-        exoPlayer?.setVideoSurface(surface)
+        setVideoOutputEnabled(videoOutputEnabled)
         setAudioAttributes(exoPlayer, true)
         exoPlayer?.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
@@ -667,6 +671,12 @@ internal class RiverPlayer(
         val reply: MutableMap<String, Any> = HashMap()
         reply["textureId"] = textureEntry.id()
         result.success(reply)
+    }
+
+    fun setVideoOutputEnabled(enabled: Boolean) {
+        // A Flutter texture may stop consuming frames with the screen off.
+        // Keep the existing player and audio running without that output.
+        exoPlayer?.setVideoSurface(if (enabled) surface else null)
     }
 
     fun sendBufferingUpdate(isFromBufferingStart: Boolean) {
