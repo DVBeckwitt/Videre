@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_host_approval.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
@@ -30,6 +31,7 @@ import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -4251,6 +4253,397 @@ void main() {
         expect(saved.downloadFailureReason, DownloadFailureReason.origin);
         expect(await File(await saved.downloadPath).exists(), isFalse);
       }
+    });
+  }
+
+  for (final (enabled, direct) in [
+    (false, false),
+    (true, false),
+    (true, true)
+  ]) {
+    test(
+        'queued audio checks companion download consent (enabled=$enabled, direct=$direct)',
+        () async {
+      mockMediaCompanionTransport();
+      const tls =
+          'submodules/flutter/packages/flutter_tools/test/data/asset_test/tls_cert';
+      final fixture = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          SecurityContext()
+            ..useCertificateChain('$tls/dummy-cert.pem')
+            ..usePrivateKey('$tls/dummy-key.pem'));
+      addTearDown(() => fixture.close(force: true));
+      final server = Server(
+          id: 'companion-download',
+          url: 'https://watch.example:${fixture.port}',
+          customHeaders: {
+            'X-Instance-Key': 'fixture',
+            HttpHeaders.userAgentHeader: 'Instance agent',
+          });
+      final companion = 'https://media.example:${fixture.port}';
+      await db.useServer(server);
+      await db.setMediaCompanionOrigin(server, companion, enabled: true);
+      if (enabled) {
+        await setMediaCompanionDownloads(db, server, enabled: true);
+      }
+      final job = video.copyWith(accountId: server.accountId, audioOnly: true);
+      await db.upsertDownload(job);
+      const bytes = [32, 12, 23, 34];
+      final destinations = <String>[];
+      final headers = <(String?, String?, String?, String?)>[];
+      fixture.listen((request) async {
+        final host = request.headers.value(HttpHeaders.hostHeader)!;
+        destinations.add(host);
+        headers.add((
+          request.headers.value('X-Instance-Key'),
+          request.headers.value(HttpHeaders.cookieHeader),
+          request.headers.value(HttpHeaders.userAgentHeader),
+          request.headers.value(HttpHeaders.acceptEncodingHeader)
+        ));
+        if (host.startsWith('watch.example')) {
+          request.response.statusCode = HttpStatus.temporaryRedirect;
+          request.response.headers
+              .set(HttpHeaders.locationHeader, '$companion/videoplayback');
+        } else if (request.headers.value(HttpHeaders.userAgentHeader) ==
+            'Videre') {
+          request.response.headers.contentType = ContentType('audio', 'webm');
+          request.response.add(bytes);
+        } else {
+          request.response.statusCode = HttpStatus.forbidden;
+        }
+        await request.response.close();
+      });
+      service = _DownloadService((id) async => Video(
+            videoId: id,
+            adaptiveFormats: [
+              AdaptiveFormat(
+                  null,
+                  '128000',
+                  null,
+                  '${direct ? companion : server.url}/videoplayback',
+                  '251',
+                  'audio/webm',
+                  '4',
+                  '1',
+                  '',
+                  'webm',
+                  'opus',
+                  null,
+                  null)
+            ],
+          ));
+
+      var prompts = 0;
+      await manager.close();
+      manager = DownloadManagerCubit(const DownloadManagerState(), _Player(),
+          requestDownloadHostApproval: (_, __) async {
+        prompts++;
+        return DownloadHostApproval.once;
+      });
+      await HttpOverrides.runZoned(() async {
+        await manager.setWifiOnly(false);
+        await waitFor((state) =>
+            state.videos.single.downloadComplete ||
+            state.videos.single.downloadFailed);
+      }, createHttpClient: (context) {
+        final client = _DirectHttpOverrides().createHttpClient(context);
+        client.findProxy = (_) => 'DIRECT';
+        client.connectionFactory = (uri, _, __) async {
+          expect(uri.port, fixture.port);
+          expect(uri.host, isIn(['watch.example', 'media.example']));
+          final socket = await Socket.startConnect(
+              InternetAddress.loopbackIPv4, fixture.port);
+          return ConnectionTask.fromSocket(
+              socket.socket.then((value) => SecureSocket.secure(value,
+                  host: uri.host, onBadCertificate: (_) => true)),
+              socket.cancel);
+        };
+        return GatewayHttpClient(client,
+            resolve: (_, __) async => const GatewayResolvedSession(
+                enabled: true, needsSignIn: false, cookies: 'SID=fixture'),
+            updateSessionFromResponse: false);
+      });
+
+      final saved = db.getDownloadByVideoId(job.videoId)!;
+      expect(prompts, 0);
+      expect(
+          destinations,
+          [
+            if (!direct) 'watch.example:${fixture.port}',
+            if (enabled) 'media.example:${fixture.port}',
+          ],
+          reason: '${saved.downloadFailureReason}');
+      expect(headers, [
+        if (!direct) ('fixture', 'SID=fixture', 'Instance agent', 'identity'),
+        if (enabled) (null, null, 'Videre', 'identity'),
+      ]);
+      expect(saved.downloadComplete, enabled);
+      if (enabled) {
+        expect(await File(await saved.downloadPath).readAsBytes(), bytes);
+      } else {
+        expect(saved.downloadFailureReason, DownloadFailureReason.origin);
+        expect(await File(await saved.downloadPath).exists(), isFalse);
+      }
+    });
+  }
+
+  for (final (decision, direct, audioOnly, reconnect) in [
+    (null, false, true, false),
+    (DownloadHostApproval.once, false, true, false),
+    (DownloadHostApproval.once, true, true, false),
+    (DownloadHostApproval.once, false, false, false),
+    (DownloadHostApproval.once, false, true, true),
+    (DownloadHostApproval.always, false, true, false),
+  ]) {
+    test(
+        'manual download asks before opening the media host ($decision, direct=$direct, audioOnly=$audioOnly, reconnect=$reconnect)',
+        () async {
+      await manager.close();
+      await db.deleteDownload(video);
+      const tls =
+          'submodules/flutter/packages/flutter_tools/test/data/asset_test/tls_cert';
+      final fixture = await HttpServer.bindSecure(
+          InternetAddress.loopbackIPv4,
+          0,
+          SecurityContext()
+            ..useCertificateChain('$tls/dummy-cert.pem')
+            ..usePrivateKey('$tls/dummy-key.pem'));
+      addTearDown(() => fixture.close(force: true));
+      final authorization =
+          'Basic ${base64Encode(utf8.encode('fixture-user:fixture-password'))}';
+      final server =
+          Server(url: 'https://watch.example:${fixture.port}', customHeaders: {
+        'X-Instance-Key': 'fixture',
+        HttpHeaders.authorizationHeader: authorization,
+      });
+      final companion = Uri.parse('https://media.example:${fixture.port}');
+      final other = Uri.parse('https://other.example:${fixture.port}');
+      const nextId = 'second-job';
+      const otherId = 'different-host';
+      const bytes = [32, 12, 23, 34];
+      await db.useServer(server);
+      final account = await db.getCurrentlySelectedServer();
+      final requests = <(String, String?, String?, String?)>[];
+      final mediaParts = <String>[];
+      final mediaRanges = <String?>[];
+      final releasePartial = Completer<void>();
+      final network = StreamController<DownloadConnectivity>.broadcast();
+      addTearDown(() async {
+        if (!releasePartial.isCompleted) releasePartial.complete();
+        await network.close();
+      });
+      final instance = Uri.parse(server.url).authority;
+      fixture.listen((request) async {
+        final host = request.headers.value(HttpHeaders.hostHeader)!;
+        final part = request.uri.queryParameters['part']!;
+        final destination =
+            request.uri.pathSegments.last == otherId ? other : companion;
+        requests.add((
+          host,
+          request.headers.value('X-Instance-Key'),
+          request.headers.value(HttpHeaders.cookieHeader),
+          request.headers.value(HttpHeaders.authorizationHeader),
+        ));
+        try {
+          if (host == instance) {
+            final response = request.response;
+            if (request.headers.value(HttpHeaders.authorizationHeader) ==
+                authorization) {
+              response.statusCode = HttpStatus.temporaryRedirect;
+              response.headers.set(HttpHeaders.locationHeader,
+                  '${destination.origin}/videoplayback?signature=fixture&part=$part');
+            } else {
+              response.statusCode = HttpStatus.unauthorized;
+              response.headers.set(
+                  HttpHeaders.wwwAuthenticateHeader, 'Basic realm="Fixture"');
+            }
+          } else {
+            mediaParts.add(part);
+            final range = request.headers.value(HttpHeaders.rangeHeader);
+            mediaRanges.add(range);
+            final response = request.response;
+            response.headers.contentType =
+                ContentType(part == '251' ? 'audio' : 'video', 'webm');
+            if (reconnect && mediaRanges.length == 1) {
+              response.bufferOutput = false;
+              response.add(bytes.take(2).toList());
+              await response.flush();
+              await releasePartial.future;
+              response.add(bytes.skip(2).toList());
+            } else if (reconnect && range == 'bytes=2-') {
+              response.statusCode = HttpStatus.partialContent;
+              response.headers
+                  .set(HttpHeaders.contentRangeHeader, 'bytes 2-3/4');
+              response.add(bytes.skip(2).toList());
+            } else {
+              response.add(bytes);
+            }
+          }
+          await request.response.close();
+        } on IOException {
+          if (!reconnect) rethrow;
+        }
+      });
+      service = _DownloadService((id) async {
+        final base = direct ? companion.origin : server.url;
+        AdaptiveFormat track(String itag, String type, String encoding,
+                [String? quality]) =>
+            AdaptiveFormat(
+                null,
+                '128000',
+                null,
+                '$base/videoplayback/$id?signature=fixture&part=$itag',
+                itag,
+                '$type/webm',
+                '${bytes.length}',
+                '1',
+                '',
+                'webm',
+                encoding,
+                quality,
+                quality);
+        return Video(videoId: id, adaptiveFormats: [
+          track('251', 'audio', 'opus'),
+          if (!audioOnly) track('243', 'video', 'vp9', '720p'),
+        ]);
+      });
+      if (!audioOnly) {
+        const mux = MethodChannel('flutter.arthenica.com/ffmpeg_kit');
+        const events = MethodChannel('flutter.arthenica.com/ffmpeg_kit_event');
+        late String output;
+        messenger.setMockMethodCallHandler(events, (_) async => null);
+        messenger.setMockMethodCallHandler(mux, (call) async {
+          switch (call.method) {
+            case 'ffmpegSession':
+              output = (call.arguments['arguments'] as List).last as String;
+              return {'sessionId': 1};
+            case 'ffmpegSessionExecute':
+              await File(output).writeAsBytes(bytes);
+              return null;
+            case 'abstractSessionGetReturnCode':
+              return 0;
+            default:
+              return null;
+          }
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(mux, null);
+          messenger.setMockMethodCallHandler(events, null);
+        });
+      }
+
+      final firstPrompt = Completer<void>();
+      final firstAnswer = Completer<DownloadHostApproval?>();
+      final prompts = <Uri>[];
+      final connections = <String>[];
+      await HttpOverrides.runZoned(() async {
+        manager = DownloadManagerCubit(const DownloadManagerState(), _Player(),
+            readConnectivity: () async => (wifi: false, online: true),
+            connectivityChanges: network.stream,
+            requestDownloadHostApproval: (origin, cancelled) async {
+              prompts.add(origin);
+              if (prompts.length == 1) {
+                firstPrompt.complete();
+                return Future.any([
+                  firstAnswer.future,
+                  cancelled.then<DownloadHostApproval?>((_) => null)
+                ]);
+              }
+              return DownloadHostApproval.once;
+            });
+        await manager.setWifiOnly(false);
+        expect(await manager.addDownload(video.videoId, audioOnly: audioOnly),
+            isTrue);
+        await firstPrompt.future.timeout(const Duration(seconds: 5));
+        expect(prompts, [companion]);
+        expect(connections, direct ? isEmpty : ['watch.example']);
+        firstAnswer.complete(decision);
+
+        if (reconnect) {
+          await waitFor((state) => state.totalProgress > 0);
+          network.add((wifi: false, online: false));
+          await waitFor((state) =>
+              !state.networkConnected && state.downloadProgresses.isEmpty);
+          expect(mediaRanges, [null]);
+          releasePartial.complete();
+          network.add((wifi: false, online: true));
+        }
+
+        Future<void> waitForCompleted(String id) async {
+          await waitFor((state) => state.videos
+              .any((row) => row.videoId == id && row.downloadComplete));
+          final result = db.getDownloadByVideoId(id)!;
+          expect(await File(await result.downloadPath).readAsBytes(), bytes);
+        }
+
+        if (decision == null) {
+          await waitFor((state) =>
+              state.pausedVideoIds.contains(video.videoId) &&
+              state.downloadProgresses.isEmpty);
+          expect(connections, ['watch.example']);
+          final paused = db.getDownloadByVideoId(video.videoId)!;
+          expect(paused.downloadComplete, isFalse);
+          expect(paused.downloadFailed, isFalse);
+          expect(await File(await paused.downloadPath).exists(), isFalse);
+          await manager.retryDownload(paused);
+          await waitForCompleted(video.videoId);
+          expect(prompts, [companion, companion]);
+        } else {
+          await waitForCompleted(video.videoId);
+          if (reconnect) {
+            expect(mediaRanges, [null, 'bytes=2-']);
+            expect(prompts, [companion]);
+          }
+          expect(allowsMediaCompanionDownloadUrl(db, account, companion),
+              decision == DownloadHostApproval.always);
+          expect(
+              await manager.addDownload(nextId, audioOnly: audioOnly), isTrue);
+          await waitForCompleted(nextId);
+          expect(prompts, [
+            companion,
+            if (decision != DownloadHostApproval.always) companion,
+          ]);
+          if (decision == DownloadHostApproval.always) {
+            expect(
+                allowsMediaCompanionDownloadUrl(db, account, other), isFalse);
+            expect(await manager.addDownload(otherId, audioOnly: true), isTrue);
+            await waitForCompleted(otherId);
+            expect(prompts, [companion, other]);
+          }
+          if (!audioOnly) {
+            expect(mediaParts, ['251', '243', '251', '243']);
+          }
+        }
+        final outside = requests.where((request) => request.$1 != instance);
+        expect(requests.where((request) => request.$1 == instance),
+            everyElement((instance, 'fixture', 'SID=fixture', authorization)));
+        expect(outside, isNotEmpty);
+        for (final request in outside) {
+          expect(request.$2, isNull);
+          expect(request.$3, isNull);
+          expect(request.$4, isNull);
+        }
+      }, createHttpClient: (context) {
+        final client = _DirectHttpOverrides().createHttpClient(context);
+        client.findProxy = (_) => 'DIRECT';
+        client.connectionFactory = (uri, _, __) async {
+          expect(uri.port, fixture.port);
+          expect(uri.host,
+              isIn(['watch.example', 'media.example', 'other.example']));
+          connections.add(uri.host);
+          final socket = await Socket.startConnect(
+              InternetAddress.loopbackIPv4, fixture.port);
+          return ConnectionTask.fromSocket(
+              socket.socket.then((value) => SecureSocket.secure(value,
+                  host: uri.host, onBadCertificate: (_) => true)),
+              socket.cancel);
+        };
+        return GatewayHttpClient(client,
+            resolve: (_, __) async => const GatewayResolvedSession(
+                enabled: true, needsSignIn: false, cookies: 'SID=fixture'),
+            updateSessionFromResponse: false);
+      });
     });
   }
 

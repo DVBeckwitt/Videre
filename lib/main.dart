@@ -23,6 +23,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/services/download_notifications.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
+import 'package:clipious/downloads/views/components/download_host_approval.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/http_overrides.dart';
 import 'package:clipious/media_handler.dart';
@@ -114,7 +115,19 @@ Future<void> main() async {
       ownAudioDecoder:
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android && !isTv);
   final downloads = DownloadManagerCubit(const DownloadManagerState(), player,
-      musicPrefetchPolicy: MusicPrefetchNetworkPolicy.instance);
+      musicPrefetchPolicy: MusicPrefetchNetworkPolicy.instance,
+      requestDownloadHostApproval: (origin, cancelled) async {
+    final context = appRouter.navigatorKey.currentState?.overlay?.context;
+    if (context == null ||
+        !context.mounted ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        app.isClosed ||
+        app.state.globalLoading ||
+        app.state.sessionRecoveryRequired) {
+      return null;
+    }
+    return showDownloadHostApproval(context, origin, cancelled: cancelled);
+  });
   final downloadNotifications =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android
           ? DownloadNotifications.android(notificationLocale)

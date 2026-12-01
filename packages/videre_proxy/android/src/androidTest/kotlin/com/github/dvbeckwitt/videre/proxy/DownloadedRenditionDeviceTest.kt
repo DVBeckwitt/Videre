@@ -130,6 +130,37 @@ class DownloadedRenditionDeviceTest {
         assertEquals(1, rendition.verificationCount)
     }
 
+    @Test fun rangesCrossVerifiedBlocksAndRejectAChangedShortTailBeforeCopying() {
+        val blockSize = 64 * 1024
+        val data = ByteArray(2 * blockSize + 17) { (it % 239).toByte() }
+        media.writeBytes(data)
+        val uri = Uri.fromFile(media).toString()
+        val hash = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
+        val download = DownloadedRenditionDescriptor.parse(descriptor(hash = hash) + ("byteLength" to data.size.toLong()), uri)!!
+        val rendition = DownloadedRendition(context, PlaybackCacheIdentity.parse(identity(), remote), download)
+        val factory = DataSource.Factory { rendition.source { } }
+        val start = blockSize - 3
+        assertArrayEquals(data.copyOfRange(start, data.size),
+            read(factory, position = start.toLong(), length = (data.size - start).toLong()))
+        assertArrayEquals(data.copyOfRange(data.size - 1, data.size),
+            read(factory, position = data.lastIndex.toLong(), length = 1))
+
+        // Change another byte of the tail after opening the new range. The requested
+        // last byte still matches, so comparing only the requested byte is insufficient.
+        val source = factory.createDataSource()
+        val destination = byteArrayOf(42)
+        try {
+            source.open(DataSpec.Builder().setUri(uri).setPosition(data.lastIndex.toLong()).setLength(1).build())
+            java.io.RandomAccessFile(media, "rw").use {
+                it.seek(2L * blockSize)
+                it.write(data[2 * blockSize].toInt() xor 1)
+            }
+            assertThrows(LocalDownloadUnavailable::class.java) { source.read(destination, 0, 1) }
+            assertArrayEquals(byteArrayOf(42), destination)
+            assertEquals(1, rendition.verificationCount)
+        } finally { source.close() }
+    }
+
     @Test fun storageIdentityDistinguishesByteIdenticalCopiesAndRejectsMissingOrWrongOwner() {
         val uri = Uri.fromFile(media).toString()
         val before = DownloadDocumentIntegrity.probe(context, uri, null, profile, content)

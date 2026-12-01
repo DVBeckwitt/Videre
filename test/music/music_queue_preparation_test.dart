@@ -177,6 +177,72 @@ void main() {
     expect(network, ['a', 'b']);
   });
 
+  test('a cooldown expiring during a probe retries the queue in order',
+      () async {
+    var time = DateTime.utc(2026);
+    const delay = Duration(minutes: 5);
+    final network = <String>[];
+    final probes = <String>[];
+    final previous = <String>[];
+    var expireAtLastProbe = false;
+    final queue = MusicQueuePreparation<String>(
+      idOf: (entry) => entry,
+      now: () => time,
+      probe: (entry, _) async {
+        probes.add(entry);
+        if (expireAtLastProbe && entry == 'd') {
+          time = time.add(delay);
+          expireAtLastProbe = false;
+        }
+        return null;
+      },
+      warm: (entry, _) async {
+        network.add(entry);
+        if (network.length == 1) throw const MusicPreparationCooldown(delay);
+        return MusicPreparationStatus.buffered;
+      },
+      preparePrevious: (entry, _) async => previous.add(entry),
+    );
+    addTearDown(queue.dispose);
+    await queue.setWindow(['b', 'c', 'd'], previous: 'a');
+    expect(network, ['b']);
+    probes.clear();
+    expireAtLastProbe = true;
+    await queue.refresh();
+    expect(probes, ['b', 'c', 'd']);
+    expect(network, ['b']);
+    expect(previous, isEmpty);
+    await queue.refresh();
+    expect(network, ['b', 'b', 'c', 'd']);
+    expect(previous, ['a']);
+  });
+
+  testWidgets('an early cooldown timer still retries when the deadline arrives',
+      (tester) async {
+    final start = DateTime.utc(2026);
+    var now = start;
+    const delay = Duration(milliseconds: 80);
+    final requests = <String>[];
+    final queue = MusicQueuePreparation<String>(
+      idOf: (entry) => entry,
+      now: () => now,
+      probe: (_, __) async => null,
+      warm: (entry, _) async {
+        requests.add(entry);
+        if (requests.length == 1) throw const MusicPreparationCooldown(delay);
+        return MusicPreparationStatus.buffered;
+      },
+    );
+    addTearDown(queue.dispose);
+    await queue.setWindow(['b', 'c']);
+    now = start.add(delay - const Duration(microseconds: 300));
+    await tester.pump(delay);
+    expect(requests, ['b']);
+    now = start.add(delay);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(requests, ['b', 'b', 'c']);
+  });
+
   test('same failed occurrence retries only on request and probes local first',
       () async {
     final network = <String>[];

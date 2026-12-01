@@ -312,6 +312,44 @@ void main() {
     });
   });
 
+  test('a late completion cannot finish a replacement playing the same URL',
+      () async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+      handleLifecycle: false,
+      allowedScreenSleep: true,
+    ));
+    final source = BetterPlayerDataSource(
+        BetterPlayerDataSourceType.network, 'https://example.com/video.mp4',
+        videoFormat: BetterPlayerVideoFormat.other);
+    final finished = <BetterPlayerEvent>[];
+    controller.addEventsListener((event) {
+      if (event.betterPlayerEventType == BetterPlayerEventType.finished) {
+        finished.add(event);
+      }
+    });
+    try {
+      await controller.setupDataSource(source);
+      final first = platform.sources.single;
+      await controller.setupDataSource(source);
+      final current = platform.sources.last;
+      await controller.play();
+      platform.streams[current.textureId]!.add(VideoEvent(
+          key: first.source.key, eventType: VideoEventType.completed));
+      await Future<void>.delayed(Duration.zero);
+      expect(finished, isEmpty);
+      expect(controller.videoPlayerController!.value.isPlaying, isTrue);
+
+      platform.streams[current.textureId]!.add(VideoEvent(
+          key: current.source.key, eventType: VideoEventType.completed));
+      await Future<void>.delayed(Duration.zero);
+      expect(finished, hasLength(1));
+      expect(controller.videoPlayerController!.value.isPlaying, isFalse);
+    } finally {
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
+
   test('changing videos discards a pending subtitle selection', () async {
     final controller = BetterPlayerController(const BetterPlayerConfiguration(
       handleLifecycle: false,

@@ -11,6 +11,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -109,6 +110,46 @@ void main() {
     expect(await cubit.canStartDownload(), isTrue);
   });
 
+  for (final progressive in [false, true]) {
+    test(
+        'picker offers media that can be approved at transfer time '
+        '(progressive: $progressive)', () async {
+      const origin = 'https://media.example:8443';
+      final media = progressive
+          ? Video(videoId: 'video', formatStreams: [
+              FormatStream('$origin/videoplayback', '18', 'video/mp4', 'medium',
+                  'mp4', 'h264', '360p', '360p', null)
+            ])
+          : Video(videoId: 'video', adaptiveFormats: [
+              _format(url: '$origin/videoplayback'),
+              _format(
+                  type: 'video/webm',
+                  quality: '720p',
+                  url: '$origin/videoplayback'),
+              _format(
+                  type: 'video/webm',
+                  quality: '1080p',
+                  url: 'https://unknown.example/login')
+            ]);
+      service = _Metadata(() async => media);
+      final cubit = DownloadModalSheetCubit(
+          const DownloadModalSheetState(), const Video(videoId: 'video'));
+      addTearDown(cubit.close);
+      await _loaded(cubit);
+      expect(cubit.state.failed, isFalse);
+      expect(await cubit.canStartDownload(), isTrue);
+      expect(cubit.canSelectVideo, !progressive);
+      expect(
+          cubit.state.availableQualities.map((format) => format.qualityLabel),
+          progressive ? isEmpty : ['720p']);
+      final selected = await db.getCurrentlySelectedServer();
+      expect(
+          allowsMediaCompanionDownloadUrl(
+              db, selected, Uri.parse('$origin/videoplayback')),
+          isFalse);
+    });
+  }
+
   for (final failure in ['unavailable', 'missing audio', 'foreign media']) {
     test('picker recovers on another backend after $failure', () async {
       final preferred = selector.withSelection(
@@ -119,9 +160,9 @@ void main() {
         if (++attempts == 1) {
           if (failure == 'missing audio') return const Video(videoId: 'video');
           if (failure == 'foreign media') {
-            return Video(videoId: 'video', adaptiveFormats: [
-              _format(url: 'https://other.invalid/stream')
-            ]);
+            return Video(
+                videoId: 'video',
+                adaptiveFormats: [_format(url: 'https://other.invalid/login')]);
           }
           throw InvidiousServiceError('Unavailable', statusCode: 503);
         }

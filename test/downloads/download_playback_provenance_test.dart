@@ -334,6 +334,8 @@ void main() {
       _audio(url: 'https://inv.example/videoplayback?itag=250'),
       _audio(url: 'https://inv.example/videoplayback?clen=12345&clen=12346'),
       _audio(url: 'https://inv.example/videoplayback?range=0-10'),
+      _audio(url: 'https://inv.example/videoplayback/mime/audio/mp4/sq/1'),
+      _audio(url: 'https://inv.example/videoplayback/r%61nge/10-20'),
       _audio(url: 'https://inv.example/videoplayback?segment=1'),
       _audio(url: 'https://inv.example/videoplayback?lang=%FF'),
       _audio(url: 'https://inv.example/api/manifest/dash/id/song'),

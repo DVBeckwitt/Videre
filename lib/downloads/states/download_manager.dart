@@ -35,11 +35,15 @@ import '../../music/services/cached_music.dart';
 import '../../music/services/music_prefetch_network_policy.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/states/player.dart';
+import '../../network/gateway_http_client.dart';
 import '../../network/gateway_session_bridge.dart';
+import '../../network/instance_redirect_refused.dart';
+import '../models/download_host_approval.dart';
 import '../services/download_failure.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../playlists/models/playlist.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
+import '../../settings/services/media_companion_downloads.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/dearrow.dart';
@@ -132,6 +136,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   final PlayerCubit player;
   final MusicPrefetchNetworkPolicy? musicPrefetchPolicy;
   final DownloadStorage storage;
+  final Future<DownloadHostApproval?> Function(Uri, Future<void>)?
+      requestDownloadHostApproval;
   final Future<DownloadConnectivity> Function() _readConnectivity;
   final Stream<DownloadConnectivity>? _networkChanges;
   final Future<int> Function() _discoveryBudgetBytes;
@@ -154,6 +160,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   final Set<Future<void>> _mutations = {};
   final Set<String> _deleting = {};
   final Set<String> _enqueuing = {};
+  // Only in-memory, user-initiated jobs may prompt or carry a one-time grant.
+  final _downloadHostApprovals = <String, Set<(String, String, String)>>{};
   final Map<String, Object> _musicDeletionIncarnations = {};
   final Map<String, ({CancelToken token, Future<bool> result, bool edited})>
       _exports = {};
@@ -187,6 +195,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
   DownloadManagerCubit(super.initialState, this.player,
       {DownloadStorage? storage,
+      this.requestDownloadHostApproval,
       this.musicPrefetchPolicy,
       this.encodeMusic = runMusicDownloadMux,
       AudioExportProbe audioExportProbe = probeAudioExport,
@@ -252,6 +261,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   /// can finish only in its original library; switching waits for all writers.
   Future<void> pauseForProfileSwitch() async {
     _switchingProfile = true;
+    _downloadHostApprovals.clear();
     musicPrefetchPolicy?.suspend();
     if (!_closing) _discoveryOfflineChanges.value++;
     _keepingCachedMusic?.cancel();
@@ -1143,7 +1153,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           container: container,
           audioTrackId: audioTrackId,
           captionLabel: captionLabel,
-          video: video));
+          video: video,
+          userInitiated: true));
 
   MusicMetadata _musicDownloadLabels(String id, Video? video,
           [DownloadedVideo? existing]) =>
@@ -1166,7 +1177,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       String? captionLabel,
       Video? video,
       bool managedOffline = false,
-      bool privateStorage = false}) async {
+      bool privateStorage = false,
+      bool userInitiated = false}) async {
     await _ready;
     if (!_current ||
         _switchingProfile ||
@@ -1265,7 +1277,15 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           return false;
         }
       } else {
-        await library.upsertDownload(download);
+        if (userInitiated && requestDownloadHostApproval != null) {
+          _downloadHostApprovals.putIfAbsent(videoId, () => {});
+        }
+        try {
+          await library.upsertDownload(download);
+        } catch (_) {
+          _downloadHostApprovals.remove(videoId);
+          rethrow;
+        }
       }
     } finally {
       _enqueuing.remove(videoId);
@@ -1330,8 +1350,16 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         final next = _nextDownload(eligible);
         if (next == null) break;
         _activeId = next.videoId;
-        _activeJob = _download(next);
+        _activeJob = _download(next,
+            approvedForJob: _downloadHostApprovals[next.videoId]);
         await _activeJob;
+        final saved = _library.getDownloadByVideoId(next.videoId);
+        if (saved == null ||
+            saved.downloadComplete ||
+            saved.downloadFailed ||
+            saved.authenticationRequired) {
+          _downloadHostApprovals.remove(next.videoId);
+        }
         _activeId = null;
         _activeJob = null;
         if (_canUpdateOfflineMusic &&
@@ -1370,7 +1398,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     return next;
   }
 
-  Future<void> _download(DownloadedVideo video) async {
+  Future<void> _download(DownloadedVideo video,
+      {required Set<(String, String, String)>? approvedForJob}) async {
+    final canAsk = approvedForJob != null;
     final library = _library;
     var failureStage = DownloadFailureReason.metadata;
     final token = CancelToken();
@@ -1444,6 +1474,16 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       BackendPlayback? audioRoute;
       final unavailableAudioItags = <String>{};
       bool Function()? selectNextAudio;
+      bool admitsCompanion(Server server, Uri target) {
+        recovery.checkCurrent();
+        final origin =
+            mediaCompanionDownloadConsentOrigin(library, server, target);
+        return origin != null &&
+            (approvedForJob?.contains((server.accountId, server.url, origin)) ==
+                    true ||
+                allowsMediaCompanionDownloadUrl(library, server, target));
+      }
+
       Future<void> downloadFrom(BackendPlayback route) async {
         showPhase(DownloadPhase.preparing);
         if (!identical(audioRoute, route)) {
@@ -1453,6 +1493,35 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         selectNextAudio = null;
         failureStage = DownloadFailureReason.metadata;
         final server = route.server;
+        bool allowsCompanion(Uri target) => admitsCompanion(server, target);
+        bool canUseCompanion(Uri target) =>
+            allowsCompanion(target) ||
+            (canAsk &&
+                mediaCompanionDownloadConsentOrigin(library, server, target) !=
+                    null);
+
+        Future<void> approveCompanion(Uri target) async {
+          recovery.checkCurrent();
+          final origin =
+              mediaCompanionDownloadConsentOrigin(library, server, target);
+          if (origin == null) throw const InstanceRedirectRefused();
+          final approval = await requestDownloadHostApproval!(
+              target, token.whenCancel.then<void>((_) {}));
+          recovery.checkCurrent();
+          switch (approval) {
+            case DownloadHostApproval.once:
+              approvedForJob!.add((server.accountId, server.url, origin));
+            case DownloadHostApproval.always:
+              await rememberMediaCompanionDownloadOrigin(
+                  library, server, target);
+              recovery.checkCurrent();
+            case null:
+              _downloadHostApprovals.remove(video.videoId);
+              await pauseDownload(video);
+              throw token.cancelError!;
+          }
+        }
+
         final artworkToken = _activeArtworkToken = CancelToken();
         Future<void>? artwork;
         try {
@@ -1468,12 +1537,15 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           final needsDefaultAudio = video.audioTrackId == null &&
               !(vid.adaptiveFormats ?? const <AdaptiveFormat>[]).any((format) =>
                   DownloadContainer.forAudio(format) != null &&
-                  downloadMediaUrl(format.url, server) != null);
+                  downloadMediaUrl(format.url, server,
+                          admitsCompanion: canUseCompanion) !=
+                      null);
           if ((video.audioTrackId?.startsWith('dash:') ?? false) ||
               needsDefaultAudio) {
             vid = await Future.any([
               loadDownloadAudioTracks(vid, server,
                   client: service.httpClient,
+                  admitsCompanion: canUseCompanion,
                   checkCurrent: recovery.checkCurrent,
                   timeout: const Duration(seconds: 30)),
               token.whenCancel.then((error) => throw error),
@@ -1484,7 +1556,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           // URL cannot hide a usable track from the selected instance.
           final mediaUrls = <AdaptiveFormat, String>{};
           for (final format in vid.adaptiveFormats ?? <AdaptiveFormat>[]) {
-            final url = downloadMediaUrl(format.url, server);
+            final url = downloadMediaUrl(format.url, server,
+                admitsCompanion: canUseCompanion);
             if (url != null) mediaUrls[format] = url;
           }
           final admitted = mediaUrls.keys.toList();
@@ -1510,7 +1583,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               (savedContainer == null ||
                   savedContainer == DownloadContainer.mp4);
           final combinedAudio = acceptsDefaultMp4 && automaticAudio == null
-              ? progressiveDownloadAudio(vid, server)
+              ? progressiveDownloadAudio(vid, server,
+                  admitsCompanion: canUseCompanion)
               : null;
           final container = savedContainer ??
               (selectedVideo == null
@@ -1662,7 +1736,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             final part = parts[step];
             final rate = DownloadTransferRate();
             var partBytes = 0;
-            await downloadResumable(dio, part.url, part.path,
+            Future<void> send() => downloadResumable(dio, part.url, part.path,
                 cancelToken: token,
                 identity: part.identity,
                 beforeRequest: recovery.checkCurrent,
@@ -1687,6 +1761,20 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                   updateTransfer(completedPartBytes + count, totalBytes,
                       rate.observe(count, elapsed.elapsed));
                 });
+            while (true) {
+              try {
+                await GatewayHttpClient.withDownloadMedia(
+                    server, Uri.parse(part.url), allowsCompanion, send,
+                    promptForCompanion: canAsk);
+                break;
+              } catch (error) {
+                final cause = error is DioException ? error.error : error;
+                if (!canAsk || cause is! DownloadCompanionApprovalRequired) {
+                  rethrow;
+                }
+                await approveCompanion(cause.origin);
+              }
+            }
             completedPartBytes += partBytes;
             partSizes[step] = partBytes;
           }
@@ -1721,7 +1809,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                   (acceptsDefaultMp4 &&
                       audio.audioTrack?.audioIsDefault != false &&
                       remaining.audioContainer == null &&
-                      progressiveDownloadAudio(vid, server) != null);
+                      progressiveDownloadAudio(vid, server,
+                              admitsCompanion: canUseCompanion) !=
+                          null);
             };
           }
           for (var step = 0; step < parts.length; step++) {
@@ -1954,6 +2044,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       }
 
       await recovery.run<void>(downloadFrom,
+          admitsCompanion: admitsCompanion,
           selectNextAudioRendition: () => selectNextAudio?.call() == true,
           onTransportFailure: () async {
             if (_activeNeedsNetwork) await _refreshConnectivity();
@@ -2223,14 +2314,15 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             SettingsValue(_pausedSetting, jsonEncode(paused.toList())));
       });
 
-  Future<void> retryDownload(DownloadedVideo video) => _queueOfflineMusicWork(
-      () => _retryDownload(video.profileId, video.videoId));
+  Future<void> retryDownload(DownloadedVideo video) =>
+      _queueOfflineMusicWork(() =>
+          _retryDownload(video.profileId, video.videoId, userInitiated: true));
 
   /// Preserve the transferred parts and change only a failed audio job's edit choice.
   Future<void> retryWithoutSponsorBlock(DownloadedVideo failed) =>
       _queueOfflineMusicWork(() => _retryDownload(
           failed.profileId, failed.videoId,
-          retryAsFull: failed));
+          retryAsFull: failed, userInitiated: true));
 
   Future<void> retryDownloadFromNotification(
           String profileId, String videoId, String ticket) =>
@@ -2238,7 +2330,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           () => _retryDownload(profileId, videoId, notificationTicket: ticket));
 
   Future<void> _retryDownload(String profileId, String videoId,
-      {String? notificationTicket, DownloadedVideo? retryAsFull}) async {
+      {String? notificationTicket,
+      DownloadedVideo? retryAsFull,
+      bool userInitiated = false}) async {
     await _ready;
     final library = _library;
     bool canRetry() =>
@@ -2295,6 +2389,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           storageFailed: false));
     }
     if (!canRetry()) return;
+    if (userInitiated && requestDownloadHostApproval != null) {
+      _downloadHostApprovals.putIfAbsent(videoId, () => {});
+    }
     final blocked = {...state.spaceBlockedVideoIds}..remove(videoId);
     emit(state.copyWith(spaceBlockedVideoIds: blocked));
     setVideos();
@@ -2428,6 +2525,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             !_deleting.add(requested.videoId)) {
           return false;
         }
+        _downloadHostApprovals.remove(saved.videoId);
         var video = saved;
         var resumeIfAbandoned = false;
         try {

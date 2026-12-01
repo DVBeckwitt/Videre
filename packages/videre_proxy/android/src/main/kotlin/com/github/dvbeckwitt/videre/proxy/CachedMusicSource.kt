@@ -19,6 +19,10 @@ internal data class CachedMusicSelection(
 ) {
     val uri = "videre-cache://music/$rendition"
     val key = owner.persistentKey(contentId, rendition)
+    val cacheKeys = listOf(key, owner.legacyPersistentKey(contentId, rendition))
+
+    fun completeIn(cache: SimpleCache): CachedMusicSong? =
+        cacheKeys.firstNotNullOfOrNull { CachedMusicSong.complete(cache, owner, it) }
 
     companion object {
         fun parse(values: Map<*, *>, uri: String? = null): CachedMusicSelection {
@@ -40,6 +44,7 @@ internal data class CachedMusicSong(
     val artist: String,
     val lengthSeconds: Int,
     val byteLength: Long,
+    val cacheKey: String = selection.key,
 ) {
     fun recordIn(cache: SimpleCache) {
         cache.applyContentMetadataMutations(selection.key, ContentMetadataMutations()
@@ -88,8 +93,8 @@ internal data class CachedMusicSong(
             return CachedMusicSong(selection, title, artist, duration.toInt(), size)
         }
 
-        fun hasCatalogEntry(cache: SimpleCache, selection: CachedMusicSelection): Boolean =
-            selection.matches(cache.getContentMetadata(selection.key))
+        fun hasCatalogEntry(cache: SimpleCache, selection: CachedMusicSelection, key: String): Boolean =
+            selection.matches(cache.getContentMetadata(key))
 
         // Preparation only records an opening length. A decoder-confirmed
         // catalog entry remains the sole proof for full cache-only playback.
@@ -125,7 +130,7 @@ internal data class CachedMusicSong(
             val rendition = key.substringAfterLast(':')
             if (!contentIdPattern.matches(content) || !renditionPattern.matches(rendition)) return null
             val selection = CachedMusicSelection(owner, content, rendition)
-            if (selection.key != key || !selection.matches(values)) return null
+            if (key !in selection.cacheKeys || !selection.matches(values)) return null
             val title = text(values.get(TITLE, ""))?.takeIf(String::isNotEmpty) ?: return null
             val artist = text(values.get(ARTIST, "")) ?: return null
             val duration = values.get(DURATION, -1L)
@@ -134,7 +139,7 @@ internal data class CachedMusicSong(
                 ContentMetadata.getContentLength(values) != size || !cache.isCached(key, 0L, size)) return null
             val spans = cache.getCachedSpans(key)
             if (spans.isEmpty() || spans.any { it.file?.length() != it.length }) return null
-            return CachedMusicSong(selection, title, artist, duration.toInt(), size)
+            return CachedMusicSong(selection, title, artist, duration.toInt(), size, cacheKey = key)
         }
 
         private fun text(value: Any?): String? = (value as? String)

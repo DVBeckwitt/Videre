@@ -11,6 +11,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/caption.dart';
@@ -90,15 +91,22 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
             route: route, checkCurrent: checkSelected);
         checkSelected();
         stage = DownloadFailureReason.formats;
+        bool admitsCompanion(Uri target) =>
+            mediaCompanionDownloadConsentOrigin(_owner, route.server, target) !=
+            null;
         vid = vid.copyWith(
             adaptiveFormats: vid.adaptiveFormats
                 ?.where((format) =>
-                    downloadMediaUrl(format.url, route.server) != null)
+                    downloadMediaUrl(format.url, route.server,
+                        admitsCompanion: admitsCompanion) !=
+                    null)
                 .toList());
         var discoveryFailed = false;
         try {
           vid = await loadDownloadAudioTracks(vid, route.server,
-              client: _client.httpClient, checkCurrent: checkSelected);
+              client: _client.httpClient,
+              admitsCompanion: admitsCompanion,
+              checkCurrent: checkSelected);
         } catch (error) {
           // Instance-wide cooldowns and gateway refusals apply to the download
           // too, even if the original metadata has a playable audio track.
@@ -118,7 +126,9 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
         final hasAdaptiveAudio =
             DownloadFormats(vid.adaptiveFormats).audioContainer != null;
         final hasProgressiveAudio = !hasAdaptiveAudio &&
-            progressiveDownloadAudio(vid, route.server) != null;
+            progressiveDownloadAudio(vid, route.server,
+                    admitsCompanion: admitsCompanion) !=
+                null;
         if (!hasAdaptiveAudio && !hasProgressiveAudio) {
           throw const DownloadFormatsUnavailable();
         }

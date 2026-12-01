@@ -119,6 +119,63 @@ void main() {
     }
   }
 
+  testWidgets('phone credentials stay editable as the keyboard grows',
+      (tester) async {
+    tester.view
+      ..devicePixelRatio = 1
+      ..physicalSize = const Size(660, 380);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetViewInsets);
+    var submitted = false;
+    var closed = false;
+    await showHost(tester,
+        television: false,
+        save: (_, __) async => submitted = true,
+        onDialogClosed: () => closed = true);
+    final username = find.byType(TextField).first;
+    await tester.showKeyboard(username);
+    tester.view.viewInsets = const FakeViewPadding(bottom: 150);
+    await tester.pumpAndSettle();
+
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: 'a', selection: TextSelection.collapsed(offset: 1)));
+    tester.view.viewInsets = const FakeViewPadding(bottom: 270);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(tester.widget<TextField>(username).controller!.text, 'a');
+    final scrollView = find.byType(SingleChildScrollView).first;
+    void expectVisibleInput(Finder editor) {
+      final input = tester.getRect(editor);
+      final viewport = tester.getRect(scrollView);
+      expect(input.intersect(viewport).height, closeTo(input.height, 1));
+      expect(tester.widget<EditableText>(editor).focusNode.hasPrimaryFocus,
+          isTrue);
+    }
+
+    final userEditable =
+        find.descendant(of: username, matching: find.byType(EditableText));
+    expectVisibleInput(userEditable);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: 'ab', selection: TextSelection.collapsed(offset: 2)));
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(username).controller!.text, 'ab');
+
+    final password = find.byType(TextField).last;
+    await tester.ensureVisible(password);
+    await tester.showKeyboard(password);
+    tester.testTextInput.updateEditingValue(const TextEditingValue(
+        text: 'p', selection: TextSelection.collapsed(offset: 1)));
+    await tester.pumpAndSettle();
+    final passwordEditable =
+        find.descendant(of: password, matching: find.byType(EditableText));
+    expect(tester.widget<TextField>(password).controller!.text, 'p');
+    expectVisibleInput(passwordEditable);
+    expect(tester.takeException(), isNull);
+    expect(closed, isFalse);
+    expect(submitted, isFalse);
+  });
+
   for (final fails in [false, true]) {
     testWidgets(
         'TV cookie completion preserves a newer keyboard route (failure: $fails)',

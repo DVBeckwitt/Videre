@@ -4,14 +4,20 @@
 package ir.r3r.river_player
 
 import android.app.Activity
+import android.app.KeyguardManager
 import android.app.PictureInPictureParams
+import android.content.BroadcastReceiver
 import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
+import android.os.PowerManager
 import android.util.Log
 import android.util.LongSparseArray
+import androidx.core.content.ContextCompat
 import ir.r3r.river_player.RiverPlayerCache.releaseCache
 import io.flutter.embedding.engine.plugins.FlutterPlugin
 import io.flutter.embedding.engine.plugins.activity.ActivityAware
@@ -39,6 +45,27 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
     private var activity: Activity? = null
     private var pipHandler: Handler? = null
     private var pipRunnable: Runnable? = null
+    private val screenStateReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context, intent: Intent) {
+            val videoOutputEnabled = canRenderVideo(context)
+            for (i in 0 until videoPlayers.size()) {
+                videoPlayers.valueAt(i).setVideoOutputEnabled(videoOutputEnabled)
+            }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun canRenderVideo(context: Context): Boolean {
+        val powerManager = context.getSystemService(Context.POWER_SERVICE) as PowerManager
+        val interactive = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.KITKAT_WATCH) {
+            powerManager.isInteractive
+        } else {
+            powerManager.isScreenOn
+        }
+        val keyguardManager = context.getSystemService(Context.KEYGUARD_SERVICE) as KeyguardManager
+        return interactive && !keyguardManager.isKeyguardLocked
+    }
+
     override fun onAttachedToEngine(binding: FlutterPluginBinding) {
         val loader = FlutterLoader()
         flutterState = FlutterState(
@@ -59,6 +86,17 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
             },
             binding.textureRegistry
         )
+        ContextCompat.registerReceiver(
+            binding.applicationContext,
+            screenStateReceiver,
+            IntentFilter().apply {
+                addAction(Intent.ACTION_SCREEN_OFF)
+                addAction(Intent.ACTION_SCREEN_ON)
+                addAction(Intent.ACTION_USER_PRESENT)
+            },
+            // SystemUI sends the protected USER_PRESENT broadcast under its own UID.
+            ContextCompat.RECEIVER_EXPORTED
+        )
         flutterState?.startListening(this)
     }
 
@@ -66,6 +104,8 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
     override fun onDetachedFromEngine(binding: FlutterPluginBinding) {
         if (flutterState == null) {
             Log.wtf(TAG, "Detached from the engine before registering to it.")
+        } else {
+            binding.applicationContext.unregisterReceiver(screenStateReceiver)
         }
         disposeAllPlayers()
         releaseCache()
@@ -99,9 +139,10 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
         when (call.method) {
             INIT_METHOD -> disposeAllPlayers()
             CREATE_METHOD -> {
-                val handle = flutterState!!.textureRegistry!!.createSurfaceTexture()
+                val state = flutterState!!
+                val handle = state.textureRegistry!!.createSurfaceTexture()
                 val eventChannel = EventChannel(
-                    flutterState?.binaryMessenger, EVENTS_CHANNEL + handle.id()
+                    state.binaryMessenger, EVENTS_CHANNEL + handle.id()
                 )
                 var customDefaultLoadControl: CustomDefaultLoadControl? = null
                 if (call.hasArgument(MIN_BUFFER_MS) && call.hasArgument(MAX_BUFFER_MS) &&
@@ -116,8 +157,8 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
                     )
                 }
                 val player = RiverPlayer(
-                    flutterState?.applicationContext!!, eventChannel, handle,
-                    customDefaultLoadControl, result
+                    state.applicationContext, eventChannel, handle, customDefaultLoadControl,
+                    canRenderVideo(state.applicationContext), result
                 )
                 videoPlayers.put(handle.id(), player)
             }

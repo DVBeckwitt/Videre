@@ -1,10 +1,15 @@
 import 'dart:async';
 
+import 'package:clipious/globals.dart' as globals;
+import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/network/media_companion.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/services/media_companion_downloads.dart';
+import 'package:clipious/settings/views/components/media_companion_download_tile.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast.dart';
@@ -135,6 +140,178 @@ void main() {
     const third = 'https://third.example';
     await db.setMediaCompanionOrigins(account, {other, third}, enabled: true);
     expect(db.mediaCompanionDecision(account), {origin, other, third});
+  });
+
+  test(
+      'download consent needs a current host and follows the exact instance and profile',
+      () async {
+    mockMediaCompanionTransport();
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    final first = account.copyWith(url: '${account.url}/inv/');
+    final sibling = first.copyWith(id: 'second', url: '${account.url}/inv');
+    final differentPath =
+        first.copyWith(id: 'nested', url: '${account.url}/another');
+    final differentPort =
+        first.copyWith(id: 'port', url: '${account.url}:8443/inv');
+    final media = Uri.parse('$origin/videoplayback');
+    for (final entry in [first, sibling, differentPath, differentPort]) {
+      await db.upsertServer(entry);
+    }
+    await expectLater(
+        setMediaCompanionDownloads(db, first, enabled: true), throwsStateError);
+    for (final entry in [first, differentPath, differentPort]) {
+      await db.setMediaCompanionOrigin(entry, origin, enabled: true);
+    }
+    expect(allowsMediaCompanionDownloadUrl(db, first, media), isFalse);
+    await setMediaCompanionDownloads(db, first, enabled: true);
+    expect(allowsMediaCompanionDownloadUrl(db, sibling, media), isTrue);
+    expect(allowsMediaCompanionDownloadUrl(db, differentPath, media), isFalse);
+    expect(allowsMediaCompanionDownloadUrl(db, differentPort, media), isFalse);
+    expect(
+        allowsMediaCompanionDownloadUrl(
+            db, first, Uri.parse('$other/videoplayback')),
+        isFalse);
+    expect(
+        allowsMediaCompanionDownloadUrl(db, first, Uri.parse('$origin/login')),
+        isFalse);
+    expect((await db.exportBackup()).encode(),
+        isNot(contains('media-companion-downloads-')));
+
+    final profile = await db.createProfile('Someone else');
+    final otherOwner = db.forProfile(profile.id);
+    final otherPerson = first.copyWith(profileId: profile.id);
+    await otherOwner.upsertServer(otherPerson);
+    await otherOwner.setMediaCompanionOrigin(otherPerson, origin,
+        enabled: true);
+    expect(allowsMediaCompanionDownloadUrl(otherOwner, otherPerson, media),
+        isFalse);
+    expect(allowsMediaCompanionDownloadUrl(otherOwner, first, media), isFalse);
+
+    await db.setMediaCompanionOrigin(sibling, origin, enabled: false);
+    expect(allowsMediaCompanionDownloadUrl(db, first, media), isFalse);
+    await setMediaCompanionDownloads(db, sibling, enabled: false);
+    await db.setMediaCompanionOrigin(first, origin, enabled: true);
+    expect(allowsMediaCompanionDownloads(db, first), isFalse);
+  });
+
+  test('download-time grants persist per exact host, profile and instance base',
+      () async {
+    mockMediaCompanionTransport();
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    final first = account.copyWith(url: '${account.url}/inv/');
+    final sibling = first.copyWith(id: 'second', url: '${account.url}/inv');
+    final separate = first.copyWith(id: 'apart', url: '${account.url}/else');
+    final media = Uri.parse('$origin/audio?signature=signed-secret');
+    final alternatePort = Uri.parse('$origin:8443/audio');
+    for (final saved in [first, sibling, separate]) {
+      await db.upsertServer(saved);
+    }
+    expect(mediaCompanionDownloadConsentOrigin(db, first, media), origin);
+    expect(allowsMediaCompanionDownloadUrl(db, first, media), isFalse);
+    await Future.wait([
+      rememberMediaCompanionDownloadOrigin(db, first, media),
+      rememberMediaCompanionDownloadOrigin(db, first, Uri.parse(other)),
+    ]);
+    final fresh = db.forProfile(first.profileId);
+    expect(
+        rememberedMediaCompanionDownloadOrigins(fresh, first), [origin, other]);
+    expect(allowsMediaCompanionDownloadUrl(fresh, sibling, media), isTrue);
+    expect(allowsMediaCompanionDownloadUrl(fresh, sibling, alternatePort),
+        isFalse);
+    expect(allowsMediaCompanionDownloadUrl(fresh, separate, media), isFalse);
+    expect(mediaCompanionContext(fresh.getAccount(first.accountId)!), isNull);
+    expect(mediaCompanionDownloadsEnabled(fresh, first), isFalse);
+    expect((await db.exportBackup()).encode(),
+        isNot(contains('media-companion-downloads-')));
+    expect(
+        fresh.getAllSettings().any((row) =>
+            row.name.contains('signed-secret') ||
+            row.value.contains('signed-secret')),
+        isFalse);
+    final person = await db.createProfile('Another person');
+    final otherOwner = db.forProfile(person.id);
+    final theirAccount = first.copyWith(profileId: person.id);
+    await otherOwner.upsertServer(theirAccount);
+    expect(allowsMediaCompanionDownloadUrl(otherOwner, theirAccount, media),
+        isFalse);
+    expect(
+        mediaCompanionDownloadConsentOrigin(otherOwner, first, media), isNull);
+    for (final uri in [
+      Uri.parse('${first.url}videoplayback'),
+      Uri.parse('http://media.example/audio'),
+      Uri.parse('https://user@media.example/audio'),
+      Uri.parse('https://127.0.0.1/audio'),
+      Uri.parse('https://cdn.googlevideo.com/videoplayback'),
+      media.replace(fragment: 'private'),
+      media.resolve('/oauth/authorize'),
+    ]) {
+      expect(mediaCompanionDownloadConsentOrigin(fresh, first, uri), isNull);
+      expect(allowsMediaCompanionDownloadUrl(fresh, first, uri), isFalse);
+      await expectLater(rememberMediaCompanionDownloadOrigin(fresh, first, uri),
+          throwsStateError);
+    }
+    await db.setMediaCompanionOrigin(first, origin, enabled: true);
+    await forgetMediaCompanionDownloadOrigin(fresh, sibling, origin);
+    expect(allowsMediaCompanionDownloadUrl(fresh, first, media), isFalse);
+    expect(rememberedMediaCompanionDownloadOrigins(fresh, first), [other]);
+    expect(allowsMediaCompanion(fresh.getAccount(first.accountId)!, media),
+        isTrue);
+    await db.upsertServer(first.copyWith(url: 'https://changed.example'));
+    expect(mediaCompanionDownloadConsentOrigin(fresh, first, media), isNull);
+    await expectLater(rememberMediaCompanionDownloadOrigin(fresh, first, media),
+        throwsStateError);
+  });
+
+  for (final television in [false, true]) {
+    testWidgets(
+        '${television ? 'TV' : 'phone'} forgets a download-only host in settings',
+        (tester) async {
+      final db = (await tester.runAsync(SembastSqfDb.createInMemory))!;
+      addTearDown(db.close);
+      globals.db = db;
+      await tester.runAsync(() => db.upsertServer(account));
+      final media = Uri.parse('$origin/audio');
+      await tester.runAsync(
+          () => rememberMediaCompanionDownloadOrigin(db, account, media));
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+            body: MediaCompanionDownloadTile(account, television: television)),
+      ));
+      await tester.pumpAndSettle();
+      final row = find.textContaining(origin);
+      expect(row, findsOneWidget);
+      if (television) {
+        final tile =
+            find.ancestor(of: row, matching: find.byType(ListTile)).first;
+        Focus.of(tester.element(tile)).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      } else {
+        await tester.tap(find.byIcon(Icons.delete_outline));
+      }
+      await tester.pumpAndSettle();
+      expect(row, findsNothing);
+      expect(allowsMediaCompanionDownloadUrl(db, account, media), isFalse);
+    });
+  }
+
+  test('revocation wins against an earlier queued remember for the same host',
+      () async {
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    await db.upsertServer(account);
+    await Future.wait([
+      rememberMediaCompanionDownloadOrigin(db, account, Uri.parse(origin)),
+      forgetMediaCompanionDownloadOrigin(db, account, origin),
+      rememberMediaCompanionDownloadOrigin(db, account, Uri.parse(other)),
+    ]);
+    expect(allowsMediaCompanionDownloadUrl(db, account, Uri.parse(origin)),
+        isFalse);
+    expect(rememberedMediaCompanionDownloadOrigins(db, account), [other]);
   });
 
   test('queued consent edits merge on their latest account row', () async {

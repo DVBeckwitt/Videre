@@ -109,6 +109,32 @@ void main() {
     }
   });
 
+  test('path-addressed sections cannot share bytes with a full representation',
+      () {
+    const base = 'https://inv.example/videoplayback/itag/140';
+    const full = '$base/mime/audio%2Fmp4/sig/first';
+    const refreshed = '$base/mime/audio/mp4/sig/second';
+    const parts = [
+      '$base/mime/audio/mp4/sq/1',
+      '$base/mime/audio%2Fmp4/sq/2',
+      '$base/r%61nge/10-20',
+    ];
+    final urls = [full, refreshed, ...parts];
+    final identity = _identity(
+        video: Video(
+            videoId: 'song',
+            adaptiveFormats: urls.map((u) => _audio(url: u)).toList()),
+        sourceUrl: full)!;
+    expect(_resource(identity, full)['persistent'], isTrue);
+    expect(_resource(identity, full)['key'],
+        _resource(identity, refreshed)['key']);
+    for (final part in parts) {
+      expect(_resource(identity, part)['persistent'], isFalse);
+    }
+    expect(urls.map((url) => _resource(identity, url)['key']).toSet(),
+        hasLength(parts.length + 1));
+  });
+
   test('scope retains profile, account, instance and content identity', () {
     final original = _identity()!;
     expect(original, containsPair('version', 1));

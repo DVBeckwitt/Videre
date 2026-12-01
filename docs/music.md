@@ -272,7 +272,10 @@ The queue stays in place when the next playing row is already visible. If the
 row is offscreen, the list waits for an active scroll or drag to finish before
 revealing it. Tap **Jump to current song** in the queue to return to that row.
 Each queue row has a song menu, including the current song and rows in a
-locked queue. The lock protects moving and removing entries. Use **Select all**
+locked queue. The lock protects moving and removing entries. With the queue
+unlocked, drag the current song by its handle or choose **Move up** or **Move down**
+from its menu. Playback continues from the same position, and **Previous** and
+**Next** follow the new order. Use **Select all**
 and **Deselect all** to change a selection without leaving selection mode.
 With at least two upcoming songs and the queue unlocked, use **Sort upcoming**
 to order the next tracks by title or artist in either direction, including
@@ -771,7 +774,8 @@ Community cover lookups have their own consent and use a local cache for Music
 screens. Music notifications use stock or already saved download artwork.
 Optional SponsorBlock playback support retains its separate setting.
 
-Videre video, audio, and built-in downloads use the selected Invidious media proxy.
+Videre video, audio, and built-in downloads use the selected Invidious media proxy by default.
+When a download needs a separate media host, choose **Allow once** for the current download or **Always allow** for that exact address. Remembered download hosts can be forgotten in **Manage servers**.
 The direct-playback switch has been removed. Previous `use-proxy=false` settings
 and imported backups cannot restore direct Google playback. App transport rejects
 official YouTube destinations, including redirects and adaptive stream children,

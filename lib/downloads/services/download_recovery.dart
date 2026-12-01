@@ -89,6 +89,7 @@ class DownloadRecovery {
   Future<T> run<T>(Future<T> Function(BackendPlayback route) operation,
       {void Function(DateTime? retryAt)? onWaiting,
       bool Function()? selectNextAudioRendition,
+      bool Function(Server, Uri)? admitsCompanion,
       Future<void> Function()? onTransportFailure}) async {
     final cooldowns = _cooldowns[_client] ??= {};
     cooldowns.removeWhere((_, deadline) => !deadline.isAfter(DateTime.now()));
@@ -165,7 +166,7 @@ class DownloadRecovery {
         final failure = response ?? error;
         _route.recordFailure(failure);
         if (attempt >= 3) rethrow;
-        if (!renewedExpiredUrl && _expiredMediaUrl(error)) {
+        if (!renewedExpiredUrl && _expiredMediaUrl(error, admitsCompanion)) {
           renewedExpiredUrl = true;
           await _wait(Duration(seconds: attempt), onWaiting);
           continue;
@@ -223,15 +224,17 @@ class DownloadRecovery {
   // A signed URL can expire during a long transfer. Renew metadata once on
   // the same route when the URL itself confirms expiry. Access denials for
   // current URLs never authorize another backend.
-  bool _expiredMediaUrl(Object error) {
+  bool _expiredMediaUrl(
+      Object error, bool Function(Server, Uri)? admitsCompanion) {
     if (error is! DioException ||
         !const {403, 410}.contains(error.response?.statusCode)) {
       return false;
     }
-    // Same-instance redirects may replace the signed media URL. Only the URL
+    // Media redirects may replace the signed media URL. Only the URL
     // that actually returned the refusal can establish that a renewal is due.
     final uri = error.response!.realUri;
-    if (validatedMediaUrl(uri.toString(), _route.server) == null) return false;
+    if (validatedMediaUrl(uri.toString(), _route.server) == null &&
+        admitsCompanion?.call(_route.server, uri) != true) return false;
     final String? expiry;
     try {
       expiry = uri.queryParametersAll['expire']?.singleOrNull;

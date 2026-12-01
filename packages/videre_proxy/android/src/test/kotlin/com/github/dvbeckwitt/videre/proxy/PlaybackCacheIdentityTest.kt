@@ -1,6 +1,7 @@
 package com.github.dvbeckwitt.videre.proxy
 
 import java.io.IOException
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
@@ -82,6 +83,37 @@ class PlaybackCacheIdentityTest {
         assertEquals(children.size, children.map { first.key(it) }.toSet().size)
         assertNotEquals(first.key(children.first()), next.key(children.first()))
         assertEquals(first.key(children.first()), first.key(children.first()))
+    }
+
+    @Test
+    fun `partial playback URLs have independent byte zeroes even with identical format metadata`() {
+        val base = "$origin/videoplayback/itag/140"
+        val full = "$base/mime/audio%2Fmp4/sig/first"
+        val refreshed = "$base/mime/audio/mp4/sig/second"
+        val partials = listOf("$base/mime/audio/mp4/sq/1", "$base/mime/audio%2Fmp4/sq/2",
+            "$base/range/0-199", "$base/range/200-399", "$base/r%61nge/400-599",
+            "$origin/videoplayback?range=600-799", "$origin/videoplayback?%73q=3")
+        val urls = listOf(full, refreshed) + partials
+        fun snapshot(session: String) = identity(values(session = session, resources = urls.map { resource(it) }), full)
+        val first = snapshot("first")
+        val next = snapshot("next")
+        assertEquals(first.key(full), next.key(refreshed))
+        assertNotNull(first.persistentRepresentation(full))
+        assertEquals(partials.size + 1, urls.map { first.key(it) }.toSet().size)
+        for (part in partials) {
+            assertNull(first.persistentRepresentation(part))
+            assertNotEquals(first.key(part), next.key(part))
+        }
+    }
+
+    @Test
+    fun `slice fields preserve duplicates while ordinary parameter values stay opaque`() {
+        val base = "$origin/videoplayback/mime/audio/mp4"
+        val mixed = "$base/range/100-199/sq/2?range=0-99&%72ange=200-299&signature=sq"
+        assertEquals(mapOf("range" to listOf("0-99", "200-299", "100-199"), "sq" to listOf("2")),
+            mediaSliceParameters(mixed.toHttpUrl()))
+        assertEquals(emptyMap<String, List<String>>(),
+            mediaSliceParameters("$base/signature/range?irrelevant=sq".toHttpUrl()))
     }
 
     @Test

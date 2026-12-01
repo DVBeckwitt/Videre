@@ -16,7 +16,7 @@ private val accountPathSegments = setOf("login", "signin", "sign-in", "logout", 
     "register", "token_manager", "switchbackend", "auth", "authorize", "oauth", "oauth2",
     "outpost.goauthentik.io", "openid-connect", ".well-known", "saml")
 
-private fun isAccountRoute(url: HttpUrl): Boolean =
+internal fun isAccountRoute(url: HttpUrl): Boolean =
     url.encodedPath.startsWith("/if/flow/", true) || url.pathSegments.any { it.lowercase() in accountPathSegments }
 
 private fun isPlaybackRoute(url: HttpUrl): Boolean {

@@ -16,8 +16,13 @@ internal class PlaybackCacheOwner private constructor(
 
     fun scope(contentId: String) = scopedDigest("1", contentId)
 
-    fun persistentKey(contentId: String, rendition: String) =
+    fun legacyPersistentKey(contentId: String, rendition: String) =
         "p:$profileKey:${scope(contentId)}:$rendition"
+
+    // Old byte ranges may have been written before the HTTP range guard existed.
+    // Keep the public rendition digest stable for saved, cache-only selections.
+    fun persistentKey(contentId: String, rendition: String) =
+        "p:$profileKey:${scope(contentId)}:$GUARDED_RANGES:$rendition"
 
     private fun scopedDigest(version: String, value: String) = PlaybackCacheIdentity.digest(
         listOf(version, profileId, accountId, origin.toString(), value)
@@ -25,6 +30,9 @@ internal class PlaybackCacheOwner private constructor(
     )
 
     companion object {
+        private const val GUARDED_RANGES = "r2"
+        fun usesGuardedRanges(key: String) = ":$GUARDED_RANGES:" in key
+
         fun parse(values: Map<*, *>): PlaybackCacheOwner {
             val origin = values.cacheIdentityText("origin").toHttpUrlOrNull()
                 ?: throw IllegalArgumentException("Invalid playback cache origin.")
@@ -76,10 +84,13 @@ internal class PlaybackCacheIdentity private constructor(
         val path = target.encodedPath.lowercase()
         if (resource?.manifest == true || path.endsWith(".mpd") || path.endsWith(".m3u8") || path.endsWith(".m3u") ||
             path.contains("/api/manifest/") || path.contains("/manifest/")) return null
-        return if (resource?.persistent == true) {
-            "p:$profileKey:$scope:${digest(resource.key)}"
+        // Each URL-addressed section starts at byte zero, even when its
+        // declared format metadata describes the same complete audio track.
+        val whole = resource?.takeIf { mediaSliceParameters(target).isEmpty() }
+        return if (whole?.persistent == true) {
+            owner.persistentKey(contentId, digest(whole.key))
         } else {
-            "s:$profileKey:$scope:${digest(session + ":" + (resource?.key ?: digest(value)))}"
+            "s:$profileKey:$scope:${digest(session + ":" + (whole?.key ?: digest(value)))}"
         }
     }
 

@@ -232,7 +232,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   int _sourceGeneration = 0;
   int _seekRevision = 0;
   Completer<void>? _initializingCompleter;
-  String? _initializingSourceKey;
+  String? _activeSourceKey;
   StreamSubscription<dynamic>? _eventSubscription;
 
   bool get _created => _creatingCompleter.isCompleted;
@@ -254,14 +254,12 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     unawaited(_applyVolume());
 
     void eventListener(VideoEvent event) {
-      if (_isDisposed) {
+      if (_isDisposed || (event.key != null && event.key != _activeSourceKey)) {
         return;
       }
       final initializing = _initializingCompleter;
       if (event.eventType == VideoEventType.initialized &&
-          (initializing == null ||
-              initializing.isCompleted ||
-              (event.key != null && event.key != _initializingSourceKey))) {
+          (initializing == null || initializing.isCompleted)) {
         return;
       }
       videoEventStreamController.add(event);
@@ -366,6 +364,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     return _setDataSource(
       DataSource(
         sourceType: DataSourceType.asset,
+        loadId: _sourceGeneration + 1,
         asset: dataSource,
         package: package,
         showNotification: showNotification,
@@ -429,9 +428,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
             ? _sourceGeneration
             : null,
         fastDashStartupFallback: fastDashStartupFallback,
-        loadId: initialPosition == null && initialDashHeight == null
-            ? null
-            : _sourceGeneration + 1,
+        loadId: _sourceGeneration + 1,
         headers: headers,
         useCache: useCache,
         maxCacheSize: maxCacheSize,
@@ -471,6 +468,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     return _setDataSource(
       DataSource(
           sourceType: DataSourceType.file,
+          loadId: _sourceGeneration + 1,
           uri: 'file://${file.path}',
           showNotification: showNotification,
           title: title,
@@ -494,7 +492,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
       previousInitialization.complete();
     }
     _initializingCompleter = null;
-    _initializingSourceKey = dataSourceDescription.key;
+    _activeSourceKey = dataSourceDescription.key;
     _timer?.cancel();
     _seekPosition = null;
 
@@ -519,7 +517,6 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     } finally {
       if (identical(_initializingCompleter, initializing)) {
         _initializingCompleter = null;
-        _initializingSourceKey = null;
       }
     }
   }

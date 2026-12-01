@@ -109,6 +109,8 @@ const strictValidationTargets = [
   './test/videos/view/tv_animation_test.dart',
   './test/videos/view/tv_history_test.dart',
   './test/downloads/download_manager_test.dart',
+  './test/downloads/download_host_approval_test.dart',
+  './test/videos/models/download_audio_tracks_test.dart',
   './test/downloads/download_playback_provenance_test.dart',
   './test/downloads/download_playback_source_test.dart',
   './test/downloads/download_modal_sheet_test.dart',

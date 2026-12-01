@@ -172,16 +172,19 @@ class MusicQueuePreparation<T> extends ChangeNotifier
         if (targets.isEmpty) _verifyPending = false;
         _pending = false;
         final window = _window;
+        // If a cooldown expires during a local probe, its timer schedules a
+        // fresh pass from the first upcoming song. Keep this pass local-only.
+        final passStarted = _now();
         for (final entry in window) {
           if (_disposed || !identical(window, _window)) break;
           final id = idOf(entry);
           if (targets.isNotEmpty && !targets.contains(id)) continue;
           if (verifyOnly && (!hasListeners || !_ready(_statuses[id]))) continue;
-          await _prepare(entry, id, verifyOnly: verifyOnly);
+          await _prepare(entry, id, passStarted, verifyOnly: verifyOnly);
         }
         final previous = _previous;
         if (fullPass && previous != null && identical(window, _window)) {
-          await _standby(previous);
+          await _standby(previous, passStarted);
         }
       }
     } finally {
@@ -189,9 +192,9 @@ class MusicQueuePreparation<T> extends ChangeNotifier
     }
   }
 
-  Future<void> _standby(T previous) async {
+  Future<void> _standby(T previous, DateTime passStarted) async {
     final prepare = preparePrevious;
-    if (prepare == null || _retryAt?.isAfter(_now()) == true) return;
+    if (prepare == null || _retryAt?.isAfter(passStarted) == true) return;
     final origin = _originGeneration;
     final token = _active = MusicPreparationToken();
     try {
@@ -206,7 +209,8 @@ class MusicQueuePreparation<T> extends ChangeNotifier
     }
   }
 
-  Future<void> _prepare(T entry, String id, {required bool verifyOnly}) async {
+  Future<void> _prepare(T entry, String id, DateTime passStarted,
+      {required bool verifyOnly}) async {
     final token = _active = MusicPreparationToken();
     final origin = _originGeneration;
     if (!verifyOnly) _publish(id, MusicPreparationStatus.preparing);
@@ -219,14 +223,14 @@ class MusicQueuePreparation<T> extends ChangeNotifier
           status = MusicPreparationStatus.notPrepared;
         } else if (_failed.contains(id)) {
           status = MusicPreparationStatus.failed;
-        } else if (_retryAt?.isAfter(_now()) == true) {
+        } else if (_retryAt?.isAfter(passStarted) == true) {
           status = MusicPreparationStatus.deferred;
         } else {
           status = await warm(entry, token);
         }
       } else if (!verifyOnly &&
           _ready(status) &&
-          _retryAt?.isAfter(_now()) != true) {
+          _retryAt?.isAfter(passStarted) != true) {
         // A former distant opening can now occupy the adjacent standby.
         // A passive cache verification never starts a decoder.
         await prepareCached?.call(entry, status, token);
@@ -258,7 +262,22 @@ class MusicQueuePreparation<T> extends ChangeNotifier
         duration > Duration.zero ? duration : const Duration(seconds: 30);
     _retryAt = _now().add(delay);
     _retryTimer?.cancel();
-    _retryTimer = Timer(delay, () => unawaited(refresh()));
+    _scheduleRetry(delay);
+  }
+
+  void _scheduleRetry(Duration delay) {
+    const minimum = Duration(milliseconds: 1);
+    _retryTimer = Timer(delay < minimum ? minimum : delay, () {
+      final deadline = _retryAt;
+      if (deadline == null || _disposed) return;
+      final remaining = deadline.difference(_now());
+      if (remaining > Duration.zero) {
+        // Timer resolution can be coarser than the server's deadline.
+        _scheduleRetry(remaining);
+      } else {
+        unawaited(refresh());
+      }
+    });
   }
 
   void _publish(String id, MusicPreparationStatus status) {

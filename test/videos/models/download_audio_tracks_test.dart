@@ -68,6 +68,16 @@ void main() {
         'rr1.googlevideo.com');
   });
 
+  test('picker can offer an eligible direct DASH media origin', () {
+    const origin = 'https://media.example:8443';
+    final tracks = downloadAudioTracksFromManifest(
+        manifest(mediaHost: origin), manifestUrl, server,
+        admitsCompanion: (uri) => uri.origin == origin);
+    expect(tracks, hasLength(2));
+    expect(tracks.map((track) => Uri.parse(track.url).origin),
+        everyElement(origin));
+  });
+
   test('live, multi-period and segmented representations are excluded', () {
     for (final body in [
       manifest().replaceAll('type="static"', 'type="dynamic"'),

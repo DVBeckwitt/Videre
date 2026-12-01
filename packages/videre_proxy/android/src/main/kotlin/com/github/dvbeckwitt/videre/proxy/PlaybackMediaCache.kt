@@ -157,7 +157,8 @@ object PlaybackMediaCache {
             if (!enabled) return@synchronized emptyList()
             val current = cacheLocked()
             val prefix = "p:${owner.profileKey}:"
-            current.keys.asSequence().filter { it.startsWith(prefix) }.sorted()
+            current.keys.asSequence().filter { it.startsWith(prefix) }
+                .sortedWith(compareBy<String> { !PlaybackCacheOwner.usesGuardedRanges(it) }.thenBy { it })
                 .mapNotNull { CachedMusicSong.complete(current, owner, it) }
                 .distinctBy { it.selection.contentId }.map(CachedMusicSong::toMap).toList()
         }
@@ -176,10 +177,13 @@ object PlaybackMediaCache {
             val local = cacheLocked()
             val prefix = "p:${owner.profileKey}:${owner.scope(contentId)}:"
             var found = "missing"
-            for (key in pinned?.let { setOf(it.key) } ?: local.keys) {
+            for (key in pinned?.cacheKeys ?: local.keys) {
                 if (!key.startsWith(prefix)) continue
+                val guarded = PlaybackCacheOwner.usesGuardedRanges(key)
+                // Only an explicitly selected offline song may use an older complete copy.
+                if (!guarded && pinned == null) continue
                 if (CachedMusicSong.complete(local, owner, key) != null) return@synchronized "complete"
-                if (CachedMusicSong.hasOpening(local, key, owner)) found = "buffered"
+                if (guarded && CachedMusicSong.hasOpening(local, key, owner)) found = "buffered"
             }
             found
         }
@@ -260,12 +264,12 @@ object PlaybackMediaCache {
             admission.requireEpochLocked()
             if (!enabled) return@synchronized "missing"
             val current = cacheLocked()
-            val key = selection.key
-            if (!CachedMusicSong.hasCatalogEntry(current, selection) ||
-                current.getCachedSpans(key).isEmpty()) return@synchronized "missing"
-            if (readers.any { it.cacheKeyInUse == key }) return@synchronized "inUse"
-            current.removeResource(key)
-            pendingMusicProofs.entries.removeAll { it.value == key }
+            val keys = selection.cacheKeys
+            if (keys.none { CachedMusicSong.hasCatalogEntry(current, selection, it) &&
+                    current.getCachedSpans(it).isNotEmpty() }) return@synchronized "missing"
+            if (readers.any { it.cacheKeyInUse in keys }) return@synchronized "inUse"
+            keys.forEach(current::removeResource)
+            pendingMusicProofs.entries.removeAll { it.value in keys }
             "removed"
         }
     }
@@ -283,7 +287,7 @@ object PlaybackMediaCache {
         val length = synchronized(lock) {
             admission.requireEpochLocked()
             if (!enabled) return null
-            CachedMusicSong.complete(cacheLocked(), selection.owner, selection.key)?.byteLength
+            selection.completeIn(cacheLocked())?.byteLength
         } ?: return null
         val request = DataSpec.Builder().setUri(selection.uri).setLength(length).build()
         val destination = File.createTempFile("videre-cached-song-", ".part", checkNotNull(application).cacheDir)
@@ -547,7 +551,7 @@ object PlaybackMediaCache {
                 }
                 readers.add(this)
                 if (cachedMusic != null) {
-                    cachedSource(cachedMusic, dataSpec).also { cacheKeyInUse = cachedMusic.key }
+                    cachedSource(cachedMusic, dataSpec)
                 } else if (downloaded != null) {
                     // A muxed saved rendition has its own byte offsets. It is
                     // always a complete progressive source, never cache spans
@@ -589,14 +593,14 @@ object PlaybackMediaCache {
         private fun cachedSource(selection: CachedMusicSelection, dataSpec: DataSpec): DataSource {
             if (!enabled) throw CachedMusicUnavailable()
             val local = cacheLocked()
-            val song = CachedMusicSong.complete(local, selection.owner, selection.key) ?: throw CachedMusicUnavailable()
+            val song = selection.completeIn(local) ?: throw CachedMusicUnavailable()
             if (dataSpec.position !in 0..song.byteLength ||
                 (dataSpec.length != C.LENGTH_UNSET.toLong() && dataSpec.length > song.byteLength - dataSpec.position)) {
                 throw CachedMusicUnavailable()
             }
             return CacheDataSource.Factory().setCache(withoutRedirectMetadata(local))
                 .setUpstreamDataSourceFactory(null).setCacheWriteDataSinkFactory(null)
-                .setCacheKeyFactory { selection.key }.createDataSource()
+                .setCacheKeyFactory { song.cacheKey }.createDataSource().also { cacheKeyInUse = song.cacheKey }
         }
 
         @Synchronized override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
