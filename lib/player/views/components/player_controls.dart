@@ -9,6 +9,7 @@ import 'package:clipious/main.dart';
 import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
@@ -523,6 +524,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                 recovery?.phase == BackendRecoveryPhase.failed;
             final failureReason = context
                 .select((PlayerCubit cubit) => cubit.playbackFailureReason);
+            final recordingFailure = context
+                .select((PlayerCubit cubit) => cubit.recordingPlaybackFailure);
             final canChooseBackend = context.select(
                 (PlayerCubit cubit) => canChoosePlayerBackend(cubit.state));
             final requestedBackend = context
@@ -1330,7 +1333,9 @@ class _PlayerControlsState extends State<PlayerControls> {
                         ),
                       if (failedRecovery ||
                           (recovery == null &&
-                              (playerState.errored || failureReason != null)))
+                              (playerState.errored ||
+                                  failureReason != null ||
+                                  recordingFailure != null)))
                         Positioned.fill(
                           child: ColoredBox(
                             color: Colors.black.withValues(alpha: 0.8),
@@ -1349,7 +1354,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                                             child: Text(
                                               playbackFailureText(
                                                   locals, failureReason,
-                                                  recovery: recovery),
+                                                  recovery: recovery,
+                                                  failure: recordingFailure),
                                               style: const TextStyle(
                                                   color: Colors.white),
                                               textAlign: TextAlign.center,
@@ -1367,6 +1373,30 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                 icon: const Icon(Icons.refresh),
                                                 label: Text(locals.retry),
                                               ),
+                                              if (recordingFailure != null) ...[
+                                                if (recordingFailure.watchBackup
+                                                    case final backup?)
+                                                  TextButton.icon(
+                                                    onPressed: () {
+                                                      cubit.removeError();
+                                                      player
+                                                          .tryWatchRecordingBackup(
+                                                              recordingFailure);
+                                                    },
+                                                    icon: const Icon(
+                                                        Icons.dns_outlined),
+                                                    label: Text(
+                                                        recordingBackupActionLabel(
+                                                            locals,
+                                                            backup.target)),
+                                                  ),
+                                                RecordingFailureDetailsButton(
+                                                    failure: recordingFailure),
+                                                RecordingMediaHostButton(
+                                                    failure: recordingFailure),
+                                                RecordingConnectionActionButton(
+                                                    failure: recordingFailure),
+                                              ],
                                               if (canChooseBackend)
                                                 TextButton.icon(
                                                   key: const ValueKey(
@@ -1382,12 +1412,10 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                 ),
                                               if (currentlyPlaying != null)
                                                 TextButton.icon(
-                                                  onPressed: () => AddServerScreen
-                                                      .showConnectionHelp(
-                                                          context,
-                                                          videoId:
-                                                              currentlyPlaying
-                                                                  .videoId),
+                                                  onPressed: () =>
+                                                      AddServerScreen
+                                                          .showConnectionHelp(
+                                                              context),
                                                   icon: const Icon(
                                                       Icons.wifi_find),
                                                   label: Text(

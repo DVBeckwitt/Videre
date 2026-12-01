@@ -1,8 +1,17 @@
 import 'package:flutter/material.dart';
+import 'package:auto_route/auto_route.dart';
 
+import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../main.dart' show isTv;
+import '../../../network/nerdvpn_access.dart';
+import '../../../router.dart';
+import '../../../settings/models/db/server.dart';
+import '../../../settings/views/screens/network_proxy.dart';
 import '../../models/backend_recovery.dart';
 import '../../models/media_event.dart';
+import '../../models/playback_recovery.dart';
+import '../../models/recording_playback_failure.dart';
 import 'backend_retry_notice.dart';
 
 String backendRecoveryFailureText(
@@ -13,12 +22,131 @@ String backendRecoveryFailureText(
 
 String playbackFailureText(
     AppLocalizations locals, PlaybackFailureReason? reason,
-    {BackendRecovery? recovery, bool music = false}) {
-  if (reason == PlaybackFailureReason.separateMediaHost) {
+    {BackendRecovery? recovery,
+    RecordingPlaybackFailure? failure,
+    bool music = false}) {
+  if (reason == PlaybackFailureReason.separateMediaHost &&
+      failure?.stage != RecordingFailureStage.metadata) {
     return locals.playbackSeparateMediaHost;
+  }
+  if (failure != null) {
+    return getRecordingFailureMessage(locals, failure.error,
+        instance: playbackInstanceLabel(locals, failure.instance),
+        stage: failure.stage);
   }
   if (recovery != null) return backendRecoveryFailureText(locals, recovery);
   return music ? locals.musicPlaybackError : locals.couldntLoadVideo;
+}
+
+class RecordingFailureDetailsButton extends StatelessWidget {
+  final RecordingPlaybackFailure failure;
+  final bool compact;
+  final bool autofocus;
+
+  const RecordingFailureDetailsButton(
+      {super.key,
+      required this.failure,
+      this.compact = false,
+      this.autofocus = false});
+
+  @override
+  Widget build(BuildContext context) {
+    final locals = AppLocalizations.of(context)!;
+    void showDetails() {
+      showDialog<void>(
+        context: context,
+        builder: (context) => AlertDialog(
+          title: Text(locals.playbackFailureDetails),
+          content: Text(
+              recordingFailureDetails(locals, failure.error, failure.stage)),
+          actions: [
+            TextButton(
+                autofocus: true,
+                onPressed: () => Navigator.of(context).pop(),
+                child:
+                    Text(MaterialLocalizations.of(context).closeButtonLabel)),
+          ],
+        ),
+      );
+    }
+
+    return compact
+        ? IconButton(
+            tooltip: locals.playbackFailureDetails,
+            onPressed: showDetails,
+            icon: const Icon(Icons.info_outline))
+        : TextButton(
+            autofocus: autofocus,
+            onPressed: showDetails,
+            child: Text(locals.playbackFailureDetails));
+  }
+}
+
+class RecordingMediaHostButton extends StatelessWidget {
+  final RecordingPlaybackFailure failure;
+
+  const RecordingMediaHostButton({super.key, required this.failure});
+
+  @override
+  Widget build(BuildContext context) {
+    if (failure.reason != PlaybackFailureReason.separateMediaHost ||
+        failure.stage == RecordingFailureStage.metadata) {
+      return const SizedBox.shrink();
+    }
+    final locals = AppLocalizations.of(context)!;
+    return _recordingAccountAction(
+        context, failure.instance, locals.mediaCompanionHosts);
+  }
+}
+
+class RecordingConnectionActionButton extends StatelessWidget {
+  final RecordingPlaybackFailure failure;
+  final Widget fallback;
+
+  const RecordingConnectionActionButton(
+      {super.key,
+      required this.failure,
+      this.fallback = const SizedBox.shrink()});
+
+  @override
+  Widget build(BuildContext context) {
+    final locals = AppLocalizations.of(context)!;
+    if (failure.error case NerdVpnAccessRequired(state: 'proxyRequired')) {
+      return TextButton(
+        onPressed: () => Navigator.of(context).push<void>(MaterialPageRoute(
+            builder: (_) => const NetworkProxySettingsScreen())),
+        child: Text(locals.networkProxy),
+      );
+    }
+    return recordingRequiresSignIn(failure.error, failure.stage)
+        ? _recordingAccountAction(context, failure.instance, locals.logIn,
+            fallback: fallback)
+        : fallback;
+  }
+}
+
+Widget _recordingAccountAction(
+    BuildContext context, Server? route, String label,
+    {Widget fallback = const SizedBox.shrink()}) {
+  final router = StackRouterScope.of(context)?.controller;
+  if (route == null || router == null || route.profileId != db.profileId) {
+    return fallback;
+  }
+  return TextButton(
+    onPressed: () {
+      if (route.profileId != db.profileId) return;
+      final account = db.getAccount(route.accountId);
+      if (account == null ||
+          account.profileId != route.profileId ||
+          account.url != route.url) return;
+      if (isTv) {
+        router.push(TvManageSingleServerRoute(server: account));
+      } else {
+        router.push(ManageSingleServerRoute(server: account));
+      }
+    },
+    child: Text(label),
+  );
 }
 
 class BackendRecoveryNotice extends StatelessWidget {

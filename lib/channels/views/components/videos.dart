@@ -27,6 +27,7 @@ class ChannelVideosView extends StatelessWidget {
         color: colorScheme.surface,
         child: VideoList(
           communityBrowse: true,
+          publicRecordingSource: true,
           nestedScroll: true,
           // Flow's ChannelTabItems.kt uses the shared media card, omitting
           // the repeated creator identity inside its own channel page.

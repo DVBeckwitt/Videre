@@ -3130,18 +3130,22 @@ void main() {
         expect(player.musicSelectionFailureRevision.value, failure + 1);
       });
 
-      test('only a retryable remote selection failure offers a playback backup',
+      test('a backup requires a public song and a retryable selection failure',
           () async {
         final original = player.state.currentlyPlaying;
-        for (final eligible in [true, false]) {
-          final id = eligible ? 'retryable' : 'terminal';
-          final selecting = player.playVideo([song(id)], audio: true);
+        for (final (id, listed, retryable, offersBackup) in [
+          ('retryable01', true, true, true),
+          ('terminal001', true, false, false),
+          ('unknown0001', null, true, false),
+        ]) {
+          final selecting = player
+              .playVideo([song(id).copyWith(isListed: listed)], audio: true);
           await until(() => preparer.requests.containsKey(id));
           preparer.requests[id]!.completeError(ManualMusicSourceFailure(
               'stream open failed',
-              canTryInstanceFallback: eligible));
+              canTryInstanceFallback: retryable));
           await selecting;
-          expect(player.canConfigureMusicSelectionBackup, eligible);
+          expect(player.canConfigureMusicSelectionBackup, offersBackup);
           expect(player.state.currentlyPlaying, same(original));
         }
       });

@@ -179,6 +179,7 @@ class ChannelInfo extends StatelessWidget {
                 video: item,
                 layout: VideoCardLayout.flowFeed,
                 showChannel: false,
+                publicRecordingSource: true,
                 showCommunityLabels: true,
               )
             else
@@ -187,8 +188,10 @@ class ChannelInfo extends StatelessWidget {
                 video: item,
                 onTap: item.isUpcoming == true
                     ? null
-                    : () =>
-                        context.router.push(VideoRoute(videoId: item.videoId)),
+                    : () => context.router.push(VideoRoute(
+                        videoId: item.videoId,
+                        publicRecording: item.hasPublicWatchOrigin(
+                            fromPublicListing: true))),
                 trailing: [
                   if (item.isUpcoming != true)
                     IconButton(

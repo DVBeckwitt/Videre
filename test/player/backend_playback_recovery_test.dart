@@ -21,6 +21,7 @@ import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/video_player.dart';
@@ -177,6 +178,24 @@ class _RetryService extends Service {
     if (heldRetry != null) await heldRetry!.future;
     if (!isCurrent()) return null;
     return _video(video.videoId, next, sources: sourceCount ?? 1);
+  }
+}
+
+class _WatchBackupService extends Service {
+  final Future<void> Function() afterBackup;
+
+  _WatchBackupService(http.Client client, this.afterBackup)
+      : super(httpClient: client);
+
+  @override
+  Future<Video?> fetchRecordingOnSavedBackup(Video original,
+      {required Server primary,
+      required Server target,
+      required bool Function() isCurrent}) async {
+    final video = await super.fetchRecordingOnSavedBackup(original,
+        primary: primary, target: target, isCurrent: isCurrent);
+    await afterBackup();
+    return video;
   }
 }
 
@@ -984,7 +1003,8 @@ void main() {
     await db.upsertServer(second);
     await PlaybackInstanceFallback.save(db, PlaybackInstanceFallback.bestSaved);
     final selected = await db.getCurrentlySelectedServer();
-    final original = _video('recording01', BackendPlayback(selected));
+    final original = _video('recording01', BackendPlayback(selected))
+        .copyWith(isListed: true);
     final origins = <String>[];
     final client = MockClient((request) async {
       origins.add(request.url.origin);
@@ -1020,6 +1040,7 @@ void main() {
     await db.upsertServer(target);
     final selected = await db.getCurrentlySelectedServer();
     final original = _video('recording01', BackendPlayback(selected)).copyWith(
+        isListed: true,
         musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
         queueEntryId: 'selected-occurrence');
     final oldRendition = original.formatStreams!.single;
@@ -1104,7 +1125,7 @@ void main() {
     await PlaybackInstanceFallback.save(
         db, PlaybackInstanceFallback.choiceId(db, target));
     final original = _video('recording01', BackendPlayback(selected))
-        .copyWith(queueEntryId: 'source-queue-entry');
+        .copyWith(isListed: true, queueEntryId: 'source-queue-entry');
     final context = GatewayRequestContext.forAccount(
         target.profileId, target.accountId, target.url)!;
     final refreshStarted = Completer<void>();
@@ -1938,6 +1959,88 @@ void main() {
     }
   });
 
+  for (final (label, publicRecording, revoke, pauseAndSeek) in [
+    ('keeps an unknown recording on its origin', false, false, false),
+    ('opens the exact saved backup once', true, false, false),
+    ('checks consent after the backup responds', true, true, false),
+    ('keeps newer pause and seek intent', true, false, true),
+  ]) {
+    test('Watch overlay 404 $label', () async {
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      final origin = await db.getCurrentlySelectedServer();
+      const backup = Server(url: 'https://backup.example', id: 'watch-backup');
+      await db.upsertServer(backup);
+      await PlaybackInstanceFallback.save(db, backup.accountId);
+      final recording = _video('recording01', BackendPlayback(origin)).copyWith(
+          queueEntryId: 'watch-entry', isListed: publicRecording ? true : null);
+      final other = _video('other-recording', BackendPlayback(origin));
+      const position = Duration(seconds: 17);
+      const newPosition = Duration(seconds: 24);
+      player.emit(player.state.copyWith(
+          currentlyPlaying: recording,
+          videos: [recording, other],
+          position: position,
+          isHidden: false));
+      final requested = <String>[];
+      final client = MockClient((request) async {
+        const headers = {'content-type': 'application/json'};
+        if (!request.url.path.endsWith('/videos/${recording.videoId}')) {
+          return http.Response('[]', 200, request: request, headers: headers);
+        }
+        requested.add(request.url.origin);
+        return request.url.origin == origin.url
+            ? http.Response('Not found', 404, request: request)
+            : http.Response(
+                jsonEncode(recording.copyWith(title: 'Backup result').toJson()),
+                200,
+                request: request,
+                headers: headers);
+      });
+      addTearDown(client.close);
+      service = _WatchBackupService(client, () async {
+        if (revoke) await PlaybackInstanceFallback.save(db, null);
+        if (pauseAndSeek) {
+          player.pause();
+          player.seek(newPosition);
+        }
+      });
+
+      await player.retryCurrentVideo();
+      expect(requested, [origin.url]);
+      final failed = player.recordingPlaybackFailure!;
+      expect(failed.stage, RecordingFailureStage.metadata);
+      expect(failed.watchBackup?.target.accountId,
+          publicRecording ? backup.accountId : isNull);
+      if (publicRecording) {
+        final tryBackup = player.tryWatchRecordingBackup(failed);
+        await player.tryWatchRecordingBackup(failed);
+        await tryBackup;
+        expect(requested, [origin.url, backup.url]);
+        if (revoke) {
+          expect(player.state.currentlyPlaying?.title, recording.title);
+          expect(player.state.mediaEvent.state, MediaState.error);
+          expect(player.recordingPlaybackFailure?.watchBackup, isNull);
+        } else {
+          expect(player.state.currentlyPlaying?.title, 'Backup result');
+          expect(
+              player
+                  .state.currentlyPlaying?.playbackConnection?.server.accountId,
+              backup.accountId);
+          expect(player.state.startAt, pauseAndSeek ? newPosition : position);
+          expect(player.requestedPlaying, !pauseAndSeek);
+        }
+      } else {
+        await db.useServer(backup);
+        await player.retryCurrentVideo();
+        expect(requested, [origin.url]);
+      }
+      expect(player.state.currentQueueId, 'watch-entry');
+      expect(player.state.videos.map((video) => video.videoId),
+          [recording.videoId, other.videoId]);
+    });
+  }
+
   for (final pauseDuringRetry in [false, true]) {
     test('manual video Play reloads once and honors pause=$pauseDuringRetry',
         () async {
@@ -2454,7 +2557,7 @@ void main() {
           'https://instance.example/manifest.mpd?local=true',
           'https://instance.example/video-a-1.mp4',
         ]);
-        expect(player.state.mediaEvent.value,
+        expect(player.playbackFailureReason,
             PlaybackFailureReason.separateMediaHost);
         expect(player.refreshRequests, isEmpty);
         expect(retryService.retriedVideos, isEmpty);
@@ -2517,7 +2620,13 @@ void main() {
       await _flush();
       expect(sources, hasLength(1));
       expect(player.state.mediaEvent.state, MediaState.error);
-      expect(player.state.mediaEvent.value, isNull);
+      expect(player.playbackFailureReason, isNull);
+      expect(
+          player.recordingPlaybackFailure?.stage, RecordingFailureStage.video);
+      expect(
+          player.recordingPlaybackFailure?.error,
+          isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'raw status', 429));
       expect(player.refreshRequests, isEmpty);
       expect(retryService.retriedVideos, isEmpty);
     } finally {

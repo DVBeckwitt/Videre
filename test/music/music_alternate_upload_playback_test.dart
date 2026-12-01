@@ -11,7 +11,11 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/manual_music_preparation.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_queue.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/service.dart';
@@ -33,6 +37,7 @@ import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
 
 const _server = Server(url: 'https://instance.example', id: 'account');
+const _backup = Server(url: 'https://backup.example', id: 'backup', name: 'B');
 const _song = Video(
   videoId: 'original_01',
   title: 'First light',
@@ -46,9 +51,11 @@ const _otherId = 'alternate01';
 class _Service extends Service {
   final metadata = <String>[];
   final sponsors = <String>[];
+  final backups = <String>[];
   Completer<List<SponsorSegment>>? pendingOriginal;
   Object failure = InvidiousServiceError('Video unavailable',
       statusCode: 404, errorCode: 'Video unavailable');
+  Video? loaded;
 
   @override
   Future<Video> getMusicVideo(String videoId,
@@ -58,7 +65,22 @@ class _Service extends Service {
     metadata.add(videoId);
     onBackendRequest
         ?.call(BackendPlayback(await db.getCurrentlySelectedServer()));
+    if (loaded case final video?) return video;
     throw failure;
+  }
+
+  @override
+  Future<Video?> fetchRecordingOnSavedBackup(Video original,
+      {required Server primary,
+      required Server target,
+      required bool Function() isCurrent}) async {
+    if (!isCurrent()) return null;
+    backups.add(original.videoId);
+    return original.copyWith(
+        playbackConnection: BackendPlayback.instanceFallback(primary, target),
+        playbackSourceId: Object(),
+        adaptiveFormats: [],
+        formatStreams: []);
   }
 
   @override
@@ -154,6 +176,98 @@ void main() {
     service = previousService;
     await db.close();
     app_main.isTv = false;
+  });
+
+  const occurrence = MusicSelectionOccurrence(
+      source: 'topic artist', id: 'public song', title: 'First light');
+
+  Future<void> playTapped(Video video) => player.selectMusicOccurrence(
+      occurrence, (_) => player.playMusicResultSong(video));
+
+  Future<void> seedActiveQueue() async {
+    final current = _song.copyWith(
+        videoId: 'current0001', formatStreams: [], adaptiveFormats: []);
+    final next = current.copyWith(videoId: 'upcoming001');
+    await player.playMusicCollectionQueue([current, next], queueTitle: 'Queue');
+  }
+
+  test('public Topic 404 preserves the queue and can try B exactly once',
+      () async {
+    await db.upsertServer(_backup);
+    await PlaybackInstanceFallback.save(db, _backup.accountId);
+    await seedActiveQueue();
+    final before = player.state;
+    api.failure = InvidiousServiceError('Not Found',
+        statusCode: 404, responseWasHtml: true);
+    await playTapped(_song.copyWith(isListed: true));
+
+    final failed = player.musicSelectionFeedback.value!;
+    expect(failed.failure?.stage, RecordingFailureStage.metadata);
+    expect(failed.failure?.error, api.failure);
+    expect(failed.backup?.accountId, _backup.accountId);
+    expect(player.state.currentQueueId, before.currentQueueId);
+    expect(player.state.playQueue, orderedEquals(before.playQueue));
+    expect(api.metadata, [_song.videoId]);
+    expect(api.backups, isEmpty);
+    expect(catalog.requests, isEmpty);
+
+    await Future.wait([
+      player.tryMusicSelectionBackup(failed),
+      player.tryMusicSelectionBackup(failed),
+    ]);
+    expect(api.metadata, [_song.videoId]);
+    expect(api.backups, [_song.videoId]);
+    expect(player.state.currentlyPlaying?.videoId, _song.videoId);
+    expect(player.state.currentlyPlaying?.playbackConnection?.server.accountId,
+        _backup.accountId);
+    expect(
+        (await db.getCurrentlySelectedServer()).accountId, _server.accountId);
+  });
+
+  test('an unknown ID and private placeholder stay on A and can retry',
+      () async {
+    await db.upsertServer(_backup);
+    await PlaybackInstanceFallback.save(db, _backup.accountId);
+    api.failure = InvidiousServiceError('Not Found', statusCode: 404);
+    await playTapped(_song);
+    final unknown = player.musicSelectionFeedback.value!;
+    expect(unknown.backup, isNull);
+    expect(unknown.failure?.error, api.failure);
+    expect(api.backups, isEmpty);
+
+    api.failure = PrivateRecordingPlaceholder(200);
+    await player.retryMusicSelection(unknown);
+    final private = player.musicSelectionFeedback.value!;
+    expect(private.backup, isNull);
+    expect(isPrivateRecordingPlaceholder(private.failure!.error), isTrue);
+    expect(catalog.requests, isEmpty);
+    expect(api.metadata, [_song.videoId, _song.videoId]);
+  });
+
+  test('failed audio preparation preserves the live queue and identifies audio',
+      () async {
+    await seedActiveQueue();
+    final before = player.state;
+    final selected = await db.getCurrentlySelectedServer();
+    api.loaded = _song.copyWith(
+        formatStreams: [],
+        adaptiveFormats: [],
+        playbackConnection: BackendPlayback(selected));
+    final preparer = HeldMusicPreparer();
+    player.manualMusicPreparer = preparer;
+    final opening = playTapped(_song.copyWith(isListed: true));
+    await preparer.started.future.timeout(const Duration(seconds: 3));
+    final mediaFailure = StateError('Missing media file');
+    preparer.sourceFailureCallbacks[_song.videoId]!(
+        ManualMusicSourceFailure(mediaFailure));
+    preparer.requests[_song.videoId]!.complete(false);
+    await opening;
+    final failed = player.musicSelectionFeedback.value!;
+    expect(failed.failure?.stage, RecordingFailureStage.audio);
+    expect(failed.failure?.error, mediaFailure);
+    expect(failed.backup, isNull);
+    expect(player.state.currentQueueId, before.currentQueueId);
+    expect(player.state.playQueue, orderedEquals(before.playQueue));
   });
 
   for (final lateOriginal in [false, true]) {

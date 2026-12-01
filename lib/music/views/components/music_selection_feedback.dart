@@ -6,7 +6,9 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/models/music_selection_feedback.dart';
+import '../../../player/models/playback_recovery.dart';
 import '../../../player/states/player.dart';
+import '../../../player/views/components/backend_recovery_notice.dart';
 import '../../../settings/views/components/profile_picker.dart';
 import '../../../videos/models/video.dart';
 import 'music_alternate_upload_button.dart';
@@ -14,10 +16,50 @@ import 'previous_music_queue_action.dart';
 import 'music_playback_backup_button.dart';
 
 String musicSelectionStatusLabel(
-        AppLocalizations locals, MusicSelectionStatus selection) =>
-    selection.failed
-        ? locals.musicSelectionFailed(selection.occurrence.title)
-        : locals.musicSelectionLoading(selection.occurrence.title);
+    AppLocalizations locals, MusicSelectionStatus selection) {
+  if (selection.failure case final failure?) {
+    return playbackFailureText(locals, failure.reason,
+        failure: failure, music: true);
+  }
+  return selection.failed
+      ? locals.musicSelectionFailed(selection.occurrence.title)
+      : locals.musicSelectionLoading(selection.occurrence.title);
+}
+
+void showMusicSelectionRecovery(
+    BuildContext context, PlayerCubit player, MusicSelectionStatus expected) {
+  final locals = AppLocalizations.of(context)!;
+  showDialog<void>(
+    context: context,
+    builder: (context) => AlertDialog(
+      title: Text(expected.occurrence.title),
+      content: Text(musicSelectionStatusLabel(locals, expected)),
+      actions: [
+        if (expected.failure case final failure?) ...[
+          RecordingFailureDetailsButton(failure: failure),
+          RecordingMediaHostButton(failure: failure),
+          RecordingConnectionActionButton(failure: failure),
+        ],
+        if (expected.backup case final backup?)
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              unawaited(player.tryMusicSelectionBackup(expected));
+            },
+            child: Text(recordingBackupActionLabel(locals, backup)),
+          ),
+        TextButton(
+          autofocus: true,
+          onPressed: () {
+            Navigator.of(context).pop();
+            unawaited(player.retryMusicSelection(expected));
+          },
+          child: Text(locals.retry),
+        ),
+      ],
+    ),
+  );
+}
 
 /// The requested song can change while transport still controls the active song.
 class MusicSelectionNotice extends StatelessWidget {
@@ -36,6 +78,47 @@ class MusicSelectionNotice extends StatelessWidget {
       builder: (context, selection, _) {
         if (selection == null) return fallback ?? const SizedBox.shrink();
         final label = musicSelectionStatusLabel(locals, selection);
+        final failure = selection.failure;
+        final backup = selection.backup;
+        if (selection.failed && failure != null) {
+          return Material(
+            color: Theme.of(context).colorScheme.surfaceContainerHigh,
+            child: Padding(
+              padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Semantics(
+                      liveRegion: true,
+                      child: Text(label, textAlign: TextAlign.center)),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    children: [
+                      TextButton(
+                        onPressed: () => player.retryMusicSelection(selection),
+                        child: Text(locals.retry),
+                      ),
+                      if (backup != null)
+                        TextButton(
+                          onPressed: () =>
+                              player.tryMusicSelectionBackup(selection),
+                          child:
+                              Text(recordingBackupActionLabel(locals, backup)),
+                        ),
+                      RecordingFailureDetailsButton(failure: failure),
+                      RecordingMediaHostButton(failure: failure),
+                      RecordingConnectionActionButton(failure: failure),
+                      if (!compact &&
+                          backup == null &&
+                          player.canConfigureMusicSelectionBackup)
+                        const MusicPlaybackBackupButton(),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+          );
+        }
         return Material(
           color: Theme.of(context).colorScheme.surfaceContainerHigh,
           child: Padding(

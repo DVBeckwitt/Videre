@@ -10,7 +10,6 @@ import 'package:clipious/app/views/tv/screens/tv_home.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
-import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/subscription_management/view/tv/tv_subscribe_button.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
@@ -28,14 +27,20 @@ import '../../../states/video.dart';
 import '../../components/video_thumbnail.dart';
 import '../../components/community_browse.dart';
 import '../../components/backend_status.dart';
+import '../../components/watch_recording_failure.dart';
 import '../../components/watch_status_button.dart';
 
 @RoutePage()
 class TvVideoScreen extends StatelessWidget {
   final String videoId;
   final Duration? startAt;
+  final bool publicRecording;
 
-  const TvVideoScreen({super.key, required this.videoId, this.startAt});
+  const TvVideoScreen(
+      {super.key,
+      required this.videoId,
+      this.startAt,
+      this.publicRecording = false});
 
   playVideo(BuildContext context, Video video) {
     AutoRouter.of(context).push(TvPlayerRoute(videos: [
@@ -63,7 +68,7 @@ class TvVideoScreen extends StatelessWidget {
         BlocProvider(
             create: (context) => VideoCubit(VideoState.init(videoId: videoId),
                 downloadManager, player, settings,
-                startAt: startAt)),
+                startAt: startAt, knownPublicRecording: publicRecording)),
         BlocProvider(
           create: (context) => TvVideoCubit(const TvVideoState()),
         )
@@ -85,32 +90,18 @@ class TvVideoScreen extends StatelessWidget {
             duration: AppMotion.duration(context),
             firstChild: videoState.error.isNotEmpty
                 ? Center(
-                    child: Container(
-                      alignment: Alignment.center,
-                      child: Column(
-                        mainAxisSize: MainAxisSize.min,
-                        children: [
-                          VideoBackendStatus(state: videoState),
-                          Text(
-                              videoState.error == coulnotLoadVideos
-                                  ? locals.couldntLoadVideo
-                                  : videoState.error,
-                              style: textTheme.bodyLarge),
-                          TextButton.icon(
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        VideoBackendStatus(state: videoState),
+                        Flexible(
+                          child: WatchRecordingFailureView(
+                            cubit: context.read<VideoCubit>(),
+                            state: videoState,
                             autofocus: true,
-                            onPressed: context.read<VideoCubit>().onReady,
-                            icon: const Icon(Icons.refresh),
-                            label: Text(locals.retry),
                           ),
-                          TextButton.icon(
-                            onPressed: () => AddServerScreen.showConnectionHelp(
-                                context,
-                                videoId: videoId),
-                            icon: const Icon(Icons.wifi_find),
-                            label: Text(locals.connectionHelp),
-                          ),
-                        ],
-                      ),
+                        ),
+                      ],
                     ),
                   )
                 : Center(

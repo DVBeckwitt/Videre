@@ -12,8 +12,10 @@ import '../../network/nerdvpn_access.dart';
 import '../../network/network_proxy.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/models/playback_instance_fallback.dart';
+import '../../player/models/playback_recovery.dart';
 import '../../player/states/player.dart';
 import '../../service.dart';
+import '../../settings/models/db/server.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
 import '../../settings/states/settings.dart';
 import '../models/community_video_filter.dart';
@@ -24,19 +26,33 @@ part 'video.freezed.dart';
 const String coulnotLoadVideos = 'cannot-load-videos';
 final log = Logger('Video');
 
+class WatchRecordingFailure {
+  final Object cause;
+  final Server? instance;
+  final Server? backup;
+  final DateTime? retryAt;
+
+  const WatchRecordingFailure(this.cause, this.instance,
+      {this.backup, this.retryAt});
+}
+
 class VideoCubit extends Cubit<VideoState> {
   final DownloadManagerCubit downloadManager;
   final PlayerCubit player;
   final SettingsCubit settings;
   final Duration? startAt;
+  final bool knownPublicRecording;
   StreamSubscription<DownloadManagerState>? _downloadSubscription;
   StreamSubscription<(bool, String)>? _dislikeSettingsSubscription;
   int _loadGeneration = 0;
   int _dislikeGeneration = 0;
+  Server? _origin;
+  Timer? _retryTimer;
+  final _backupRetryAfter = <(String, String, String), DateTime>{};
 
   VideoCubit(
       super.initialState, this.downloadManager, this.player, this.settings,
-      {this.startAt}) {
+      {this.startAt, this.knownPublicRecording = false}) {
     var dislikeSettings = (
       settings.state.useReturnYoutubeDislike,
       settings.state.returnYoutubeDislikeUrl,
@@ -57,8 +73,26 @@ class VideoCubit extends Cubit<VideoState> {
     onReady();
   }
 
-  Future<void> onReady() async {
+  Future<void> onReady() => _loadVideo();
+
+  Future<void> tryRecordingBackup() async {
+    final target = state.recordingFailure?.backup;
+    if (target != null && !_backupCoolingDown(target)) {
+      await _loadVideo(explicitBackup: target);
+    }
+  }
+
+  (String, String, String) _accountKey(Server account) =>
+      (account.profileId, account.accountId, account.url);
+
+  bool _backupCoolingDown(Server target) =>
+      _backupRetryAfter[_accountKey(target)]?.isAfter(DateTime.now()) == true;
+
+  Future<void> _loadVideo({Server? explicitBackup}) async {
     if (isClosed) return;
+    final retryAt = state.recordingFailure?.retryAt;
+    if (retryAt != null && retryAt.isAfter(DateTime.now())) return;
+    _retryTimer?.cancel();
     final generation = ++_loadGeneration;
     final database = db;
     final profileId = database.profileId;
@@ -69,14 +103,25 @@ class VideoCubit extends Cubit<VideoState> {
         backupEnabled ? settings.appCubit.state.sessionRevision : null;
     final proxy = NetworkProxy.instance.config;
     final videoId = state.videoId;
+    final pinnedOrigin = _origin;
     bool isCurrent() =>
         !isClosed &&
         generation == _loadGeneration &&
         identical(db, database) &&
         database.profileId == profileId;
+    bool originSelected() {
+      final origin = _origin;
+      if (!isCurrent() || origin == null) return false;
+      final selected = database.getAccount(origin.accountId);
+      return selected != null &&
+          selected.inUse &&
+          selected.profileId == origin.profileId &&
+          selected.url == origin.url;
+    }
+
     bool connectionCurrent() =>
         backupEnabled &&
-        isCurrent() &&
+        originSelected() &&
         identical(service, api) &&
         api.sessionRevision == serviceRevision &&
         settings.appCubit.state.sessionRevision == sessionRevision &&
@@ -85,21 +130,33 @@ class VideoCubit extends Cubit<VideoState> {
         PlaybackInstanceFallback.preference(database) != null;
     emit(state.copyWith(
         loadingVideo: true,
-        retryingVideo: false,
+        retryingVideo: explicitBackup != null,
         error: '',
+        recordingFailure: null,
         requestedBackend: null));
     Video? local;
+    BackendPlayback? primary;
+    bool primaryCurrent() =>
+        isCurrent() &&
+        (pinnedOrigin == null && primary == null || originSelected());
+
     try {
+      if (pinnedOrigin != null && !originSelected()) {
+        throw StateError(
+            'The recording’s original account is no longer selected.');
+      }
       // The details route loads metadata before PlayerCubit receives a normal
       // tap. Prime its existing optional cache now so initial skips can be ready
       // with that metadata, without delaying either local or online playback.
-      try {
-        unawaited(player
-            .prepareSponsorSegments(videoId)
-            .onError((_, stackTrace) => []));
-      } catch (_) {
-        // Optional preparation cannot turn a usable metadata/local load into
-        // an error, including a synchronous settings/cache lookup failure.
+      if (explicitBackup == null) {
+        try {
+          unawaited(player
+              .prepareSponsorSegments(videoId)
+              .onError((_, stackTrace) => []));
+        } catch (_) {
+          // Optional preparation cannot turn a usable metadata/local load into
+          // an error, including a synchronous settings/cache lookup failure.
+        }
       }
       // Ordinary video taps reach this route before the player. Restore saved
       // metadata here so a compatible completed download can start without an
@@ -108,7 +165,7 @@ class VideoCubit extends Cubit<VideoState> {
       try {
         download = database.getDownloadByVideoId(videoId);
       } catch (_) {}
-      if (download?.playbackProvenance != null) {
+      if (explicitBackup == null && download?.playbackProvenance != null) {
         local = await prepareDownloadedPlaybackVideo(
             database: database,
             video: Video(videoId: videoId),
@@ -116,13 +173,17 @@ class VideoCubit extends Cubit<VideoState> {
             preferredQuality: settings.state.rememberVideoQuality
                 ? settings.state.lastVideoQuality
                 : null,
-            isCurrent: isCurrent);
-        if (!isCurrent()) return;
+            isCurrent: primaryCurrent);
+        if (!primaryCurrent()) return;
         if (local != null) {
           final selected = await database.getCurrentlySelectedServer();
-          if (!isCurrent() || !local.playbackConnection!.matches(selected)) {
+          if (!primaryCurrent() ||
+              (pinnedOrigin != null &&
+                  _accountKey(pinnedOrigin) != _accountKey(selected)) ||
+              !local.playbackConnection!.matches(selected)) {
             return;
           }
+          _origin ??= selected;
           emit(state.copyWith(
               loadingVideo: false, retryingVideo: false, video: local));
           getDownloadStatus();
@@ -130,31 +191,66 @@ class VideoCubit extends Cubit<VideoState> {
       }
       // Enrich the details after publishing the playable saved candidate. This
       // request must neither delay playback nor replace it with a load error.
-      BackendPlayback? primary;
       Object? primaryFailure;
       Video video;
       try {
-        video = await api.getVideo(videoId, onBackendRequest: (request) {
-          if (isCurrent() && local == null) {
-            primary = request;
-            emit(state.copyWith(
-                requestedBackend: request, retryingVideo: false));
+        if (explicitBackup != null) {
+          if (pinnedOrigin == null) {
+            throw StateError(
+                'The original playback connection is unavailable.');
           }
-        },
-            loadObserver: VideoLoadObserver(
-                isCurrent: () =>
-                    isCurrent() &&
-                    (local == null ||
-                        local.playbackConnection!.matches(
-                            local.playbackConnection!.preferredServer)),
-                onRetry: () {
-                  if (isCurrent() && state.loadingVideo) {
-                    emit(state.copyWith(retryingVideo: true));
-                  }
-                }));
+          final selected = database.getAccount(pinnedOrigin.accountId);
+          if (selected == null || !connectionCurrent()) {
+            throw StateError(
+                'The original playback connection is unavailable.');
+          }
+          final result = await api.fetchRecordingOnSavedBackup(
+              Video(videoId: videoId, isListed: knownPublicRecording),
+              primary: selected,
+              target: explicitBackup,
+              isCurrent: connectionCurrent);
+          if (!connectionCurrent()) {
+            throw StateError('The recording’s playback connection changed.');
+          }
+          if (result == null || result.videoId != videoId) {
+            throw StateError('The saved backup is no longer available.');
+          }
+          video = result;
+        } else {
+          video = await api.getVideo(videoId, onBackendRequest: (request) {
+            if (!isCurrent()) return;
+            final selected = request.preferredServer;
+            final origin = _origin;
+            if (origin != null &&
+                _accountKey(origin) != _accountKey(selected)) {
+              throw StateError('The original account is no longer selected.');
+            }
+            // Service admits the selected connection before issuing any video
+            // request. Pin that account without delaying saved playback.
+            _origin ??= selected;
+            if (local == null) {
+              primary = request;
+              emit(state.copyWith(
+                  requestedBackend: request, retryingVideo: false));
+            }
+          },
+              loadObserver: VideoLoadObserver(
+                  isCurrent: () =>
+                      primaryCurrent() &&
+                      (local == null ||
+                          local.playbackConnection!.matches(
+                              local.playbackConnection!.preferredServer)),
+                  onRetry: () {
+                    if (isCurrent() && state.loadingVideo) {
+                      emit(state.copyWith(retryingVideo: true));
+                    }
+                  }));
+        }
       } catch (error, stack) {
         final request = primary;
-        if (!connectionCurrent() ||
+        if (explicitBackup != null ||
+            !knownPublicRecording ||
+            !connectionCurrent() ||
             local != null ||
             request == null ||
             request.manualSelection ||
@@ -165,7 +261,10 @@ class VideoCubit extends Cubit<VideoState> {
         final Video? backup;
         try {
           backup = await api.fetchPlaybackInstanceFallback(
-              Video(videoId: videoId, playbackConnection: request),
+              Video(
+                  videoId: videoId,
+                  isListed: true,
+                  playbackConnection: request),
               isCurrent: connectionCurrent);
         } catch (_) {
           Error.throwWithStackTrace(error, stack);
@@ -180,9 +279,15 @@ class VideoCubit extends Cubit<VideoState> {
         video = backup;
       }
       if (!isCurrent()) return;
+      if (!primaryCurrent()) {
+        throw StateError('The original account is no longer selected.');
+      }
       final isLoggedIn = await api.isLoggedIn();
       if (!isCurrent()) return;
-      if (primaryFailure != null) {
+      if (!primaryCurrent()) {
+        throw StateError('The original account is no longer selected.');
+      }
+      if (primaryFailure != null || explicitBackup != null) {
         final route = video.playbackConnection;
         final selected = route != null
             ? database.getAccount(route.preferredServer.accountId)
@@ -192,7 +297,8 @@ class VideoCubit extends Cubit<VideoState> {
             !route.isInstanceFallback ||
             selected == null ||
             !route.matchesPlaybackConnection(database, selected)) {
-          throw primaryFailure;
+          throw primaryFailure ??
+              StateError('The saved backup is no longer available.');
         }
         route.allowInitialPlaybackHandoff();
       }
@@ -201,6 +307,12 @@ class VideoCubit extends Cubit<VideoState> {
         if (!isCurrent() || !local.playbackConnection!.matches(selected)) {
           return;
         }
+      }
+      if (local == null &&
+          knownPublicRecording &&
+          video.isListed == null &&
+          !video.hasRestrictedDownloadVisibility) {
+        video = video.copyWith(isListed: true);
       }
       emit(state.copyWith(
           loadingVideo: false,
@@ -223,9 +335,53 @@ class VideoCubit extends Cubit<VideoState> {
       } else {
         error = coulnotLoadVideos;
       }
-      if (isCurrent()) {
-        emit(state.copyWith(
-            error: error, loadingVideo: false, retryingVideo: false));
+      final instance = explicitBackup ?? primary?.server ?? _origin;
+      final primaryAccount = primary?.preferredServer ?? _origin;
+      Server? backup;
+      if (explicitBackup == null &&
+          knownPublicRecording &&
+          primaryAccount != null &&
+          canOfferRecordingBackupFor(err) &&
+          primary?.manualSelection != true &&
+          connectionCurrent()) {
+        try {
+          backup =
+              await api.savedRecordingBackup(primaryAccount, videoId: videoId);
+        } catch (_) {
+          // A removed or disabled backup does not replace the primary error.
+        }
+        if (!connectionCurrent() ||
+            (backup != null && _backupCoolingDown(backup))) {
+          backup = null;
+        }
+      }
+      if (!isCurrent()) return;
+      final wait = err is InvidiousServiceError &&
+              (err.isRateLimited || err.statusCode == 503)
+          ? err.localRetryAfterFor(instance?.url)
+          : null;
+      final cooldown = wait != null && wait > Duration.zero
+          ? DateTime.now().add(wait)
+          : null;
+      if (explicitBackup != null && cooldown != null) {
+        _backupRetryAfter[_accountKey(explicitBackup)] = cooldown;
+      }
+      final retryAt = explicitBackup == null ? cooldown : null;
+      final failure = WatchRecordingFailure(err, instance,
+          backup: backup, retryAt: retryAt);
+      emit(state.copyWith(
+          error: error,
+          recordingFailure: failure,
+          loadingVideo: false,
+          retryingVideo: false));
+      if (retryAt != null) {
+        _retryTimer = Timer(wait!, () {
+          if (isCurrent() && identical(state.recordingFailure, failure)) {
+            emit(state.copyWith(
+                recordingFailure:
+                    WatchRecordingFailure(err, instance, backup: backup)));
+          }
+        });
       }
     }
   }
@@ -275,6 +431,7 @@ class VideoCubit extends Cubit<VideoState> {
   @override
   close() async {
     ++_loadGeneration;
+    _retryTimer?.cancel();
     await _dislikeSettingsSubscription?.cancel();
     await _downloadSubscription?.cancel();
     return super.close();
@@ -327,6 +484,7 @@ sealed class VideoState with _$VideoState {
       @Default(0) double downloadProgress,
       DownloadedVideo? downloadedVideo,
       @Default(1) double opacity,
+      WatchRecordingFailure? recordingFailure,
       @Default('') String error}) = _VideoState;
 
   const VideoState._();

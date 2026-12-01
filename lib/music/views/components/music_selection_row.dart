@@ -161,11 +161,18 @@ class MusicSelectionRowIndicator extends StatelessWidget {
                 liveRegion: true,
                 label: label,
                 child: IconButton(
-                  tooltip: locals.retry,
-                  icon: const Icon(Icons.refresh),
+                  tooltip: status.failure == null || player == null
+                      ? locals.retry
+                      : locals.playbackFailureDetails,
+                  icon: Icon(status.failure == null || player == null
+                      ? Icons.refresh
+                      : Icons.info_outline),
                   onPressed: player == null
                       ? routeSelection?.retry
-                      : () => player.retryMusicSelection(status),
+                      : status.failure == null
+                          ? () => player.retryMusicSelection(status)
+                          : () => showMusicSelectionRecovery(
+                              context, player, status),
                 ),
               );
         return preserveChild

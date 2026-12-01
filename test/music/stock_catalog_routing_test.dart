@@ -485,10 +485,81 @@ void main() {
     final page = await music.getArtistUploadsPage(overview.artist.id,
         topicRecentUploads: overview.topicRecentUploads);
     expect(page.songs.map((track) => track.videoId), [videoId]);
+    expect(page.songs.single.toVideo().isListed, isTrue);
     expect(page.recent, isTrue);
     expect(calls.last.path, '/api/v1/playlists/$uploads');
     expect(calls.last.queryParameters['page'], '1');
     expect(calls.every((uri) => uri.origin == instance), isTrue);
+  });
+
+  test('an HTML Topic listing 404 does not prevent loading recording streams',
+      () async {
+    const restrictedId = 'unlisted001';
+    final publicSong = {...song, 'authorId': topicId};
+    final unlistedSong = {
+      ...publicSong,
+      'videoId': restrictedId,
+      'isListed': false,
+    };
+    final defaultResponse = respond;
+    respond = (request) async {
+      if (request.url.origin != instance) return defaultResponse(request);
+      return switch (request.url.path) {
+        '/api/v1/channels/$topicId' => json(request, {
+            ...emptyTopic,
+            'latestVideos': [publicSong, unlistedSong],
+          }),
+        '/api/v1/search' => json(request, [topic]),
+        '/api/v1/channels/$topicId/videos' => http.Response(
+            '<html><body>Not found</body></html>', 404,
+            request: request, headers: {'content-type': 'text/html'}),
+        '/api/v1/videos/$videoId' => json(request, {
+            ...publicSong,
+            'formatStreams': [
+              {
+                'url': '$instance/videoplayback?itag=18',
+                'itag': '18',
+                'type': 'video/mp4',
+                'quality': 'medium',
+              },
+            ],
+            'adaptiveFormats': [
+              {
+                'url': '$instance/videoplayback?itag=140',
+                'itag': '140',
+                'type': 'audio/mp4',
+                'clen': '1024',
+                'lmt': '1',
+                'projectionType': 'RECTANGULAR',
+              },
+            ],
+          }),
+        _ => throw StateError('Unexpected URL'),
+      };
+    };
+    final music = InvidiousMusicCatalogService(api: api);
+    final overview = await music.getArtistOverview(topicId);
+    expect(
+        overview.topicRecentUploads!.map((track) => track.toVideo().isListed),
+        [true, null]);
+    await expectLater(
+        music.getArtistUploadsPage(overview.artist.id,
+            topicRecentUploads: overview.topicRecentUploads),
+        throwsA(isA<InvidiousServiceError>()
+            .having((error) => error.statusCode, 'HTTP status', 404)
+            .having(
+                (error) => error.responseWasHtml, 'HTML response', isTrue)));
+    expect((await music.getSong(videoId)).videoId, videoId);
+    final audio = await api.getMusicVideo(videoId);
+    final watch = await api.getVideo(videoId);
+    expect(audio.adaptiveFormats?.single.type, 'audio/mp4');
+    expect(watch.formatStreams?.single.type, 'video/mp4');
+    expect(
+        calls
+            .where((uri) => uri.origin == instance)
+            .map((uri) => uri.path)
+            .where((path) => path == '/api/v1/videos/$videoId'),
+        hasLength(3));
   });
 
   test(

@@ -26,6 +26,7 @@ mixin _$VideoState {
   double get downloadProgress;
   DownloadedVideo? get downloadedVideo;
   double get opacity;
+  WatchRecordingFailure? get recordingFailure;
   String get error;
 
   /// Create a copy of VideoState
@@ -61,6 +62,8 @@ mixin _$VideoState {
             (identical(other.downloadedVideo, downloadedVideo) ||
                 other.downloadedVideo == downloadedVideo) &&
             (identical(other.opacity, opacity) || other.opacity == opacity) &&
+            (identical(other.recordingFailure, recordingFailure) ||
+                other.recordingFailure == recordingFailure) &&
             (identical(other.error, error) || other.error == error));
   }
 
@@ -79,11 +82,12 @@ mixin _$VideoState {
       downloadProgress,
       downloadedVideo,
       opacity,
+      recordingFailure,
       error);
 
   @override
   String toString() {
-    return 'VideoState(video: $video, requestedBackend: $requestedBackend, dislikes: $dislikes, estimatedLikes: $estimatedLikes, loadingVideo: $loadingVideo, retryingVideo: $retryingVideo, videoId: $videoId, isLoggedIn: $isLoggedIn, downloading: $downloading, downloadProgress: $downloadProgress, downloadedVideo: $downloadedVideo, opacity: $opacity, error: $error)';
+    return 'VideoState(video: $video, requestedBackend: $requestedBackend, dislikes: $dislikes, estimatedLikes: $estimatedLikes, loadingVideo: $loadingVideo, retryingVideo: $retryingVideo, videoId: $videoId, isLoggedIn: $isLoggedIn, downloading: $downloading, downloadProgress: $downloadProgress, downloadedVideo: $downloadedVideo, opacity: $opacity, recordingFailure: $recordingFailure, error: $error)';
   }
 }
 
@@ -106,6 +110,7 @@ abstract mixin class $VideoStateCopyWith<$Res> {
       double downloadProgress,
       DownloadedVideo? downloadedVideo,
       double opacity,
+      WatchRecordingFailure? recordingFailure,
       String error});
 
   $VideoCopyWith<$Res>? get video;
@@ -136,6 +141,7 @@ class _$VideoStateCopyWithImpl<$Res> implements $VideoStateCopyWith<$Res> {
     Object? downloadProgress = null,
     Object? downloadedVideo = freezed,
     Object? opacity = null,
+    Object? recordingFailure = freezed,
     Object? error = null,
   }) {
     return _then(_self.copyWith(
@@ -187,6 +193,10 @@ class _$VideoStateCopyWithImpl<$Res> implements $VideoStateCopyWith<$Res> {
           ? _self.opacity
           : opacity // ignore: cast_nullable_to_non_nullable
               as double,
+      recordingFailure: freezed == recordingFailure
+          ? _self.recordingFailure
+          : recordingFailure // ignore: cast_nullable_to_non_nullable
+              as WatchRecordingFailure?,
       error: null == error
           ? _self.error
           : error // ignore: cast_nullable_to_non_nullable
@@ -239,6 +249,7 @@ class _VideoState extends VideoState {
       this.downloadProgress = 0,
       this.downloadedVideo,
       this.opacity = 1,
+      this.recordingFailure,
       this.error = ''})
       : super._();
 
@@ -271,6 +282,8 @@ class _VideoState extends VideoState {
   @override
   @JsonKey()
   final double opacity;
+  @override
+  final WatchRecordingFailure? recordingFailure;
   @override
   @JsonKey()
   final String error;
@@ -309,6 +322,8 @@ class _VideoState extends VideoState {
             (identical(other.downloadedVideo, downloadedVideo) ||
                 other.downloadedVideo == downloadedVideo) &&
             (identical(other.opacity, opacity) || other.opacity == opacity) &&
+            (identical(other.recordingFailure, recordingFailure) ||
+                other.recordingFailure == recordingFailure) &&
             (identical(other.error, error) || other.error == error));
   }
 
@@ -327,11 +342,12 @@ class _VideoState extends VideoState {
       downloadProgress,
       downloadedVideo,
       opacity,
+      recordingFailure,
       error);
 
   @override
   String toString() {
-    return 'VideoState(video: $video, requestedBackend: $requestedBackend, dislikes: $dislikes, estimatedLikes: $estimatedLikes, loadingVideo: $loadingVideo, retryingVideo: $retryingVideo, videoId: $videoId, isLoggedIn: $isLoggedIn, downloading: $downloading, downloadProgress: $downloadProgress, downloadedVideo: $downloadedVideo, opacity: $opacity, error: $error)';
+    return 'VideoState(video: $video, requestedBackend: $requestedBackend, dislikes: $dislikes, estimatedLikes: $estimatedLikes, loadingVideo: $loadingVideo, retryingVideo: $retryingVideo, videoId: $videoId, isLoggedIn: $isLoggedIn, downloading: $downloading, downloadProgress: $downloadProgress, downloadedVideo: $downloadedVideo, opacity: $opacity, recordingFailure: $recordingFailure, error: $error)';
   }
 }
 
@@ -356,6 +372,7 @@ abstract mixin class _$VideoStateCopyWith<$Res>
       double downloadProgress,
       DownloadedVideo? downloadedVideo,
       double opacity,
+      WatchRecordingFailure? recordingFailure,
       String error});
 
   @override
@@ -388,6 +405,7 @@ class __$VideoStateCopyWithImpl<$Res> implements _$VideoStateCopyWith<$Res> {
     Object? downloadProgress = null,
     Object? downloadedVideo = freezed,
     Object? opacity = null,
+    Object? recordingFailure = freezed,
     Object? error = null,
   }) {
     return _then(_VideoState(
@@ -439,6 +457,10 @@ class __$VideoStateCopyWithImpl<$Res> implements _$VideoStateCopyWith<$Res> {
           ? _self.opacity
           : opacity // ignore: cast_nullable_to_non_nullable
               as double,
+      recordingFailure: freezed == recordingFailure
+          ? _self.recordingFailure
+          : recordingFailure // ignore: cast_nullable_to_non_nullable
+              as WatchRecordingFailure?,
       error: null == error
           ? _self.error
           : error // ignore: cast_nullable_to_non_nullable

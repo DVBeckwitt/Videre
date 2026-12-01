@@ -38,6 +38,7 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
   final bool showMetrics;
   final bool allowModalSheet;
   final bool communityBrowse;
+  final bool publicRecordingSource;
   final bool nestedScroll;
   final VideoCardLayout layout;
   final bool showChannel;
@@ -53,6 +54,7 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
       this.showMetrics = true,
       this.allowModalSheet = true,
       this.communityBrowse = false,
+      this.publicRecordingSource = false,
       this.nestedScroll = false,
       this.layout = VideoCardLayout.standard,
       this.showChannel = true,
@@ -236,6 +238,10 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                                             key: ValueKey(
                                                 '${v.videoId}-${small.toString()}'),
                                             video: onlineVideo,
+                                            publicRecordingSource:
+                                                publicRecordingSource ||
+                                                    state.itemList
+                                                        is PublicVideoFeedList,
                                             offlineVideo: offlineVideo,
                                             animateDownload: animateDownload,
                                             showVideoModalSheet:

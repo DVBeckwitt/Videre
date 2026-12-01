@@ -733,6 +733,8 @@ class _MusicPlayerState extends State<MusicPlayer>
                                   Text(
                                       playbackFailureText(
                                           locals, player.playbackFailureReason,
+                                          failure:
+                                              player.recordingPlaybackFailure,
                                           music: true),
                                       textAlign: TextAlign.center),
                                   Wrap(
@@ -748,6 +750,15 @@ class _MusicPlayerState extends State<MusicPlayer>
                                       if (!onDevice)
                                         MusicAlternateUploadButton(
                                             player: player),
+                                      if (player.recordingPlaybackFailure
+                                          case final failure?) ...[
+                                        RecordingFailureDetailsButton(
+                                            failure: failure),
+                                        RecordingMediaHostButton(
+                                            failure: failure),
+                                        RecordingConnectionActionButton(
+                                            failure: failure),
+                                      ],
                                       if (player.playbackFailureReason ==
                                               PlaybackFailureReason
                                                   .temporaryStreamFailure &&

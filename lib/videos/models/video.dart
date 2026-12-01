@@ -156,8 +156,15 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
 
   const Video._();
 
+  static const privatePlaceholderTitle = '[Private video]';
+
   bool get hasRestrictedDownloadVisibility =>
       isListed == false || paid == true || premium == true;
+
+  bool hasPublicWatchOrigin({bool fromPublicListing = false}) =>
+      !hasRestrictedDownloadVisibility &&
+      title != privatePlaceholderTitle &&
+      (isListed == true || fromPublicListing);
 
   factory Video.fromJson(Map<String, Object?> json) =>
       _restoreMusicArtwork(_$VideoFromJson(json));
@@ -323,14 +330,16 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   }
 
   /// Playback responses describe the upload; retain its queue occurrence and
-  /// the song's catalog identity when fetching fresh stream URLs.
+  /// the song's catalog identity and known visibility when fetching streams.
   Video preservingMusicMetadataFrom(Video source) {
     final music = source.musicMetadata;
     if (source.videoId != videoId) return this;
+    final listed = isListed ??
+        (source.hasRestrictedDownloadVisibility ? null : source.isListed);
     if (music == null) {
-      return queueEntryId == source.queueEntryId
+      return queueEntryId == source.queueEntryId && isListed == listed
           ? this
-          : copyWith(queueEntryId: source.queueEntryId);
+          : copyWith(queueEntryId: source.queueEntryId, isListed: listed);
     }
     final labels = resolveMusicMetadata(music);
     var frames = videoThumbnails;
@@ -353,6 +362,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
     }
     return copyWith(
       queueEntryId: source.queueEntryId,
+      isListed: listed,
       musicMetadata: labels,
       title: labels.title,
       author: labels.artist,

@@ -28,6 +28,7 @@ class SearchVideoTab extends StatelessWidget {
         valueListenable: search.compactResults,
         builder: (context, compact, _) => VideoList(
           communityBrowse: true,
+          publicRecordingSource: true,
           layout: compact ? VideoCardLayout.flowRow : VideoCardLayout.flowFeed,
           key: ValueKey((query, sortBy, date, duration)),
           paginatedVideoList: PageBasedPaginatedList<Video>(

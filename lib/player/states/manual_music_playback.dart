@@ -17,6 +17,7 @@ class _ManualMusicDecoder {
   AudioPlaybackSources? admittedPlan;
   bool? providerCanSeek;
   ManualMusicSourceFailure? exhaustedSourceFailure;
+  ManualMusicSourceFailure? terminalSourceFailure;
   int sourceIndex = 0;
   bool changedDecoder = false;
 
@@ -44,6 +45,7 @@ class _ManualMusicDecoder {
     if (offline != null && offline.profileId != _profile) return false;
     final decoder = slot.decoder;
     bool active() => !cancelled.isCompleted && inScope;
+    var blockedMediaOrigin = false;
     final session = 'selection:${identityHashCode(this)}:'
         '${DateTime.now().microsecondsSinceEpoch}';
     Future<AudioPlaybackSources?> resolve({bool verifyCompletion = true}) =>
@@ -54,12 +56,22 @@ class _ManualMusicDecoder {
             sessionId: session,
             isCurrent: active,
             skipDownload: skipDownload,
+            onBlockedMediaOrigin: () => blockedMediaOrigin = true,
             verifyPinnedCompletion: verifyCompletion);
     try {
       final adjacent = await slot.ready;
       if (!active()) return false;
       final plan = await resolve();
-      if (plan == null || !active()) return false;
+      if (!active()) return false;
+      if (plan == null) {
+        if (entry is Video && offline == null) {
+          terminalSourceFailure = blockedMediaOrigin
+              ? const ManualMusicSourceFailure(_NoAdmittedAudioOrigin(),
+                  reason: PlaybackFailureReason.separateMediaHost)
+              : ManualMusicSourceFailure(StateError('No audio rendition'));
+        }
+        return false;
+      }
       final route = plan.playbackRoute;
       bool admitted() =>
           active() &&
@@ -113,8 +125,13 @@ class _ManualMusicDecoder {
           if (!missingMusicRendition &&
               !error.backendRetryable &&
               !error.mediaOriginBlocked) {
-            if (alternate)
-              exhaustedSourceFailure = ManualMusicSourceFailure(error);
+            final failure = ManualMusicSourceFailure(error);
+            if (alternate) {
+              exhaustedSourceFailure = failure;
+            } else if (openingSource &&
+                _remoteAudioSource(plan.sources[index])) {
+              terminalSourceFailure = failure;
+            }
             return false;
           }
           if (!missingMusicRendition &&
@@ -125,8 +142,13 @@ class _ManualMusicDecoder {
             final failure =
                 missingMusicRendition ? otherRenditionFailure ?? error : error;
             if (failure.mediaOriginBlocked) {
-              if (alternate)
-                exhaustedSourceFailure = ManualMusicSourceFailure(failure);
+              final blocked = ManualMusicSourceFailure(failure,
+                  reason: PlaybackFailureReason.separateMediaHost);
+              if (alternate) {
+                exhaustedSourceFailure = blocked;
+              } else {
+                terminalSourceFailure = blocked;
+              }
               return false;
             }
             final canTryInstanceFallback = openingSource &&

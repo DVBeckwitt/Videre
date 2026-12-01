@@ -31,6 +31,7 @@ class MusicTrack {
   final List<ImageObject> thumbnails;
   final List<ImageObject> videoThumbnails;
   final bool isArtTrack;
+  final bool publicPlayback;
 
   List<ImageObject> get displayThumbnails =>
       displaySongThumbnails(videoId, thumbnails, videoThumbnails,
@@ -73,6 +74,7 @@ class MusicTrack {
     this.thumbnails = const [],
     this.videoThumbnails = const [],
     this.isArtTrack = false,
+    this.publicPlayback = false,
     this.playbackVideo,
   })  : albumId = albumPlaylistId ?? albumId,
         _artists = artists,
@@ -88,6 +90,7 @@ class MusicTrack {
         lengthSeconds: durationSeconds,
         index: playlistIndex,
         indexId: playlistIndexId,
+        isListed: publicPlayback ? true : null,
         videoThumbnails: videoThumbnails.isEmpty ? thumbnails : videoThumbnails,
         musicMetadata: musicMetadata,
       );

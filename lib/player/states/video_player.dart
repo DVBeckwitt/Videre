@@ -16,6 +16,7 @@ import 'package:wakelock_plus/wakelock_plus.dart';
 import '../../globals.dart';
 import '../../downloads/services/download_playback_source.dart';
 import '../../main.dart';
+import '../../network/gateway_session_bridge.dart';
 import '../../network/media_companion.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../network/network_proxy.dart';
@@ -33,6 +34,8 @@ import '../models/media_command.dart';
 import '../models/playback_pitch.dart';
 import '../models/playback_cache_identity.dart';
 import '../models/playback_instance_fallback.dart';
+import '../models/playback_recovery.dart';
+import '../models/recording_playback_failure.dart';
 import '../models/video_quality.dart';
 import '../models/watch_audio_track.dart';
 import '../services/watch_local_subtitles.dart';
@@ -618,7 +621,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     if (event.betterPlayerEventType == BetterPlayerEventType.exception) {
       if (_backendRecoveryPending || _terminalErrorSent) return;
       if (event.parameters?['nerdVpnRateLimited'] == true) {
-        _emitTerminalPlaybackError();
+        _emitTerminalPlaybackError(
+            cause: InvidiousServiceError('Too many requests. Try again later.',
+                statusCode: 429),
+            reason: PlaybackFailureReason.rateLimited);
         return;
       }
       final retryable = event.parameters?['backendRetryable'] == true;
@@ -803,13 +809,25 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           .firstOrNull
           ?.key;
 
-  void _emitTerminalPlaybackError({bool pauseDecoder = true}) {
+  void _emitTerminalPlaybackError(
+      {bool pauseDecoder = true,
+      Object? cause,
+      PlaybackFailureReason? reason}) {
     if (isClosed ||
         _terminalErrorSent ||
         _parentPlaybackGeneration != player.backendPlaybackGeneration) {
       return;
     }
     _terminalErrorSent = true;
+    final route = _playbackOwner?.route ??
+        state.video?.playbackConnection ??
+        state.video?.backendPlayback;
+    final startFailure = !_playbackOffline &&
+        !_playbackInitialized &&
+        !_recoveringInitializedPlayback;
+    final blocked = _sourceMediaOriginBlocked;
+    final failureReason =
+        blocked ? PlaybackFailureReason.separateMediaHost : reason;
     final fallback = _pendingInstanceFallback;
     _pendingInstanceFallback = null;
     if (fallback != null && identical(state.video, fallback.alternate)) {
@@ -824,10 +842,18 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     player.setEvent(const MediaEvent(
         state: MediaState.playing, type: MediaEventType.pause));
     player.setEvent(MediaEvent(
-        state: MediaState.error,
-        value: _sourceMediaOriginBlocked
-            ? PlaybackFailureReason.separateMediaHost
-            : null));
+      state: MediaState.error,
+      value: route != null && (startFailure || blocked)
+          ? RecordingPlaybackFailure(
+              error: blocked
+                  ? PlaybackFailureReason.separateMediaHost
+                  : cause ?? StateError('Video source did not start'),
+              instance: route.server,
+              stage: RecordingFailureStage.video,
+              reason: failureReason,
+            )
+          : failureReason,
+    ));
     if (!pauseDecoder) return;
     final generation = _playbackGeneration;
     void pauseAfterSetup() {
@@ -1204,6 +1230,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         } catch (error) {
           if (error is! NerdVpnAccessRequired &&
               error is! InvidiousServiceError &&
+              error is! GatewayAuthenticationRequired &&
+              error is! GatewayTransportUnavailable &&
               error is! HandshakeException &&
               !(error is SocketException && error.osError == null)) {
             rethrow;
@@ -1216,7 +1244,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
               await _restoreSavedQualitySource(generation, sourceIndex,
                   refuseNetwork: true);
             } else {
-              _emitTerminalPlaybackError();
+              _emitTerminalPlaybackError(cause: error);
             }
           }
           return;

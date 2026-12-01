@@ -10,6 +10,8 @@ import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -1696,8 +1698,7 @@ void main() {
       await Service(httpClient: client).getVideo('video-id');
     });
 
-    test(
-        'Music playback classifies the private placeholder after checking its ID',
+    test('Music and Watch retain the actual status of a private placeholder',
         () async {
       var id = 'firstsong01';
       final client = MockClient((request) async => http.Response(
@@ -1709,14 +1710,175 @@ void main() {
       final raw =
           await api.getCatalogSongVideo(id, selected, null, () async {});
       expect(raw.title, '[Private video]');
+      final privatePlaceholder = throwsA(isA<PrivateRecordingPlaceholder>()
+          .having((e) => e.statusCode, 'actual HTTP status', 200)
+          .having(canOfferRecordingBackupFor, 'offers backup', false)
+          .having(isUnavailableMusicVideo, 'unavailable upload', false));
+      await expectLater(api.getMusicVideo(id), privatePlaceholder);
       await expectLater(
-          api.getMusicVideo(id),
-          throwsA(isA<InvidiousServiceError>()
-              .having((e) => e.statusCode, 'status', 404)
-              .having((e) => e.errorCode, 'reason', 'Video unavailable')));
+          api.getVideo(id,
+              loadObserver:
+                  VideoLoadObserver(isCurrent: () => true, onRetry: () {})),
+          privatePlaceholder);
       id = 'secondsong2';
       await expectLater(
           api.getMusicVideo('firstsong01'), throwsA(isA<FormatException>()));
+    });
+
+    for (final (body, type, status, availableBackup, unavailable) in [
+      ('', 'text/plain', 404, true, false),
+      ('<html>Not found</html>', 'text/html', 404, true, false),
+      ('{"error":"Video unavailable"}', 'application/json', 404, false, true),
+      (
+        '{"error":"This video is private"}',
+        'application/json',
+        404,
+        false,
+        false
+      ),
+      ('', 'text/plain', 429, false, false),
+    ]) {
+      test('Music and Watch preserve HTTP $status from $type ($body)',
+          () async {
+        const id = 'topicSong01';
+        var calls = 0;
+        final client = MockClient((request) async {
+          calls++;
+          expect(request.url.path, '/api/v1/videos/$id');
+          return http.Response(body, status, request: request, headers: {
+            'content-type': type,
+            if (status == 429) 'retry-after': '37',
+          });
+        });
+        addTearDown(client.close);
+        final observer = VideoLoadObserver(
+            isCurrent: () => true, onRetry: () => fail('retry'));
+        final failure = throwsA(isA<InvidiousServiceError>()
+            .having((e) => e.statusCode, 'actual HTTP status', status)
+            .having((e) => e.responseWasHtml, 'HTML', type == 'text/html')
+            .having(
+                canOfferRecordingBackupFor, 'offers backup', availableBackup)
+            .having(isUnavailableMusicVideo, 'unavailable upload', unavailable)
+            .having((e) => e.retryAfter, 'server cooldown',
+                status == 429 ? const Duration(seconds: 37) : null));
+        await expectLater(
+            Service(httpClient: client)
+                .getMusicVideo(id, loadObserver: observer),
+            failure);
+        await expectLater(
+            Service(httpClient: client).getVideo(id, loadObserver: observer),
+            failure);
+        expect(calls, 2);
+      });
+    }
+
+    test('playback honors a confirmed cooldown across Music and Watch',
+        () async {
+      const id = 'topicSong01';
+      var now = DateTime.utc(2026);
+      var calls = 0;
+      final client = MockClient((request) async {
+        if (++calls == 1) {
+          return http.Response('', 429,
+              request: request, headers: {'retry-after': '30'});
+        }
+        return http.Response('{"videoId":"$id","isListed":true}', 200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+      final observer = VideoLoadObserver(isCurrent: () => true, onRetry: () {});
+      await expectLater(
+          api.getMusicVideo(id, loadObserver: observer),
+          throwsA(isA<InvidiousServiceError>()
+              .having((e) => e.statusCode, 'actual status', 429)));
+      now = now.add(const Duration(seconds: 5));
+      await expectLater(
+          api.getVideo(id, loadObserver: observer),
+          throwsA(isA<RecordingRetryCooldown>()
+              .having((e) => e.statusCode, 'actual status', isNull)
+              .having((e) => e.retryAfter, 'remaining wait',
+                  const Duration(seconds: 25))));
+      expect(calls, 1);
+      now = now.add(const Duration(seconds: 25));
+      expect((await api.getVideo(id, loadObserver: observer)).videoId, id);
+      expect(calls, 2);
+    });
+
+    test(
+        'the same public Topic recording decodes with Music and Watch metadata',
+        () async {
+      const id = 'topicSong01';
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/v1/videos/$id');
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'isListed': true,
+              'title': 'Public Topic song',
+              'author': 'Example Artist - Topic',
+              'hlsUrl': 'https://inv.example/topic.m3u8',
+            }),
+            200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      for (final video in [
+        await api.getMusicVideo(id),
+        await api.getVideo(id)
+      ]) {
+        expect(video.videoId, id);
+        expect(isKnownPublicRecording(video), isTrue);
+        expect(video.hlsUrl, 'https://inv.example/topic.m3u8');
+      }
+    });
+
+    test('explicit backup requires a public recording and the offered account',
+        () async {
+      const id = 'topicSong01';
+      final primary = await db.getCurrentlySelectedServer();
+      const backup = Server(
+          id: 'backup',
+          name: 'Backup',
+          url: 'https://backup.example',
+          customHeaders: {'X-Backup': 'backup-test-value'});
+      const other = Server(id: 'other', url: 'https://other.example');
+      await db.upsertServer(backup);
+      await db.upsertServer(other);
+      await PlaybackInstanceFallback.save(db, backup.accountId);
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        expect(request.headers['X-Backup'], 'backup-test-value');
+        return http.Response('{"videoId":"$id","isListed":true}', 200,
+            request: request);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      final offer = await api.savedRecordingBackup(primary, videoId: id);
+      expect(offer?.accountId, backup.accountId);
+      const public = Video(videoId: id, isListed: true);
+      Future<Video?> tryOffer(Video video) =>
+          api.fetchRecordingOnSavedBackup(video,
+              primary: primary, target: offer!, isCurrent: () => true);
+      expect(await tryOffer(const Video(videoId: id)), isNull);
+      expect(await tryOffer(public.copyWith(isListed: false)), isNull);
+      expect(await tryOffer(public.copyWith(paid: true)), isNull);
+      expect(requests, isEmpty);
+
+      await PlaybackInstanceFallback.save(db, other.accountId);
+      expect(await tryOffer(public), isNull);
+      expect(requests, isEmpty);
+
+      await PlaybackInstanceFallback.save(db, backup.accountId);
+      final result = await tryOffer(public);
+      expect(result?.playbackConnection?.isInstanceFallback, isTrue);
+      expect(result?.videoId, id);
+      expect(result?.playbackConnection?.server.accountId, backup.accountId);
+      expect(requests.map((uri) => uri.host), ['backup.example']);
+      expect(
+          (await db.getCurrentlySelectedServer()).accountId, primary.accountId);
     });
 
     test('simultaneous video requests share HTTP work but not decoded models',

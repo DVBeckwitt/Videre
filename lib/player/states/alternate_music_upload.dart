@@ -248,6 +248,32 @@ extension _MusicUploadRecovery on PlayerCubit {
       void Function(DownloadPlaybackSource)? onPrepared,
       void Function(BackendPlayback)? onBackendRequest,
       VoidCallback? onRetry}) async {
+    final tap =
+        audio && video.musicMetadata != null ? _originatingMusicTap : null;
+    if (tap?.backupAttempt case final backup?) {
+      if (!tap!.current ||
+          video.videoId != backup.videoId ||
+          !isKnownPublicRecording(video)) {
+        return null;
+      }
+      try {
+        final alternate = await service.fetchRecordingOnSavedBackup(video,
+            primary: backup.primary,
+            target: backup.target,
+            isCurrent: () => active() && tap.current);
+        if (alternate != null) return alternate;
+        if (!active() || !tap.current) return null;
+        throw StateError('The saved recording backup is unavailable.');
+      } catch (error) {
+        if (active() && tap.current) {
+          tap.failure = RecordingPlaybackFailure(
+              error: error,
+              instance: backup.target,
+              stage: RecordingFailureStage.metadata);
+        }
+        rethrow;
+      }
+    }
     BackendPlayback? attempt;
     try {
       return await _resolveOriginalPlaybackVideo(video,
@@ -264,6 +290,30 @@ extension _MusicUploadRecovery on PlayerCubit {
     } catch (error) {
       if (!audio || video.musicMetadata == null || backendRequest != null) {
         rethrow;
+      }
+      if (tap != null &&
+          tap.current &&
+          active() &&
+          !isUnavailableMusicVideo(error)) {
+        final primary =
+            attempt?.preferredServer ?? settings.appCubit.state.server;
+        tap.failure = RecordingPlaybackFailure(
+            error: error,
+            instance: primary,
+            stage: RecordingFailureStage.metadata,
+            reason: musicUploadFailureReasonFor(
+                classifyMusicAlternateFailure(error)));
+        if (primary != null &&
+            canOfferRecordingBackupFor(error) &&
+            isKnownPublicRecording(video) &&
+            PlayerCubit.supportsPlaybackBackup(video)) {
+          final target = await service.savedRecordingBackup(primary,
+              videoId: video.videoId);
+          if (target != null && tap.current && active()) {
+            tap.offeredBackup =
+                (videoId: video.videoId, primary: primary, target: target);
+          }
+        }
       }
       return _alternateAfterFailure(video, error,
           active: active,

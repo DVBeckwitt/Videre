@@ -146,6 +146,7 @@ class TvHorizontalVideoList extends StatelessWidget {
   final String? tags;
   final int autoFocusedIndex;
   final bool communityBrowse;
+  final bool publicRecordingSource;
   final void Function(Video video, int index, bool focus)? onItemFocus;
 
   const TvHorizontalVideoList(
@@ -154,6 +155,7 @@ class TvHorizontalVideoList extends StatelessWidget {
       required this.paginatedVideoList,
       this.onSelect,
       this.communityBrowse = true,
+      this.publicRecordingSource = false,
       this.autoFocusedIndex = 0,
       this.onItemFocus});
 
@@ -167,6 +169,8 @@ class TvHorizontalVideoList extends StatelessWidget {
         key: ValueKey('video-item-${e.videoId}'),
         video: e,
         showCommunityLabels: communityBrowse,
+        publicRecordingSource:
+            publicRecordingSource || paginatedVideoList is PublicVideoFeedList,
         autoFocus: index == autoFocusedIndex,
         onSelect: onSelect,
         onFocusChange: onItemFocus != null

@@ -24,6 +24,8 @@ import 'package:clipious/music/views/components/music_audio_quality_button.dart'
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -1081,6 +1083,7 @@ void main() {
       'Music backup waits for native readiness after same-instance alternatives',
       () async {
     final source = _video('song', preferred).copyWith(
+        isListed: true,
         playbackSourceId: Object(),
         queueEntryId: 'song-occurrence',
         musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
@@ -1155,6 +1158,7 @@ void main() {
         'revoking profile sharing retires only the backup audio, pending=$pending',
         () async {
       final source = _video('song', preferred).copyWith(
+          isListed: true,
           backendPlayback: null,
           playbackConnection: BackendPlayback(preferred),
           playbackSourceId: Object(),
@@ -1226,6 +1230,7 @@ void main() {
     test('$domain backup retains the native playhead, stalled=$stalled',
         () async {
       final source = _video('song', preferred).copyWith(
+          isListed: true,
           backendPlayback: null,
           playbackConnection: BackendPlayback(preferred),
           playbackSourceId: Object(),
@@ -2323,12 +2328,13 @@ void main() {
       audio.onPlaybackError(blocked);
       await _flush();
       expect(native.sources, hasLength(2));
-      expect(
-          player.events
-              .where((event) => event.state == MediaState.error)
-              .single
-              .value,
-          PlaybackFailureReason.separateMediaHost);
+      final failure = player.events
+          .where((event) => event.state == MediaState.error)
+          .single
+          .value as RecordingPlaybackFailure;
+      expect(failure.reason, PlaybackFailureReason.separateMediaHost);
+      expect(failure.instance?.url, preferred.url);
+      expect(failure.stage, RecordingFailureStage.audio);
       expect(player.refreshCalls, 0);
       expect(retryService.retryCalls, 0);
     });
@@ -2405,7 +2411,8 @@ void main() {
         musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
         adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
     await create(native, video: source).playVideo(false);
-    expect(player.events.last.value, PlaybackFailureReason.separateMediaHost);
+    final failure = player.events.last.value as RecordingPlaybackFailure;
+    expect(failure.reason, PlaybackFailureReason.separateMediaHost);
     expect(catalog.originals, isEmpty);
   });
 
@@ -2419,12 +2426,12 @@ void main() {
         ));
     await audio.playVideo(false);
     expect(native.sources, isEmpty);
-    expect(
-        player.events
-            .where((event) => event.state == MediaState.error)
-            .single
-            .value,
-        PlaybackFailureReason.separateMediaHost);
+    final failure = player.events
+        .where((event) => event.state == MediaState.error)
+        .single
+        .value as RecordingPlaybackFailure;
+    expect(failure.reason, PlaybackFailureReason.separateMediaHost);
+    expect(failure.instance?.url, preferred.url);
     expect(player.refreshCalls, 0);
     expect(retryService.retryCalls, 0);
   });
@@ -2470,12 +2477,13 @@ void main() {
             .copyWith(adaptiveFormats: [_adaptive('${preferred.url}/audio')]));
     await audio.playVideo(false);
     expect(native.sources, hasLength(2));
-    expect(
-        player.events
-            .where((event) => event.state == MediaState.error)
-            .single
-            .value,
-        isNull);
+    final failure = player.events
+        .where((event) => event.state == MediaState.error)
+        .single
+        .value as RecordingPlaybackFailure;
+    expect(failure.reason, isNull);
+    expect(failure.stage, RecordingFailureStage.audio);
+    expect((failure.error as PlayerException).code, 4001);
     expect(retryService.retryCalls, 0);
   });
 
@@ -3178,12 +3186,12 @@ void main() {
     expect(audio.state.video!.backendPlayback!.retries, 2);
     expect(native.sources, hasLength(3));
     expect(native.playCalls, 0);
-    expect(
-        player.events
-            .where((event) => event.state == MediaState.error)
-            .single
-            .value,
-        PlaybackFailureReason.temporaryStreamFailure);
+    final failure = player.events
+        .where((event) => event.state == MediaState.error)
+        .single
+        .value as RecordingPlaybackFailure;
+    expect(failure.reason, PlaybackFailureReason.temporaryStreamFailure);
+    expect(failure.stage, RecordingFailureStage.audio);
   });
   for (final changed in ['headers', 'credentials', 'server', 'proxy']) {
     test('stale backend $changed snapshot is rejected before native setup',

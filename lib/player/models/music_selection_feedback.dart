@@ -1,3 +1,6 @@
+import '../../settings/models/db/server.dart';
+import 'recording_playback_failure.dart';
+
 /// A row's identity in its originating list survives rebuilds and distinguishes
 /// repeated recordings. The display title is independent of its identity.
 class MusicSelectionOccurrence {
@@ -24,6 +27,9 @@ class MusicSelectionOccurrence {
 class MusicSelectionStatus {
   final MusicSelectionOccurrence occurrence;
   final bool failed;
+  final RecordingPlaybackFailure? failure;
+  final Server? backup;
 
-  const MusicSelectionStatus(this.occurrence, {this.failed = false});
+  const MusicSelectionStatus(this.occurrence,
+      {this.failed = false, this.failure, this.backup});
 }

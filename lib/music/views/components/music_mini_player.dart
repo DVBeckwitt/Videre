@@ -131,7 +131,9 @@ class MusicMiniPlayer extends StatelessWidget {
                 recovery?.phase == BackendRecoveryPhase.trying);
     final recoveryLabel = failed
         ? playbackFailureText(locals, player.playbackFailureReason,
-            recovery: recovery, music: true)
+            failure: player.recordingPlaybackFailure,
+            recovery: recovery,
+            music: true)
         : recovery?.phase == BackendRecoveryPhase.trying
             ? locals.backendTryingNamed(recovery!.label.isEmpty
                 ? locals.backendDefault
@@ -234,6 +236,10 @@ class MusicMiniPlayer extends StatelessWidget {
                         failed: failed,
                         onRetry: selection != null && selection.failed
                             ? () => player.retryMusicSelection(selection)
+                            : null,
+                        onRecovery: selection?.failure != null
+                            ? () => showMusicSelectionRecovery(
+                                context, player, selection!)
                             : null,
                         controlStyle: controlStyle,
                         child: Semantics(
@@ -444,6 +450,7 @@ class _MiniPlayerMetadataOverflow extends StatelessWidget {
     required this.measureArtist,
     required this.failed,
     required this.onRetry,
+    required this.onRecovery,
     required this.controlStyle,
     required this.child,
   });
@@ -454,6 +461,7 @@ class _MiniPlayerMetadataOverflow extends StatelessWidget {
   final bool measureArtist;
   final bool failed;
   final VoidCallback? onRetry;
+  final VoidCallback? onRecovery;
   final ButtonStyle controlStyle;
   final Widget child;
 
@@ -490,16 +498,20 @@ class _MiniPlayerMetadataOverflow extends StatelessWidget {
                       : 'music-mini-selection-retry'),
                   tooltip: onRetry == null
                       ? AppLocalizations.of(context)!.musicTrackDetails
-                      : AppLocalizations.of(context)!.retry,
+                      : onRecovery == null
+                          ? AppLocalizations.of(context)!.retry
+                          : AppLocalizations.of(context)!
+                              .playbackFailureDetails,
                   style: actionWidth == standardActionWidth
                       ? controlStyle
                       : controlStyle.copyWith(
                           padding:
                               const WidgetStatePropertyAll(EdgeInsets.zero),
                         ),
-                  onPressed: onRetry ?? () => _showDetails(context),
+                  onPressed:
+                      onRecovery ?? onRetry ?? () => _showDetails(context),
                   icon: Icon(
-                      onRetry == null
+                      onRetry == null || onRecovery != null
                           ? Icons.info_outline_rounded
                           : Icons.refresh,
                       size: 20),
