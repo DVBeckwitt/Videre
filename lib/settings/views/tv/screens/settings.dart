@@ -24,13 +24,13 @@ import '../../../states/settings.dart';
 import '../../../models/theme_palette.dart';
 import '../../screens/community_filter_settings.dart';
 import '../../screens/instances.dart';
+import '../../screens/music_settings.dart';
 import '../../screens/network_proxy.dart';
 import '../../screens/release_notes.dart';
 import '../../screens/settings_search.dart';
 import '../../../../utils/motion.dart';
 import '../../../../recommendations/views/recommendation_settings.dart';
 import '../../components/playback_cache_settings.dart';
-import '../../components/music_provider_settings.dart';
 
 var log = Logger('TvSettings');
 
@@ -214,6 +214,21 @@ class TVSettingsScreen extends StatelessWidget {
                   title: locals.settingsSearch,
                   onSelected: (context) =>
                       openSettingsSearch(context, television: true),
+                ),
+                Shortcuts(
+                  shortcuts: {
+                    for (final key in selectKeys)
+                      SingleActivator(key): const ActivateIntent(),
+                  },
+                  child: ListTile(
+                    key: const ValueKey('open-music-settings'),
+                    leading: const Icon(Icons.music_note_outlined),
+                    title: Text(locals.music, style: textTheme.headlineSmall),
+                    subtitle: Text(locals.musicSettingsSummaryWithoutDownloads,
+                        style: textTheme.bodyLarge),
+                    trailing: const Icon(Icons.chevron_right),
+                    onTap: () => openMusicSettings(context, television: true),
+                  ),
                 ),
                 SettingsTitle(title: locals.browsing),
                 SettingsTile(
@@ -450,14 +465,6 @@ class TVSettingsScreen extends StatelessWidget {
                   trailing:
                       Switch(onChanged: (value) {}, value: state.forceTvUi),
                 ),
-                SettingsTitle(title: locals.ytMusicSettings),
-                SettingsTile(
-                  key: const ValueKey('music-sponsorblock-settings'),
-                  title: 'SponsorBlock',
-                  description: locals.sponsorBlockSharedCategories,
-                  onSelected: openSponsorBlockSettings,
-                ),
-                const MusicProviderSettings(),
                 SettingsTitle(title: locals.about),
                 SettingsTile(
                   title: locals.releaseNotes,

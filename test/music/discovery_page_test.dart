@@ -755,9 +755,7 @@ void main() {
     await tester.runAsync(() => db.saveSetting(
         SettingsValue(musicStarterArtistsSettingName, '["Legacy"]')));
     final settings = TestSettingsCubit(SettingsState.init(), app);
-    final focus = FocusNode();
     addTearDown(settings.close);
-    addTearDown(focus.dispose);
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
         BlocProvider<AppCubit>.value(value: app),
@@ -766,15 +764,16 @@ void main() {
       child: MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: MusicSettingsScreen(
-          television: false,
-          focusedSetting: 'music-starter-artists-setting',
-          settingFocusNode: focus,
-        ),
+        home: const MusicSettingsScreen(television: false),
       ),
     ));
     await tester.pumpAndSettle();
 
+    final library =
+        find.byKey(const ValueKey('music-settings-group-libraryAndPrivacy'));
+    await tester.ensureVisible(library);
+    await tester.tap(library);
+    await tester.pumpAndSettle();
     const artist =
         MusicArtist(id: 'UCABCDEFGHIJKLMNOPQRSTUV', name: 'Nina Simone');
     catalog.artistResults['Nina'] = [artist];

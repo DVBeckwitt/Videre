@@ -2,6 +2,7 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/settings/models/music_settings_group.dart';
 import 'package:clipious/settings/models/music_settings_search_entries.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/screens/music_settings.dart';
@@ -44,7 +45,7 @@ void main() {
   Future<void> showMusicSettings(
     WidgetTester tester, {
     bool television = false,
-    String focusedSetting = '',
+    String? focusedSetting,
   }) async {
     final focusNode = FocusNode();
     addTearDown(focusNode.dispose);
@@ -59,6 +60,7 @@ void main() {
         supportedLocales: AppLocalizations.supportedLocales,
         home: MusicSettingsScreen(
           television: television,
+          initialGroup: MusicSettingsGroup.playbackAndSound,
           focusedSetting: focusedSetting,
           settingFocusNode: focusNode,
         ),

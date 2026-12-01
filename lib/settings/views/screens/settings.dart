@@ -13,8 +13,8 @@ import 'package:settings_ui/settings_ui.dart';
 import '../../../feedback/views/open_feedback.dart';
 import '../../../downloads/views/components/download_folder.dart';
 import '../../states/settings.dart';
-import '../components/music_provider_settings.dart';
 import 'instances.dart';
+import 'music_settings.dart';
 import 'network_proxy.dart';
 import 'release_notes.dart';
 import 'settings_search.dart';
@@ -148,6 +148,14 @@ class SettingsScreen extends StatelessWidget {
                     onPressed: openVideoPlayerSettings,
                   ),
                   SettingsTile.navigation(
+                    key: const ValueKey('open-music-settings'),
+                    leading: const Icon(Icons.music_note_outlined),
+                    title: Text(locals.music),
+                    description: Text(locals.musicSettingsSummary),
+                    onPressed: (context) =>
+                        openMusicSettings(context, television: false),
+                  ),
+                  SettingsTile.navigation(
                     leading: const Icon(Icons.notifications_outlined),
                     title: Text(locals.notifications),
                     description: Text(state.backgroundNotifications
@@ -181,17 +189,6 @@ class SettingsScreen extends StatelessWidget {
                     ),
                     onPressed: openAppearanceSettings,
                   ),
-                ]),
-                SettingsSection(title: Text(locals.ytMusicSettings), tiles: [
-                  SettingsTile.navigation(
-                    key: const ValueKey('music-sponsorblock-settings'),
-                    leading: const Icon(Icons.dangerous),
-                    title: const Text('SponsorBlock'),
-                    description: Text(locals.sponsorBlockSharedCategories),
-                    onPressed: (context) => AutoRouter.of(context)
-                        .push(const SponsorBlockSettingsRoute()),
-                  ),
-                  CustomSettingsTile(child: const MusicProviderSettings()),
                 ]),
                 SettingsSection(tiles: [
                   SettingsTile(

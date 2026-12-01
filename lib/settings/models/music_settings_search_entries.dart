@@ -2,7 +2,11 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/widgets.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../music/views/components/music_screen_privacy.dart';
+import '../views/screens/instances.dart';
 import '../views/screens/music_settings.dart';
+import 'instance_activity_preferences.dart';
+import 'music_settings_group.dart';
 import 'settings_search_entry.dart';
 
 List<SettingsSearchEntry> musicSettingsSearchEntries(
@@ -10,11 +14,20 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
   required bool television,
   required TextDirection direction,
   required bool showTransitionDuration,
+  bool showVolumeRise = false,
+  bool showReplayGain = false,
+  bool showDownloadFolder = false,
 }) {
   final android = !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   final rtl = direction == TextDirection.rtl;
+  const playback = MusicSettingsGroup.playbackAndSound;
+  const queue = MusicSettingsGroup.queueAndControls;
+  const appearance = MusicSettingsGroup.playerAppearance;
+  const library = MusicSettingsGroup.libraryAndPrivacy;
+  const downloads = MusicSettingsGroup.downloadsAndStorage;
 
   SettingsSearchEntry setting(
+    MusicSettingsGroup group,
     String id,
     String title, {
     String? description,
@@ -23,176 +36,279 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
       SettingsSearchEntry(
         id: id,
         title: title,
-        category: locals.ytMusicSettings,
+        category: '${locals.music} · ${group.title(locals)}',
         description: description,
-        keywords: keywords,
-        destination: (context, focusNode) => MusicSettingsScreen(
+        keywords: [locals.ytMusicSettings, ...keywords],
+        destination: (_, focusNode) => MusicSettingsScreen(
           television: television,
+          initialGroup: group,
           focusedSetting: id,
           settingFocusNode: focusNode,
         ),
       );
 
+  SettingsSearchEntry instanceEditor(String id, String title,
+          InstanceActivity activity, MusicSettingsGroup group) =>
+      SettingsSearchEntry(
+        id: id,
+        title: title,
+        category: '${locals.music} · ${group.title(locals)}',
+        keywords: [locals.ytMusicSettings, locals.instances],
+        destination: (_, __) =>
+            InstancesScreen(television: television, activity: activity),
+      );
+
+  final songTapOptions = [
+    locals.musicSongTapCollection,
+    locals.musicSongTapSongOnly,
+    locals.musicSongTapAllSongs,
+    locals.musicSongTapAlbum,
+    locals.musicSongTapArtist,
+    locals.musicSongTapGenre,
+  ];
+
   return [
-    if (android) ...[
-      setting('music-replaygain-setting', locals.musicReplayGain,
-          description: locals.musicReplayGainHelp,
-          keywords: [locals.settingsSearchReplayGainKeywords]),
-      setting('music-preamp-setting', locals.musicTaggedPreamp,
-          keywords: [locals.settingsSearchPreampKeywords]),
-      setting('music-untagged-preamp-setting', locals.musicUntaggedPreamp,
-          keywords: [locals.settingsSearchPreampKeywords]),
-    ],
-    setting('music-history-privacy-setting', locals.musicHistoryPrivacy,
-        keywords: [locals.settingsSearchHistoryPrivacyKeywords]),
-    setting('music-starter-artists-setting', locals.musicStarterArtists,
-        description: locals.musicStarterArtistsHint),
-    setting(
-        'music-streaming-quality-setting', locals.musicStreamingQualitySetting,
+    SettingsSearchEntry(
+      id: 'music-settings',
+      title: locals.music,
+      category: locals.settings,
+      description: television
+          ? locals.musicSettingsSummaryWithoutDownloads
+          : locals.musicSettingsSummary,
+      keywords: [locals.ytMusicSettings],
+      destination: (_, __) => MusicSettingsScreen(television: television),
+    ),
+    instanceEditor('music-instance-setting', locals.musicSettingsInstance,
+        InstanceActivity.music, playback),
+    setting(playback, 'music-streaming-quality-setting',
+        locals.musicStreamingQualitySetting,
         keywords: [
           locals.musicAudioQualityDataSaver,
-          locals.musicAudioQualityHighest
+          locals.musicAudioQualityHighest,
         ]),
-    setting('music-queue-prefetch-setting', locals.musicQueuePrefetchSetting,
-        description: locals.musicQueuePrefetchHelp),
-    setting('music-song-tap-queue-setting', locals.musicSongTapQueueSetting,
-        keywords: [locals.musicSongTapCollection, locals.musicSongTapSongOnly]),
-    setting('music-retain-shuffle-on-song-tap-setting',
-        locals.musicRetainShuffleOnSongTap,
-        description: locals.musicRetainShuffleOnSongTapHelp),
-    setting(
-        'music-audio-focus-return-setting', locals.musicAudioFocusReturnSetting,
+    if (showReplayGain) ...[
+      setting(playback, 'music-replaygain-setting', locals.musicReplayGain,
+          description: locals.musicReplayGainHelp,
+          keywords: [locals.settingsSearchReplayGainKeywords]),
+      setting(playback, 'music-preamp-setting', locals.musicTaggedPreamp,
+          keywords: [locals.settingsSearchPreampKeywords]),
+      setting(
+          playback, 'music-untagged-preamp-setting', locals.musicUntaggedPreamp,
+          keywords: [locals.settingsSearchPreampKeywords]),
+    ],
+    setting(playback, 'music-audio-focus-return-setting',
+        locals.musicAudioFocusReturnSetting,
         keywords: [
           locals.settingsSearchAudioFocusKeywords,
-          locals.musicAudioFocusStayPaused
+          locals.musicAudioFocusStayPaused,
         ]),
     if (android)
-      setting('music-volume-zero-setting', locals.musicVolumeZeroSetting,
+      setting(
+          playback, 'music-volume-zero-setting', locals.musicVolumeZeroSetting,
           description: locals.musicVolumeZeroPauseHelp,
           keywords: [locals.settingsSearchZeroVolumeKeywords]),
-    setting('music-reconnect-setting', locals.musicReconnectSetting, keywords: [
-      locals.settingsSearchReconnectKeywords,
-      locals.musicReconnectAuto,
-      locals.musicReconnectManual
-    ]),
-    setting('music-skip-unavailable-setting',
-        locals.skipUnavailableSongsDuringAutoplay,
-        description: locals.skipUnavailableSongsDuringAutoplayHelp),
-    setting('music-remember-queue-after-restart-setting',
-        locals.musicRememberQueueAfterRestartSetting,
-        description: locals.musicRememberQueueAfterRestartHelp,
-        keywords: [locals.settingsSearchRememberQueueKeywords]),
+    if (android && showVolumeRise)
+      setting(
+          playback, 'music-volume-rise-setting', locals.musicVolumeRiseSetting,
+          description: locals.musicVolumeRiseHelp,
+          keywords: [locals.settingsSearchZeroVolumeKeywords]),
+    setting(playback, 'music-reconnect-setting', locals.musicReconnectSetting,
+        keywords: [
+          locals.settingsSearchReconnectKeywords,
+          locals.musicReconnectAuto,
+          locals.musicReconnectManual,
+        ]),
     if (android) ...[
-      setting('music-task-removal-setting', locals.musicTaskRemovalSetting,
+      setting(playback, 'music-bluetooth-reconnect-setting',
+          locals.musicBluetoothReconnectSetting,
+          description: locals.musicBluetoothReconnectHelp),
+      if (!television)
+        setting(playback, 'music-wired-headset-autoplay-setting',
+            locals.musicWiredHeadsetAutoplay,
+            description: locals.musicWiredHeadsetAutoplayHelp),
+      setting(playback, 'music-task-removal-setting',
+          locals.musicTaskRemovalSetting,
           description: locals.musicTaskRemovalKeepPlayingHelp,
           keywords: [locals.settingsSearchTaskRemovalKeywords]),
-      setting('music-audio-offload-setting', locals.musicAudioOffloadSetting,
+      setting(playback, 'music-audio-offload-setting',
+          locals.musicAudioOffloadSetting,
           description: locals.musicAudioOffloadWhenSupportedHelp),
-      setting('music-android-notifications-setting',
+      setting(playback, 'music-android-notifications-setting',
           locals.musicAndroidNotificationSettings,
           description: locals.musicAndroidNotificationSettingsHelp,
           keywords: [locals.notifications]),
-      setting(
-          'music-android-battery-setting', locals.musicAndroidBatterySettings,
+      setting(playback, 'music-android-battery-setting',
+          locals.musicAndroidBatterySettings,
           description: locals.musicAndroidBatterySettingsHelp),
     ],
-    setting('music-now-playing-style-setting', locals.musicNowPlayingStyle,
+    setting(playback, 'music-transition-setting', locals.musicTransitionSetting,
+        description: locals.musicTransitionCrossfadeHelp,
+        keywords: [
+          locals.musicTransitionCrossfade,
+          locals.musicTransitionFade,
+          locals.musicTransitionPause,
+          locals.musicTransitionSeamless,
+        ]),
+    if (showTransitionDuration) ...[
+      setting(playback, 'music-transition-duration-setting',
+          locals.musicTransitionDuration,
+          keywords: [
+            locals.musicTransitionCrossfade,
+            locals.musicTransitionFade,
+            locals.musicTransitionPause,
+          ]),
+      setting(playback, 'music-preserve-album-transitions-setting',
+          locals.musicPreserveAlbumTransitions,
+          description: locals.musicPreserveAlbumTransitionsHelp),
+    ],
+    setting(
+        queue, 'music-song-tap-queue-setting', locals.musicSongTapQueueSetting,
+        description: locals.musicSongTapDeviceScopeHelp,
+        keywords: songTapOptions),
+    setting(queue, 'music-collection-detail-song-tap-setting',
+        locals.musicCollectionDetailSongTapSetting,
+        description: locals.musicSongTapDeviceScopeHelp,
+        keywords: [
+          locals.musicCollectionDetailSongTapInherit,
+          ...songTapOptions
+        ]),
+    setting(queue, 'music-retain-shuffle-on-song-tap-setting',
+        locals.musicRetainShuffleOnSongTap,
+        description: locals.musicRetainShuffleOnSongTapHelp),
+    setting(queue, 'music-skip-unavailable-setting',
+        locals.skipUnavailableSongsDuringAutoplay,
+        description: locals.skipUnavailableSongsDuringAutoplayHelp),
+    setting(
+        queue, 'music-queue-prefetch-setting', locals.musicQueuePrefetchSetting,
+        description: locals.musicQueuePrefetchHelp),
+    setting(queue, 'music-remember-queue-after-restart-setting',
+        locals.musicRememberQueueAfterRestartSetting,
+        description: locals.musicRememberQueueAfterRestartHelp,
+        keywords: [locals.settingsSearchRememberQueueKeywords]),
+    setting(queue, 'music-previous-track-policy-setting',
+        locals.musicPreviousTrackPolicy,
+        keywords: [
+          locals.musicPreviousTrackAlways,
+          locals.musicPreviousTrackRestart,
+        ]),
+    setting(queue, 'music-pause-at-repeat-setting', locals.musicPauseAtRepeat,
+        description: locals.musicPauseAtRepeatHelp),
+    setting(queue, 'music-keep-paused-on-skip-setting',
+        locals.musicKeepPausedOnSkip),
+    setting(appearance, 'music-now-playing-style-setting',
+        locals.musicNowPlayingStyle,
         keywords: [
           locals.musicNowPlayingClassic,
           locals.musicNowPlayingLargeArtwork,
-          locals.musicNowPlayingCompact
+          locals.musicNowPlayingCompact,
         ]),
-    setting('music-player-background-setting', locals.musicPlayerBackground,
+    setting(appearance, 'music-player-background-setting',
+        locals.musicPlayerBackground,
         keywords: [
           locals.musicPlayerBackgroundArtwork,
           locals.musicPlayerBackgroundSolid,
           locals.musicPlayerBackgroundGradient,
           locals.musicPlayerBackgroundMovingArtwork,
         ]),
-    setting('music-scrubber-style-setting', locals.musicScrubberStyle,
+    setting(
+        appearance, 'music-scrubber-style-setting', locals.musicScrubberStyle,
         keywords: [
           locals.settingsSearchScrubberKeywords,
-          locals.musicScrubberWave
+          locals.musicScrubberWave,
         ]),
     if (!television) ...[
-      setting('music-mini-player-layout-setting', locals.musicMiniPlayerLayout,
+      setting(appearance, 'music-mini-player-layout-setting',
+          locals.musicMiniPlayerLayout,
           keywords: [
             locals.musicMiniPlayerCompact,
-            locals.musicMiniPlayerTransport
+            locals.musicMiniPlayerTransport,
           ]),
-      setting(
-          'music-mini-player-shortcut-setting', locals.musicMiniPlayerShortcut,
+      setting(appearance, 'music-mini-player-shortcut-setting',
+          locals.musicMiniPlayerShortcut,
           keywords: [
             locals.musicMiniPlayerNext,
             locals.musicMiniPlayerRepeat,
-            locals.musicShuffle
+            locals.musicShuffle,
           ]),
-      setting('music-artwork-swipe-setting', locals.musicArtworkSwipe),
-      setting('music-artwork-double-tap-seek-setting',
+      setting(appearance, 'music-mini-player-lyrics-setting',
+          locals.musicMiniPlayerLyrics,
+          description: locals.musicMiniPlayerLyricsHelp),
+      setting(
+          appearance, 'music-artwork-swipe-setting', locals.musicArtworkSwipe),
+      setting(appearance, 'music-artwork-double-tap-seek-setting',
           locals.musicArtworkDoubleTapSeek,
           description: locals.musicArtworkDoubleTapSeekHelp),
-      setting('music-song-swipe-end-setting',
+      setting(appearance, 'music-song-swipe-end-setting',
           rtl ? locals.musicSongRowSwipeLeft : locals.musicSongRowSwipeRight,
           keywords: [locals.playNext, locals.addToQueueList]),
-      setting('music-song-swipe-start-setting',
+      setting(appearance, 'music-song-swipe-start-setting',
           rtl ? locals.musicSongRowSwipeRight : locals.musicSongRowSwipeLeft,
           keywords: [locals.playNext, locals.addToQueueList]),
     ],
+    setting(appearance, 'music-cover-corners-setting', locals.musicCoverCorners,
+        keywords: [
+          locals.musicCoverCornersRounded,
+          locals.musicCoverCornersSquare,
+        ]),
     setting(
-        'music-previous-track-policy-setting', locals.musicPreviousTrackPolicy,
+        library, 'music-history-privacy-setting', locals.musicHistoryPrivacy,
         keywords: [
-          locals.musicPreviousTrackAlways,
-          locals.musicPreviousTrackRestart
+          locals.settingsSearchHistoryPrivacyKeywords,
+          locals.musicHistoryPauseRecording,
+          locals.musicHistoryRecommendationLearning,
         ]),
-    setting('music-pause-at-repeat-setting', locals.musicPauseAtRepeat,
-        description: locals.musicPauseAtRepeatHelp),
-    setting('music-keep-paused-on-skip-setting', locals.musicKeepPausedOnSkip),
-    if (android)
-      setting('music-screen-privacy-setting', locals.musicScreenPrivacySetting,
+    setting(
+        library, 'music-starter-artists-setting', locals.musicStarterArtists,
+        description: locals.musicStarterArtistsHint),
+    if (supportsMusicScreenPrivacy)
+      setting(library, 'music-screen-privacy-setting',
+          locals.musicScreenPrivacySetting,
           description: locals.musicScreenPrivacyHelp),
-    setting('music-transition-setting', locals.musicTransitionSetting,
-        description: locals.musicTransitionCrossfadeHelp,
-        keywords: [
-          locals.musicTransitionCrossfade,
-          locals.musicTransitionFade,
-          locals.musicTransitionPause,
-          locals.musicTransitionSeamless
-        ]),
-    if (showTransitionDuration)
-      setting(
-          'music-transition-duration-setting', locals.musicTransitionDuration,
-          keywords: [
-            locals.musicTransitionCrossfade,
-            locals.musicTransitionFade,
-            locals.musicTransitionPause
-          ]),
-    setting('music-lrclib-setting', locals.musicLrclibSetting,
+    setting(library, 'music-lrclib-setting', locals.musicLrclibSetting,
         description: locals.musicLrclibSettingHelp),
-    setting('music-community-cover-setting', locals.musicCommunityCoverSetting,
+    setting(library, 'music-community-cover-setting',
+        locals.musicCommunityCoverSetting,
         description: locals.musicCommunityCoverSettingHelp),
-    setting('music-artwork-cache-setting', locals.musicArtworkCache,
+    setting(library, 'music-artwork-cache-setting', locals.musicArtworkCache,
         description: locals.musicArtworkCacheHint,
         keywords: [
           locals.musicArtworkCacheLimit,
-          locals.musicArtworkCacheClear
+          locals.musicArtworkCacheClear,
         ]),
-    setting('music-cover-corners-setting', locals.musicCoverCorners, keywords: [
-      locals.musicCoverCornersRounded,
-      locals.musicCoverCornersSquare
-    ]),
-    setting(
-        'device-music-artwork-source-setting', locals.deviceMusicArtworkSource,
+    if (android) ...[
+      setting(library, 'music-device-artwork-cache-setting',
+          locals.musicDeviceArtworkCache,
+          description: locals.musicDeviceArtworkCacheHint),
+      setting(library, 'music-notification-artwork-cache-setting',
+          locals.musicNotificationArtworkCache,
+          description: locals.musicNotificationArtworkCacheHint),
+    ],
+    setting(library, 'device-music-artwork-loading-setting',
+        locals.deviceMusicArtworkLoading,
+        description: locals.deviceMusicArtworkLoadingHelp),
+    setting(library, 'device-music-artwork-source-setting',
+        locals.deviceMusicArtworkSource,
         description: locals.deviceMusicArtworkPreferFolderHelp,
         keywords: [locals.deviceMusicArtworkEmbeddedOnly]),
-    setting('device-music-artwork-quality-setting',
+    setting(library, 'device-music-artwork-quality-setting',
         locals.deviceMusicArtworkQuality),
-    setting('device-music-artwork-crop-setting', locals.deviceMusicArtworkFit,
+    setting(library, 'device-music-artwork-crop-setting',
+        locals.deviceMusicArtworkFit,
         keywords: [
           locals.deviceMusicArtworkFill,
-          locals.deviceMusicArtworkFitWhole
+          locals.deviceMusicArtworkFitWhole,
         ]),
-    setting('music-download-format-setting', locals.musicDownloadFormatSetting,
+    setting(downloads, 'music-download-format-setting',
+        locals.musicDownloadFormatSetting,
         description: locals.musicDownloadOpusHelp,
         keywords: [locals.musicDownloadOpusBestQuality]),
+    if (showDownloadFolder)
+      setting(downloads, 'music-download-folder-setting', locals.downloadFolder,
+          description: locals.downloadFolderSummary),
+    instanceEditor(
+        'music-downloads-instance-setting',
+        locals.musicSettingsDownloadsInstance,
+        InstanceActivity.downloads,
+        downloads),
   ];
 }

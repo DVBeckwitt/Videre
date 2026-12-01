@@ -5,9 +5,15 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_globals;
 import 'package:clipious/music/models/replay_gain.dart';
+import 'package:clipious/music/models/song_transition.dart';
+import 'package:clipious/music/services/music_community_cover_preferences.dart';
+import 'package:clipious/music/services/music_lyrics_preferences.dart';
 import 'package:clipious/music/views/components/music_replay_gain_controls.dart';
+import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -27,6 +33,25 @@ void main() {
   const artworkSwipe = 'Swipe artwork to change songs';
   final entry = find.byKey(const ValueKey('open-settings-search'));
   final input = find.byKey(const ValueKey('settings-search-input'));
+  final musicEntry = find.byKey(const ValueKey('open-music-settings'));
+  Finder musicGroup(String name) =>
+      find.byKey(ValueKey('music-settings-group-$name'));
+  final playbackGroup = musicGroup('playbackAndSound');
+  final appearanceGroup = musicGroup('playerAppearance');
+  final libraryGroup = musicGroup('libraryAndPrivacy');
+  final downloadsGroup = musicGroup('downloadsAndStorage');
+  const qualityId = 'music-streaming-quality-setting';
+  final qualitySetting = find.byKey(const ValueKey(qualityId));
+  const durationId = 'music-transition-duration-setting';
+  final durationSetting = find.byKey(const ValueKey(durationId));
+  const downloadFormatId = 'music-download-format-setting';
+  final downloadFormatSetting = find.byKey(const ValueKey(downloadFormatId));
+  const musicInstanceId = 'music-instance-setting';
+  const downloadsInstanceId = 'music-downloads-instance-setting';
+  final musicInstance = find.byKey(const ValueKey(musicInstanceId));
+  final downloadsInstance = find.byKey(const ValueKey(downloadsInstanceId));
+  Finder searchResult(String settingId) =>
+      find.byKey(ValueKey('settings-search-result-$settingId'));
   final result = find
       .byKey(const ValueKey('settings-search-result-music-replaygain-setting'));
   final artworkSwipeResult = find.byKey(
@@ -58,23 +83,30 @@ void main() {
     app.intentDataStreamSubscription =
         const Stream<void>.empty().listen((_) {});
     settings = TestSettingsCubit(SettingsState.init(), app);
-    player = TestPlayerCubit(PlayerState.init(null), settings);
   });
 
   tearDown(() async {
-    await player.close();
     await settings.close();
     await app.close();
     await db.close();
     app_globals.isTv = previousTv;
   });
 
-  Future<void> mountSettings(WidgetTester tester,
-      {bool television = false, Locale locale = const Locale('en')}) async {
+  Future<void> mountSettings(
+    WidgetTester tester, {
+    bool television = false,
+    Locale locale = const Locale('en'),
+    Size? size,
+    TextScaler textScaler = TextScaler.noScaling,
+  }) async {
     app_globals.isTv = television;
+    player = (await tester.runAsync(
+      () async => TestPlayerCubit(PlayerState.init(null), settings),
+    ))!;
+    addTearDown(player.close);
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize =
-        television ? const Size(1280, 720) : const Size(390, 844);
+        size ?? (television ? const Size(1280, 720) : const Size(390, 844));
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
 
@@ -100,6 +132,10 @@ void main() {
         locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
+        builder: (context, child) => MediaQuery(
+          data: MediaQuery.of(context).copyWith(textScaler: textScaler),
+          child: child!,
+        ),
       ),
     ));
     await tester.pumpAndSettle();
@@ -199,9 +235,284 @@ void main() {
     expect(hasPrimaryFocus(tester, instancesResult), isTrue);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
+  Future<void> tapAndSettle(WidgetTester tester, Finder target) async {
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> back(WidgetTester tester) async {
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> remote(WidgetTester tester, LogicalKeyboardKey key) async {
+    await tester.sendKeyEvent(key);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> moveFocusTo(
+    WidgetTester tester,
+    Finder target, {
+    LogicalKeyboardKey direction = LogicalKeyboardKey.arrowDown,
+  }) async {
+    for (var step = 0; step < 60; step++) {
+      if (target.evaluate().isNotEmpty && hasPrimaryFocus(tester, target)) {
+        return;
+      }
+      await remote(tester, direction);
+    }
+    expect(target, findsOneWidget);
+    expect(hasPrimaryFocus(tester, target), isTrue);
+  }
+
+  Future<void> openMusic(WidgetTester tester) async {
+    await scrollTo(tester, musicEntry);
+    await tapAndSettle(tester, musicEntry);
+  }
+
+  testWidgets('phone Music and search share the saved streaming quality',
+      (tester) async {
+    final otherDb = await tester.runAsync(() async {
+      final other = db.forProfile((await db.createProfile('Other person')).id);
+      await other.saveSetting(SettingsValue(musicStreamingQualitySettingName,
+          MusicStreamingQuality.highest.name));
+      return other;
+    });
+    await mountSettings(tester);
+    expect(qualitySetting, findsNothing);
+    await openMusic(tester);
+    await moveFocusTo(tester, playbackGroup, direction: LogicalKeyboardKey.tab);
+    await remote(tester, LogicalKeyboardKey.enter);
+    final locals = AppLocalizations.of(tester.element(qualitySetting))!;
+    final auto = find.descendant(
+        of: qualitySetting, matching: find.text(locals.musicAudioQualityAuto));
+    expect(auto, findsOneWidget);
+    expect(playbackGroup, findsNothing);
+
+    await tapAndSettle(tester, qualitySetting);
+    await tapAndSettle(tester,
+        find.byKey(const ValueKey('music-streaming-quality-dataSaver')));
+    for (var turn = 0;
+        turn < 100 &&
+            settings.state.musicStreamingQuality !=
+                MusicStreamingQuality.dataSaver;
+        turn++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump();
+    }
+    await tester.pumpAndSettle();
+    expect(
+        db.getSettings(musicStreamingQualitySettingName)?.value, 'dataSaver');
+    expect(otherDb!.getSettings(musicStreamingQualitySettingName)?.value,
+        'highest');
+
+    await back(tester);
+    expect(playbackGroup.hitTestable(), findsOneWidget);
+    await back(tester);
+    await scrollTo(tester, entry, delta: -400);
+    await tapAndSettle(tester, entry);
+    final qualityQuery =
+        '${locals.ytMusicSettings} ${locals.musicStreamingQualitySetting}';
+    await tester.enterText(input, qualityQuery);
+    await tester.pumpAndSettle();
+    final qualityResult = searchResult(qualityId);
+    await tapAndSettle(tester, qualityResult);
+    expect(hasPrimaryFocus(tester, qualitySetting), isTrue);
+    expect(qualitySetting.hitTestable(), findsOneWidget);
+    expect(
+        find.descendant(
+            of: qualitySetting,
+            matching: find.text(locals.musicAudioQualityDataSaver)),
+        findsOneWidget);
+    await back(tester);
+    expect(qualityResult.hitTestable(), findsOneWidget);
+    expect(hasPrimaryFocus(tester, qualityResult), isTrue);
+    expect(find.text(qualityQuery), findsOneWidget);
+  });
+
+  testWidgets('search includes transition duration only when it is available',
+      (tester) async {
+    await mountSettings(tester);
+    final locals = AppLocalizations.of(tester.element(entry))!;
+    await tapAndSettle(tester, entry);
+    await tester.enterText(input, locals.musicTransitionDuration);
+    await tester.pumpAndSettle();
+    final durationResult = searchResult(durationId);
+    expect(durationResult, findsNothing);
+
+    await tester.runAsync(
+        () => settings.setSongTransitionMode(SongTransitionMode.crossfade));
+    await tester.pumpAndSettle();
+    await tapAndSettle(tester, durationResult);
+    expect(durationSetting.hitTestable(), findsOneWidget);
+    expect(hasPrimaryFocus(tester, durationSetting), isTrue);
+    await back(tester);
+
+    await tester.runAsync(
+        () => settings.setSongTransitionMode(SongTransitionMode.seamless));
+    await tester.pumpAndSettle();
+    expect(durationResult, findsNothing);
+  });
+
+  testWidgets('tablet keeps both panes visible at large text size in RTL',
+      (tester) async {
+    final consentBefore = (
+      isLrclibEnabled(),
+      lrclibPreferenceRevision.value,
+      isCommunityCoverArtEnabled(),
+      communityCoverArtPreferenceRevision.value,
+    );
+    await mountSettings(
+      tester,
+      locale: const Locale('ar'),
+      size: const Size(1000, 900),
+      textScaler: const TextScaler.linear(2),
+    );
+    await openMusic(tester);
+    expect(playbackGroup.hitTestable(), findsOneWidget);
+    await tapAndSettle(tester, playbackGroup);
+    expect(qualitySetting.hitTestable(), findsOneWidget);
+    expect(
+        Directionality.of(tester.element(qualitySetting)), TextDirection.rtl);
+    expect(tester.getCenter(playbackGroup).dx,
+        greaterThan(tester.getCenter(qualitySetting).dx));
+    final locals = AppLocalizations.of(tester.element(qualitySetting))!;
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      expect(
+          find.bySemanticsLabel(
+              RegExp(RegExp.escape(locals.musicStreamingQualitySetting))),
+          findsWidgets);
+    } finally {
+      semantics.dispose();
+    }
+
+    await scrollTo(tester, libraryGroup);
+    await tapAndSettle(tester, libraryGroup);
+    expect(libraryGroup.hitTestable(), findsOneWidget);
+    expect(find.text(locals.musicLrclibSetting), findsOneWidget);
+    expect(find.text(locals.musicCommunityCoverSetting), findsOneWidget);
+    expect((
+      isLrclibEnabled(),
+      lrclibPreferenceRevision.value,
+      isCommunityCoverArtEnabled(),
+      communityCoverArtPreferenceRevision.value,
+    ), consentBefore);
+    expect(tester.takeException(), isNull);
+  });
+
+  Future<void> checkEditor(WidgetTester tester, InstanceActivity activity,
+      {required bool television}) async {
+    await settleInstances(tester);
+    final screen = tester.widget<InstancesScreen>(find.byType(InstancesScreen));
+    expect(screen.activity, activity);
+    expect(screen.television, television);
+    final firstChoice = find.widgetWithText(ListTile, 'First choice');
+    expect(firstChoice.hitTestable(), findsOneWidget);
+    if (television) expect(hasPrimaryFocus(tester, firstChoice), isTrue);
+  }
+
+  testWidgets('TV keeps the Music download format in Settings and search',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    final locals = AppLocalizations.of(tester.element(entry))!;
+    expect(downloadFormatSetting, findsNothing);
+    await moveFocusTo(tester, musicEntry);
+    await remote(tester, LogicalKeyboardKey.select);
+    await moveFocusTo(tester, appearanceGroup);
+    await remote(tester, LogicalKeyboardKey.select);
+    expect(find.byKey(const ValueKey('music-player-background-setting')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('music-artwork-swipe-setting')),
+        findsNothing);
+    await back(tester);
+    expect(hasPrimaryFocus(tester, appearanceGroup), isTrue);
+
+    await moveFocusTo(tester, downloadsGroup);
+    await remote(tester, LogicalKeyboardKey.select);
+    expect(downloadFormatSetting.hitTestable(), findsOneWidget);
+    await moveFocusTo(tester, downloadsInstance);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await checkEditor(tester, InstanceActivity.downloads, television: true);
+    await back(tester);
+    expect(hasPrimaryFocus(tester, downloadsInstance), isTrue);
+    await back(tester);
+    expect(hasPrimaryFocus(tester, downloadsGroup), isTrue);
+    await back(tester);
+    expect(hasPrimaryFocus(tester, musicEntry), isTrue);
+    await moveFocusTo(tester, entry, direction: LogicalKeyboardKey.arrowUp);
+    await remote(tester, LogicalKeyboardKey.select);
+    await submitTvQuery(tester, locals.musicSettingsDownloadsInstance);
+    final downloadsResult = searchResult(downloadsInstanceId);
+    await moveFocusTo(tester, downloadsResult);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await checkEditor(tester, InstanceActivity.downloads, television: true);
+    await back(tester);
+    expect(hasPrimaryFocus(tester, downloadsResult), isTrue);
+    await moveFocusTo(tester, input, direction: LogicalKeyboardKey.arrowUp);
+    await submitTvQuery(tester, locals.musicDownloadFormatSetting);
+
+    final formatResult = searchResult(downloadFormatId);
+    await moveFocusTo(tester, formatResult);
+    await remote(tester, LogicalKeyboardKey.select);
+    expect(hasPrimaryFocus(tester, downloadFormatSetting), isTrue);
+    await remote(tester, LogicalKeyboardKey.select);
+    expect(find.byKey(const ValueKey('music-download-format-mp3')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('music-download-format-opus')),
+        findsOneWidget);
+    expect(find.byKey(const ValueKey('music-download-format-m4a')),
+        findsOneWidget);
+    await back(tester);
+    await back(tester);
+    expect(hasPrimaryFocus(tester, formatResult), isTrue);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music settings and search open the canonical activity editors',
+      (tester) async {
+    await mountSettings(tester);
+    await openMusic(tester);
+    final locals = AppLocalizations.of(tester.element(playbackGroup))!;
+    for (final (group, link, activity) in [
+      (playbackGroup, musicInstance, InstanceActivity.music),
+      (downloadsGroup, downloadsInstance, InstanceActivity.downloads),
+    ]) {
+      await tapAndSettle(tester, group);
+      await tester.ensureVisible(link);
+      await tester.tap(link);
+      await checkEditor(tester, activity, television: false);
+      await back(tester);
+      expect(link.hitTestable(), findsOneWidget);
+      await back(tester);
+    }
+    await back(tester);
+    await scrollTo(tester, entry, delta: -400);
+    await tapAndSettle(tester, entry);
+    for (final (query, id, activity) in [
+      (locals.musicSettingsInstance, musicInstanceId, InstanceActivity.music),
+      (
+        locals.musicSettingsDownloadsInstance,
+        downloadsInstanceId,
+        InstanceActivity.downloads
+      ),
+    ]) {
+      await tester.enterText(input, query);
+      await tester.pumpAndSettle();
+      final result = searchResult(id);
+      await tester.tap(result);
+      await checkEditor(tester, activity, television: false);
+      await back(tester);
+      expect(hasPrimaryFocus(tester, result), isTrue);
+    }
+  });
+
   testWidgets('YT Music and Video player edit the same SponsorBlock category',
       (tester) async {
     await mountSettings(tester);
+    await openMusic(tester);
+    await tapAndSettle(tester, playbackGroup);
     await scrollTo(tester, musicSponsorBlock);
     await tester.tap(musicSponsorBlock);
     await tester.pumpAndSettle();
@@ -225,8 +536,9 @@ void main() {
     }
 
     await toggleAndCheckSaved(false);
-    await tester.binding.handlePopRoute();
-    await tester.pumpAndSettle();
+    await back(tester);
+    await back(tester);
+    await back(tester);
     final videoPlayer = find.text(locals.videoPlayer);
     await scrollTo(tester, videoPlayer, delta: -400);
     await tester.tap(videoPlayer);
@@ -281,22 +593,22 @@ void main() {
   testWidgets('both TV settings sections open SponsorBlock with Select',
       (tester) async {
     await mountSettings(tester, television: true);
-    for (final target in [videoSponsorBlock, musicSponsorBlock]) {
-      for (var step = 0; step < 60; step++) {
-        if (target.evaluate().isNotEmpty && hasPrimaryFocus(tester, target)) {
-          break;
-        }
-        await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
-        await tester.pumpAndSettle();
-      }
-      expect(hasPrimaryFocus(tester, target), isTrue);
-      await tester.sendKeyEvent(LogicalKeyboardKey.select);
-      await tester.pumpAndSettle();
-      expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
-      await tester.binding.handlePopRoute();
-      await tester.pumpAndSettle();
-      expect(hasPrimaryFocus(tester, target), isTrue);
-    }
+    await moveFocusTo(tester, videoSponsorBlock);
+    await remote(tester, LogicalKeyboardKey.select);
+    expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
+    await back(tester);
+    expect(hasPrimaryFocus(tester, videoSponsorBlock), isTrue);
+
+    await moveFocusTo(tester, musicEntry,
+        direction: LogicalKeyboardKey.arrowUp);
+    await remote(tester, LogicalKeyboardKey.select);
+    await moveFocusTo(tester, playbackGroup);
+    await remote(tester, LogicalKeyboardKey.select);
+    await moveFocusTo(tester, musicSponsorBlock);
+    await remote(tester, LogicalKeyboardKey.select);
+    expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
+    await back(tester);
+    expect(hasPrimaryFocus(tester, musicSponsorBlock), isTrue);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('phone finds and opens the actual ReplayGain preference',

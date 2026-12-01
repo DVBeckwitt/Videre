@@ -21,9 +21,10 @@ final _remoteSelect = <ShortcutActivator, Intent>{
 };
 
 Future<void> openInstancesSettings(BuildContext context,
-        {required bool television}) =>
+        {required bool television, InstanceActivity? activity}) =>
     Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) => InstancesScreen(television: television),
+      builder: (_) =>
+          InstancesScreen(television: television, activity: activity),
     ));
 
 class InstancesScreen extends StatelessWidget {
@@ -397,10 +398,8 @@ class _InstancesPageState extends State<_InstancesPage> {
   }
 
   Future<void> _openEditor(InstanceActivity activity) async {
-    await Navigator.of(context).push<void>(MaterialPageRoute(
-      builder: (_) =>
-          InstancesScreen(television: widget.television, activity: activity),
-    ));
+    await openInstancesSettings(context,
+        television: widget.television, activity: activity);
     if (_current) _refresh();
   }
 

@@ -790,6 +790,16 @@
     "description": "asking user to share link along with timestamp"
   },
   "downloads": "Téléchargements",
+  "music": "Musique",
+  "musicSettingsSummary": "Lecture, file d’attente, apparence et téléchargements",
+  "musicSettingsSummaryWithoutDownloads": "Lecture, file d’attente et apparence",
+  "musicSettingsPlaybackAndSound": "Lecture et son",
+  "musicSettingsQueueAndControls": "File d’attente et commandes",
+  "musicSettingsPlayerAppearance": "Apparence du lecteur",
+  "musicSettingsLibraryAndPrivacy": "Bibliothèque et confidentialité",
+  "musicSettingsDownloadsAndStorage": "Téléchargements et stockage",
+  "musicSettingsInstance": "Instance pour la musique",
+  "musicSettingsDownloadsInstance": "Instance pour les téléchargements",
   "@downloads": {
     "description": "Downloads"
   },

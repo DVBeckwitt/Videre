@@ -76,10 +76,14 @@ class MusicDeviceArtworkSettings extends StatelessWidget {
     super.key,
     this.deviceCache,
     this.notificationCache,
+    this.deviceFocusNode,
+    this.notificationFocusNode,
   });
 
   final DeviceMusicArtworkCache? deviceCache;
   final NotificationArtworkCache? notificationCache;
+  final FocusNode? deviceFocusNode;
+  final FocusNode? notificationFocusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -95,6 +99,7 @@ class MusicDeviceArtworkSettings extends StatelessWidget {
       children: [
         _DeviceArtworkTile(
           key: const ValueKey('music-device-artwork-cache-setting'),
+          focusNode: deviceFocusNode,
           icon: Icons.perm_media_outlined,
           title: locals.musicDeviceArtworkCache,
           details: locals.musicDeviceArtworkCacheHint,
@@ -105,6 +110,7 @@ class MusicDeviceArtworkSettings extends StatelessWidget {
         ),
         _DeviceArtworkTile(
           key: const ValueKey('music-notification-artwork-cache-setting'),
+          focusNode: notificationFocusNode,
           icon: Icons.notifications_outlined,
           title: locals.musicNotificationArtworkCache,
           details: locals.musicNotificationArtworkCacheHint,
@@ -123,6 +129,7 @@ typedef _DeviceArtworkStatus = ({int usedBytes, int limitBytes, bool canClear});
 class _DeviceArtworkTile extends StatelessWidget {
   const _DeviceArtworkTile({
     super.key,
+    this.focusNode,
     required this.icon,
     required this.title,
     required this.details,
@@ -132,6 +139,7 @@ class _DeviceArtworkTile extends StatelessWidget {
     required this.clear,
   });
 
+  final FocusNode? focusNode;
   final IconData icon;
   final String title;
   final String details;
@@ -143,6 +151,7 @@ class _DeviceArtworkTile extends StatelessWidget {
   @override
   Widget build(BuildContext context) => _selectable(
         ListTile(
+          focusNode: focusNode,
           leading: Icon(icon),
           title: Text(title),
           subtitle: Text(details),
