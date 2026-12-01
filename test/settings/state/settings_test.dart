@@ -30,6 +30,7 @@ import 'package:clipious/player/models/video_display_mode.dart';
 import 'package:clipious/player/states/player.dart' show PlayerRepeat;
 import 'package:clipious/search/models/db/search_history_item.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/music_settings_group.dart';
 import 'package:clipious/settings/states/app_customizer.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/theme_palette.dart';
@@ -1137,7 +1138,8 @@ Future<void> main() async {
     ('phone', SettingsScreen()),
     ('TV', TVSettingsScreen()),
   ]) {
-    Future<void> showSettings(WidgetTester tester, String settingKey,
+    Future<void> showMusicSetting(
+        WidgetTester tester, MusicSettingsGroup group, String settingKey,
         {double? width}) async {
       tester.view.physicalSize =
           Size(width ?? (name == 'TV' ? 1280 : 360), 720);
@@ -1155,16 +1157,25 @@ Future<void> main() async {
               supportedLocales: AppLocalizations.supportedLocales,
               home: screen)));
       await tester.pumpAndSettle();
-      // The section heading and its controls mount as separate TV list items.
-      await tester.scrollUntilVisible(find.byKey(ValueKey(settingKey)), 400,
+      final music = find.byKey(const ValueKey('open-music-settings'));
+      await tester.scrollUntilVisible(music, 350,
           scrollable: find.byType(Scrollable).first);
+      await tester.tap(music);
+      await tester.pumpAndSettle();
+      final category =
+          find.byKey(ValueKey('music-settings-group-${group.name}'));
+      await tester.ensureVisible(category);
+      await tester.tap(category);
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(find.byKey(ValueKey(settingKey)));
       await tester.pumpAndSettle();
     }
 
     testWidgets(
-        '$name YT Music settings keep cover and lyrics opt-ins independent',
+        '$name Music settings keep cover and lyrics opt-ins independent',
         (tester) async {
-      await showSettings(tester, 'music-community-cover-setting');
+      await showMusicSetting(tester, MusicSettingsGroup.libraryAndPrivacy,
+          'music-community-cover-setting');
       final lyrics = find.byKey(const ValueKey('music-lrclib-setting'));
       final cover = find.byKey(const ValueKey('music-community-cover-setting'));
       await tester.ensureVisible(cover);
@@ -1211,11 +1222,13 @@ Future<void> main() async {
 
     for (final width in name == 'TV' ? [1280.0] : [360.0, 800.0]) {
       final surface = width == 800 ? 'tablet' : name;
-      testWidgets('$surface edits automatic song transitions in YT Music',
+      testWidgets('$surface edits automatic song transitions in Music',
           (tester) async {
         final tv = name == 'TV';
         app.isTv = tv;
-        await showSettings(tester, 'music-transition-setting', width: width);
+        await showMusicSetting(tester, MusicSettingsGroup.playbackAndSound,
+            'music-transition-setting',
+            width: width);
         Finder keyed(String key) => find.byKey(ValueKey(key));
         final setting = keyed('music-transition-setting');
         final duration = keyed('music-transition-duration-setting');
@@ -1316,7 +1329,8 @@ Future<void> main() async {
 
     testWidgets('$name chooses a Music streaming quality default',
         (tester) async {
-      await showSettings(tester, 'music-streaming-quality-setting');
+      await showMusicSetting(tester, MusicSettingsGroup.playbackAndSound,
+          'music-streaming-quality-setting');
       final setting =
           find.byKey(const ValueKey('music-streaming-quality-setting'));
       await tester.ensureVisible(setting);
@@ -1346,7 +1360,8 @@ Future<void> main() async {
     });
 
     testWidgets('$name chooses square Music cover corners', (tester) async {
-      await showSettings(tester, 'music-cover-corners-setting');
+      await showMusicSetting(tester, MusicSettingsGroup.playerAppearance,
+          'music-cover-corners-setting');
       final setting = find.byKey(const ValueKey('music-cover-corners-setting'));
       await tester.ensureVisible(setting);
       await tester.pumpAndSettle();
@@ -1376,7 +1391,8 @@ Future<void> main() async {
     testWidgets('$name chooses device artwork source, quality and fit',
         (tester) async {
       app.isTv = name == 'TV';
-      await showSettings(tester, 'device-music-artwork-source-setting');
+      await showMusicSetting(tester, MusicSettingsGroup.libraryAndPrivacy,
+          'device-music-artwork-source-setting');
       for (final (choice, title, initial, option, selected) in const [
         (
           'source',
@@ -1452,9 +1468,10 @@ Future<void> main() async {
       expect(disabled.crop, result.crop);
     });
 
-    testWidgets('$name selects and cancels the YT Music download format',
+    testWidgets('$name selects and cancels the Music download format',
         (tester) async {
-      await showSettings(tester, 'music-download-format-setting');
+      await showMusicSetting(tester, MusicSettingsGroup.downloadsAndStorage,
+          'music-download-format-setting');
       final setting =
           find.byKey(const ValueKey('music-download-format-setting'));
       await tester.pumpAndSettle();
