@@ -207,11 +207,12 @@ class SembastSqfDb extends IDbClient {
   static List<Playlist> _decodeLocalPlaylists(String? value) =>
       (jsonDecode(value ?? '[]') as List)
           .cast<Map<String, dynamic>>()
-          .map(Playlist.fromJson)
+          .map(decodeStoredLocalPlaylist)
           .toList();
 
   static SettingsValue _encodedLocalPlaylists(Iterable<Playlist> playlists) =>
-      SettingsValue(localPlaylistsSetting, jsonEncode(playlists.toList()));
+      SettingsValue(localPlaylistsSetting,
+          jsonEncode(playlists.map(encodeStoredLocalPlaylist).toList()));
 
   Future<void> updateLocalPlaylistStorage(
           Map<String, String?> Function(String?, String?) update) =>

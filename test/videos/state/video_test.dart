@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
@@ -15,16 +16,22 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/comments/states/comments.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/media_handler.dart';
+import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_playback_provenance.dart';
+import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/player.dart' as widgets;
@@ -33,6 +40,7 @@ import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
@@ -40,6 +48,7 @@ import 'package:clipious/videos/models/dislike.dart';
 import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/video.dart';
 import 'package:clipious/videos/views/components/backend_status.dart';
 import 'package:clipious/player/views/components/backend_request_indicator.dart';
@@ -92,6 +101,13 @@ class ControlledMetadataService extends FakeService {
   final backupResponse = Completer<Video?>();
   final backupRequests = <Video>[];
   bool Function()? backupCurrent;
+  Completer<void>? _nextRequest;
+
+  Future<void> waitForRequests(int count) async {
+    while (responses.length < count) {
+      await (_nextRequest ??= Completer<void>()).future;
+    }
+  }
 
   @override
   Future<Video> getVideo(String videoId,
@@ -102,8 +118,17 @@ class ControlledMetadataService extends FakeService {
     responses.add(response);
     observers.add(onBackendRequest);
     loadObservers.add(loadObserver);
+    _nextRequest?.complete();
+    _nextRequest = null;
     return response.future;
   }
+
+  @override
+  Future<Video> getActivityVideo(String videoId, ActivityInstanceRoute route,
+          {void Function(BackendPlayback request)? onBackendRequest,
+          VideoLoadObserver? loadObserver}) =>
+      getVideo(videoId,
+          onBackendRequest: onBackendRequest, loadObserver: loadObserver);
 
   @override
   Future<Video?> fetchPlaybackInstanceFallback(Video original,
@@ -348,6 +373,291 @@ void main() {
       await db.close();
     });
 
+    group('activity instance routes', () {
+      const recording = 'dQw4w9WgXcQ';
+      const primary = Server(url: 'https://watch-a.example', id: 'watch-first');
+      const firstBackup =
+          Server(url: 'https://watch-b.example', id: 'watch-second');
+      const secondBackup =
+          Server(url: 'https://watch-c.example', id: 'watch-third');
+      final requests = <Uri>[];
+      final statuses = <String, int>{};
+      final screens = <VideoCubit>[];
+      late TestAppCubit app;
+      late TestSettingsCubit settings;
+      late TestPlayerCubit player;
+      late DownloadManagerCubit downloads;
+
+      Iterable<Uri> getWatchRequests() =>
+          requests.where((uri) => uri.path == '/api/v1/videos/$recording');
+
+      Future<void> saveVideoRoute(
+              {Server? first, List<Server> backups = const []}) =>
+          InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.video,
+              InstanceActivityPreference(
+                primaryChoice: first == null
+                    ? null
+                    : InstanceActivityPreferences.choiceId(first),
+                backups:
+                    backups.map(InstanceActivityPreferences.choiceId).toList(),
+              ));
+
+      Future<VideoState> open({WatchVideoSelection? selection}) async {
+        final screen = VideoCubit(
+            VideoState.init(videoId: recording), downloads, player, settings,
+            selection: selection);
+        screens.add(screen);
+        if (!screen.state.loadingVideo) return screen.state;
+        return screen.stream.firstWhere((state) => !state.loadingVideo);
+      }
+
+      setUp(() async {
+        requests.clear();
+        statuses.clear();
+        screens.clear();
+        for (final account in [primary, firstBackup, secondBackup]) {
+          await db.upsertServer(account);
+        }
+        service = Service(
+            wait: (_) async {},
+            httpClient: MockClient((request) async {
+              requests.add(request.url);
+              final path = request.url.path;
+              final isSearch = path == '/api/v1/search';
+              final isComments = path == '/api/v1/comments/$recording';
+              final status = isSearch ? 200 : statuses[request.url.host] ?? 200;
+              final metadata = {
+                'videoId': recording,
+                'title': 'Public recording',
+                if (isSearch) 'type': 'video',
+              };
+              return http.Response(
+                  jsonEncode(status == 200
+                      ? isSearch
+                          ? [metadata]
+                          : isComments
+                              ? {'videoId': recording, 'comments': []}
+                              : metadata
+                      : {'error': 'Metadata request failed'}),
+                  status,
+                  request: request,
+                  headers: {'content-type': 'application/json'});
+            }));
+        app = TestAppCubit(AppState(0, null, HomeLayout()));
+        app.intentDataStreamSubscription =
+            const Stream<void>.empty().listen((_) {});
+        await app.stream.firstWhere((state) => state.server != null);
+        settings = TestSettingsCubit(SettingsState.init(), app);
+        await settings.setUseReturnYoutubeDislike(false);
+        player = TestPlayerCubit(PlayerState(playQueue: ListQueue()), settings);
+        downloads = DownloadManagerCubit(const DownloadManagerState(), player);
+      });
+
+      tearDown(() async {
+        for (final screen in screens) {
+          await screen.close();
+        }
+        await downloads.close();
+        await player.close();
+        await settings.close();
+        await app.close();
+        service.httpClient.close();
+      });
+
+      test('search stays on current and a Watch tap uses the ordered choices',
+          () async {
+        await saveVideoRoute(
+            first: primary, backups: [firstBackup, secondBackup]);
+        statuses['watch-a.example'] = 503;
+        statuses['watch-b.example'] = 503;
+        final search = await service.search('public recording');
+        final result = search.videos.single;
+        expect(result.canRoutePublicly, isTrue);
+
+        final state =
+            await open(selection: WatchVideoSelection.fromVideo(result));
+        expect(state.error, isEmpty);
+        expect(state.video?.playbackConnection?.server.accountId,
+            secondBackup.accountId);
+        expect(state.video?.canRoutePublicly, isTrue);
+        final hosts = requests
+            .where((uri) =>
+                uri.path == '/api/v1/search' ||
+                uri.path == '/api/v1/videos/$recording')
+            .map((uri) => uri.host)
+            .toList();
+        expect(hosts, [
+          'inv.example',
+          'watch-a.example',
+          'watch-a.example',
+          'watch-b.example',
+          'watch-c.example',
+        ]);
+        expect(
+            (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
+      });
+
+      test('dynamic choices follow current on the next public Watch tap',
+          () async {
+        await saveVideoRoute();
+        await db.useServer(firstBackup);
+        final state = await open(
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: recording, isListed: true)));
+        expect(state.error, isEmpty);
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
+      });
+
+      test('bare and source-bound Watch entries have no cross-instance retry',
+          () async {
+        await saveVideoRoute(first: primary, backups: [firstBackup]);
+        statuses['inv.example'] = 503;
+        statuses['watch-c.example'] = 503;
+        final bare = await open();
+        expect(bare.error, contains('503'));
+        expect(getWatchRequests().map((uri) => uri.host),
+            ['inv.example', 'inv.example']);
+        requests.clear();
+
+        final bound = await open(
+            selection: WatchVideoSelection.fromVideo(WatchVideoSelection.bind(
+                const Video(videoId: recording, isListed: true),
+                secondBackup)));
+        expect(bound.error, contains('503'));
+        expect(getWatchRequests().map((uri) => uri.host),
+            ['watch-c.example', 'watch-c.example']);
+      });
+
+      test('a saved copy on the pinned Watch primary can load before metadata',
+          () async {
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        addTearDown(() => debugDefaultTargetPlatformOverride = null);
+        await saveVideoRoute(first: firstBackup);
+        statuses['watch-b.example'] = 503;
+        final audio = AdaptiveFormat(
+            null,
+            '128000',
+            null,
+            '${firstBackup.url}/videoplayback?itag=251&sig=audio',
+            '251',
+            'audio/webm; codecs="opus"',
+            '12345',
+            '1700000000000',
+            'RECTANGULAR',
+            'webm',
+            'opus',
+            null,
+            null);
+        final rendition = AdaptiveFormat(
+            null,
+            '1000000',
+            null,
+            '${firstBackup.url}/videoplayback?itag=248&sig=video',
+            '248',
+            'video/webm; codecs="vp9"',
+            '54321',
+            '1700000000000',
+            'RECTANGULAR',
+            'webm',
+            'vp9',
+            '1080p',
+            '1080');
+        final proof = DownloadPlaybackProvenance.create(
+            video:
+                Video(videoId: recording, adaptiveFormats: [audio, rendition]),
+            server: firstBackup,
+            audioOnly: false,
+            container: DownloadContainer.webm,
+            audio: audio,
+            videoFormat: rendition,
+            byteLength: 32100,
+            sha256: 'a' * 64)!;
+        const folder = 'content://documents/tree/primary%3AVidere';
+        await db.upsertDownload(DownloadedVideo(
+            videoId: recording,
+            title: 'Saved recording',
+            profileId: firstBackup.profileId,
+            accountId: firstBackup.accountId,
+            lengthSeconds: 60,
+            quality: '1080p',
+            downloadComplete: true,
+            container: DownloadContainer.webm,
+            playbackProvenance: proof,
+            storageUri: '$folder/document/primary%3AVidere%2Fvideo.webm',
+            folderUri: folder));
+
+        final state = await open(
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: recording, isListed: true)));
+        final route = state.video?.playbackConnection;
+        expect(state.video?.downloadPlaybackOnly, isTrue);
+        expect(state.video?.title, 'Saved recording');
+        expect(route?.server.accountId, firstBackup.accountId);
+        expect(route?.activityRoute?.activity, InstanceActivity.video);
+        expect(route?.isAdmitted(db), isTrue);
+        expect(route?.takeInitialPlaybackHandoff(), isTrue);
+        expect(
+            (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
+      });
+
+      test(
+          'queue restoration preserves exact account and rejects endpoint edit',
+          () async {
+        const account = Server(
+            url: 'https://watch-c.example',
+            id: 'watch-third',
+            sidCookie: 'fixture-secret');
+        await db.upsertServer(account);
+        final video = WatchVideoSelection.bind(
+            const Video(videoId: recording, isListed: true), account);
+        final saved =
+            PlaybackSession(videos: [video], currentId: recording, seconds: 12)
+                .encode();
+        expect(saved, isNot(contains('fixture-secret')));
+        expect(saved, isNot(contains(account.url)));
+        final restored = PlaybackSession.decode(saved)!.videos.single;
+        expect(restored.watchSource?.resolve(db)?.accountId, account.id);
+        expect(restored.canRoutePublicly, isFalse);
+        expect(
+            Video.fromJson({...video.toJson(), 'watchSource': []}).watchSource,
+            isNull);
+
+        await db.upsertServer(account.copyWith(url: 'https://changed.example'));
+        final failed =
+            await open(selection: WatchVideoSelection.fromVideo(restored));
+        expect(failed.video, isNull);
+        expect(failed.error, coulnotLoadVideos);
+        expect(requests, isEmpty);
+      });
+
+      test('source-bound Watch comments stay with the admitted account',
+          () async {
+        await saveVideoRoute(first: primary);
+        final state = await open(
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: recording),
+                originatingAccount: firstBackup));
+        expect(state.video?.watchSource?.accountId, firstBackup.accountId);
+        final comments = CommentsCubit.forVideo(state.video!);
+        addTearDown(comments.close);
+        final loaded =
+            await comments.stream.firstWhere((value) => !value.loadingComments);
+        expect(loaded.error, isEmpty);
+        expect(
+            requests
+                .where((uri) =>
+                    uri.path == '/api/v1/videos/$recording' ||
+                    uri.path == '/api/v1/comments/$recording')
+                .map((uri) => (uri.host, uri.path)),
+            [
+              ('watch-b.example', '/api/v1/videos/$recording'),
+              ('watch-b.example', '/api/v1/comments/$recording'),
+            ]);
+      });
+    });
+
     group('metadata backend status', () {
       late ControlledMetadataService metadata;
       late TestAppCubit app;
@@ -407,8 +717,13 @@ void main() {
         metadata.responses.clear();
         metadata.observers.clear();
         metadata.loadObservers.clear();
-        unawaited(video.onReady());
+        await video.close();
+        video = VideoCubit(VideoState.init(videoId: 'metadata-status'),
+            downloads, player, settings,
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: 'metadata-status', isListed: true)));
         previous.complete(Video(videoId: 'metadata-status'));
+        await metadata.waitForRequests(1);
         metadata.observers.single!(BackendPlayback(selected));
         return BackendPlayback.instanceFallback(selected, backup);
       }
@@ -463,6 +778,7 @@ void main() {
             videoId: 'metadata-status',
             title: 'Stale backup',
             playbackConnection: backup));
+        await metadata.waitForRequests(2);
         metadata.responses.last.complete(
             Video(videoId: 'metadata-status', title: 'Primary result'));
         await retry;

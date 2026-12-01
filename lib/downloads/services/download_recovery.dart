@@ -16,6 +16,8 @@ import '../../settings/models/db/server.dart';
 import '../../settings/models/db/settings.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
 import '../../utils/interfaces/db.dart';
+import '../models/download_source_plan.dart';
+import '../states/resumable_download.dart';
 import 'download_space.dart';
 
 /// A different extractor may return the missing compatible rendition.
@@ -30,6 +32,7 @@ class DownloadCooldown implements Exception {
 }
 
 class DownloadRecovery {
+  static const maximumAttempts = 3;
   static const _maximumWait = Duration(seconds: 10);
   static final _cooldowns = Expando<Map<String, DateTime>>();
 
@@ -37,10 +40,15 @@ class DownloadRecovery {
   final IDbClient _database;
   final IDbClient _owner;
   final CancelToken _token;
+  final DownloadSourcePlan? _plan;
   BackendPlayback _route;
+  int _sourceIndex;
 
-  DownloadRecovery._(
-      this._client, this._database, this._owner, this._token, this._route);
+  DownloadRecovery._(this._client, this._database, this._owner, this._token,
+      this._route, this._plan, this._sourceIndex);
+
+  int get sourceIndex => _sourceIndex;
+  Server get account => _route.preferredServer;
 
   static String _cooldownKey(Server server) {
     // Legacy NerdVPN entries could be either a 429 or an outage.
@@ -61,27 +69,61 @@ class DownloadRecovery {
         : null;
   }
 
-  static Future<DownloadRecovery> start(Service client, IDbClient owner,
-      Server account, CancelToken token) async {
+  static Future<DownloadRecovery> start(
+      Service client, IDbClient owner, Server account, CancelToken token,
+      {DownloadSourcePlan? plan, int sourceIndex = 0}) async {
     final database = db;
     final prepared =
         await client.preparePlaybackServer(serverOverride: account);
-    final recovery = DownloadRecovery._(client, database, owner, token,
-        BackendPlayback(prepared, health: client.backendHealth));
+    final recovery = DownloadRecovery._(
+        client,
+        database,
+        owner,
+        token,
+        BackendPlayback(prepared, health: client.backendHealth),
+        plan,
+        sourceIndex);
     recovery.checkCurrent();
     return recovery;
   }
 
   void checkCurrent() {
-    if (_token.isCancelled) throw _token.cancelError!;
-    final saved = _owner.getAccount(_route.preferredServer.accountId);
-    if (!identical(db, _database) ||
-        db.profileId != _owner.profileId ||
-        NetworkProxy.instance.isChanging ||
-        saved == null ||
-        !_route.matchesConnection(saved)) {
+    _checkScope();
+    final saved = _plan == null
+        ? _owner.getAccount(account.accountId)
+        : _plan.accountAt(_owner, _sourceIndex);
+    if (saved == null ||
+        !_route.matchesConnection(saved) ||
+        saved.gatewayEnabled != account.gatewayEnabled) {
       throw StateError('The download connection changed.');
     }
+  }
+
+  void _checkScope() {
+    if (_token.isCancelled) throw _token.cancelError!;
+    if (!identical(db, _database) ||
+        db.profileId != _owner.profileId ||
+        NetworkProxy.instance.isChanging) {
+      throw StateError('The download connection changed.');
+    }
+  }
+
+  Future<bool> _advanceInstance() async {
+    final plan = _plan;
+    if (plan == null) return false;
+    for (var index = _sourceIndex + 1; index < plan.accounts.length; index++) {
+      final saved = plan.accountAt(_owner, index);
+      if (saved == null || retryAtFor(_client, _owner, saved) != null) continue;
+      checkCurrent();
+      final prepared =
+          await _client.preparePlaybackServer(serverOverride: saved);
+      checkCurrent();
+      _route = BackendPlayback(prepared, health: _client.backendHealth);
+      _sourceIndex = index;
+      checkCurrent();
+      return true;
+    }
+    return false;
   }
 
   /// Three attempts total across metadata, track discovery and transfer.
@@ -90,11 +132,17 @@ class DownloadRecovery {
       {void Function(DateTime? retryAt)? onWaiting,
       bool Function()? selectNextAudioRendition,
       bool Function(Server, Uri)? admitsCompanion,
-      Future<void> Function()? onTransportFailure}) async {
+      Future<void> Function()? onTransportFailure,
+      bool Function()? canSwitchInstance,
+      bool Function()? isTransferStage,
+      int usedAttempts = 0,
+      Future<void> Function(int sourceIndex, Server account)? onAttempt,
+      Future<void> Function(int usedAttempts, int sourceIndex)?
+          onFailure}) async {
     final cooldowns = _cooldowns[_client] ??= {};
     cooldowns.removeWhere((_, deadline) => !deadline.isAfter(DateTime.now()));
     var renewedExpiredUrl = false;
-    for (var attempt = 1;; attempt++) {
+    for (var attempt = usedAttempts + 1;; attempt++) {
       checkCurrent();
       while (true) {
         final deadline = retryAtFor(_client, _owner, _route.server);
@@ -103,6 +151,8 @@ class DownloadRecovery {
         if (remaining > _maximumWait) throw DownloadCooldown(deadline);
         await _wait(remaining, onWaiting);
       }
+      await onAttempt?.call(_sourceIndex, account);
+      checkCurrent();
       try {
         return await operation(_route);
       } catch (error) {
@@ -146,10 +196,11 @@ class DownloadRecovery {
           if (response.isGatewayAccessFailure ||
               response.retryAfter == null ||
               delay > _maximumWait ||
-              attempt >= 3 ||
+              attempt >= maximumAttempts ||
               const {401, 403, 404, 410, 451}.contains(response.statusCode)) {
             throw DownloadCooldown(deadline);
           }
+          await onFailure?.call(attempt, _sourceIndex);
           if (delay <= Duration.zero) {
             await _wait(Duration(seconds: attempt), onWaiting);
           }
@@ -165,14 +216,36 @@ class DownloadRecovery {
         }
         final failure = response ?? error;
         _route.recordFailure(failure);
-        if (attempt >= 3) rethrow;
-        if (!renewedExpiredUrl && _expiredMediaUrl(error, admitsCompanion)) {
+        if (attempt >= maximumAttempts) {
+          await onFailure?.call(attempt, _sourceIndex);
+          rethrow;
+        }
+        final expiredMedia = _expiredMediaUrl(error, admitsCompanion);
+        if (!renewedExpiredUrl && expiredMedia) {
+          await onFailure?.call(attempt, _sourceIndex);
           renewedExpiredUrl = true;
           await _wait(Duration(seconds: attempt), onWaiting);
           continue;
         }
         final refusedRedirect = error is InstanceRedirectRefused ||
             (error is DioException && error.error is InstanceRedirectRefused);
+        final retryableSource = isBackendRetryable(failure) ||
+            _transportFailure(error) ||
+            error is DownloadFormatsUnavailable ||
+            (isTransferStage?.call() == true &&
+                !refusedRedirect &&
+                !expiredMedia &&
+                (const {404, 410}.contains(response?.statusCode) ||
+                    error is UnexpectedDownloadMedia ||
+                    error is InvalidDownloadRange));
+        if (retryableSource &&
+            canSwitchInstance?.call() != false &&
+            await _advanceInstance()) {
+          await onFailure?.call(attempt, _sourceIndex);
+          renewedExpiredUrl = false;
+          continue;
+        }
+        await onFailure?.call(attempt, _sourceIndex);
         // A missing or off-instance media file can have a usable alternative
         // on this extractor. Never change renditions to retry an access denial.
         if ((refusedRedirect ||
@@ -234,7 +307,9 @@ class DownloadRecovery {
     // that actually returned the refusal can establish that a renewal is due.
     final uri = error.response!.realUri;
     if (validatedMediaUrl(uri.toString(), _route.server) == null &&
-        admitsCompanion?.call(_route.server, uri) != true) return false;
+        admitsCompanion?.call(_route.server, uri) != true) {
+      return false;
+    }
     final String? expiry;
     try {
       expiry = uri.queryParametersAll['expire']?.singleOrNull;

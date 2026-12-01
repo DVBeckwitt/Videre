@@ -8,6 +8,7 @@ import '../../network/youtube_privacy.dart';
 import '../../settings/models/db/server.dart';
 import '../../videos/models/music_metadata.dart';
 import '../../videos/models/video.dart';
+import '../../videos/models/watch_video_selection.dart';
 import '../../player/media_source.dart';
 
 final _digest = RegExp(r'^[0-9a-f]{64}$');
@@ -84,13 +85,15 @@ class CachedMusicSong {
     return null;
   }
 
-  Video playbackEntry(String owner) => Video(
+  Video playbackEntry(String owner, {Server? server}) => Video(
         videoId: videoId,
         title: title,
         author: artist,
         lengthSeconds: lengthSeconds,
         musicMetadata: MusicMetadata(title: title, artist: artist),
         playbackSourceId: CachedMusicPlayback(owner, rendition),
+        watchSource:
+            server == null ? null : WatchVideoAccount.fromServer(server),
       );
 }
 

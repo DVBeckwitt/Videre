@@ -299,6 +299,12 @@
     "description": "Settings to manage servers"
   },
   "playbackBackupInstance": "Playback backup instance",
+  "playingOnInstance": "Playing on {name}",
+  "@playingOnInstance": {
+    "placeholders": {
+      "name": {"type": "String"}
+    }
+  },
   "playbackBackupInstanceOff": "Off",
   "playbackBackupInstanceUnavailable": "Selected backup instance unavailable",
   "playbackBackupInstanceHelp": "After a temporary playback failure, Music and Video can try the same recording once on a backup. Add an instance in Manage servers or use one shared by another profile. Best saved instance ranks this profile’s instances. Music searches and artist pages use the selected instance. Downloads use their original instance.",
@@ -1044,6 +1050,12 @@
   },
   "videoFailedDownloadRetry": "Download failed, tap to retry",
   "downloadFailureMetadata": "Could not load video details from the selected instance.",
+  "downloadSourceName": "Source: {source}",
+  "@downloadSourceName": { "placeholders": { "source": { "type": "String" } } },
+  "downloadSourcesTried": "Instances tried: {sources}",
+  "@downloadSourcesTried": { "placeholders": { "sources": { "type": "String" } } },
+  "downloadSourceUnavailable": "Unavailable instance",
+  "downloadChooseFormat": "Choose format",
   "downloadFailureFormats": "Could not get the requested media tracks from the selected instance.",
   "downloadFailureTransfer": "The media transfer from the selected instance failed.",
   "downloadFailureUnexpectedMedia": "The selected instance returned a response that Videre could not read as media.",
@@ -2227,6 +2239,8 @@
   "musicSearchTopResult": "Top result",
   "musicSearchLoadingMore": "Loading more music results…",
   "musicSearchRecentTitle": "Remember Music searches",
+  "musicSearchOnInstance": "Search on {instance}",
+  "@musicSearchOnInstance": {"placeholders": {"instance": {"type": "String"}}},
   "musicSearchRecentDescription": "Save recent searches from Online Music Search on this profile. Turning this off clears them.",
   "musicSearchRecentQueries": "Recent Music searches",
   "musicSearchRecentEmpty": "No recent Music searches",

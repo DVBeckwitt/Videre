@@ -3,6 +3,7 @@ import 'dart:convert';
 import '../../settings/models/db/server.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
+import '../../videos/models/watch_video_selection.dart';
 import 'playlist.dart';
 
 enum PlaylistSourceKind { public, local, account }
@@ -142,6 +143,25 @@ class PlaylistReference {
       throw StateError('The playlist account is unavailable');
     }
     return server;
+  }
+
+  /// Older queues did not save the account on each occurrence. Their recorded
+  /// playlist membership still identifies the owner of those entries.
+  List<Video> recoverWatchSources(
+      IDbClient database, List<Video> queue, Iterable<Video> membership) {
+    if (kind != PlaylistSourceKind.account) return queue;
+    final account = resolveServer(database);
+    final occurrences = {
+      for (final entry in membership) (entry.videoId, entry.queueEntryId),
+    };
+    return [
+      for (final video in queue)
+        if (video.watchSource == null &&
+            occurrences.contains((video.videoId, video.queueEntryId)))
+          WatchVideoSelection.bind(video, account)
+        else
+          video,
+    ];
   }
 
   Map<String, dynamic> toJson() => {

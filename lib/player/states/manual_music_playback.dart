@@ -65,6 +65,7 @@ class _ManualMusicDecoder {
           active() &&
           (route == null ||
               (!route.isInstanceFallback &&
+                  route.activityRoute == null &&
                   !(entry is Video &&
                       entry.playbackSourceId is MusicAlternateUpload)) ||
               audioPlaybackRouteIsCurrent(route));

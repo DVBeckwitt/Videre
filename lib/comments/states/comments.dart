@@ -55,10 +55,17 @@ class CommentsCubit extends Cubit<CommentsState> {
     emit(state.copyWith(error: '', loadingComments: true));
 
     try {
-      final comments = await service.getComments(previous.video.videoId,
-          continuation: previous.continuation,
-          sortBy: previous.sortBy,
-          source: previous.source);
+      final video = previous.video;
+      final route = video.playbackConnection ?? video.backendPlayback;
+      final comments = route?.activityRoute != null || video.watchSource != null
+          ? await service.getPlaybackComments(video,
+              continuation: previous.continuation,
+              sortBy: previous.sortBy,
+              source: previous.source)
+          : await service.getComments(video.videoId,
+              continuation: previous.continuation,
+              sortBy: previous.sortBy,
+              source: previous.source);
       if (isClosed) return;
       emit(state.copyWith(
           comments: VideoComments(

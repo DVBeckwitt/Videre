@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -34,7 +35,12 @@ class _PausedBatchDownloads extends DownloadManagerCubit {
       Video? video,
       DownloadContainer? container,
       String? audioTrackId,
-      String? captionLabel}) async {
+      String? captionLabel,
+      DownloadSourcePlan? sourcePlan,
+      bool publicContent = false,
+      Server? originatingAccount,
+      bool Function()? stillRequested,
+      String? renditionSelection}) async {
     final added = await super.addDownload(videoId,
         quality: quality,
         audioOnly: audioOnly,
@@ -42,7 +48,12 @@ class _PausedBatchDownloads extends DownloadManagerCubit {
         video: video,
         container: container,
         audioTrackId: audioTrackId,
-        captionLabel: captionLabel);
+        captionLabel: captionLabel,
+        sourcePlan: sourcePlan,
+        publicContent: publicContent,
+        originatingAccount: originatingAccount,
+        stillRequested: stillRequested,
+        renditionSelection: renditionSelection);
     if (added && !firstAdded.isCompleted) {
       firstAdded.complete();
       await release.future;

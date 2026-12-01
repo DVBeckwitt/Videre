@@ -269,7 +269,12 @@ class _FollowingLyricsReader extends StatelessWidget {
     final local = isLocalMusicPlaybackId(song.videoId);
     final video = player.state.currentlyPlaying;
     final offline = player.state.offlineCurrentlyPlaying;
-    final server = context.read<AppCubit>().state.server;
+    final route = video?.playbackConnection ?? video?.backendPlayback;
+    final server = route == null
+        ? (video == null ? null : context.read<AppCubit>().state.server)
+        : route.isAdmitted(db) && route.server.profileId == owner.profileId
+            ? route.server
+            : null;
     final library = LocalMusicLibrary.instance;
     final Listenable sourceChanges = local ? library : lrclibPreferenceRevision;
     return ListenableBuilder(

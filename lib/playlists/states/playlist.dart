@@ -92,6 +92,16 @@ class PlaylistCubit extends Cubit<PlaylistState> {
             .resumePosition(durationSeconds: target.video.lengthSeconds);
   }
 
+  Future<Video?> prepareWatchEntry(Video video) async {
+    await loader.ready;
+    if (isClosed ||
+        _database.profileId != db.profileId ||
+        !loader.hasWatchSource) {
+      return null;
+    }
+    return loader.watchEntry(video);
+  }
+
   void onReady() => loader.retain();
 
   void _syncLoader() {
@@ -179,7 +189,7 @@ class PlaylistCubit extends Cubit<PlaylistState> {
     if (!canPlayEntries) return null;
     final source = reference;
     if (source == null) return null;
-    var entries = state.playlist.videos;
+    var entries = loader.videos;
     final target = resume ? resumeTarget : null;
     if (resume && (target == null || (target.missing && !acceptMissing))) {
       return null;

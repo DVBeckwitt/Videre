@@ -1,6 +1,7 @@
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -18,6 +19,7 @@ import '../../../settings/models/db/server.dart';
 import '../../../utils/models/sharelink.dart';
 import '../../../utils/views/components/device_widget.dart';
 import '../../../utils/views/components/selected_server.dart';
+import '../../../videos/models/watch_video_selection.dart';
 import '../../models/playlist.dart';
 import '../../models/playlist_reference.dart';
 import '../../states/playlist.dart';
@@ -89,20 +91,41 @@ class PlaylistViewScreen extends StatelessWidget {
     }
     final locals = AppLocalizations.of(context)!;
     try {
-      final options = await DownloadModalSheet.showPlaylistOptions(context);
-      if (options == null || !context.mounted || !cubit.canPlayEntries) return;
       final videos = {
         for (final video in state.playlist.videos)
           if (!video.filterHide) video.videoId: video,
       };
+      if (videos.isEmpty) return;
       final owner = db.forProfile(db.profileId);
+      bool stillRequested() =>
+          context.mounted &&
+          cubit.canPlayEntries &&
+          db.profileId == owner.profileId;
+
+      final sourcePlans = <String, DownloadSourcePlan>{};
+      final boundPlans = <WatchVideoAccount?, DownloadSourcePlan>{};
+      DownloadSourcePlan? publicPlan;
+      for (final video in videos.values) {
+        final source = video.watchSource;
+        final plan = video.canRoutePublicly
+            ? publicPlan ??= await DownloadSourcePlan.forVideo(owner, video)
+            : boundPlans[source] ??=
+                await DownloadSourcePlan.forVideo(owner, video);
+        if (!stillRequested()) return;
+        sourcePlans[video.videoId] = plan;
+      }
+      final options = await DownloadModalSheet.showPlaylistOptions(context,
+          sourcePlan: sourcePlans.values.first);
+      if (options == null || !stillRequested()) return;
       final count = await context.read<DownloadManagerCubit>().addDownloads(
           videos.keys,
           quality: options.quality,
           audioOnly: options.audioOnly,
           musicPolicy: options.audioOnly ? options.musicPolicy : null,
           container: options.container,
-          videosById: videos);
+          videosById: videos,
+          sourcePlansById: sourcePlans,
+          stillRequested: stillRequested);
       if (context.mounted &&
           cubit.canPlayEntries &&
           db.profileId == owner.profileId) {

@@ -77,9 +77,12 @@ import 'package:clipious/podcasts/views/podcast_library.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/views/components/playlist_information.dart';
+import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
+import 'package:clipious/utils/views/components/selected_server.dart';
 import 'package:clipious/utils/views/components/channel_avatar.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/video_watch_progress.dart';
@@ -663,11 +666,14 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
 
   Widget _bookmarkArtwork(MusicLibraryEntry? entry, Widget fallback) {
     if (entry == null || entry.kind != MusicLibraryKind.song) return fallback;
-    return CommunityMusicArtwork(
-        videoId: entry.id,
-        music: entry.toVideo().musicMetadata!,
-        durationSeconds: entry.durationSeconds,
-        fallback: fallback);
+    final source = entry.watchSource;
+    return source == null
+        ? CommunityMusicArtwork(
+            videoId: entry.id,
+            music: entry.toVideo().musicMetadata!,
+            durationSeconds: entry.durationSeconds,
+            fallback: fallback)
+        : ServerScope(server: source.resolve(db), child: fallback);
   }
 
   MusicSelectionOccurrence _savedOccurrence(MusicLibraryEntry entry) =>
@@ -3887,14 +3893,23 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                                 when state.globalLoading ||
                                     state.sessionRecoveryRequired =>
                               const Center(child: CircularProgressIndicator()),
-                            _LibraryFilter.cachedSongs => CachedMusicLibrary(
-                                key: ValueKey((
-                                  state.profileId,
-                                  state.sessionRevision,
-                                  state.server?.accountId,
-                                )),
-                                active: active,
-                                server: state.server,
+                            _LibraryFilter.cachedSongs => ListenableBuilder(
+                                listenable:
+                                    InstanceActivityPreferences.revision,
+                                builder: (context, _) {
+                                  final server =
+                                      ActivityInstanceRoute.primaryFor(db,
+                                          InstanceActivity.music, state.server);
+                                  return CachedMusicLibrary(
+                                    key: ValueKey((
+                                      state.profileId,
+                                      state.sessionRevision,
+                                      server?.accountId,
+                                    )),
+                                    active: active,
+                                    server: server,
+                                  );
+                                },
                               ),
                             _LibraryFilter.podcasts => PodcastLibraryPage(
                                 key: ValueKey(

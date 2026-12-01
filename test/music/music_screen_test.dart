@@ -154,6 +154,30 @@ class _Catalog extends MusicCatalogService {
   }
 
   final searches = <String>[];
+  List<Server> searchBackups = const [];
+  final backupSearches = <(String, int, Server)>[];
+
+  @override
+  Future<List<Server>> publicSearchBackups() async => searchBackups;
+
+  @override
+  Future<MusicCatalogSearchPage> searchPageOn(
+    String query,
+    MusicCatalogSearchType type,
+    int page,
+    Server backup, {
+    bool Function()? isCurrent,
+    bool verifySongs = false,
+    void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
+  }) async {
+    backupSearches.add((query, page, backup));
+    return const MusicCatalogSearchPage(hits: [
+      MusicCatalogSongHit(first),
+    ], rawKeys: [
+      'firstsong01'
+    ]);
+  }
+
   final artistSearches = <String>[];
   final playlistSearches = <String>[];
   final suggestionRequests = <({
@@ -702,6 +726,28 @@ void main() {
     }
     expect(saved(), expected);
   }
+
+  testWidgets('Music offers an explicit same-profile search backup',
+      (tester) async {
+    const backup =
+        Server(id: 'music-b', name: 'Music B', url: 'https://music-b.example');
+    catalog.searchBackups = [backup];
+    await show(tester);
+    await search(tester, 'a public search');
+    catalog.responses.single
+        .completeError(InvidiousServiceError('Unavailable', statusCode: 503));
+    await tester.pumpAndSettle();
+
+    expect(catalog.backupSearches, isEmpty);
+    final alternate =
+        find.byKey(const ValueKey(('music-search-on', 'music-b')));
+    expect(alternate, findsOneWidget);
+    expect(find.text('Search on Music B'), findsOneWidget);
+    await tester.tap(alternate);
+    await tester.pumpAndSettle();
+    expect(catalog.backupSearches, [('a public search', 1, backup)]);
+    expect(find.text(first.title), findsOneWidget);
+  });
 
   testWidgets('Music recents are opt-in, editable, removable, and clearable',
       (tester) async {
@@ -3363,10 +3409,28 @@ void main() {
     return api;
   }
 
-  testWidgets('retryable song link gives Music a single-use backup source',
+  testWidgets('an uncertain song link keeps a temporary failure on its source',
       (tester) async {
     final api = await configureSongLinkBackup(tester);
-    final entry = first.toVideo().copyWith(queueEntryId: 'first-occurrence');
+    await show(tester, screen: MusicScreen(videoId: first.videoId));
+    catalog.song
+        .completeError(InvidiousServiceError('Unavailable', statusCode: 503));
+    await tester.pumpAndSettle();
+
+    expect(catalog.songRequests, [first.videoId]);
+    expect(api.requests, isEmpty);
+    expect(player.calls, isEmpty);
+    expect(find.text('Playback backup instance'), findsNothing);
+    expect(find.text('Retry').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets(
+      'a known public Music result lets the player resolve the occurrence',
+      (tester) async {
+    final api = await configureSongLinkBackup(tester);
+    final entry = first
+        .toVideo()
+        .copyWith(isListed: true, queueEntryId: 'first-occurrence');
     await show(tester,
         screen: MusicScreen(
             videoId: first.videoId,
@@ -3374,41 +3438,19 @@ void main() {
             startIndex: 1,
             queueTitle: 'Music shelf',
             startAt: const Duration(seconds: 42)));
-    catalog.song
-        .completeError(InvidiousServiceError('Unavailable', statusCode: 503));
     await tester.pumpAndSettle();
 
-    expect(catalog.songRequests, [first.videoId]);
-    expect(api.requests.single.videoId, first.videoId);
-    expect(api.requests.single.playbackConnection!.server.accountId, 'primary');
+    expect(catalog.songRequests, isEmpty);
+    expect(api.requests, isEmpty);
     final call = player.calls.single;
     expect(call.audio, isTrue);
     expect(call.startIndex, 0);
     expect(call.startAt, const Duration(seconds: 42));
     expect(call.queueTitle, 'Music shelf');
-    final resolved = call.videos.single;
-    expect(resolved.videoId, first.videoId);
-    expect(resolved.queueEntryId, entry.queueEntryId);
-    expect(resolved.musicMetadata?.title, first.title);
-    expect(resolved.musicMetadata?.artist, 'Artist');
-    expect(resolved.musicMetadata?.album, first.albumTitle);
-    final route = resolved.playbackConnection!;
-    expect(route.isInstanceFallback, isTrue);
-    expect(route.server.accountId, api.target.accountId);
-    expect(route.takeInitialPlaybackHandoff(), isTrue);
-    expect(route.takeInitialPlaybackHandoff(), isFalse);
-  });
-
-  testWidgets('a temporary song-link failure offers the backup setting',
-      (tester) async {
-    await configureSongLinkBackup(tester);
-    await tester.runAsync(() => PlaybackInstanceFallback.save(db, null));
-    await show(tester, screen: MusicScreen(videoId: first.videoId));
-    catalog.song
-        .completeError(InvidiousServiceError('Unavailable', statusCode: 503));
-    await tester.pumpAndSettle();
-    expect(find.text('Playback backup instance').hitTestable(), findsOneWidget);
-    expect(find.text('Retry').hitTestable(), findsOneWidget);
+    final selected = call.videos.single;
+    expect(playbackQueueId(selected), 'first-occurrence');
+    expect(selected.canRoutePublicly, isTrue);
+    expect(selected.musicMetadata, entry.musicMetadata);
   });
 
   testWidgets('a missing shelf upload retains its recording for the player',

@@ -22,6 +22,7 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
 import 'package:clipious/videos/states/history.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
@@ -194,6 +195,8 @@ void main() {
     originalService = service;
     service = history = _HistoryService();
     db = await SembastSqfDb.createInMemory();
+    await db.upsertServer(
+        const Server(url: 'https://instance.example', authToken: 'test-token'));
     app = _App();
   });
 
@@ -513,6 +516,7 @@ void main() {
     for (final selection in [
       'Music',
       'video',
+      'account-bound video',
       'unavailable Music',
       'saved Music',
       'saved video'
@@ -526,6 +530,12 @@ void main() {
             title: 'Saved song', artist: 'Artist', album: 'Album');
         final musicSource = !selection.endsWith('video');
         final saved = selection.startsWith('saved');
+        final opensWatchRoute = !musicSource && !saved;
+        const origin =
+            Server(url: 'https://source.example', id: 'account-bound-history');
+        if (selection == 'account-bound video') {
+          await tester.runAsync(() => db.upsertServer(origin));
+        }
         if (saved) {
           await tester.runAsync(() => db.upsertDownload(const DownloadedVideo(
               videoId: 'song',
@@ -543,7 +553,13 @@ void main() {
             HistoryVideoCache('song', 'Saved song', 'Artist', '',
                 musicMetadata: musicSource ? music : null,
                 playedFromDownload: saved,
-                downloadAccountId: saved ? 'source-account' : null)));
+                downloadAccountId: saved ? 'source-account' : null)
+              ..rememberPlaybackSource(
+                  selection == 'account-bound video'
+                      ? WatchVideoSelection.bind(
+                          const Video(videoId: 'song'), origin)
+                      : null,
+                  profileId: db.profileId)));
         final player = _Player()
           ..failPlayback = selection == 'unavailable Music';
         final router = _Router();
@@ -608,9 +624,18 @@ void main() {
           } else {
             expect(player.offline, [(id: 'song', music: musicSource)]);
           }
-        } else if (selection == 'video') {
+        } else if (opensWatchRoute) {
           expect(router.pushed.single.routeName,
               tv ? TvVideoRoute.name : VideoRoute.name);
+          if (selection == 'account-bound video') {
+            final route = router.pushed.single;
+            final provenance = tv
+                ? (route.args as TvVideoRouteArgs).selection
+                : (route.args as VideoRouteArgs).selection;
+            expect(
+                provenance?.source?.resolve(db)?.accountId, origin.accountId);
+            expect(provenance?.publicContent, isFalse);
+          }
           expect(player.calls, isEmpty);
           expect(navigator.currentState!.pushed, isEmpty);
         } else if (selection == 'unavailable Music') {
@@ -636,7 +661,7 @@ void main() {
           expect(player.calls.single.audio, isTrue);
           expect(player.calls.single.startAt, Duration.zero);
         }
-        if (selection != 'video') expect(router.pushed, isEmpty);
+        if (!opensWatchRoute) expect(router.pushed, isEmpty);
         expect(history.metadataRequests, isEmpty);
         expect(tester.takeException(), isNull);
       });

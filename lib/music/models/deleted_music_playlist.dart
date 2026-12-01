@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/playlists/models/local_playlist_entries.dart';
 
 const deletedMusicPlaylistsSetting = 'music-deleted-playlists-v1';
 const musicPlaylistRecoveryRetention = Duration(days: 30);
@@ -52,7 +53,7 @@ class DeletedMusicPlaylist {
       final deletedAt = DateTime.tryParse(timestamp);
       if (deletedAt == null) return null;
       try {
-        final playlist = Playlist.fromJson(json);
+        final playlist = decodeStoredLocalPlaylist(json);
         if (playlist.isLocal && playlist.playlistId != localWatchLaterId) {
           return DeletedMusicPlaylist(
               playlist: playlist,
@@ -70,7 +71,7 @@ class DeletedMusicPlaylist {
   }
 
   Map<String, Object?> toJson() => {
-        'playlist': playlist.toJson(),
+        'playlist': encodeStoredLocalPlaylist(playlist),
         'deletionId': deletionId,
         'deletedAt': deletedAt.toUtc().toIso8601String(),
         'position': position,

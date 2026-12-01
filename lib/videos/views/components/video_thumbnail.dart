@@ -1,6 +1,35 @@
+import 'package:clipious/globals.dart';
+import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/utils/views/components/selected_server.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:flutter/material.dart';
+
+import '../../models/video.dart';
+
+/// Keeps relative artwork on the saved account that admitted these details.
+class WatchArtworkScope extends StatelessWidget {
+  final Video? video;
+  final Widget child;
+
+  const WatchArtworkScope(
+      {super.key, required this.video, required this.child});
+
+  @override
+  Widget build(BuildContext context) {
+    final route = video?.playbackConnection ?? video?.backendPlayback;
+    final binding = video?.watchSource;
+    if (route == null && binding == null) return child;
+    final owner = route == null
+        ? binding?.resolve(db)
+        : !route.isAdmitted(db)
+            ? null
+            : route.server.profileId == db.profileId
+                ? route.server
+                : route.preferredServer;
+    return ServerScope(server: owner, requireExactEndpoint: true, child: child);
+  }
+}
 
 class VideoThumbnailView extends StatelessWidget {
   final String videoId;
@@ -8,6 +37,7 @@ class VideoThumbnailView extends StatelessWidget {
   final List<ImageObject>? images;
   final List<ImageObject>? musicThumbnails;
   final bool musicArtwork;
+  final BackendPlayback? playbackSource;
   final Widget? child;
   final BoxDecoration? decoration;
 
@@ -18,6 +48,7 @@ class VideoThumbnailView extends StatelessWidget {
       this.images,
       this.musicThumbnails,
       this.musicArtwork = false,
+      this.playbackSource,
       this.child,
       this.decoration});
 
@@ -40,6 +71,7 @@ class VideoThumbnailView extends StatelessWidget {
           children: [
             Thumbnail(
               musicArtwork: musicArtwork,
+              playbackSource: playbackSource,
               thumbnails: thumbnails,
               images: hasMusicArtwork ? musicThumbnails : images,
               decoration: shape,

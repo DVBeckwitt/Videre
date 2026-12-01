@@ -30,6 +30,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -52,6 +53,7 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
+import 'package:sembast/sembast_io.dart' show databaseFactoryIo;
 
 import '../support/media_companion_transport.dart';
 
@@ -304,6 +306,14 @@ void main() {
     if (!predicate(manager.state)) {
       await manager.stream.firstWhere(predicate).timeout(timeout);
     }
+  }
+
+  Video downloadRendition(String videoId, Server route,
+      {String revision = '1'}) {
+    return Video(videoId: videoId, adaptiveFormats: [
+      AdaptiveFormat(null, '128000', null, '${route.url}/audio', '251',
+          'audio/webm', '8', revision, '', 'webm', 'opus', null, null),
+    ]);
   }
 
   Future<Video> audioVideo(String videoId,
@@ -4689,6 +4699,158 @@ void main() {
         [0, 1, 2, 3, 4, 5, 6, 7]);
   });
 
+  for (final outcome in [
+    'third succeeds',
+    'budget exhausted',
+    'format differs'
+  ]) {
+    test('download source routing after restart when $outcome', () async {
+      await manager.deleteVideo(video);
+      final primary = Server(
+          id: 'download-b',
+          url: 'http://127.0.0.1:${mediaServer!.port}',
+          customHeaders: const {'X-Download-Account': 'primary'});
+      const backup = Server(id: 'backup-a', url: 'https://backup-a.invalid');
+      const current = Server(id: 'new-current', url: 'https://current.invalid');
+      final thirdServer =
+          await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+      addTearDown(() => thirdServer.close(force: true));
+      thirdServer.defaultResponseHeaders.contentType = ContentType.binary;
+      final third = Server(
+          id: 'backup-c',
+          url: 'http://127.0.0.1:${thirdServer.port}',
+          customHeaders: const {'X-Download-Account': 'third'});
+      await db.upsertServer(primary);
+      await db.upsertServer(backup);
+      await db.upsertServer(third);
+      final needsChoice = outcome == 'format differs';
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.downloads,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(primary),
+              backups: [
+                InstanceActivityPreferences.choiceId(backup),
+                if (!needsChoice) InstanceActivityPreferences.choiceId(third),
+              ]));
+      const contentId = 'abcdefghijk';
+      final remote = downloadRendition(contentId, primary);
+      expect(
+          await manager.addDownload(contentId,
+              audioOnly: true,
+              container: DownloadContainer.webm,
+              video: const Video(videoId: contentId, isListed: true)),
+          isTrue);
+      final queued = db.getDownloadByVideoId(contentId)!;
+      final plan = queued.sourcePlan!;
+      expect(plan.accounts.map((account) => account.accountId), [
+        primary.accountId,
+        backup.accountId,
+        if (!needsChoice) third.accountId
+      ]);
+      final part = File('${await queued.stagingPath}.audio.part');
+      await part.writeAsBytes([7, 7, 7]);
+      final rendition = RenditionIdentity.fromSelection(
+          remote, remote.adaptiveFormats!.single, primary)!;
+      await File('${part.path}.identity').writeAsString(jsonEncode([
+        queued.profileId,
+        primary.accountId,
+        Uri.parse(primary.url).origin,
+        contentId,
+        rendition.toJson(),
+      ]));
+      await manager.close();
+      await db.useServer(current);
+      await InstanceActivityPreferences.save(
+          db, InstanceActivity.downloads, InstanceActivityPreference());
+      await openManager();
+
+      final firstRequests = <(String?, String?)>[];
+      mediaServer!.listen((request) async {
+        firstRequests.add((
+          request.headers.value(HttpHeaders.rangeHeader),
+          request.headers.value('X-Download-Account'),
+        ));
+        request.response.statusCode = HttpStatus.serviceUnavailable;
+        await request.response.close();
+      });
+      final thirdRequests = <(String?, String?)>[];
+      const bytes = [10, 11, 12, 13, 14, 15, 16, 17];
+      thirdServer.listen((request) async {
+        thirdRequests.add((
+          request.headers.value(HttpHeaders.rangeHeader),
+          request.headers.value('X-Download-Account'),
+        ));
+        request.response.add(bytes);
+        await request.response.close();
+      });
+      final metadataAccounts = <Server>[];
+      service = _DownloadService((id) async {
+        final selected = metadataAccounts.last;
+        if (selected.accountId == primary.accountId) return remote;
+        if (outcome == 'third succeeds' &&
+            selected.accountId == third.accountId) {
+          return downloadRendition(id, selected);
+        }
+        if (needsChoice) {
+          return Video(videoId: id, adaptiveFormats: [
+            AdaptiveFormat(null, '128000', null, '${backup.url}/audio', '140',
+                'audio/mp4', '8', '1', '', 'mp4', 'aac', null, null),
+          ]);
+        }
+        throw InvidiousServiceError('Temporary outage', statusCode: 503);
+      }, onServer: (account) => metadataAccounts.add(account!));
+
+      await manager.setWifiOnly(false);
+      await waitFor((state) =>
+          (state.videos.single.downloadComplete ||
+              state.videos.single.downloadFailed) &&
+          state.downloadProgresses.isEmpty);
+      final saved = db.getDownloadByVideoId(contentId)!;
+      expect(metadataAccounts.map((account) => account.accountId), [
+        primary.accountId,
+        backup.accountId,
+        if (!needsChoice) third.accountId
+      ]);
+      expect(saved.attemptedSourceIds,
+          metadataAccounts.map((account) => account.accountId));
+      expect(firstRequests, [('bytes=3-', 'primary')]);
+      expect(
+          (await db.getCurrentlySelectedServer()).accountId, current.accountId);
+      if (outcome == 'third succeeds') {
+        expect(saved.downloadComplete, isTrue);
+        expect(thirdRequests, [(null, 'third')]);
+        expect(await File(await saved.downloadPath).readAsBytes(), bytes);
+        expect(saved.accountId, third.accountId);
+        expect(saved.playbackProvenance?.accountId, third.accountId);
+      } else {
+        expect(saved.downloadFailed, isTrue);
+        expect(saved.accountId, primary.accountId);
+        expect(thirdRequests, isEmpty);
+        expect(await part.readAsBytes(), [7, 7, 7]);
+        if (needsChoice) {
+          final choices = manager.formatChoiceSource(saved)!;
+          expect(choices.accountAt(db, choices.startIndex)?.accountId,
+              backup.accountId);
+          await manager.setWifiOnly(true);
+          expect(
+              await manager.changeDownloadFormat(saved,
+                  sourcePlan: choices,
+                  container: DownloadContainer.mp4,
+                  quality: saved.quality,
+                  renditionSelection: downloadRenditionSelection(
+                      DownloadContainer.mp4, null, null, null)),
+              isTrue);
+          final revised = db.getDownloadByVideoId(contentId)!;
+          expect(revised.accountId, backup.accountId);
+          expect(revised.container, DownloadContainer.mp4);
+          expect(revised.downloadFailed, isFalse);
+          expect(await part.exists(), isFalse);
+        }
+      }
+    });
+  }
+
   test('upcoming Music jobs keep the initiating account and origin', () async {
     await manager.deleteVideo(video);
     final initiating =
@@ -4727,6 +4889,114 @@ void main() {
         DownloadFailureReason.origin);
     expect(requests, 0);
   });
+
+  for (final revokeQueueOwner in [false, true]) {
+    test(
+        revokeQueueOwner
+            ? 'restart rejects a removed upcoming queue account before transfer'
+            : 'restart transfers a Music queue selection through Downloads',
+        () async {
+      await manager.close();
+      await db.close();
+      final path = p.join(documentsDirectory.path, 'upcoming-queue.db');
+      db = SembastSqfDb(await databaseFactoryIo.openDatabase(path));
+      await db.getProfiles();
+      await db.saveSetting(SettingsValue('downloads-wifi-only', 'true'));
+      await openManager();
+      const queueAccount = Server(id: 'music-c', url: 'https://music.invalid');
+      const current = Server(id: 'current-a', url: 'https://current.invalid');
+      final transfer = Server(
+          id: 'download-b',
+          url: 'http://127.0.0.1:${mediaServer!.port}',
+          customHeaders: const {'X-Selection': 'download-original'});
+      await db.upsertServer(queueAccount);
+      await db.upsertServer(transfer);
+      await db.useServer(current);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice:
+                  InstanceActivityPreferences.choiceId(queueAccount)));
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.downloads,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(transfer)));
+      final policy = MusicOfflinePolicy(
+        wifiOnly: true,
+        removeSponsorSegments: false,
+        queueAccountId: queueAccount.accountId,
+        queueRequest: (sourceOwner: cachedMusicOwner(queueAccount)!, order: 7),
+      );
+      final listed = Video(videoId: video.videoId, isListed: true);
+      expect(
+          await manager.addDownload(listed.videoId,
+              audioOnly: true,
+              quality: highestAudioDownloadQuality,
+              musicPolicy: policy.copyWith(queueAccountId: current.accountId),
+              video: listed),
+          isFalse);
+      expect(db.getDownloadByVideoId(listed.videoId), isNull);
+      expect(
+          await manager.addDownload(listed.videoId,
+              audioOnly: true,
+              quality: highestAudioDownloadQuality,
+              musicPolicy: policy,
+              video: listed),
+          isTrue);
+      final queued = db.getDownloadByVideoId(listed.videoId)!;
+      expect(queued.accountId, transfer.accountId);
+      expect(queued.musicPolicy, policy);
+      expect(manager.state.waitingForWifiFor(queued), isTrue);
+      await manager.close();
+
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.downloads,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(current)));
+      await db.upsertServer(transfer
+          .copyWith(customHeaders: const {'X-Selection': 'download-current'}));
+      if (revokeQueueOwner) await db.deleteServer(queueAccount);
+      await db.close();
+      db = SembastSqfDb(await databaseFactoryIo.openDatabase(path));
+      final requests = <String>[];
+      final metadataSources = <String>[];
+      final remote = await audioVideo(listed.videoId, onRequest: (request) {
+        requests.add(request.headers.value('X-Selection') ?? '');
+      });
+      service = _DownloadService((_) async => remote,
+          onServer: (server) => metadataSources.add(server!.accountId));
+      final connectivity = StreamController<bool>.broadcast();
+      addTearDown(connectivity.close);
+      await reopenWifiManager(connectivity.stream);
+      await waitFor((state) => state.videos.isNotEmpty);
+      expect(manager.state.videos.single.musicPolicy, policy);
+      expect(manager.state.videos.single.accountId, transfer.accountId);
+      connectivity.add(true);
+
+      await waitFor((state) {
+        final row = state.videos.single;
+        return row.downloadComplete || row.downloadFailed;
+      });
+      final result = manager.state.videos.single;
+      if (revokeQueueOwner) {
+        expect(result.downloadFailureReason, DownloadFailureReason.origin);
+        expect(metadataSources, isEmpty);
+        expect(requests, isEmpty);
+      } else {
+        expect(result.downloadComplete, isTrue);
+        expect(result.accountId, transfer.accountId);
+        expect(metadataSources, [transfer.accountId]);
+        expect(requests, ['download-current']);
+        expect(await File(await result.effectivePath).readAsBytes(),
+            [0, 1, 2, 3, 4, 5, 6, 7]);
+      }
+      expect(
+          (await db.getCurrentlySelectedServer()).accountId, current.accountId);
+    });
+  }
 
   test('waiting upcoming songs retain their transfer order after restart',
       () async {
@@ -4838,14 +5108,6 @@ void main() {
         url: origin,
         customHeaders: {'X-Account': 'other'}));
     return owner;
-  }
-
-  Video downloadRendition(String videoId, Server route,
-      {String revision = '1'}) {
-    return Video(videoId: videoId, adaptiveFormats: [
-      AdaptiveFormat(null, '128000', null, '${route.url}/audio', '251',
-          'audio/webm', '8', revision, '', 'webm', 'opus', null, null),
-    ]);
   }
 
   for (final status in [

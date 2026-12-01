@@ -6,7 +6,9 @@ import 'package:json_annotation/json_annotation.dart';
 
 import '../../../globals.dart';
 import '../../../playlists/models/playlist_reference.dart';
+import '../../../settings/models/db/server.dart';
 import '../../../utils/models/image_object.dart';
+import '../watch_video_selection.dart';
 
 part 'history_video_cache.g.dart';
 
@@ -86,6 +88,8 @@ class HistoryVideoCache {
   final String? downloadAccountId;
   @JsonKey(includeFromJson: false, includeToJson: false)
   PlaybackHistoryOrigin? origin;
+  WatchVideoAccount? _watchSource;
+  bool _publicRecording = false;
 
   String videoId;
   DateTime created = DateTime.now();
@@ -100,7 +104,10 @@ class HistoryVideoCache {
       this.downloadAccountId});
 
   factory HistoryVideoCache.fromJson(Map<String, dynamic> json) =>
-      _$HistoryVideoCacheFromJson(json);
+      _$HistoryVideoCacheFromJson(json)
+        .._watchSource = WatchVideoAccount.tryParse(json['watchSource'])
+        .._publicRecording =
+            json['publicRecording'] == true && !json.containsKey('watchSource');
 
   Map<String, dynamic> toJson() {
     final row = _$HistoryVideoCacheToJson(this);
@@ -108,7 +115,24 @@ class HistoryVideoCache {
       row.remove('playedFromDownload');
       row.remove('downloadAccountId');
     }
+    if (_watchSource case final source?) row['watchSource'] = source.toJson();
+    if (_publicRecording) row['publicRecording'] = true;
     return row;
+  }
+
+  /// Watch and Music history keep their existing profile owner. The route
+  /// reference only constrains a later replay of a source-bound recording.
+  void rememberPlaybackSource(Video? video, {required String profileId}) {
+    if (video == null) return;
+    final bound = video.watchSource;
+    final route = video.playbackConnection ?? video.backendPlayback;
+    final account = route?.preferredServer;
+    _publicRecording = video.canRoutePublicly;
+    _watchSource = bound != null
+        ? (bound.profileId == profileId ? bound : null)
+        : account != null && account.profileId == profileId && !_publicRecording
+            ? WatchVideoAccount.fromServer(account)
+            : null;
   }
 
   /// An explicit offline play can reopen the same profile's saved rendition,
@@ -136,21 +160,29 @@ class HistoryVideoCache {
         authorId: authorId,
         lengthSeconds: lengthSeconds,
         musicMetadata: musicMetadata,
+        isListed: _publicRecording ? true : null,
+        watchSource: _watchSource,
         videoThumbnails: [ImageObject("high", thumbnail, 1280, 720)]);
   }
 
   static Future<HistoryVideoCache> fromVideoIdToVideo(String e,
-      {bool cacheFetched = true}) async {
+      {bool cacheFetched = true, Server? historyAccount}) async {
     final owner = db.forProfile(db.profileId);
     var cachedVideo = owner.getHistoryVideoByVideoId(e);
     if (cachedVideo == null) {
-      final account = await owner.getCurrentlySelectedServer();
+      final account = historyAccount == null
+          ? await owner.getCurrentlySelectedServer()
+          : WatchVideoAccount.fromServer(historyAccount).resolve(owner);
+      if (account == null) {
+        throw StateError('The history account is unavailable.');
+      }
       final vid = await service.getVideo(e, serverOverride: account);
       cachedVideo = HistoryVideoCache(vid.videoId, vid.title ?? '', vid.author,
           ImageObject.getBestThumbnail(vid.videoThumbnails)?.url ?? '',
           authorId: vid.authorId,
           lengthSeconds: vid.lengthSeconds,
-          musicMetadata: vid.musicMetadata);
+          musicMetadata: vid.musicMetadata)
+        ..rememberPlaybackSource(vid, profileId: owner.profileId);
       if (cacheFetched) await owner.upsertHistoryVideo(cachedVideo);
     }
     return cachedVideo;

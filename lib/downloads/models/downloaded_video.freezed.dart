@@ -27,13 +27,21 @@ mixin _$DownloadedVideo {
   String get title;
   String get profileId;
   String? get accountId;
+  @JsonKey(
+      fromJson: DownloadSourcePlan.tryFromJson,
+      toJson: _downloadSourcePlanToJson)
+  DownloadSourcePlan? get sourcePlan;
+  List<String> get attemptedSourceIds;
+  int get downloadAttemptsUsed; // The source-independent selection verified before byte transfer.
+  String? get renditionSelection;
   String? get author;
   String? get authorUrl;
   @_MusicMetadataConverter()
   MusicMetadata? get musicMetadata;
   @_SponsorSegmentConverter()
   List<SponsorSegment>
-      get sponsorSegments; // SHA-256 of the verified, physically shortened audio file.
+      get sponsorSegments; // Older downloads stored a hash of the retained intervals here.
+// Keep it verbatim because saved playback fingerprints include this value.
   String? get sponsorEditSignature;
   bool get downloadComplete;
   bool get downloadFailed;
@@ -91,6 +99,14 @@ mixin _$DownloadedVideo {
                 other.profileId == profileId) &&
             (identical(other.accountId, accountId) ||
                 other.accountId == accountId) &&
+            (identical(other.sourcePlan, sourcePlan) ||
+                other.sourcePlan == sourcePlan) &&
+            const DeepCollectionEquality()
+                .equals(other.attemptedSourceIds, attemptedSourceIds) &&
+            (identical(other.downloadAttemptsUsed, downloadAttemptsUsed) ||
+                other.downloadAttemptsUsed == downloadAttemptsUsed) &&
+            (identical(other.renditionSelection, renditionSelection) ||
+                other.renditionSelection == renditionSelection) &&
             (identical(other.author, author) || other.author == author) &&
             (identical(other.authorUrl, authorUrl) ||
                 other.authorUrl == authorUrl) &&
@@ -154,6 +170,10 @@ mixin _$DownloadedVideo {
         title,
         profileId,
         accountId,
+        sourcePlan,
+        const DeepCollectionEquality().hash(attemptedSourceIds),
+        downloadAttemptsUsed,
+        renditionSelection,
         author,
         authorUrl,
         musicMetadata,
@@ -183,7 +203,7 @@ mixin _$DownloadedVideo {
 
   @override
   String toString() {
-    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
+    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
   }
 }
 
@@ -203,6 +223,13 @@ abstract mixin class $DownloadedVideoCopyWith<$Res> {
       String title,
       String profileId,
       String? accountId,
+      @JsonKey(
+          fromJson: DownloadSourcePlan.tryFromJson,
+          toJson: _downloadSourcePlanToJson)
+      DownloadSourcePlan? sourcePlan,
+      List<String> attemptedSourceIds,
+      int downloadAttemptsUsed,
+      String? renditionSelection,
       String? author,
       String? authorUrl,
       @_MusicMetadataConverter() MusicMetadata? musicMetadata,
@@ -252,6 +279,10 @@ class _$DownloadedVideoCopyWithImpl<$Res>
     Object? title = null,
     Object? profileId = null,
     Object? accountId = freezed,
+    Object? sourcePlan = freezed,
+    Object? attemptedSourceIds = null,
+    Object? downloadAttemptsUsed = null,
+    Object? renditionSelection = freezed,
     Object? author = freezed,
     Object? authorUrl = freezed,
     Object? musicMetadata = freezed,
@@ -306,6 +337,22 @@ class _$DownloadedVideoCopyWithImpl<$Res>
       accountId: freezed == accountId
           ? _self.accountId
           : accountId // ignore: cast_nullable_to_non_nullable
+              as String?,
+      sourcePlan: freezed == sourcePlan
+          ? _self.sourcePlan
+          : sourcePlan // ignore: cast_nullable_to_non_nullable
+              as DownloadSourcePlan?,
+      attemptedSourceIds: null == attemptedSourceIds
+          ? _self.attemptedSourceIds
+          : attemptedSourceIds // ignore: cast_nullable_to_non_nullable
+              as List<String>,
+      downloadAttemptsUsed: null == downloadAttemptsUsed
+          ? _self.downloadAttemptsUsed
+          : downloadAttemptsUsed // ignore: cast_nullable_to_non_nullable
+              as int,
+      renditionSelection: freezed == renditionSelection
+          ? _self.renditionSelection
+          : renditionSelection // ignore: cast_nullable_to_non_nullable
               as String?,
       author: freezed == author
           ? _self.author
@@ -423,6 +470,13 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
       required this.title,
       this.profileId = 'default',
       this.accountId,
+      @JsonKey(
+          fromJson: DownloadSourcePlan.tryFromJson,
+          toJson: _downloadSourcePlanToJson)
+      this.sourcePlan,
+      final List<String> attemptedSourceIds = const [],
+      this.downloadAttemptsUsed = 0,
+      this.renditionSelection,
       this.author,
       this.authorUrl,
       @_MusicMetadataConverter() this.musicMetadata,
@@ -450,7 +504,8 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
       this.captionLabel,
       required this.lengthSeconds,
       required this.quality})
-      : _sponsorSegments = sponsorSegments,
+      : _attemptedSourceIds = attemptedSourceIds,
+        _sponsorSegments = sponsorSegments,
         super._();
   factory _DownloadedVideo.fromJson(Map<String, dynamic> json) =>
       _$DownloadedVideoFromJson(json);
@@ -477,6 +532,27 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
   @override
   final String? accountId;
   @override
+  @JsonKey(
+      fromJson: DownloadSourcePlan.tryFromJson,
+      toJson: _downloadSourcePlanToJson)
+  final DownloadSourcePlan? sourcePlan;
+  final List<String> _attemptedSourceIds;
+  @override
+  @JsonKey()
+  List<String> get attemptedSourceIds {
+    if (_attemptedSourceIds is EqualUnmodifiableListView)
+      return _attemptedSourceIds;
+    // ignore: implicit_dynamic_type
+    return EqualUnmodifiableListView(_attemptedSourceIds);
+  }
+
+  @override
+  @JsonKey()
+  final int downloadAttemptsUsed;
+// The source-independent selection verified before byte transfer.
+  @override
+  final String? renditionSelection;
+  @override
   final String? author;
   @override
   final String? authorUrl;
@@ -493,7 +569,8 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
     return EqualUnmodifiableListView(_sponsorSegments);
   }
 
-// SHA-256 of the verified, physically shortened audio file.
+// Older downloads stored a hash of the retained intervals here.
+// Keep it verbatim because saved playback fingerprints include this value.
   @override
   final String? sponsorEditSignature;
   @override
@@ -581,6 +658,14 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
                 other.profileId == profileId) &&
             (identical(other.accountId, accountId) ||
                 other.accountId == accountId) &&
+            (identical(other.sourcePlan, sourcePlan) ||
+                other.sourcePlan == sourcePlan) &&
+            const DeepCollectionEquality()
+                .equals(other._attemptedSourceIds, _attemptedSourceIds) &&
+            (identical(other.downloadAttemptsUsed, downloadAttemptsUsed) ||
+                other.downloadAttemptsUsed == downloadAttemptsUsed) &&
+            (identical(other.renditionSelection, renditionSelection) ||
+                other.renditionSelection == renditionSelection) &&
             (identical(other.author, author) || other.author == author) &&
             (identical(other.authorUrl, authorUrl) ||
                 other.authorUrl == authorUrl) &&
@@ -644,6 +729,10 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
         title,
         profileId,
         accountId,
+        sourcePlan,
+        const DeepCollectionEquality().hash(_attemptedSourceIds),
+        downloadAttemptsUsed,
+        renditionSelection,
         author,
         authorUrl,
         musicMetadata,
@@ -673,7 +762,7 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
 
   @override
   String toString() {
-    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
+    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
   }
 }
 
@@ -695,6 +784,13 @@ abstract mixin class _$DownloadedVideoCopyWith<$Res>
       String title,
       String profileId,
       String? accountId,
+      @JsonKey(
+          fromJson: DownloadSourcePlan.tryFromJson,
+          toJson: _downloadSourcePlanToJson)
+      DownloadSourcePlan? sourcePlan,
+      List<String> attemptedSourceIds,
+      int downloadAttemptsUsed,
+      String? renditionSelection,
       String? author,
       String? authorUrl,
       @_MusicMetadataConverter() MusicMetadata? musicMetadata,
@@ -744,6 +840,10 @@ class __$DownloadedVideoCopyWithImpl<$Res>
     Object? title = null,
     Object? profileId = null,
     Object? accountId = freezed,
+    Object? sourcePlan = freezed,
+    Object? attemptedSourceIds = null,
+    Object? downloadAttemptsUsed = null,
+    Object? renditionSelection = freezed,
     Object? author = freezed,
     Object? authorUrl = freezed,
     Object? musicMetadata = freezed,
@@ -798,6 +898,22 @@ class __$DownloadedVideoCopyWithImpl<$Res>
       accountId: freezed == accountId
           ? _self.accountId
           : accountId // ignore: cast_nullable_to_non_nullable
+              as String?,
+      sourcePlan: freezed == sourcePlan
+          ? _self.sourcePlan
+          : sourcePlan // ignore: cast_nullable_to_non_nullable
+              as DownloadSourcePlan?,
+      attemptedSourceIds: null == attemptedSourceIds
+          ? _self._attemptedSourceIds
+          : attemptedSourceIds // ignore: cast_nullable_to_non_nullable
+              as List<String>,
+      downloadAttemptsUsed: null == downloadAttemptsUsed
+          ? _self.downloadAttemptsUsed
+          : downloadAttemptsUsed // ignore: cast_nullable_to_non_nullable
+              as int,
+      renditionSelection: freezed == renditionSelection
+          ? _self.renditionSelection
+          : renditionSelection // ignore: cast_nullable_to_non_nullable
               as String?,
       author: freezed == author
           ? _self.author

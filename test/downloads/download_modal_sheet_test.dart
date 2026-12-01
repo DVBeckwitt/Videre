@@ -11,10 +11,12 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/download_modal_sheet.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 import 'package:flutter/material.dart';
@@ -90,6 +92,77 @@ void main() {
 
   final selector = BackendSelector('backend',
       const [BackendOption('a', 'First'), BackendOption('b', 'Second')]);
+
+  test('public picker retains its preview account after selection changes',
+      () async {
+    const desired = Server(id: 'download-b', url: 'https://downloads.invalid');
+    const backup = Server(id: 'backup-d', url: 'https://backup.invalid');
+    const next = Server(id: 'next-e', url: 'https://next.invalid');
+    await db.upsertServer(desired);
+    await db.upsertServer(backup);
+    await db.upsertServer(next);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.downloads,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(desired),
+            backups: [InstanceActivityPreferences.choiceId(backup)]));
+    var tries = 0;
+    final metadata = _Metadata(() async {
+      if (++tries == 1) {
+        throw InvidiousServiceError('Temporary outage', statusCode: 503);
+      }
+      return Video(videoId: 'video', adaptiveFormats: [
+        _format(url: '${backup.url}/stream'),
+        _format(
+            type: 'video/webm',
+            quality: '480p',
+            resolution: '480p',
+            url: '${backup.url}/video')
+      ]);
+    });
+    service = metadata;
+    final cubit = DownloadModalSheetCubit(const DownloadModalSheetState(),
+        const Video(videoId: 'video', isListed: true));
+    addTearDown(cubit.close);
+    await _loaded(cubit);
+    expect(cubit.state.failed, isFalse);
+    expect(cubit.state.quality, '480p');
+    expect(metadata.accounts.map((entry) => entry?.accountId),
+        [desired.accountId, backup.accountId]);
+
+    await db.useServer(next);
+    await InstanceActivityPreferences.save(
+        db, InstanceActivity.downloads, InstanceActivityPreference());
+    expect(await cubit.canStartDownload(), isTrue);
+    final plan = cubit.transferPlan!;
+    expect(plan.startIndex, 1);
+    expect(plan.accountAt(db, plan.startIndex)?.accountId, backup.accountId);
+    expect(plan.accounts.map((account) => account.accountId),
+        [desired.accountId, backup.accountId]);
+  });
+
+  test('source-bound picker does not forward an unlisted recording', () async {
+    const bound = Server(id: 'private-b', url: 'https://private.invalid');
+    await db.upsertServer(bound);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.downloads,
+        InstanceActivityPreference(
+            backups: [InstanceActivityPreferences.choiceId(bound)]));
+    final metadata = _Metadata(() async {
+      throw InvidiousServiceError('Missing metadata', statusCode: 404);
+    });
+    service = metadata;
+    final cubit = DownloadModalSheetCubit(
+        const DownloadModalSheetState(),
+        WatchVideoSelection.bind(
+            const Video(videoId: 'video', isListed: false), bound));
+    addTearDown(cubit.close);
+    await _loaded(cubit);
+    expect(cubit.state.failed, isTrue);
+    expect(metadata.accounts.single?.accountId, bound.accountId);
+  });
 
   test('picker offers only audio extraction for an admitted combined MP4',
       () async {

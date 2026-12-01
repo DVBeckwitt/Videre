@@ -209,9 +209,12 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
   }
 
   Future<bool> _validateConnection(BackendPlayback connection) async {
-    final selected = await db.getCurrentlySelectedServer();
+    final owner = db;
+    final admitted = connection.activityRoute == null
+        ? connection.matches(await owner.getCurrentlySelectedServer())
+        : connection.isAdmitted(owner);
     if (!_active) return false;
-    if (!NetworkProxy.instance.isChanging && connection.matches(selected)) {
+    if (admitted && identical(owner, db) && !NetworkProxy.instance.isChanging) {
       return true;
     }
     await _fail(tryNext: false);

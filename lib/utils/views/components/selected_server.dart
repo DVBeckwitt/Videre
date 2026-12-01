@@ -8,8 +8,13 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 /// An explicit null owner blocks requests; absence of this scope uses selection.
 class ServerScope extends InheritedWidget {
   final Server? server;
+  final bool requireExactEndpoint;
 
-  const ServerScope({super.key, required this.server, required super.child});
+  const ServerScope(
+      {super.key,
+      required this.server,
+      this.requireExactEndpoint = false,
+      required super.child});
 
   Server? resolve() {
     final owner = server;
@@ -23,13 +28,16 @@ class ServerScope extends InheritedWidget {
         uri.host.isNotEmpty;
     return valid(expected) &&
             valid(actual) &&
-            actual!.origin == expected!.origin
+            actual!.origin == expected!.origin &&
+            (!requireExactEndpoint || current?.url == owner.url)
         ? current
         : null;
   }
 
   @override
-  bool updateShouldNotify(ServerScope oldWidget) => server != oldWidget.server;
+  bool updateShouldNotify(ServerScope oldWidget) =>
+      server != oldWidget.server ||
+      requireExactEndpoint != oldWidget.requireExactEndpoint;
 }
 
 /// Uses the app's selection without restarting an asynchronous scan on rebuild.

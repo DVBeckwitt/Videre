@@ -17,6 +17,7 @@ import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast_memory.dart';
 
@@ -828,6 +829,31 @@ void main() {
     }
     expect(() => MusicLibraryEntry.song(const Video(videoId: 'abcdefghijk')),
         throwsArgumentError);
+  });
+
+  test('song bookmarks retain public proof and exact account ownership',
+      () async {
+    const account = Server(
+        id: 'owned-catalog',
+        url: 'https://owned-catalog.example',
+        customHeaders: {'Authorization': 'fixture-private-value'});
+    await database.upsertServer(account);
+    final published = song.toVideo().copyWith(isListed: true);
+    final bound = published.copyWith(
+        videoId: 'lmnopqrstuv',
+        watchSource: WatchVideoAccount.fromServer(account));
+    await library.save(MusicLibraryEntry.song(published));
+    await library.save(MusicLibraryEntry.song(bound));
+
+    final restored = {for (final entry in library.entries) entry.id: entry};
+    expect(restored[published.videoId]!.toVideo().canRoutePublicly, isTrue);
+    final sourced = restored[bound.videoId]!.toVideo();
+    expect(sourced.canRoutePublicly, isFalse);
+    expect(
+        sourced.watchSource?.resolve(database)?.accountId, account.accountId);
+    final encoded = database.getSettings(musicLibrarySettingName)!.value;
+    expect(encoded, isNot(contains('fixture-private-value')));
+    expect(encoded, isNot(contains(account.url)));
   });
 
   for (final url in [

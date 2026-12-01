@@ -11,6 +11,7 @@ import '../../../utils/views/components/text_linkified.dart';
 import '../../../utils/views/components/thumbnail.dart';
 import '../../../videos/models/community_video_filter.dart';
 import '../../../videos/models/video.dart';
+import '../../../videos/models/watch_video_selection.dart';
 import '../../../videos/views/components/community_browse.dart';
 import '../../../videos/views/components/compact_video.dart';
 import '../../../videos/views/components/video_in_list.dart';
@@ -187,8 +188,9 @@ class ChannelInfo extends StatelessWidget {
                 video: item,
                 onTap: item.isUpcoming == true
                     ? null
-                    : () =>
-                        context.router.push(VideoRoute(videoId: item.videoId)),
+                    : () => context.router.push(VideoRoute(
+                        videoId: item.videoId,
+                        selection: WatchVideoSelection.fromVideo(item))),
                 trailing: [
                   if (item.isUpcoming != true)
                     IconButton(

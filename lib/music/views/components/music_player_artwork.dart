@@ -191,10 +191,8 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
     final session = context.read<AppCubit>().state;
     final player = context.read<PlayerCubit>();
     final state = player.state;
-    final server = session.server;
     final connection = song.backendPlayback ?? song.playbackConnection;
-    if (server == null ||
-        session.globalLoading ||
+    if (session.globalLoading ||
         session.sessionRecoveryRequired ||
         db.profileId != session.profileId ||
         NetworkProxy.instance.isChanging ||
@@ -203,7 +201,7 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
         state.currentlyPlaying?.downloadPlaybackOnly == true ||
         state.currentlyPlaying?.explicitMusicDownload != null ||
         connection == null ||
-        !connection.matches(server)) {
+        !connection.isAdmitted(db)) {
       return null;
     }
     return (
@@ -211,7 +209,7 @@ class _MusicPlayerArtworkState extends State<MusicPlayerArtwork>
       session.profileId,
       session.sessionRevision,
       connection,
-      server,
+      connection.server,
       NetworkProxy.instance.config,
       player.backendPlaybackGeneration,
       state.currentQueueId,

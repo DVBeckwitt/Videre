@@ -7,6 +7,7 @@ import '../../music/services/cached_music.dart';
 import '../../utils/invidious_image.dart';
 import '../../utils/models/image_object.dart';
 import '../../videos/models/video.dart';
+import '../../videos/models/watch_video_selection.dart';
 import '../../playlists/models/playlist_reference.dart';
 import 'android_music_resumption.dart';
 import 'playback_queue.dart';
@@ -142,6 +143,9 @@ class PlaybackSession {
                   'cachedMusic': cache.toJson(),
                 if (v.index != null) 'index': v.index,
                 if (v.indexId != null) 'indexId': v.indexId,
+                if (v.canRoutePublicly) 'isListed': true,
+                if (v.watchSource case final source?)
+                  'watchSource': source.toJson(),
                 if (v.musicMetadata != null)
                   'musicMetadata': v.musicMetadata!.toJson(),
                 'videoThumbnails':
@@ -186,6 +190,9 @@ class PlaybackSession {
                   'queueEntryId': video.queueEntryId,
                   if (video.index != null) 'index': video.index,
                   if (video.indexId != null) 'indexId': video.indexId,
+                  if (video.canRoutePublicly) 'isListed': true,
+                  if (video.watchSource case final source?)
+                    'watchSource': source.toJson(),
                 })
             .toList(),
     });
@@ -270,6 +277,10 @@ class PlaybackSession {
             (version != 5 || source || marked || cache == null)) {
           throw const FormatException('Invalid cached Music rendition');
         }
+        final watchSource = WatchVideoAccount.tryParse(entry['watchSource']);
+        if (entry.containsKey('watchSource') && watchSource == null) {
+          throw const FormatException('Invalid Watch source account');
+        }
         if (version >= 4) {
           // Playback transports and local file locations are never session data.
           entry.removeWhere((key, _) => !const {
@@ -280,6 +291,7 @@ class PlaybackSession {
                 'queueEntryId',
                 'index',
                 'indexId',
+                'isListed',
                 'musicMetadata',
                 'videoThumbnails'
               }.contains(key));
@@ -287,6 +299,7 @@ class PlaybackSession {
         final video = Video.fromJson(entry).copyWith(
             queueEntryId: entry['queueEntryId'] as String?,
             explicitMusicDownload: fingerprint as String?,
+            watchSource: watchSource,
             playbackSourceId: cache);
         return version >= 4 ? _portableArtwork(video) : video;
       }

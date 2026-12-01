@@ -39,6 +39,14 @@ _DownloadedVideo _$DownloadedVideoFromJson(Map<String, dynamic> json) =>
       title: json['title'] as String,
       profileId: json['profileId'] as String? ?? 'default',
       accountId: json['accountId'] as String?,
+      sourcePlan: DownloadSourcePlan.tryFromJson(json['sourcePlan']),
+      attemptedSourceIds: (json['attemptedSourceIds'] as List<dynamic>?)
+              ?.map((e) => e as String)
+              .toList() ??
+          const [],
+      downloadAttemptsUsed:
+          (json['downloadAttemptsUsed'] as num?)?.toInt() ?? 0,
+      renditionSelection: json['renditionSelection'] as String?,
       author: json['author'] as String?,
       authorUrl: json['authorUrl'] as String?,
       musicMetadata: const _MusicMetadataConverter()
@@ -88,6 +96,10 @@ Map<String, dynamic> _$DownloadedVideoToJson(_DownloadedVideo instance) =>
       'title': instance.title,
       'profileId': instance.profileId,
       'accountId': instance.accountId,
+      'sourcePlan': _downloadSourcePlanToJson(instance.sourcePlan),
+      'attemptedSourceIds': instance.attemptedSourceIds,
+      'downloadAttemptsUsed': instance.downloadAttemptsUsed,
+      'renditionSelection': instance.renditionSelection,
       'author': instance.author,
       'authorUrl': instance.authorUrl,
       'musicMetadata':

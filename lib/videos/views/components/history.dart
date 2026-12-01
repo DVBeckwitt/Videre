@@ -187,6 +187,7 @@ class _HistoryViewState extends State<HistoryView> {
                                   key: ValueKey(state.items[index]),
                                   videoId: state.items[index],
                                   source: source,
+                                  historyAccount: session.$3,
                                   onLongPress: () => _confirmRemoval(context,
                                       historyCubit, state.items[index])),
                         ),

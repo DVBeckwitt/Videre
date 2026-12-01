@@ -7,6 +7,7 @@ import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/ided_video.dart';
@@ -35,6 +36,9 @@ enum DownloadFailureReason {
   sponsorEdit,
   save,
 }
+
+Map<String, Object?>? _downloadSourcePlanToJson(DownloadSourcePlan? plan) =>
+    plan?.toJson();
 
 int? downloadHttpStatus(Object? value) =>
     value is int && value >= 400 && value <= 599 ? value : null;
@@ -174,6 +178,14 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
       required String title,
       @Default('default') String profileId,
       String? accountId,
+      @JsonKey(
+          fromJson: DownloadSourcePlan.tryFromJson,
+          toJson: _downloadSourcePlanToJson)
+      DownloadSourcePlan? sourcePlan,
+      @Default([]) List<String> attemptedSourceIds,
+      @Default(0) int downloadAttemptsUsed,
+      // The source-independent selection verified before byte transfer.
+      String? renditionSelection,
       String? author,
       String? authorUrl,
       @_MusicMetadataConverter() MusicMetadata? musicMetadata,
@@ -244,6 +256,12 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
       downloadFailed &&
       downloadFailureReason == DownloadFailureReason.sponsorEdit &&
       musicPolicy?.removeSponsorSegments == true;
+
+  bool get needsFormatChoice =>
+      downloadFailed &&
+      downloadFailureReason == DownloadFailureReason.formats &&
+      sourcePlan != null &&
+      (attemptedSourceIds.length > 1 || renditionSelection != null);
 
   List<SponsorSegment> get playbackSponsorSegments =>
       sponsorSegmentsRemoved ? const [] : sponsorSegments;

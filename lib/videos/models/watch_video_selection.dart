@@ -1,0 +1,95 @@
+import 'dart:convert';
+
+import 'package:crypto/crypto.dart';
+
+import '../../settings/models/db/server.dart';
+import '../../utils/interfaces/db.dart';
+import '../../utils/video_post_processing.dart' show privateVideoString;
+import 'video.dart';
+
+/// The saved account and endpoint that own a source-bound recording.
+class WatchVideoAccount {
+  final String profileId;
+  final String accountId;
+  final String _endpointHash;
+
+  const WatchVideoAccount._(this.profileId, this.accountId, this._endpointHash);
+
+  factory WatchVideoAccount.fromServer(Server account) => WatchVideoAccount._(
+      account.profileId, account.accountId, _hashEndpoint(account));
+
+  static String _hashEndpoint(Server account) =>
+      sha256.convert(utf8.encode(account.url)).toString();
+
+  Server? resolve(IDbClient owner) {
+    if (owner.profileId != profileId) return null;
+    final account = owner.getAccount(accountId);
+    return account != null && _hashEndpoint(account) == _endpointHash
+        ? account
+        : null;
+  }
+
+  List<String> toJson() => [profileId, accountId, _endpointHash];
+
+  static WatchVideoAccount? tryParse(Object? value) {
+    if (value case [String profileId, String accountId, String endpointHash]
+        when profileId.isNotEmpty &&
+            profileId.length <= 512 &&
+            accountId.isNotEmpty &&
+            accountId.length <= 4096 &&
+            RegExp(r'^[a-f0-9]{64}$').stringMatch(endpointHash) ==
+                endpointHash) {
+      return WatchVideoAccount._(profileId, accountId, endpointHash);
+    }
+    return null;
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is WatchVideoAccount &&
+      other.profileId == profileId &&
+      other.accountId == accountId &&
+      other._endpointHash == _endpointHash;
+
+  @override
+  int get hashCode => Object.hash(profileId, accountId, _endpointHash);
+}
+
+/// Provenance carried from a Watch card or playlist into its details route.
+class WatchVideoSelection {
+  final bool publicContent;
+  final WatchVideoAccount? source;
+
+  const WatchVideoSelection._(this.publicContent, this.source);
+
+  factory WatchVideoSelection.fromVideo(Video video,
+      {Server? originatingAccount}) {
+    if (video.canRoutePublicly) {
+      return const WatchVideoSelection._(true, null);
+    }
+    final account =
+        (video.playbackConnection ?? video.backendPlayback)?.server ??
+            originatingAccount;
+    return WatchVideoSelection._(
+        false,
+        video.watchSource ??
+            (account == null ? null : WatchVideoAccount.fromServer(account)));
+  }
+
+  /// Only call for a public, non-account API listing.
+  static Video fromPublicListing(Video video) => video.watchSource == null &&
+          !video.hasRestrictedDownloadVisibility &&
+          video.title != privateVideoString
+      ? video.copyWith(isListed: true)
+      : video;
+
+  static Video bind(Video video, Server? account) => account == null
+      ? video
+      : video.copyWith(watchSource: WatchVideoAccount.fromServer(account));
+
+  Video applyTo(Video video) => source != null
+      ? video.copyWith(watchSource: source)
+      : publicContent
+          ? fromPublicListing(video)
+          : video;
+}

@@ -499,6 +499,18 @@ void main() {
     expect(args.startIndex, selected);
   }
 
+  Future<void> switchDiscoveryProfile(WidgetTester tester) async {
+    final server = (await tester.runAsync(() async {
+      final profile = await db.createProfile('Second');
+      await db.useProfile(profile.id);
+      final account = Server(
+          url: 'https://second.example', profileId: profile.id, inUse: true);
+      await db.upsertServer(account);
+      return account;
+    }))!;
+    app.change(app.state.copyWith(profileId: server.profileId, server: server));
+  }
+
   Finder starterControl(String name) => find.byKey(ValueKey(name));
 
   Finder artistResult(String id) =>
@@ -1194,9 +1206,7 @@ void main() {
     await tester.tap(find.text('Why this?'));
     await tester.pumpAndSettle();
     expect(find.text('From your local listening preferences'), findsOneWidget);
-    final next = (await tester.runAsync(() => db.createProfile('Second')))!;
-    await tester.runAsync(() => db.useProfile(next.id));
-    app.change(app.state.copyWith(profileId: next.id));
+    await switchDiscoveryProfile(tester);
     await tester.pumpAndSettle();
     expect(find.text('From your local listening preferences'), findsNothing);
     expect(catalog.searchCalls, 0);
@@ -1240,9 +1250,7 @@ void main() {
     expectSongQueue(['listenagain'], 0);
     await playFromMenu(tester, card);
     expectSongQueue(['listenagain'], 0);
-    final next = (await tester.runAsync(() => db.createProfile('Second')))!;
-    await tester.runAsync(() => db.useProfile(next.id));
-    app.change(app.state.copyWith(profileId: next.id));
+    await switchDiscoveryProfile(tester);
     await tester.pumpAndSettle();
     expect(find.text('Listened song'), findsNothing);
     expect(find.text('Keep listening'), findsNothing);
@@ -2120,9 +2128,7 @@ void main() {
     final stop = find.byKey(const ValueKey('music-discovery-stop-offline'));
     final stale = tester.widget<TextButton>(stop).onPressed!;
 
-    final next = (await tester.runAsync(() => db.createProfile('Second')))!;
-    await tester.runAsync(() => db.useProfile(next.id));
-    app.change(app.state.copyWith(profileId: next.id));
+    await switchDiscoveryProfile(tester);
     stale();
     await tester.pump();
     await tester.pump();
@@ -3064,9 +3070,7 @@ void main() {
     await tester.longPress(card);
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
-    final next = (await tester.runAsync(() => db.createProfile('Second')))!;
-    await tester.runAsync(() => db.useProfile(next.id));
-    app.change(app.state.copyWith(profileId: next.id));
+    await switchDiscoveryProfile(tester);
     stale.onOpen();
     expect(router.pushed, isNull);
     await tester.pump();
@@ -3209,9 +3213,7 @@ void main() {
     await finishDiscovery(tester, [_discovered]);
     await finishDiscovery(tester, [artistSong]);
     final stale = tester.widget<ChoiceChip>(artistChip('Saved artist'));
-    final next = (await tester.runAsync(() => db.createProfile('Second')))!;
-    await tester.runAsync(() => db.useProfile(next.id));
-    app.change(app.state.copyWith(profileId: next.id));
+    await switchDiscoveryProfile(tester);
     stale.onSelected!(true);
     await tester.pump();
     await tester.pump();

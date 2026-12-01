@@ -69,7 +69,7 @@ Future<List<Video>> loadMusicSongRadio(
   }
 
   var instanceRejected = false;
-  final related = await source.getSongRadioRelatedSongs(seed.videoId,
+  final related = await source.getRelatedToSong(seed,
       isCurrent: current, onInstanceFailure: () => instanceRejected = true);
   if (!current()) return const [];
   var songs = admit(related);

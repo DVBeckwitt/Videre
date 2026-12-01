@@ -9,6 +9,7 @@ import 'package:clipious/utils/invidious_image.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 
 enum MusicLibraryKind { song, album, artist, playlist }
 
@@ -55,6 +56,8 @@ class MusicLibraryEntry {
   final List<ImageObject> thumbnails;
   final bool usesVideoThumbnails;
   final bool isArtTrack;
+  final bool? isListed;
+  final WatchVideoAccount? watchSource;
 
   String get displayTitle => savedTitle ?? title;
 
@@ -82,13 +85,19 @@ class MusicLibraryEntry {
     this.thumbnails = const [],
     this.usesVideoThumbnails = false,
     this.isArtTrack = false,
+    this.isListed,
+    this.watchSource,
   });
 
   factory MusicLibraryEntry.song(Video video) {
     final metadata = video.musicMetadata;
     if (metadata == null) throw ArgumentError('A music song is required');
-    final instanceUrl =
-        (video.playbackConnection ?? video.backendPlayback)?.server.url;
+    final server = (video.playbackConnection ?? video.backendPlayback)?.server;
+    final instanceUrl = server?.url;
+    final source = video.watchSource ??
+        (!video.canRoutePublicly && server != null
+            ? WatchVideoAccount.fromServer(server)
+            : null);
     final covers = songCovers(metadata.thumbnails);
     final frames = stockSongThumbnails(video.videoId, video.videoThumbnails,
         artTrack: metadata.isArtTrack, instanceUrl: instanceUrl);
@@ -117,6 +126,9 @@ class MusicLibraryEntry {
         albumPlaylistId: metadata.albumPlaylistId,
         durationSeconds: video.lengthSeconds,
         isArtTrack: metadata.isArtTrack,
+        isListed:
+            video.hasRestrictedDownloadVisibility ? false : video.isListed,
+        watchSource: source,
         usesVideoThumbnails: useFrames,
         thumbnails: images);
   }
@@ -158,6 +170,8 @@ class MusicLibraryEntry {
         thumbnails: thumbnails,
         usesVideoThumbnails: usesVideoThumbnails,
         isArtTrack: isArtTrack,
+        isListed: isListed,
+        watchSource: watchSource,
       );
 
   Video toVideo() {
@@ -173,6 +187,8 @@ class MusicLibraryEntry {
         title: title,
         author: subtitle,
         lengthSeconds: durationSeconds,
+        isListed: isListed,
+        watchSource: watchSource,
         videoThumbnails: frames.isNotEmpty ? frames : thumbnails,
         musicMetadata: MusicMetadata(
             title: title,
@@ -202,6 +218,10 @@ class MusicLibraryEntry {
         'thumbnails': thumbnails.map((image) => image.toJson()).toList(),
         if (usesVideoThumbnails) 'usesVideoThumbnails': true,
         if (isArtTrack && kind == MusicLibraryKind.song) 'isArtTrack': true,
+        if (kind == MusicLibraryKind.song && isListed != null)
+          'isListed': isListed,
+        if (kind == MusicLibraryKind.song && watchSource != null)
+          'watchSource': watchSource!.toJson(),
       };
 
   bool get needsSongDetails =>
@@ -252,6 +272,12 @@ class MusicLibraryEntry {
           album: _text(value['album']),
           durationSeconds: durationSeconds);
     }
+    final hasSource =
+        kind == MusicLibraryKind.song && value.containsKey('watchSource');
+    final source =
+        hasSource ? WatchVideoAccount.tryParse(value['watchSource']) : null;
+    if (hasSource && source == null) return null;
+    final listed = value['isListed'];
     final images = value['thumbnails'];
     final thumbnails = [
       if (images is List)
@@ -282,6 +308,9 @@ class MusicLibraryEntry {
         usesVideoThumbnails: usesVideoThumbnails,
         isArtTrack:
             kind == MusicLibraryKind.song && value['isArtTrack'] == true,
+        isListed:
+            kind == MusicLibraryKind.song && listed is bool ? listed : null,
+        watchSource: source,
         thumbnails: thumbnails);
   }
 

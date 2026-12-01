@@ -3,6 +3,7 @@ import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 
 class MusicTrack {
   final String videoId;
@@ -31,6 +32,8 @@ class MusicTrack {
   final List<ImageObject> thumbnails;
   final List<ImageObject> videoThumbnails;
   final bool isArtTrack;
+  final bool? isListed;
+  final WatchVideoAccount? watchSource;
 
   List<ImageObject> get displayThumbnails =>
       displaySongThumbnails(videoId, thumbnails, videoThumbnails,
@@ -73,6 +76,8 @@ class MusicTrack {
     this.thumbnails = const [],
     this.videoThumbnails = const [],
     this.isArtTrack = false,
+    this.isListed,
+    this.watchSource,
     this.playbackVideo,
   })  : albumId = albumPlaylistId ?? albumId,
         _artists = artists,
@@ -86,6 +91,8 @@ class MusicTrack {
         authorId: uploaderChannelId,
         authorUrl: uploaderChannelUrl,
         lengthSeconds: durationSeconds,
+        isListed: isListed,
+        watchSource: watchSource,
         index: playlistIndex,
         indexId: playlistIndexId,
         videoThumbnails: videoThumbnails.isEmpty ? thumbnails : videoThumbnails,

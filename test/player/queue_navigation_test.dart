@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart';
@@ -44,6 +45,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -3593,6 +3595,99 @@ void main() {
       expect(playing.playbackSourceId, isNot(same(warmed.playbackSourceId)));
       expect(playing.playbackConnection?.backendRetryLimit, 0);
       expect(playing.playbackConnection?.canRetry, isFalse);
+    });
+
+    test('Music queue uses the pinned primary and refreshes future admissions',
+        () async {
+      const primary = Server(
+          id: 'music-primary',
+          url: 'https://music-primary.example',
+          customHeaders: {'X-Account-Route': 'C'});
+      const backupOne =
+          Server(id: 'music-backup-one', url: 'https://backup-one.example');
+      const backupTwo =
+          Server(id: 'music-backup-two', url: 'https://backup-two.example');
+      for (final account in [primary, backupOne, backupTwo]) {
+        await db.upsertServer(account);
+      }
+      Future<void> choose(Server backup) => InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(primary),
+              backups: [InstanceActivityPreferences.choiceId(backup)]));
+
+      await choose(backupOne);
+      const first = 'firstsong01';
+      const next = 'secondsong2';
+      final requests = <(String, String?, String)>[];
+      final client = MockClient((request) async {
+        final id = request.url.pathSegments.last;
+        expect(request.url.path, '/api/v1/videos/$id');
+        requests
+            .add((request.url.origin, request.headers['x-account-route'], id));
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': id,
+              'isListed': true,
+              'formatStreams': [],
+              'adaptiveFormats': [
+                {
+                  'url': '${request.url.origin}/stream/$id',
+                  'itag': '140',
+                  'type': 'audio/mp4',
+                  'bitrate': '128000',
+                  'clen': '1000',
+                  'lmt': '1',
+                  'projectionType': 'RECTANGULAR',
+                },
+              ],
+            }),
+            200,
+            request: request,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      await player.playVideo([
+        for (final id in [first, next])
+          Video(
+              videoId: id,
+              isListed: true,
+              musicMetadata: MusicMetadata(title: id, artist: 'Artist')),
+      ], audio: true, fromMusic: true);
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      final playing = player.state.currentlyPlaying!;
+      await until(() => readyIds().contains(next));
+      final warmed = ready.whereType<Video>().single;
+      expect(warmed.playbackConnection?.activityRoute?.backups.single.accountId,
+          backupOne.accountId);
+
+      await choose(backupTwo);
+      await until(() => ready.whereType<Video>().any((video) =>
+          video.playbackConnection?.activityRoute?.backups.single.accountId ==
+          backupTwo.accountId));
+      expect(player.state.currentlyPlaying, same(playing));
+      final switched =
+          player.stream.firstWhere((s) => s.currentQueueId == next);
+      player.playNext();
+      final current = (await switched.timeout(const Duration(seconds: 3)))
+          .currentlyPlaying!;
+      expect(current.playbackConnection?.server.accountId, primary.accountId);
+      expect(
+          current.playbackConnection?.activityRoute?.backups.single.accountId,
+          backupTwo.accountId);
+      expect(
+          current.adaptiveFormats?.single.url, '${primary.url}/stream/$next');
+      expect(requests.first, (primary.url, 'C', first));
+      expect(requests.where((request) => request.$3 == next),
+          hasLength(greaterThanOrEqualTo(2)));
+      expect(requests.map((request) => (request.$1, request.$2)),
+          everyElement((primary.url, 'C')));
+      expect((await db.getCurrentlySelectedServer()).url,
+          'https://instance.example');
     });
 
     test('resolves both neighbors by occurrence without warming distant songs',

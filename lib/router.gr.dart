@@ -2115,10 +2115,16 @@ class TvVideoRoute extends PageRouteInfo<TvVideoRouteArgs> {
     Key? key,
     required String videoId,
     Duration? startAt,
+    WatchVideoSelection? selection,
     List<PageRouteInfo>? children,
   }) : super(
           TvVideoRoute.name,
-          args: TvVideoRouteArgs(key: key, videoId: videoId, startAt: startAt),
+          args: TvVideoRouteArgs(
+            key: key,
+            videoId: videoId,
+            startAt: startAt,
+            selection: selection,
+          ),
           initialChildren: children,
           argsEquality: false,
         );
@@ -2133,13 +2139,19 @@ class TvVideoRoute extends PageRouteInfo<TvVideoRouteArgs> {
         key: args.key,
         videoId: args.videoId,
         startAt: args.startAt,
+        selection: args.selection,
       );
     },
   );
 }
 
 class TvVideoRouteArgs {
-  const TvVideoRouteArgs({this.key, required this.videoId, this.startAt});
+  const TvVideoRouteArgs({
+    this.key,
+    required this.videoId,
+    this.startAt,
+    this.selection,
+  });
 
   final Key? key;
 
@@ -2147,9 +2159,11 @@ class TvVideoRouteArgs {
 
   final Duration? startAt;
 
+  final WatchVideoSelection? selection;
+
   @override
   String toString() {
-    return 'TvVideoRouteArgs{key: $key, videoId: $videoId, startAt: $startAt}';
+    return 'TvVideoRouteArgs{key: $key, videoId: $videoId, startAt: $startAt, selection: $selection}';
   }
 }
 
@@ -2353,6 +2367,7 @@ class VideoRoute extends PageRouteInfo<VideoRouteArgs> {
     required String videoId,
     bool? playNow,
     Duration? startAt,
+    WatchVideoSelection? selection,
     List<PageRouteInfo>? children,
   }) : super(
           VideoRoute.name,
@@ -2361,6 +2376,7 @@ class VideoRoute extends PageRouteInfo<VideoRouteArgs> {
             videoId: videoId,
             playNow: playNow,
             startAt: startAt,
+            selection: selection,
           ),
           initialChildren: children,
           argsEquality: false,
@@ -2377,6 +2393,7 @@ class VideoRoute extends PageRouteInfo<VideoRouteArgs> {
         videoId: args.videoId,
         playNow: args.playNow,
         startAt: args.startAt,
+        selection: args.selection,
       );
     },
   );
@@ -2388,6 +2405,7 @@ class VideoRouteArgs {
     required this.videoId,
     this.playNow,
     this.startAt,
+    this.selection,
   });
 
   final Key? key;
@@ -2398,9 +2416,11 @@ class VideoRouteArgs {
 
   final Duration? startAt;
 
+  final WatchVideoSelection? selection;
+
   @override
   String toString() {
-    return 'VideoRouteArgs{key: $key, videoId: $videoId, playNow: $playNow, startAt: $startAt}';
+    return 'VideoRouteArgs{key: $key, videoId: $videoId, playNow: $playNow, startAt: $startAt, selection: $selection}';
   }
 }
 

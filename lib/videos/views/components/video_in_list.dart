@@ -1,5 +1,6 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
+import 'package:clipious/app/states/app.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -18,6 +19,7 @@ import '../../../downloads/models/downloaded_video.dart';
 import '../../../utils.dart';
 import '../../../utils/models/image_object.dart';
 import '../../../utils/views/components/channel_avatar.dart';
+import '../../models/watch_video_selection.dart';
 import 'compact_video.dart';
 import 'community_browse.dart';
 import 'video_metrics.dart';
@@ -70,10 +72,14 @@ class VideoListItem extends StatelessWidget {
           cubit.showVideoDetails();
         } else {
           if (!(cubit.state.video!.isUpcoming ?? false)) {
-            final autoplay =
-                context.read<SettingsCubit>().state.autoplayVideoOnLoad;
+            final settings = context.read<SettingsCubit>();
+            final autoplay = settings.state.autoplayVideoOnLoad;
             AutoRouter.of(context).push(VideoRoute(
-                videoId: video!.videoId, playNow: autoplay ? true : null));
+                videoId: video!.videoId,
+                playNow: autoplay ? true : null,
+                selection: WatchVideoSelection.fromVideo(cubit.state.video!,
+                    originatingAccount:
+                        context.read<AppCubit?>()?.state.server)));
           }
         }
       }

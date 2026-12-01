@@ -23,6 +23,7 @@ import '../../../player/states/player.dart';
 import '../../../player/views/components/minimize_on_swipe_down.dart';
 import '../../../player/views/components/video_retry_notice.dart';
 import '../../../utils.dart';
+import '../../models/watch_video_selection.dart';
 import '../components/backend_status.dart';
 import '../components/add_to_queue_button.dart';
 import '../components/flow_watch_body.dart';
@@ -35,9 +36,14 @@ class VideoScreen extends StatelessWidget {
   final String videoId;
   final bool? playNow;
   final Duration? startAt;
+  final WatchVideoSelection? selection;
 
   const VideoScreen(
-      {super.key, required this.videoId, this.playNow, this.startAt});
+      {super.key,
+      required this.videoId,
+      this.playNow,
+      this.startAt,
+      this.selection});
 
   void downloadVideo(BuildContext context, VideoState state) {
     var cubit = context.read<VideoCubit>();
@@ -84,7 +90,8 @@ class VideoScreen extends StatelessWidget {
                 downloadManager,
                 player,
                 settings,
-                startAt: startAt)),
+                startAt: startAt,
+                selection: selection)),
       ],
       child: BlocConsumer<VideoCubit, VideoState>(
         listenWhen: (previous, current) =>
@@ -98,7 +105,7 @@ class VideoScreen extends StatelessWidget {
               .playVideo(false, selectedByUser: playNow == true);
         },
         builder: (context, videoState) {
-          return OrientationBuilder(builder: (context, orientation) {
+          final content = OrientationBuilder(builder: (context, orientation) {
             final video = videoState.video;
             final cubit = context.read<VideoCubit>();
             final onStartAt = video == null ||
@@ -460,6 +467,7 @@ class VideoScreen extends StatelessWidget {
                   }),
             );
           });
+          return WatchArtworkScope(video: videoState.video, child: content);
         },
       ),
     );

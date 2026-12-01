@@ -522,6 +522,8 @@ class MusicLibraryService {
           ? details.usesVideoThumbnails
           : entry.usesVideoThumbnails,
       isArtTrack: entry.isArtTrack || details.isArtTrack,
+      isListed: entry.isListed,
+      watchSource: entry.watchSource,
     );
   }
 
@@ -589,6 +591,8 @@ class MusicLibraryService {
           albumPlaylistId: entry.albumPlaylistId,
           durationSeconds: duration,
           isArtTrack: isArtTrack,
+          isListed: entry.isListed,
+          watchSource: entry.watchSource,
           thumbnails: artwork == null ? entry.thumbnails : [artwork],
           usesVideoThumbnails: artwork == null
               ? entry.usesVideoThumbnails

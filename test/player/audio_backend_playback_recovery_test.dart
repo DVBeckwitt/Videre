@@ -410,6 +410,7 @@ class _RetryService extends Service {
 Video _video(String id, Server server) => Video(
       videoId: id,
       lengthSeconds: 120,
+      isListed: true,
       backendPlayback: BackendPlayback(server),
       formatStreams: [
         FormatStream('${server.url}/$id.mp4', '18', 'video/mp4', 'medium',

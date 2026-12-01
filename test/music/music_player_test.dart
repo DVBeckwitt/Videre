@@ -11,6 +11,7 @@ import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
@@ -80,6 +81,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/theme_palette.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/motion.dart';
@@ -184,8 +186,12 @@ class _QueueDownloads extends DownloadManagerCubit {
 class _UpcomingDownloads extends _QueueDownloads {
   _UpcomingDownloads(super.player);
 
-  final requests =
-      <({String id, bool audioOnly, MusicOfflinePolicy? policy})>[];
+  final requests = <({
+    String id,
+    bool audioOnly,
+    MusicOfflinePolicy? policy,
+    DownloadSourcePlan? source,
+  })>[];
 
   @override
   Future<bool> prepareMusicDownloads() async => true;
@@ -198,8 +204,19 @@ class _UpcomingDownloads extends _QueueDownloads {
       Video? video,
       DownloadContainer? container,
       String? audioTrackId,
-      String? captionLabel}) async {
-    requests.add((id: videoId, audioOnly: audioOnly, policy: musicPolicy));
+      String? captionLabel,
+      DownloadSourcePlan? sourcePlan,
+      bool publicContent = false,
+      Server? originatingAccount,
+      bool Function()? stillRequested,
+      String? renditionSelection}) async {
+    if (stillRequested?.call() == false) return false;
+    requests.add((
+      id: videoId,
+      audioOnly: audioOnly,
+      policy: musicPolicy,
+      source: sourcePlan
+    ));
     return true;
   }
 }
@@ -6802,16 +6819,39 @@ void main() {
   });
 
   const queueServer = Server(url: 'https://queue.example', inUse: true);
-  Future<_UpcomingDownloads> openUpcomingMenu(WidgetTester tester) async {
+  const transferServer = Server(url: 'https://downloads.example');
+  const currentServer = Server(url: 'https://current.example');
+  Future<_UpcomingDownloads> openUpcomingMenu(WidgetTester tester,
+      {bool splitSources = false, List<String>? cacheAccounts}) async {
     const cache = MethodChannel('videre/proxy');
     final messenger = tester.binding.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(cache, (call) async {
-      if (call.method == 'cachedMusicSongs') return <Object?>[];
+      if (call.method == 'cachedMusicSongs') {
+        final arguments = call.arguments as Map<Object?, Object?>;
+        cacheAccounts?.add(arguments['accountId'] as String);
+        return <Object?>[];
+      }
       return null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(cache, null));
     await tester.runAsync(() async {
       await db.upsertServer(queueServer);
+      if (splitSources) {
+        await db.upsertServer(transferServer);
+        await db.useServer(currentServer);
+        await InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                primaryChoice:
+                    InstanceActivityPreferences.choiceId(queueServer)));
+        await InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.downloads,
+            InstanceActivityPreference(
+                primaryChoice:
+                    InstanceActivityPreferences.choiceId(transferServer)));
+      }
       await app.initState();
     });
     final downloads = _UpcomingDownloads(player);
@@ -6827,7 +6867,7 @@ void main() {
   testWidgets('upcoming downloads use traversal order and one job per upload',
       (tester) async {
     final a = next.copyWith(videoId: 'queueSong001');
-    final b = next.copyWith(videoId: 'queueSong002');
+    final b = next.copyWith(videoId: 'queueSong002', isListed: true);
     final repeat = a.copyWith(queueEntryId: '${a.videoId}#1');
     final live = next.copyWith(videoId: 'queueLive001', liveNow: true);
     final hidden = next.copyWith(videoId: 'queueHide001', filterHide: true);
@@ -6846,7 +6886,9 @@ void main() {
         videos: [played, song, a, repeat, partial, live, hidden, b],
         playedVideos: [played.videoId],
         playQueue: ListQueue.of(upcoming)));
-    final downloads = await openUpcomingMenu(tester);
+    final cacheAccounts = <String>[];
+    final downloads = await openUpcomingMenu(tester,
+        splitSources: true, cacheAccounts: cacheAccounts);
     expect(
         find.text('0 of 6 upcoming songs available offline'), findsOneWidget);
     await tap(tester, 'music-queue-download-upcoming');
@@ -6875,7 +6917,13 @@ void main() {
       expect(request.policy?.wifiOnly, isTrue);
       expect(request.policy?.queueRequest?.sourceOwner,
           cachedMusicOwner(queueServer));
+      expect(request.policy?.queueAccountId, queueServer.accountId);
     }
+    expect(downloads.requests.first.source?.accounts.first.accountId,
+        transferServer.accountId);
+    expect(downloads.requests.last.source?.accounts.first.accountId,
+        queueServer.accountId);
+    expect(cacheAccounts.toSet(), {queueServer.accountId});
     expect(downloads.requests.first.policy!.queueRequest!.order,
         lessThan(downloads.requests.last.policy!.queueRequest!.order));
     expect(player.state.playQueue, upcoming);

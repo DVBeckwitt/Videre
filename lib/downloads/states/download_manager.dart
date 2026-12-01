@@ -39,12 +39,15 @@ import '../../network/gateway_http_client.dart';
 import '../../network/gateway_session_bridge.dart';
 import '../../network/instance_redirect_refused.dart';
 import '../models/download_host_approval.dart';
+import '../models/download_source_plan.dart';
 import '../services/download_failure.dart';
+import '../services/music_queue_download_owner.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../playlists/models/playlist.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
 import '../../settings/services/media_companion_downloads.dart';
 import '../../utils/interfaces/db.dart';
+import '../../utils/video_post_processing.dart' show privateVideoString;
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/dearrow.dart';
 import '../../videos/models/music_metadata.dart';
@@ -242,10 +245,41 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     if (video.profileId != _library.profileId || video.accountId == null) {
       return null;
     }
-    final account = _library.getAccount(video.accountId!);
+    final plan = video.sourcePlan;
+    final account = plan == null
+        ? _library.getAccount(video.accountId!)
+        : plan.accountAt(_library, _downloadSourceIndex(video, plan));
     return account == null
         ? null
         : DownloadRecovery.retryAtFor(service, _library, account);
+  }
+
+  int _downloadSourceIndex(DownloadedVideo video, DownloadSourcePlan plan) {
+    final last = video.attemptedSourceIds.lastOrNull;
+    if (last == null) return plan.startIndex;
+    final index =
+        plan.accounts.indexWhere((account) => account.accountId == last);
+    return index < 0 ? index : math.max(index, plan.startIndex);
+  }
+
+  DownloadSourcePlan? formatChoiceSource(DownloadedVideo video) {
+    final plan = video.sourcePlan;
+    if (!video.needsFormatChoice || plan == null) return null;
+    final index = _downloadSourceIndex(video, plan);
+    return plan.accountAt(_library, index) == null
+        ? null
+        : plan.startingAt(index);
+  }
+
+  String? sourceName(DownloadedVideo video, String accountId) {
+    final plan = video.sourcePlan;
+    final account = plan == null
+        ? _library.getAccount(accountId)
+        : plan.accountAt(_library,
+            plan.accounts.indexWhere((entry) => entry.accountId == accountId));
+    if (account == null) return null;
+    final name = account.name.trim();
+    return name.isNotEmpty ? name : Uri.tryParse(account.url)?.host;
   }
 
   Future<T> _mutate<T>(Future<T> Function() action) {
@@ -1145,7 +1179,12 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           DownloadContainer? container,
           String? audioTrackId,
           String? captionLabel,
-          Video? video}) =>
+          Video? video,
+          DownloadSourcePlan? sourcePlan,
+          bool publicContent = false,
+          Server? originatingAccount,
+          bool Function()? stillRequested,
+          String? renditionSelection}) =>
       _queueOfflineMusicWork(() => _addDownload(videoId,
           quality: quality,
           audioOnly: audioOnly,
@@ -1154,6 +1193,11 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           audioTrackId: audioTrackId,
           captionLabel: captionLabel,
           video: video,
+          sourcePlan: sourcePlan,
+          publicContent: publicContent,
+          originatingAccount: originatingAccount,
+          stillRequested: stillRequested,
+          renditionSelection: renditionSelection,
           userInitiated: true));
 
   MusicMetadata _musicDownloadLabels(String id, Video? video,
@@ -1176,12 +1220,18 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       String? audioTrackId,
       String? captionLabel,
       Video? video,
+      DownloadSourcePlan? sourcePlan,
+      bool publicContent = false,
+      Server? originatingAccount,
+      bool Function()? stillRequested,
+      String? renditionSelection,
       bool managedOffline = false,
       bool privateStorage = false,
       bool userInitiated = false}) async {
     await _ready;
     if (!_current ||
         _switchingProfile ||
+        stillRequested?.call() == false ||
         (video != null && video.videoId != videoId) ||
         !DownloadedVideo.isSafeFileId(videoId) ||
         _deleting.contains(videoId) ||
@@ -1195,6 +1245,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         _canUpdateOfflineMusic &&
         identical(library, _library) &&
         generation == _generation &&
+        stillRequested?.call() != false &&
         !_deleting.contains(videoId);
     try {
       final existing = library.getDownloadByVideoId(videoId);
@@ -1228,6 +1279,13 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         unawaited(_drain());
         return true;
       }
+      final plan = sourcePlan ??
+          await DownloadSourcePlan.forVideo(library, video,
+              publicContent: publicContent,
+              originatingAccount: originatingAccount);
+      if (!current() || plan.accountAt(library, plan.startIndex) == null) {
+        return false;
+      }
       final destination = privateStorage
           ? privateDownloadDestination
           : (audioOnly ? _folders.audio : _folders.video);
@@ -1239,10 +1297,10 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         folder = await _deviceMusicFolder(allowPicker: !managedOffline);
         if (folder == null || !current()) return false;
       }
-      final account = await library.getCurrentlySelectedServer();
+      final account = plan.accountAt(library, plan.startIndex);
       if (!current()) return false;
-      final requiredOwner = musicPolicy?.queueRequest?.sourceOwner;
-      if (requiredOwner != null && cachedMusicOwner(account) != requiredOwner) {
+      if (account == null ||
+          !matchesMusicQueueDownloadOwner(library, musicPolicy, account)) {
         return false;
       }
       if (managedOffline &&
@@ -1263,6 +1321,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               isMusic && !managedOffline ? const Uuid().v4() : null,
           profileId: library.profileId,
           accountId: account.accountId,
+          sourcePlan: plan,
+          renditionSelection: renditionSelection,
           lengthSeconds: video?.lengthSeconds ?? 0,
           quality: quality,
           folderUri: folder,
@@ -1303,11 +1363,21 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       DownloadContainer? container,
       String? audioTrackId,
       String? captionLabel,
-      Map<String, Video> videosById = const {}}) async {
+      Map<String, Video> videosById = const {},
+      DownloadSourcePlan? sourcePlan,
+      Map<String, DownloadSourcePlan> sourcePlansById = const {},
+      bool publicContent = false,
+      Server? originatingAccount,
+      bool Function()? stillRequested}) async {
     var added = 0;
     final generation = _generation;
     for (final id in videoIds.toSet()) {
-      if (generation != _generation || _switchingProfile) break;
+      if (generation != _generation ||
+          _switchingProfile ||
+          stillRequested?.call() == false) {
+        break;
+      }
+      final video = videosById[id];
       if (await addDownload(id,
           quality: quality,
           audioOnly: audioOnly,
@@ -1315,7 +1385,15 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           container: container,
           audioTrackId: audioTrackId,
           captionLabel: captionLabel,
-          video: videosById[id])) {
+          video: video,
+          sourcePlan: sourcePlansById[id] ??
+              (video?.hasRestrictedDownloadVisibility == true ||
+                      video?.watchSource != null
+                  ? null
+                  : sourcePlan),
+          publicContent: publicContent,
+          originatingAccount: originatingAccount,
+          stillRequested: stillRequested)) {
         added++;
       }
     }
@@ -1456,12 +1534,18 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         await storage.checkFolder(video.folderUri!);
         failureStage = DownloadFailureReason.metadata;
       }
-      final account = library.getAccount(video.accountId!);
+      final plan = video.sourcePlan;
+      final sourceIndex = plan == null ? 0 : _downloadSourceIndex(video, plan);
+      final account = plan == null
+          ? library.getAccount(video.accountId!)
+          : plan.accountAt(library, sourceIndex);
       if (account == null || account.profileId != library.profileId) {
+        if (plan != null) failureStage = DownloadFailureReason.origin;
         throw StateError('The download account is no longer available');
       }
-      final requiredOwner = video.musicPolicy?.queueRequest?.sourceOwner;
-      if (requiredOwner != null && cachedMusicOwner(account) != requiredOwner) {
+      bool queueOwnerAvailable() =>
+          matchesMusicQueueDownloadOwner(library, video.musicPolicy, account);
+      if (!queueOwnerAvailable()) {
         failureStage = DownloadFailureReason.origin;
         throw StateError('The download instance has changed');
       }
@@ -1469,13 +1553,27 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       final maximumBytes = await _remainingDiscoveryBytes(video.videoId);
       if (token.isCancelled) throw token.cancelError!;
       if (maximumBytes == 0) throw const DownloadSizeLimitExceeded();
-      final recovery =
-          await DownloadRecovery.start(service, library, account, token);
+      if (video.downloadAttemptsUsed >= DownloadRecovery.maximumAttempts) {
+        throw StateError('The download attempt limit was reached.');
+      }
+      final recovery = await DownloadRecovery.start(
+          service, library, account, token,
+          plan: plan, sourceIndex: sourceIndex);
+      void checkCurrent() {
+        recovery.checkCurrent();
+        if (!queueOwnerAvailable()) {
+          failureStage = DownloadFailureReason.origin;
+          throw StateError('The queue account is no longer available.');
+        }
+      }
+
       BackendPlayback? audioRoute;
       final unavailableAudioItags = <String>{};
       bool Function()? selectNextAudio;
+      var sourceCanChange = video.musicPolicy?.queueRequest == null ||
+          video.musicPolicy?.queueAccountId != null;
       bool admitsCompanion(Server server, Uri target) {
-        recovery.checkCurrent();
+        checkCurrent();
         final origin =
             mediaCompanionDownloadConsentOrigin(library, server, target);
         return origin != null &&
@@ -1501,20 +1599,20 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                     null);
 
         Future<void> approveCompanion(Uri target) async {
-          recovery.checkCurrent();
+          checkCurrent();
           final origin =
               mediaCompanionDownloadConsentOrigin(library, server, target);
           if (origin == null) throw const InstanceRedirectRefused();
           final approval = await requestDownloadHostApproval!(
               target, token.whenCancel.then<void>((_) {}));
-          recovery.checkCurrent();
+          checkCurrent();
           switch (approval) {
             case DownloadHostApproval.once:
               approvedForJob!.add((server.accountId, server.url, origin));
             case DownloadHostApproval.always:
               await rememberMediaCompanionDownloadOrigin(
                   library, server, target);
-              recovery.checkCurrent();
+              checkCurrent();
             case null:
               _downloadHostApprovals.remove(video.videoId);
               await pauseDownload(video);
@@ -1527,30 +1625,50 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         try {
           var vid = await Future.any([
             service.getDownloadVideo(video.videoId,
-                route: route, checkCurrent: recovery.checkCurrent),
+                route: route, checkCurrent: checkCurrent),
             token.whenCancel.then((error) => throw error),
           ]);
-          recovery.checkCurrent();
+          checkCurrent();
+          if (vid.hasRestrictedDownloadVisibility ||
+              vid.title == privateVideoString) {
+            sourceCanChange = false;
+            if (video.sourcePlan case final saved?
+                when saved.accounts.length > 1) {
+              video = video.copyWith(
+                  sourcePlan: saved.stayingAt(recovery.sourceIndex));
+              await library.upsertDownload(video);
+              checkCurrent();
+            }
+          }
           // The sheet can discover a usable default only in DASH. Repeat that
           // discovery even when the user left the audio choice on Automatic.
           failureStage = DownloadFailureReason.formats;
-          final needsDefaultAudio = video.audioTrackId == null &&
+          final changedInstance = video.accountId != server.accountId ||
+              (plan != null && recovery.sourceIndex != plan.startIndex);
+          // Preserve automatic extractor recovery on the same instance. A
+          // picker choice has an explicit container, and a different
+          // instance must match the verified selection before replacing bytes.
+          final lockedRendition = changedInstance || video.container != null
+              ? video.renditionSelection
+              : null;
+          final previous = parseDownloadRenditionSelection(lockedRendition);
+          final trackId = video.audioTrackId ?? previous?.audioTrackId;
+          final needsDefaultAudio = trackId == null &&
               !(vid.adaptiveFormats ?? const <AdaptiveFormat>[]).any((format) =>
                   DownloadContainer.forAudio(format) != null &&
                   downloadMediaUrl(format.url, server,
                           admitsCompanion: canUseCompanion) !=
                       null);
-          if ((video.audioTrackId?.startsWith('dash:') ?? false) ||
-              needsDefaultAudio) {
+          if (trackId?.startsWith('dash:') == true || needsDefaultAudio) {
             vid = await Future.any([
               loadDownloadAudioTracks(vid, server,
                   client: service.httpClient,
                   admitsCompanion: canUseCompanion,
-                  checkCurrent: recovery.checkCurrent,
+                  checkCurrent: checkCurrent,
                   timeout: const Duration(seconds: 30)),
               token.whenCancel.then((error) => throw error),
             ]);
-            recovery.checkCurrent();
+            checkCurrent();
           }
           // Admit routes before ranking tracks, so an unsupported high-bitrate
           // URL cannot hide a usable track from the selected instance.
@@ -1563,23 +1681,26 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           final admitted = mediaUrls.keys.toList();
           DownloadFormats availableFormats(Set<String> unavailable) =>
               DownloadFormats(admitted,
-                  audioTrackId: video.audioTrackId,
+                  audioTrackId: trackId,
                   musicQuality:
                       video.storeAsMusic ? video.musicPolicy?.quality : null,
                   unavailableAudioItags: unavailable);
           final formats = availableFormats(unavailableAudioItags);
           // A saved document already has a container. Old jobs saved WebM.
           final savedContainer = video.container ??
+              previous?.container ??
               (video.storageUri == null ? null : DownloadContainer.webm);
           final selectedVideo = video.audioOnly
               ? null
-              : formats.videoFor(video.quality, container: savedContainer);
+              : formats.videoFor(previous?.quality ?? video.quality,
+                  container: savedContainer,
+                  exactOnly: changedInstance || lockedRendition != null);
           final automaticAudio =
               video.audioOnly && video.quality == highestAudioDownloadQuality
                   ? formats.preferredBitrateAudioContainer
                   : formats.audioContainer;
           final acceptsDefaultMp4 = video.audioOnly &&
-              video.audioTrackId == null &&
+              trackId == null &&
               (savedContainer == null ||
                   savedContainer == DownloadContainer.mp4);
           final combinedAudio = acceptsDefaultMp4 && automaticAudio == null
@@ -1604,6 +1725,11 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           if (video.captionLabel != null && caption == null) {
             throw const DownloadFormatsUnavailable();
           }
+          final selection = downloadRenditionSelection(
+              container, selectedVideo, audio, caption);
+          if (lockedRendition != null && lockedRendition != selection) {
+            throw const DownloadFormatsUnavailable();
+          }
           var music = video.musicMetadata ?? vid.musicMetadata;
           var title = vid.title;
           if (!video.storeAsMusic &&
@@ -1621,7 +1747,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                   token.whenCancel.then((error) => throw error)
                 ]) ??
                 title;
-            recovery.checkCurrent();
+            checkCurrent();
           }
           if (music != null && video.videoId == vid.videoId) {
             music = vid
@@ -1629,6 +1755,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                 .withoutVideoThumbnailFallbacks(vid.videoThumbnails);
           }
           video = video.copyWith(
+              accountId: server.accountId,
+              renditionSelection: plan == null ? null : selection,
               // Interrupted/replaced output must never inherit old proof.
               playbackProvenance: null,
               downloadFailureReason: null,
@@ -1667,7 +1795,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                 ? const Uuid().v4()
                 : jsonEncode([
                     video.profileId,
-                    video.accountId,
+                    server.accountId,
                     Uri.parse(server.url).origin,
                     video.videoId,
                     rendition.toJson()
@@ -1709,7 +1837,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               allSizesKnown = false;
               continue;
             }
-            recovery.checkCurrent();
+            checkCurrent();
             final reusable = await compatibleDownloadBytes(part.path,
                 identity: part.identity,
                 expectedSize: size,
@@ -1728,7 +1856,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               destination:
                   remainingDownloadGrowth(plannedOutput, existingDestination),
           });
-          recovery.checkCurrent();
+          checkCurrent();
 
           final partSizes = [for (final part in parts) part.size ?? 0];
           var completedPartBytes = 0;
@@ -1739,7 +1867,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             Future<void> send() => downloadResumable(dio, part.url, part.path,
                 cancelToken: token,
                 identity: part.identity,
-                beforeRequest: recovery.checkCurrent,
+                beforeRequest: checkCurrent,
                 expectedSize: part.size,
                 checkCapacity: (transfer) async {
                   final writes = transfer.minimumWriteBytes;
@@ -2045,6 +2173,43 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
       await recovery.run<void>(downloadFrom,
           admitsCompanion: admitsCompanion,
+          canSwitchInstance: () =>
+              sourceCanChange &&
+              queueOwnerAvailable() &&
+              const {
+                DownloadFailureReason.metadata,
+                DownloadFailureReason.formats,
+                DownloadFailureReason.transfer,
+              }.contains(failureStage),
+          isTransferStage: () => failureStage == DownloadFailureReason.transfer,
+          usedAttempts:
+              plan == null ? 0 : math.max(0, video.downloadAttemptsUsed),
+          onAttempt: plan == null
+              ? null
+              : (_, account) async {
+                  checkCurrent();
+                  if (video.attemptedSourceIds.lastOrNull ==
+                      account.accountId) {
+                    return;
+                  }
+                  video = video.copyWith(attemptedSourceIds: [
+                    ...video.attemptedSourceIds,
+                    account.accountId,
+                  ]);
+                  await library.upsertDownload(video);
+                },
+          onFailure: plan == null
+              ? null
+              : (attempts, index) async {
+                  checkCurrent();
+                  final saved = video.sourcePlan!;
+                  video = video.copyWith(
+                      downloadAttemptsUsed: attempts,
+                      sourcePlan: index > saved.startIndex
+                          ? saved.startingAt(index)
+                          : saved);
+                  await library.upsertDownload(video);
+                },
           selectNextAudioRendition: () => selectNextAudio?.call() == true,
           onTransportFailure: () async {
             if (_activeNeedsNetwork) await _refreshConnectivity();
@@ -2318,6 +2483,62 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       _queueOfflineMusicWork(() =>
           _retryDownload(video.profileId, video.videoId, userInitiated: true));
 
+  Future<bool> changeDownloadFormat(DownloadedVideo requested,
+          {required DownloadSourcePlan sourcePlan,
+          required DownloadContainer container,
+          required String quality,
+          required String renditionSelection,
+          String? audioTrackId,
+          String? captionLabel}) =>
+      _queueOfflineMusicWork(() async {
+        await _ready;
+        final library = _library;
+        final id = requested.videoId;
+        bool current() =>
+            _current &&
+            !_switchingProfile &&
+            identical(library, _library) &&
+            library.profileId == requested.profileId &&
+            _activeId != id;
+        final saved = library.getDownloadByVideoId(id);
+        final account = sourcePlan.accountAt(library, sourcePlan.startIndex);
+        if (!current() ||
+            saved == null ||
+            saved != requested ||
+            !saved.needsFormatChoice ||
+            account == null ||
+            !matchesMusicQueueDownloadOwner(
+                library, saved.musicPolicy, account) ||
+            !_deleting.add(id)) {
+          return false;
+        }
+        try {
+          final replacement = saved.copyWith(
+              accountId: account.accountId,
+              sourcePlan: sourcePlan,
+              renditionSelection: renditionSelection,
+              attemptedSourceIds: const [],
+              downloadAttemptsUsed: 0,
+              container: container,
+              quality: quality,
+              audioTrackId: audioTrackId,
+              captionLabel: saved.audioOnly ? null : captionLabel);
+          if (saved.storageUri != null &&
+              saved.extension != replacement.extension) {
+            await storage.deleteDocument(saved.storageUri!);
+          }
+          await _deleteParts(saved);
+          if (!current()) return false;
+          await library.upsertDownload(saved.extension == replacement.extension
+              ? replacement
+              : replacement.copyWith(storageUri: null));
+        } finally {
+          _deleting.remove(id);
+        }
+        await _retryDownload(saved.profileId, id, userInitiated: true);
+        return true;
+      });
+
   /// Preserve the transferred parts and change only a failed audio job's edit choice.
   Future<void> retryWithoutSponsorBlock(DownloadedVideo failed) =>
       _queueOfflineMusicWork(() => _retryDownload(
@@ -2385,6 +2606,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           downloadFailed: false,
           downloadFailureReason: null,
           downloadFailureHttpStatus: null,
+          attemptedSourceIds: const [],
+          downloadAttemptsUsed: 0,
           authenticationRequired: false,
           storageFailed: false));
     }

@@ -1,7 +1,10 @@
+import 'dart:convert';
+
 import 'package:clipious/player/media_source.dart';
 import 'package:clipious/player/models/video_quality.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/video.dart';
 
@@ -9,6 +12,41 @@ import 'music_offline_policy.dart';
 
 /// Stored in the download job's quality field for Music's audio-only action.
 const highestAudioDownloadQuality = 'highest-audio';
+
+/// Format-pick intent instead of expiring URLs or a backend's byte identity.
+String downloadRenditionSelection(DownloadContainer container,
+        AdaptiveFormat? video, AdaptiveFormat? audio, Caption? caption) =>
+    jsonEncode([
+      container.name,
+      video?.qualityLabel,
+      audio?.audioTrack?.id,
+      caption?.label,
+      caption?.languageCode,
+    ]);
+
+({DownloadContainer? container, String? quality, String? audioTrackId})?
+    parseDownloadRenditionSelection(String? value) {
+  if (value == null) return null;
+  try {
+    if (jsonDecode(value)
+        case [
+          final String container,
+          final String? quality,
+          final String? audioTrackId,
+          _,
+          _,
+        ]) {
+      return (
+        container: DownloadContainer.values.asNameMap()[container],
+        quality: quality,
+        audioTrackId: audioTrackId,
+      );
+    }
+  } on FormatException {
+    return null;
+  }
+  return null;
+}
 
 String? downloadMediaUrl(String source, Server server,
     {bool Function(Uri)? admitsCompanion}) {
@@ -196,10 +234,12 @@ class DownloadFormats {
       ..sort((a, b) => (_height(a) ?? 0).compareTo(_height(b) ?? 0));
   }
 
-  AdaptiveFormat? videoFor(String quality, {DownloadContainer? container}) {
+  AdaptiveFormat? videoFor(String quality,
+      {DownloadContainer? container, bool exactOnly = false}) {
     final videos = videoOptions(container: container);
     final exact = videos.where((format) => format.qualityLabel == quality);
     if (exact.isNotEmpty) return exact.first;
+    if (exactOnly) return null;
     final index = preferredVideoQualityIndex(
         videos.map(_height).toList(), videoQualityHeight(quality));
     return index == null ? videos.firstOrNull : videos[index];

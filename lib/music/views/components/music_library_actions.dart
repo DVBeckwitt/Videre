@@ -6,6 +6,7 @@ import 'package:clipious/content_filter/community_models.dart'
     show normalizeChannelId;
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/services/download_notifications.dart';
 import 'package:clipious/downloads/services/download_playback_source.dart';
@@ -39,6 +40,7 @@ import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils.dart'
     show showSafeModalBottomSheet, showSharingSheet;
@@ -312,6 +314,7 @@ class MusicLibrarySession {
       DownloadManagerCubit manager, List<Video> videos,
       {DownloadContainer? container,
       required MusicOfflinePolicy policy,
+      Map<String, DownloadSourcePlan>? sources,
       bool Function()? canStart}) async {
     _requireCurrent();
     var admitted = 0, queued = 0, adopted = 0, existing = 0, conflicts = 0;
@@ -328,8 +331,10 @@ class MusicLibrarySession {
         );
     if (isTv) return result();
     final songs = _unique(videos);
+    if (canStart?.call() == false) return result();
     if ((songs.length > 1 || canStart != null) &&
         songs.any((song) =>
+            (sources == null || sources.containsKey(song.videoId)) &&
             _playlistOwner.getDownloadByVideoId(song.videoId) == null) &&
         !await manager.prepareMusicDownloads()) {
       return result();
@@ -338,6 +343,9 @@ class MusicLibrarySession {
       _requireCurrent();
       if (canStart?.call() == false) break;
       final before = _playlistOwner.getDownloadByVideoId(video.videoId);
+      final source = sources?[video.videoId];
+      final existingOnly = sources != null && source == null;
+      if (existingOnly && before == null) continue;
       if (before != null && !before.audioOnly) {
         conflicts++;
         continue;
@@ -353,7 +361,13 @@ class MusicLibrarySession {
                   order: request.order + index
                 )),
           container: container,
-          video: video);
+          video: video,
+          sourcePlan: source,
+          stillRequested: () =>
+              isCurrent &&
+              canStart?.call() != false &&
+              (!existingOnly ||
+                  _playlistOwner.getDownloadByVideoId(video.videoId) != null));
       _requireCurrent();
       final latest = _playlistOwner.getDownloadByVideoId(video.videoId);
       if (latest?.conflictsWithSponsorChoice(policy.removeSponsorSegments) ==
@@ -381,6 +395,45 @@ class MusicLibrarySession {
     }
     _requireCurrent();
     return result();
+  }
+
+  Future<Map<String, DownloadSourcePlan>> _downloadSources(
+    List<Video> videos, {
+    Server? queueOwner,
+    Server? accountPlaylist,
+  }) async {
+    final sources = <String, DownloadSourcePlan>{};
+    final plans = <(bool, Server?), DownloadSourcePlan>{};
+    for (final video in _unique(videos)) {
+      _requireCurrent();
+      final bound = video.watchSource;
+      final saved = bound?.resolve(_playlistOwner);
+      if (bound != null && saved == null) {
+        throw StateError('The recording account is unavailable.');
+      }
+      final public = accountPlaylist == null && video.canRoutePublicly;
+      final connection = video.playbackConnection ?? video.backendPlayback;
+      final origin = public
+          ? null
+          : saved ??
+              accountPlaylist ??
+              connection?.preferredServer ??
+              queueOwner ??
+              _initial.server;
+      if (origin != null) {
+        final live = _playlistOwner.getAccount(origin.accountId);
+        if (live == null ||
+            cachedMusicOwner(origin) != cachedMusicOwner(live)) {
+          throw StateError('The recording account is unavailable.');
+        }
+      }
+      final key = (public, origin);
+      sources[video.videoId] = plans[key] ??= await DownloadSourcePlan.resolve(
+          _playlistOwner,
+          publicContent: public,
+          originatingAccount: origin);
+    }
+    return sources;
   }
 
   static List<Video> _unique(List<Video> videos) {
@@ -2271,20 +2324,40 @@ class MusicLibraryActions extends StatefulWidget {
 
   static Future<int> download(BuildContext context, List<Video> videos,
       {bool inPlayer = false,
-      bool upcomingQueue = false,
+      Server? queueOwner,
       bool Function()? canDownload}) async {
     videos = videos.where((v) => !isLocalMusicPlaybackId(v.videoId)).toList();
     if (isTv || videos.isEmpty) return 0;
     final session = MusicLibrarySession(context.read<AppCubit>());
     if (!session.isCurrent) return 0;
-    final source = session._initial.server;
     final requiredOwner =
-        upcomingQueue && source != null ? cachedMusicOwner(source) : null;
-    if (upcomingQueue && requiredOwner == null) return 0;
+        queueOwner == null ? null : cachedMusicOwner(queueOwner);
+    if (queueOwner != null && requiredOwner == null) return 0;
     final locals = AppLocalizations.of(context)!;
     try {
+      final newDownloads = videos
+          .where((video) =>
+              session._playlistOwner.getDownloadByVideoId(video.videoId) ==
+              null)
+          .toList();
+      final reference = inPlayer && newDownloads.isNotEmpty
+          ? context.read<PlayerCubit?>()?.playlistReference
+          : null;
+      final accountPlaylist = reference?.kind == PlaylistSourceKind.account
+          ? reference!.resolveServer(session._playlistOwner)
+          : null;
+      final sources = await session._downloadSources(newDownloads,
+          queueOwner: queueOwner, accountPlaylist: accountPlaylist);
+      if (!context.mounted ||
+          !session.isCurrent ||
+          canDownload?.call() == false) {
+        return 0;
+      }
       final options = await DownloadModalSheet.showPlaylistOptions(context,
-          musicAudioOnly: true, inPlayer: inPlayer);
+          musicAudioOnly: true,
+          inPlayer: inPlayer,
+          sourcePlan: sources.values.firstOrNull,
+          existingMusicOnly: sources.isEmpty);
       if (options == null ||
           !context.mounted ||
           !session.isCurrent ||
@@ -2296,10 +2369,13 @@ class MusicLibraryActions extends StatefulWidget {
           container: options.container,
           policy: requiredOwner == null
               ? options.musicPolicy
-              : options.musicPolicy.copyWith(queueRequest: (
-                  sourceOwner: requiredOwner,
-                  order: DateTime.now().microsecondsSinceEpoch,
-                )),
+              : options.musicPolicy.copyWith(
+                  queueAccountId: queueOwner!.accountId,
+                  queueRequest: (
+                      sourceOwner: requiredOwner,
+                      order: DateTime.now().microsecondsSinceEpoch,
+                    )),
+          sources: sources,
           canStart: canDownload);
       if (context.mounted &&
           session.isCurrent &&

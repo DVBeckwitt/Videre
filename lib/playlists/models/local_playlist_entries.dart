@@ -4,11 +4,37 @@ import 'package:uuid/enums.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../videos/models/video.dart';
+import '../../videos/models/watch_video_selection.dart';
 import 'playlist.dart';
 import 'playlist_reference.dart';
 
 final _storedEntryId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 final _migratedEntryId = RegExp(r'^legacy-[a-f0-9-]{36}$');
+
+/// Local settings keep account references separate from remote playlist JSON.
+Playlist decodeStoredLocalPlaylist(Map<String, dynamic> row) {
+  final playlist = Playlist.fromJson(row);
+  final videos = row['videos'];
+  if (!playlist.isLocal || videos is! List) return playlist;
+  return playlist.copyWith(videos: [
+    for (final (index, video) in playlist.videos.indexed)
+      video.copyWith(
+          watchSource: WatchVideoAccount.tryParse(
+              (videos[index] as Map)['watchSource'])),
+  ]);
+}
+
+Map<String, Object?> encodeStoredLocalPlaylist(Playlist playlist) => {
+      ...playlist.toJson(),
+      'videos': [
+        for (final video in playlist.videos)
+          {
+            ...video.toJson(),
+            if (video.watchSource case final source?)
+              'watchSource': source.toJson(),
+          },
+      ],
+    };
 
 String _migrateEntryId(String playlistId, String oldQueueKey, [int salt = 0]) =>
     'legacy-${const Uuid().v5(Namespace.url.value, jsonEncode([

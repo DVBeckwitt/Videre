@@ -71,13 +71,7 @@ String? explicitAudioDownloadFingerprint(IdedVideo? entry) => switch (entry) {
       _ => null,
     };
 
-bool audioPlaybackRouteIsCurrent(BackendPlayback route) {
-  final selected = db.getAccount(route.preferredServer.accountId);
-  return selected != null &&
-      selected.inUse &&
-      !NetworkProxy.instance.isChanging &&
-      route.matchesPlaybackConnection(db, selected);
-}
+bool audioPlaybackRouteIsCurrent(BackendPlayback route) => route.isAdmitted(db);
 
 bool samePreparedAudioSource(
         AudioPlaybackSources? prepared, AudioPlaybackSources active,
@@ -144,9 +138,13 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   final fingerprint = explicitAudioDownloadFingerprint(entry);
   if (CachedMusicPlayback.of(video) case final cached?) {
     final database = db;
-    final server = await database.getCurrentlySelectedServer();
+    final binding = video!.watchSource;
+    final server = binding == null
+        ? await database.getCurrentlySelectedServer()
+        : binding.resolve(database);
     if (!isCurrent() || !identical(database, db)) return null;
-    final identity = cached.source(server, video!.videoId);
+    final identity =
+        server == null ? null : cached.source(server, video.videoId);
     if (identity == null) throw StateError('Cached song is unavailable');
     sources.add(ProgressiveAudioSource(cached.uri, playbackCache: identity));
   } else if (entry != null &&
@@ -245,13 +243,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   } else {
     final alternate = video?.playbackSourceId;
     final isAlternate = alternate is MusicAlternateUpload;
-    final selectedServer = await db.getCurrentlySelectedServer();
+    final playback = video?.backendPlayback ?? video?.playbackConnection;
+    final selectedServer = playback?.activityRoute != null
+        ? playback!.preferredServer
+        : await db.getCurrentlySelectedServer();
     if (!isCurrent()) return null;
     if (qualityRoute != null &&
         !qualityRoute.matchesPlaybackConnection(db, selectedServer)) {
       return null;
     }
-    final playback = video?.backendPlayback ?? video?.playbackConnection;
     if (isAlternate &&
         (kIsWeb ||
             defaultTargetPlatform != TargetPlatform.android ||
@@ -268,7 +268,9 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     final instanceFallback = playback?.isInstanceFallback == true;
     final crossProfile =
         instanceFallback && server.profileId != selectedServer.profileId;
-    final mediaServer = instanceFallback ? server : selectedServer;
+    final mediaServer = instanceFallback || playback?.activityRoute != null
+        ? server
+        : selectedServer;
     if (selectedOriginOnly && instanceFallback) return null;
     playbackRoute = playback ?? BackendPlayback(selectedServer);
     final companions = !isAlternate &&
@@ -295,6 +297,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             server: server,
             audioOnly: true,
             sessionId: sessionId,
+            requireSelectedAccount: playback?.activityRoute == null,
             isCurrent: isCurrent);
     if (!isCurrent()) return null;
     var blockedMediaOrigin = false;

@@ -9,6 +9,7 @@ import 'package:clipious/router.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:clipious/videos/views/tv/components/video_item.dart';
 import 'package:flutter/material.dart';
@@ -237,11 +238,25 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                                                           ),
                                                         ),
                                                         TextButton.icon(
-                                                          onPressed: () => AutoRouter
-                                                                  .of(context)
-                                                              .push(TvVideoRoute(
-                                                                  videoId: video
-                                                                      .videoId)),
+                                                          onPressed: () async {
+                                                            final entry =
+                                                                await cubit
+                                                                    .prepareWatchEntry(
+                                                                        video);
+                                                            if (entry == null ||
+                                                                !context
+                                                                    .mounted) {
+                                                              return;
+                                                            }
+                                                            await AutoRouter.of(
+                                                                    context)
+                                                                .push(TvVideoRoute(
+                                                                    videoId: entry
+                                                                        .videoId,
+                                                                    selection: WatchVideoSelection
+                                                                        .fromVideo(
+                                                                            entry)));
+                                                          },
                                                           icon: const Icon(Icons
                                                               .info_outline),
                                                           label: Text(locals

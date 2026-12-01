@@ -325,7 +325,7 @@ class _MusicSongOperationState extends State<MusicSongOperation>
     bool stillSelected() => identical(_sample, sample) && _continueOperation();
 
     try {
-      final track = await musicCatalogService.getSong(song.videoId,
+      final track = await musicCatalogService.getSongForPlayback(song,
           loadObserver: VideoLoadObserver(isCurrent: current, onRetry: () {}));
       if (!stillSelected()) return;
       final resolved = track.playbackVideo?.preservingMusicMetadataFrom(song);

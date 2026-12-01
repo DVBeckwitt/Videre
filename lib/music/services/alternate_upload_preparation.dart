@@ -25,13 +25,27 @@ extension on InvidiousMusicCatalogService {
     }
 
     try {
+      final connection =
+          original.backendPlayback ?? original.playbackConnection;
+      final source = original.watchSource;
+      final account = source?.resolve(db);
+      if (source != null && account == null) return cancelled;
       final result = await _inSession((api, selected, checkSession) async {
-        final connection =
-            original.backendPlayback ?? original.playbackConnection;
-        if (connection != null && !connection.matches(selected)) {
+        final activity = connection == null &&
+                (original.canRoutePublicly || account != null)
+            ? await ActivityInstanceRoute.resolve(db, InstanceActivity.music,
+                publicContent: original.canRoutePublicly,
+                originatingAccount: account)
+            : null;
+        await checkSession();
+        if (activity != null &&
+            !BackendPlayback(selected).matchesConnection(activity.primary)) {
           return cancelled;
         }
-        final route = connection ?? BackendPlayback(selected);
+        final route = connection ??
+            BackendPlayback(selected,
+                activityRoute:
+                    activity?.requiresScopedPlayback == true ? activity : null);
         final server = route.server;
         final origin = Uri.tryParse(server.url);
         if (origin == null ||
@@ -168,7 +182,11 @@ extension on InvidiousMusicCatalogService {
           }
           rethrow;
         }
-      }, expectedServer: expectedServer);
+      },
+          expectedServer: expectedServer,
+          playbackSource: connection,
+          sourceBound: !original.canRoutePublicly,
+          originatingAccount: account);
       if (!isCurrent()) return cancelled;
       if (!musicVideoAllowed(original)) return exhausted;
       if (result.automatic case final upload?) {

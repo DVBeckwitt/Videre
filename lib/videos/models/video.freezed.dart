@@ -39,7 +39,11 @@ mixin _$Video {
   String? get subCountText;
   bool get allowRatings;
   double? get rating;
-  bool? get isListed;
+  bool?
+      get isListed; // A credential-free account binding from Videre's originating context.
+// API metadata cannot set or replace it.
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  WatchVideoAccount? get watchSource;
   bool? get liveNow;
   String? get hlsUrl;
   @JsonKey(fromJson: _parseAdaptiveFormats)
@@ -146,6 +150,8 @@ mixin _$Video {
             (identical(other.rating, rating) || other.rating == rating) &&
             (identical(other.isListed, isListed) ||
                 other.isListed == isListed) &&
+            (identical(other.watchSource, watchSource) ||
+                other.watchSource == watchSource) &&
             (identical(other.liveNow, liveNow) || other.liveNow == liveNow) &&
             (identical(other.hlsUrl, hlsUrl) || other.hlsUrl == hlsUrl) &&
             const DeepCollectionEquality()
@@ -225,6 +231,7 @@ mixin _$Video {
         allowRatings,
         rating,
         isListed,
+        watchSource,
         liveNow,
         hlsUrl,
         const DeepCollectionEquality().hash(adaptiveFormats),
@@ -256,7 +263,7 @@ mixin _$Video {
 
   @override
   String toString() {
-    return 'Video(videoId: $videoId, viewCount: $viewCount, published: $published, index: $index, indexId: $indexId, publishedText: $publishedText, isUpcoming: $isUpcoming, premiereTimestamp: $premiereTimestamp, dashUrl: $dashUrl, description: $description, descriptionHtml: $descriptionHtml, keywords: $keywords, likeCount: $likeCount, dislikeCount: $dislikeCount, paid: $paid, premium: $premium, isFamilyFriendly: $isFamilyFriendly, allowedRegions: $allowedRegions, genre: $genre, genreUrl: $genreUrl, authorThumbnails: $authorThumbnails, subCountText: $subCountText, allowRatings: $allowRatings, rating: $rating, isListed: $isListed, liveNow: $liveNow, hlsUrl: $hlsUrl, adaptiveFormats: $adaptiveFormats, formatStreams: $formatStreams, captions: $captions, storyboards: $storyboards, chapters: $chapters, recommendedVideos: $recommendedVideos, title: $title, lengthSeconds: $lengthSeconds, author: $author, authorId: $authorId, authorUrl: $authorUrl, videoThumbnails: $videoThumbnails, musicMetadata: $musicMetadata, queueEntryId: $queueEntryId, filtered: $filtered, matchedFilters: $matchedFilters, filterHide: $filterHide, deArrowed: $deArrowed, deArrowThumbnailUrl: $deArrowThumbnailUrl, backendPlayback: $backendPlayback, playbackConnection: $playbackConnection, playbackSourceId: $playbackSourceId, downloadPlaybackOnly: $downloadPlaybackOnly, explicitMusicDownload: $explicitMusicDownload, viewCountText: $viewCountText)';
+    return 'Video(videoId: $videoId, viewCount: $viewCount, published: $published, index: $index, indexId: $indexId, publishedText: $publishedText, isUpcoming: $isUpcoming, premiereTimestamp: $premiereTimestamp, dashUrl: $dashUrl, description: $description, descriptionHtml: $descriptionHtml, keywords: $keywords, likeCount: $likeCount, dislikeCount: $dislikeCount, paid: $paid, premium: $premium, isFamilyFriendly: $isFamilyFriendly, allowedRegions: $allowedRegions, genre: $genre, genreUrl: $genreUrl, authorThumbnails: $authorThumbnails, subCountText: $subCountText, allowRatings: $allowRatings, rating: $rating, isListed: $isListed, watchSource: $watchSource, liveNow: $liveNow, hlsUrl: $hlsUrl, adaptiveFormats: $adaptiveFormats, formatStreams: $formatStreams, captions: $captions, storyboards: $storyboards, chapters: $chapters, recommendedVideos: $recommendedVideos, title: $title, lengthSeconds: $lengthSeconds, author: $author, authorId: $authorId, authorUrl: $authorUrl, videoThumbnails: $videoThumbnails, musicMetadata: $musicMetadata, queueEntryId: $queueEntryId, filtered: $filtered, matchedFilters: $matchedFilters, filterHide: $filterHide, deArrowed: $deArrowed, deArrowThumbnailUrl: $deArrowThumbnailUrl, backendPlayback: $backendPlayback, playbackConnection: $playbackConnection, playbackSourceId: $playbackSourceId, downloadPlaybackOnly: $downloadPlaybackOnly, explicitMusicDownload: $explicitMusicDownload, viewCountText: $viewCountText)';
   }
 }
 
@@ -291,6 +298,8 @@ abstract mixin class $VideoCopyWith<$Res> {
       bool allowRatings,
       double? rating,
       bool? isListed,
+      @JsonKey(includeFromJson: false, includeToJson: false)
+      WatchVideoAccount? watchSource,
       bool? liveNow,
       String? hlsUrl,
       @JsonKey(fromJson: _parseAdaptiveFormats)
@@ -367,6 +376,7 @@ class _$VideoCopyWithImpl<$Res> implements $VideoCopyWith<$Res> {
     Object? allowRatings = null,
     Object? rating = freezed,
     Object? isListed = freezed,
+    Object? watchSource = freezed,
     Object? liveNow = freezed,
     Object? hlsUrl = freezed,
     Object? adaptiveFormats = freezed,
@@ -496,6 +506,10 @@ class _$VideoCopyWithImpl<$Res> implements $VideoCopyWith<$Res> {
           ? _self.isListed
           : isListed // ignore: cast_nullable_to_non_nullable
               as bool?,
+      watchSource: freezed == watchSource
+          ? _self.watchSource
+          : watchSource // ignore: cast_nullable_to_non_nullable
+              as WatchVideoAccount?,
       liveNow: freezed == liveNow
           ? _self.liveNow
           : liveNow // ignore: cast_nullable_to_non_nullable
@@ -636,6 +650,7 @@ class _Video extends Video implements ShareLinks, IdedVideo {
       this.allowRatings = false,
       this.rating,
       this.isListed,
+      @JsonKey(includeFromJson: false, includeToJson: false) this.watchSource,
       this.liveNow,
       this.hlsUrl,
       @JsonKey(fromJson: _parseAdaptiveFormats)
@@ -765,6 +780,11 @@ class _Video extends Video implements ShareLinks, IdedVideo {
   final double? rating;
   @override
   final bool? isListed;
+// A credential-free account binding from Videre's originating context.
+// API metadata cannot set or replace it.
+  @override
+  @JsonKey(includeFromJson: false, includeToJson: false)
+  final WatchVideoAccount? watchSource;
   @override
   final bool? liveNow;
   @override
@@ -959,6 +979,8 @@ class _Video extends Video implements ShareLinks, IdedVideo {
             (identical(other.rating, rating) || other.rating == rating) &&
             (identical(other.isListed, isListed) ||
                 other.isListed == isListed) &&
+            (identical(other.watchSource, watchSource) ||
+                other.watchSource == watchSource) &&
             (identical(other.liveNow, liveNow) || other.liveNow == liveNow) &&
             (identical(other.hlsUrl, hlsUrl) || other.hlsUrl == hlsUrl) &&
             const DeepCollectionEquality()
@@ -1038,6 +1060,7 @@ class _Video extends Video implements ShareLinks, IdedVideo {
         allowRatings,
         rating,
         isListed,
+        watchSource,
         liveNow,
         hlsUrl,
         const DeepCollectionEquality().hash(_adaptiveFormats),
@@ -1069,7 +1092,7 @@ class _Video extends Video implements ShareLinks, IdedVideo {
 
   @override
   String toString() {
-    return 'Video(videoId: $videoId, viewCount: $viewCount, published: $published, index: $index, indexId: $indexId, publishedText: $publishedText, isUpcoming: $isUpcoming, premiereTimestamp: $premiereTimestamp, dashUrl: $dashUrl, description: $description, descriptionHtml: $descriptionHtml, keywords: $keywords, likeCount: $likeCount, dislikeCount: $dislikeCount, paid: $paid, premium: $premium, isFamilyFriendly: $isFamilyFriendly, allowedRegions: $allowedRegions, genre: $genre, genreUrl: $genreUrl, authorThumbnails: $authorThumbnails, subCountText: $subCountText, allowRatings: $allowRatings, rating: $rating, isListed: $isListed, liveNow: $liveNow, hlsUrl: $hlsUrl, adaptiveFormats: $adaptiveFormats, formatStreams: $formatStreams, captions: $captions, storyboards: $storyboards, chapters: $chapters, recommendedVideos: $recommendedVideos, title: $title, lengthSeconds: $lengthSeconds, author: $author, authorId: $authorId, authorUrl: $authorUrl, videoThumbnails: $videoThumbnails, musicMetadata: $musicMetadata, queueEntryId: $queueEntryId, filtered: $filtered, matchedFilters: $matchedFilters, filterHide: $filterHide, deArrowed: $deArrowed, deArrowThumbnailUrl: $deArrowThumbnailUrl, backendPlayback: $backendPlayback, playbackConnection: $playbackConnection, playbackSourceId: $playbackSourceId, downloadPlaybackOnly: $downloadPlaybackOnly, explicitMusicDownload: $explicitMusicDownload, viewCountText: $viewCountText)';
+    return 'Video(videoId: $videoId, viewCount: $viewCount, published: $published, index: $index, indexId: $indexId, publishedText: $publishedText, isUpcoming: $isUpcoming, premiereTimestamp: $premiereTimestamp, dashUrl: $dashUrl, description: $description, descriptionHtml: $descriptionHtml, keywords: $keywords, likeCount: $likeCount, dislikeCount: $dislikeCount, paid: $paid, premium: $premium, isFamilyFriendly: $isFamilyFriendly, allowedRegions: $allowedRegions, genre: $genre, genreUrl: $genreUrl, authorThumbnails: $authorThumbnails, subCountText: $subCountText, allowRatings: $allowRatings, rating: $rating, isListed: $isListed, watchSource: $watchSource, liveNow: $liveNow, hlsUrl: $hlsUrl, adaptiveFormats: $adaptiveFormats, formatStreams: $formatStreams, captions: $captions, storyboards: $storyboards, chapters: $chapters, recommendedVideos: $recommendedVideos, title: $title, lengthSeconds: $lengthSeconds, author: $author, authorId: $authorId, authorUrl: $authorUrl, videoThumbnails: $videoThumbnails, musicMetadata: $musicMetadata, queueEntryId: $queueEntryId, filtered: $filtered, matchedFilters: $matchedFilters, filterHide: $filterHide, deArrowed: $deArrowed, deArrowThumbnailUrl: $deArrowThumbnailUrl, backendPlayback: $backendPlayback, playbackConnection: $playbackConnection, playbackSourceId: $playbackSourceId, downloadPlaybackOnly: $downloadPlaybackOnly, explicitMusicDownload: $explicitMusicDownload, viewCountText: $viewCountText)';
   }
 }
 
@@ -1105,6 +1128,8 @@ abstract mixin class _$VideoCopyWith<$Res> implements $VideoCopyWith<$Res> {
       bool allowRatings,
       double? rating,
       bool? isListed,
+      @JsonKey(includeFromJson: false, includeToJson: false)
+      WatchVideoAccount? watchSource,
       bool? liveNow,
       String? hlsUrl,
       @JsonKey(fromJson: _parseAdaptiveFormats)
@@ -1181,6 +1206,7 @@ class __$VideoCopyWithImpl<$Res> implements _$VideoCopyWith<$Res> {
     Object? allowRatings = null,
     Object? rating = freezed,
     Object? isListed = freezed,
+    Object? watchSource = freezed,
     Object? liveNow = freezed,
     Object? hlsUrl = freezed,
     Object? adaptiveFormats = freezed,
@@ -1310,6 +1336,10 @@ class __$VideoCopyWithImpl<$Res> implements _$VideoCopyWith<$Res> {
           ? _self.isListed
           : isListed // ignore: cast_nullable_to_non_nullable
               as bool?,
+      watchSource: freezed == watchSource
+          ? _self.watchSource
+          : watchSource // ignore: cast_nullable_to_non_nullable
+              as WatchVideoAccount?,
       liveNow: freezed == liveNow
           ? _self.liveNow
           : liveNow // ignore: cast_nullable_to_non_nullable

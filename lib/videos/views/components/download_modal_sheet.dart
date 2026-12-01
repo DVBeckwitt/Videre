@@ -1,5 +1,7 @@
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
+import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
@@ -8,6 +10,7 @@ import 'package:clipious/downloads/views/components/download_retry_time.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/pretty_bytes.dart';
@@ -21,27 +24,35 @@ class PlaylistDownloadOptions {
   final String quality;
   final DownloadContainer? container;
   final MusicOfflinePolicy musicPolicy;
+  final DownloadSourcePlan? sourcePlan;
 
   const PlaylistDownloadOptions(
       {this.audioOnly = false,
       this.quality = '720p',
       this.container,
-      this.musicPolicy = const MusicOfflinePolicy()});
+      this.musicPolicy = const MusicOfflinePolicy(),
+      this.sourcePlan});
 }
 
 class DownloadModalSheet extends StatefulWidget {
   final Video video;
   final Function()? onDownload;
   final Function(bool isDownloadStarted)? onDownloadStarted;
+  final DownloadSourcePlan? sourcePlan;
+  final DownloadedVideo? formatChange;
 
   const DownloadModalSheet(
       {super.key,
       required this.video,
       this.onDownloadStarted,
-      this.onDownload});
+      this.onDownload,
+      this.sourcePlan,
+      this.formatChange});
 
   static void showVideoModalSheet(BuildContext context, Video video,
       {bool inPlayer = false,
+      DownloadSourcePlan? sourcePlan,
+      DownloadedVideo? formatChange,
       Function(bool isDownloadStarted)? onDownloadStarted,
       Function()? onDownload}) {
     showSafeModalBottomSheet<void>(
@@ -51,6 +62,8 @@ class DownloadModalSheet extends StatefulWidget {
         builder: (_) {
           final sheet = DownloadModalSheet(
             video: video,
+            sourcePlan: sourcePlan,
+            formatChange: formatChange,
             onDownload: onDownload,
             onDownloadStarted: onDownloadStarted,
           );
@@ -62,11 +75,30 @@ class DownloadModalSheet extends StatefulWidget {
       BuildContext context,
       {bool musicAudioOnly = false,
       bool inPlayer = false,
+      bool publicContent = false,
+      Server? originatingAccount,
+      DownloadSourcePlan? sourcePlan,
+      bool existingMusicOnly = false,
       MusicOfflinePolicy initialMusicPolicy =
           const MusicOfflinePolicy()}) async {
+    assert(!existingMusicOnly || musicAudioOnly && sourcePlan == null);
     final source = db;
     final profileId = db.profileId;
-    final accounts = source.getServers();
+    final requiresSelected =
+        sourcePlan == null && !publicContent && originatingAccount == null;
+    final owner = source.forProfile(profileId);
+    final plan = existingMusicOnly
+        ? null
+        : sourcePlan ??
+            await DownloadSourcePlan.resolve(owner,
+                publicContent: publicContent,
+                originatingAccount: originatingAccount);
+    if (!context.mounted ||
+        !identical(source, db) ||
+        profileId != db.profileId ||
+        plan != null && plan.accountAt(owner, plan.startIndex) == null) {
+      return null;
+    }
     final options = await showSafeModalBottomSheet<PlaylistDownloadOptions>(
         isScrollControlled: true,
         showDragHandle: true,
@@ -85,12 +117,16 @@ class DownloadModalSheet extends StatefulWidget {
         profileId != db.profileId) {
       return null;
     }
-    final before = await accounts;
-    final after = await source.getServers();
-    if (profileId != db.profileId || !identical(source, db)) return null;
-    final previous = before.where((server) => server.inUse).firstOrNull;
-    final current = after.where((server) => server.inUse).firstOrNull;
-    return previous?.accountId == current?.accountId ? options : null;
+    if (plan != null) {
+      final current = plan.accountAt(owner, plan.startIndex);
+      if (current == null || (requiresSelected && !current.inUse)) return null;
+    }
+    return PlaylistDownloadOptions(
+        audioOnly: options.audioOnly,
+        quality: options.quality,
+        container: options.container,
+        musicPolicy: options.musicPolicy,
+        sourcePlan: plan);
   }
 
   @override
@@ -98,30 +134,56 @@ class DownloadModalSheet extends StatefulWidget {
 }
 
 class _DownloadModalSheetState extends State<DownloadModalSheet> {
-  var _audioPolicy = const MusicOfflinePolicy();
+  late var _audioPolicy =
+      widget.formatChange?.musicPolicy ?? const MusicOfflinePolicy();
 
   Future<void> _downloadVideo(
       BuildContext context, DownloadModalSheetState state) async {
     final manager = context.read<DownloadManagerCubit>();
     final locals = AppLocalizations.of(context)!;
-    if (!await context.read<DownloadModalSheetCubit>().canStartDownload() ||
-        !context.mounted) {
+    final cubit = context.read<DownloadModalSheetCubit>();
+    if (!await cubit.canStartDownload() || !context.mounted) {
       return;
     }
-    final videoId = widget.video.videoId;
+    final plan = cubit.transferPlan;
+    final container = cubit.resolvedContainer;
+    final selection = cubit.renditionSelection;
+    if (plan == null || container == null || selection == null) return;
+    final video = widget.video;
+    final videoId = video.videoId;
     final source = db;
     final owner = source.forProfile(source.profileId);
     final onDownloadStarted = widget.onDownloadStarted;
+    final formatChange = widget.formatChange;
     widget.onDownload?.call();
     Navigator.of(context).pop();
     try {
+      if (formatChange case final job?) {
+        final changed = await manager.changeDownloadFormat(job,
+            sourcePlan: plan,
+            container: container,
+            quality: state.quality,
+            audioTrackId: state.audioTrackId,
+            captionLabel: state.captionLabel,
+            renditionSelection: selection);
+        if (!changed &&
+            identical(source, db) &&
+            db.profileId == owner.profileId) {
+          scaffoldKey.currentState?.showSnackBar(
+              SnackBar(content: Text(locals.itemlistErrorGeneric)));
+        }
+        return;
+      }
       final added = await manager.addDownload(videoId,
           audioOnly: state.audioOnly,
           musicPolicy: state.audioOnly ? _audioPolicy : null,
           quality: state.quality,
-          container: state.container,
+          container: container,
           audioTrackId: state.audioTrackId,
-          captionLabel: state.captionLabel);
+          captionLabel: state.captionLabel,
+          video: video,
+          sourcePlan: plan,
+          renditionSelection: selection);
       if (identical(source, db) && db.profileId == owner.profileId) {
         final existing = owner.getDownloadByVideoId(videoId);
         final conflict = state.audioOnly &&
@@ -148,7 +210,11 @@ class _DownloadModalSheetState extends State<DownloadModalSheet> {
     final locals = AppLocalizations.of(context)!;
     return BlocProvider(
       create: (_) => DownloadModalSheetCubit(
-          const DownloadModalSheetState(), widget.video),
+          DownloadModalSheetState(
+              audioOnly: widget.formatChange?.audioOnly ?? false),
+          widget.video,
+          sourcePlan: widget.sourcePlan,
+          lockVideoOnly: widget.formatChange?.audioOnly == false),
       child: BlocBuilder<DownloadModalSheetCubit, DownloadModalSheetState>(
           builder: (context, state) {
         final cubit = context.read<DownloadModalSheetCubit>();
@@ -200,14 +266,20 @@ class _DownloadModalSheetState extends State<DownloadModalSheet> {
           ]);
         }
         return sheet([
+          if (cubit.account case final account?)
+            Text(locals.downloadSourceName(account.name.trim().isEmpty
+                ? Uri.parse(account.url).host
+                : account.name)),
           if (state.audioTrackDiscoveryFailed)
             Text(locals.downloadAudioLanguagesUnavailable),
           SwitchListTile(
               contentPadding: EdgeInsets.zero,
               title: Text(locals.videoDownloadAudioOnly),
               value: state.audioOnly,
-              onChanged: !cubit.canSelectVideo ? null : cubit.setAudioOnly),
-          if (state.audioOnly)
+              onChanged: !cubit.canSelectVideo || widget.formatChange != null
+                  ? null
+                  : cubit.setAudioOnly),
+          if (state.audioOnly && widget.formatChange == null)
             _SponsorBlockDownloadChoice(
                 policy: _audioPolicy,
                 onChanged: (policy) => setState(() => _audioPolicy = policy)),
@@ -488,6 +560,14 @@ class _PlaylistDownloadSheetState extends State<_PlaylistDownloadSheet> {
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     return _SheetBody(
+        action: FilledButton.icon(
+            onPressed: () => Navigator.of(context).pop(PlaylistDownloadOptions(
+                audioOnly: _audioOnly,
+                quality: _quality,
+                container: _container,
+                musicPolicy: _musicPolicy)),
+            icon: const Icon(Icons.download),
+            label: Text(locals.download)),
         children: [
           Text(
               widget.musicAudioOnly
@@ -541,14 +621,6 @@ class _PlaylistDownloadSheetState extends State<_PlaylistDownloadSheet> {
           Text(widget.musicAudioOnly
               ? locals.musicDownloadQualityHelp
               : locals.downloadPlaylistQualityHelp),
-        ],
-        action: FilledButton.icon(
-            onPressed: () => Navigator.of(context).pop(PlaylistDownloadOptions(
-                audioOnly: _audioOnly,
-                quality: _quality,
-                container: _container,
-                musicPolicy: _musicPolicy)),
-            icon: const Icon(Icons.download),
-            label: Text(locals.download)));
+        ]);
   }
 }
