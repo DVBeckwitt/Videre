@@ -57,12 +57,15 @@ class FlowWatchSidePane extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
                       child: content,
                     )
-                  : content is CommentsContainer
-                      ? CommentsPanelDismissal(
+                  : switch (content) {
+                      CommentsContainer() => CommentsPanelDismissal(
                           onDismiss: onClose,
                           child: content,
-                        )
-                      : content,
+                        ),
+                      VideoQueue() =>
+                        VideoQueue(key: content.key, onDismiss: onClose),
+                      _ => content,
+                    },
             ),
           ],
         ),

@@ -208,10 +208,17 @@ class _ExpandedPlayerState extends State<ExpandedPlayer> {
                             if (!distractionFree)
                               SingleChildScrollView(
                                   child: RecommendedVideos(video: video)),
-                            const VideoQueue(),
+                            VideoQueue(
+                              onDismiss: controller.isPip
+                                  ? null
+                                  : () => player.selectTab(0),
+                            ),
                           ],
                         )
-                      : const VideoQueue(),
+                      : VideoQueue(
+                          onDismiss:
+                              controller.isPip ? null : player.showMiniPlayer,
+                        ),
                 ),
               ),
             ),

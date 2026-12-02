@@ -265,6 +265,7 @@ class MusicPlayerOpening extends StatelessWidget {
 class _MusicPlayerState extends State<MusicPlayer>
     with SingleTickerProviderStateMixin {
   bool? _queueVisibility;
+  bool _wideQueueVisible = true;
   late final AnimationController _queueMotion;
   bool _draggingQueue = false;
   // The cover and its active inline video move between columns as the queue
@@ -297,6 +298,15 @@ class _MusicPlayerState extends State<MusicPlayer>
       if (!mounted || _queueVisibility != visible) return;
       (visible ? _closeQueueFocus : _queueButtonFocus).requestFocus();
     });
+  }
+
+  void _setWideQueueVisible(bool visible) {
+    setState(() => _wideQueueVisible = visible);
+    if (!visible) {
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && !_wideQueueVisible) _queueButtonFocus.requestFocus();
+      });
+    }
   }
 
   void _settleQueue(bool open) {
@@ -429,10 +439,12 @@ class _MusicPlayerState extends State<MusicPlayer>
     );
     final view = LayoutBuilder(builder: (context, constraints) {
       final wide = constraints.maxWidth >= 640 && constraints.maxHeight >= 480;
-      final fixedQueue = wide && !widget.television;
-      final showQueue = fixedQueue || _queueVisibility == true;
+      final wideTouch = wide && !widget.television;
+      final showQueue =
+          wideTouch ? _wideQueueVisible : _queueVisibility == true;
       final sideQueue = wide && showQueue;
-      final interactiveArtwork = sideQueue || (!showQueue && !_draggingQueue);
+      final interactiveArtwork =
+          wideTouch || sideQueue || (!showQueue && !_draggingQueue);
       final swipeToMinimize = !widget.television &&
           activeProfile &&
           interactiveArtwork &&
@@ -452,7 +464,8 @@ class _MusicPlayerState extends State<MusicPlayer>
           !state.isHidden &&
           !state.isClosing &&
           (!showQueue || sideQueue);
-      final shortLandscape = !sideQueue &&
+      final shortLandscape = !wideTouch &&
+          !sideQueue &&
           constraints.maxWidth >= 480 &&
           constraints.maxWidth > constraints.maxHeight;
       final portraitPhone = !wide && !shortLandscape && !widget.television;
@@ -901,10 +914,19 @@ class _MusicPlayerState extends State<MusicPlayer>
                                   ]));
                         }))),
               ));
-      if (fixedQueue) {
+      if (wideTouch) {
         return MusicWidePlayerLayout(
           nowPlaying: nowPlaying,
-          queue: const MusicQueue(),
+          queue: showQueue
+              ? MusicQueue(onSwipeDown: () => _setWideQueueVisible(false))
+              : null,
+          reopenQueue: IconButton.filledTonal(
+            key: const ValueKey('music-player-queue'),
+            focusNode: _queueButtonFocus,
+            tooltip: locals.musicQueue,
+            onPressed: () => _setWideQueueVisible(true),
+            icon: const Icon(Icons.queue_music),
+          ),
         );
       }
       final swipeQueue = !widget.television && !shortLandscape;
@@ -954,7 +976,13 @@ class _MusicPlayerState extends State<MusicPlayer>
           )
         else
           queueHeader,
-        Expanded(child: MusicQueue(television: widget.television)),
+        Expanded(
+          child: MusicQueue(
+            television: widget.television,
+            onSwipeDown:
+                widget.television ? null : () => _setQueueVisible(false),
+          ),
+        ),
       ]);
       Widget interceptBack(Widget child, {bool active = true}) =>
           PlayerModalBackHandler(
@@ -2256,8 +2284,9 @@ class _MusicSleepCountdownState extends State<_MusicSleepCountdown> {
 /// and occurrence IDs still owning each playback command.
 class MusicQueue extends StatefulWidget {
   final bool television;
+  final VoidCallback? onSwipeDown;
 
-  const MusicQueue({super.key, this.television = false});
+  const MusicQueue({super.key, this.television = false, this.onSwipeDown});
 
   @override
   State<MusicQueue> createState() => _MusicQueueState();
@@ -3051,8 +3080,10 @@ class _MusicQueueState extends State<MusicQueue> {
       }
     }
 
+    final dismiss = widget.onSwipeDown;
     final list = ReorderableListView.builder(
       buildDefaultDragHandles: false,
+      physics: dismiss == null ? null : const AlwaysScrollableScrollPhysics(),
       scrollController: _scroll,
       itemExtent: extent,
       footer: hasDevice ? null : const PlaylistLoadingNotice(),
@@ -3820,7 +3851,12 @@ class _MusicQueueState extends State<MusicQueue> {
               if (notice.depth == 0) _scheduleFollow();
               return false;
             },
-            child: list,
+            child: dismiss == null
+                ? list
+                : MinimizeOnSwipeDown.scrollablePanel(
+                    onSwipeDown: dismiss,
+                    child: list,
+                  ),
           ),
         ),
       ),

@@ -16,6 +16,7 @@ class _QueuePlayer extends Cubit<PlayerState> implements PlayerCubit {
   _QueuePlayer(super.initialState);
 
   final removed = <String>[];
+  final moved = <String>[];
 
   @override
   final playlistLoadingRevision = ValueNotifier(0);
@@ -40,6 +41,10 @@ class _QueuePlayer extends Cubit<PlayerState> implements PlayerCubit {
   void removeVideoFromQueue(String queueId) => removed.add(queueId);
 
   @override
+  void moveQueueOccurrence(String movedId, {String? beforeId}) =>
+      moved.add(movedId);
+
+  @override
   Future<void> close() {
     playlistLoadingRevision.dispose();
     return super.close();
@@ -54,6 +59,64 @@ void main() {
 
   setUp(() async => db = await SembastSqfDb.createInMemory());
   tearDown(() => db.close());
+
+  testWidgets('queue flick preserves horizontal drags, scrolling and reorder',
+      (tester) async {
+    final videos = [
+      for (var index = 0; index < 20; index++)
+        Video(videoId: 'video-$index', title: 'Video $index'),
+    ];
+    final player = _QueuePlayer(PlayerState.init(videos).copyWith(
+      currentlyPlaying: videos.first,
+      playQueue: ListQueue.of(videos.skip(1).map((video) => video.videoId)),
+    ));
+    addTearDown(player.close);
+    var dismissals = 0;
+    await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+      value: player,
+      child: MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+          body: ServerScope(
+            server: null,
+            child: VideoQueue(onDismiss: () => dismissals++),
+          ),
+        ),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final list = find.byType(Scrollable);
+    final position = tester.state<ScrollableState>(list).position;
+    final start = tester.getTopLeft(list) + const Offset(18, 70);
+    await tester.flingFrom(start, const Offset(90, 24), 1150);
+    await tester.pumpAndSettle();
+    expect(dismissals, 0);
+
+    final nextRow = find.byKey(ValueKey(videos[1].videoId));
+    final handle = find.descendant(
+      of: nextRow,
+      matching: find.byType(ReorderableDragStartListener),
+    );
+    await tester.fling(
+        handle, Offset(0, tester.getSize(nextRow).height * 1.2), 1150);
+    await tester.pumpAndSettle();
+    expect(player.moved, [videos[1].videoId]);
+    expect(dismissals, 0);
+
+    await tester.dragFrom(start, const Offset(0, -110));
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(position.minScrollExtent));
+    await tester.flingFrom(start, const Offset(0, 190), 1150);
+    await tester.pumpAndSettle();
+    expect(position.pixels, position.minScrollExtent);
+    expect(dismissals, 0);
+
+    await tester.flingFrom(start, const Offset(0, 62), 1150);
+    await tester.pumpAndSettle();
+    expect(dismissals, 1);
+  });
 
   for (final advance in [false, true]) {
     testWidgets(

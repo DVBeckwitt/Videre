@@ -134,7 +134,11 @@ class _ExpandedSideBarState extends State<ExpandedSideBar>
                             if (!distractionFreeMode)
                               SingleChildScrollView(
                                   child: RecommendedVideos(video: video)),
-                            const VideoQueue(),
+                            VideoQueue(
+                              onDismiss: controller.isPip
+                                  ? null
+                                  : () => player.selectTab(0),
+                            ),
                           ]),
                     ),
                   )
