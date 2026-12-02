@@ -13,6 +13,41 @@ import '../../videos/models/video.dart';
 import '../models/download_formats.dart';
 import '../models/downloaded_video.dart';
 
+/// Retain chapters from an admitted online source for a matching legacy file.
+Future<void> backfillLegacyDownloadChapters(
+    IDbClient library, Video video) async {
+  if (video.downloadPlaybackOnly ||
+      video.liveNow == true ||
+      video.isUpcoming == true) {
+    return;
+  }
+  final connection = video.playbackConnection ?? video.backendPlayback;
+  if (connection == null || !connection.isAdmitted(library)) return;
+  final server = connection.server;
+  final saved = library.getDownloadByVideoId(video.videoId);
+  if (saved == null ||
+      !saved.canBackfillChapters ||
+      saved.profileId != server.profileId ||
+      saved.lengthSeconds != video.lengthSeconds ||
+      (saved.accountId == null
+          ? !video.canRoutePublicly
+          : saved.accountId != server.accountId)) {
+    return;
+  }
+  final proof = saved.playbackProvenance;
+  if (proof != null &&
+      (proof.contentId != video.videoId ||
+          proof.profileId != server.profileId ||
+          proof.accountId != server.accountId ||
+          proof.origin != Uri.parse(server.url).origin)) {
+    return;
+  }
+  final chapters = video.chaptersFor(Duration(seconds: saved.lengthSeconds));
+  if (chapters.isNotEmpty) {
+    await library.backfillDownloadChapters(saved, chapters);
+  }
+}
+
 /// A complete local rendition, never a byte-range alias for a remote stream.
 class DownloadPlaybackSource {
   final String uri;

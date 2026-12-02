@@ -17,6 +17,7 @@ import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/views/components/watch_chapter_list.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -625,29 +626,27 @@ class _TvTransportControls extends StatelessWidget {
       final targets = player.fullscreenChapterTargets;
       return (previous: targets.previous != null, next: targets.next != null);
     });
+    final hasOfflineChapters =
+        context.select((PlayerCubit player) => player.canOpenOfflineChapters);
     final locals = AppLocalizations.of(context)!;
     final player = context.read<PlayerCubit>();
     final controls = context.read<TvPlayerControlsCubit>();
 
-    Widget chapterButton(
-      String label, {
-      required bool forward,
-      required bool enabled,
-    }) {
-      void activate() {
-        if (player.skipFullscreenChapter(forward: forward)) controls.showUi();
-      }
+    void skipChapter(bool forward) {
+      if (player.skipFullscreenChapter(forward: forward)) controls.showUi();
+    }
 
+    Widget chapterButton(String label, VoidCallback? activate) {
       return Semantics(
         button: true,
-        enabled: enabled,
-        onTap: enabled ? activate : null,
+        enabled: activate != null,
+        onTap: activate,
         child: IntrinsicWidth(
           child: Opacity(
-            opacity: enabled ? 1 : 0.5,
+            opacity: activate == null ? 0.5 : 1,
             child: TvButton(
               unfocusedColor: Colors.transparent,
-              onPressed: enabled ? (_) => activate() : null,
+              onPressed: activate == null ? null : (_) => activate(),
               child: Padding(
                 padding:
                     const EdgeInsets.symmetric(horizontal: 12, vertical: 8),
@@ -663,21 +662,26 @@ class _TvTransportControls extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (targets.previous || targets.next)
+          if (targets.previous || targets.next || hasOfflineChapters)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: Wrap(
                 spacing: 8,
                 children: [
+                  if (hasOfflineChapters)
+                    chapterButton(
+                      locals.videoChapters,
+                      () => controls.showChapterList(
+                        () => WatchChapterList.showOffline(context, tv: true),
+                      ),
+                    ),
                   chapterButton(
                     locals.previousChapter,
-                    forward: false,
-                    enabled: targets.previous,
+                    targets.previous ? () => skipChapter(false) : null,
                   ),
                   chapterButton(
                     locals.nextChapter,
-                    forward: true,
-                    enabled: targets.next,
+                    targets.next ? () => skipChapter(true) : null,
                   ),
                 ],
               ),

@@ -8,20 +8,24 @@ import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/download_playback_source.dart';
 import 'package:clipious/downloads/services/download_storage.dart';
 import 'package:clipious/home/services/offline_video_downloads.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/no_server_selected.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/models/image_object.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
+import 'package:sembast/sembast.dart';
 
 const _server = Server(
     url: 'https://inv.example',
@@ -230,6 +234,84 @@ void main() {
     messenger.setMockMethodCallHandler(storageChannel, null);
     debugDefaultTargetPlatformOverride = null;
     await documents.delete(recursive: true);
+  });
+
+  test(
+      'matching online metadata backfills a legacy record without rewriting media',
+      () async {
+    final library = await SembastSqfDb.createInMemory();
+    addTearDown(library.close);
+    await library.useServer(_server.copyWith(profileId: library.profileId));
+    final server = await library.getCurrentlySelectedServer();
+    final legacy = _saved(audioOnly: false).copyWith(
+        profileId: library.profileId,
+        accountId: server.accountId,
+        playbackProvenance: null);
+    final file = File(await legacy.downloadPath);
+    await file.parent.create(recursive: true);
+    await file.writeAsBytes([3, 1, 4]);
+    await library.downloadedVideosStore
+        .record(legacy.videoId)
+        .put(library.db, legacy.toJson()..remove('chapters'));
+    expect(library.getDownloadByVideoId(legacy.videoId)!.chapters, isNull);
+    final online = _content().copyWith(
+      isListed: true,
+      playbackConnection: BackendPlayback(server),
+      description: '0:00 Introduction\n0:30 Topic',
+    );
+
+    for (final rejected in [
+      online.copyWith(lengthSeconds: 239),
+      online.copyWith(downloadPlaybackOnly: true),
+      online.copyWith(liveNow: true),
+    ]) {
+      await backfillLegacyDownloadChapters(library, rejected);
+      expect(library.getDownloadByVideoId(legacy.videoId)!.chapters, isNull);
+    }
+    await backfillLegacyDownloadChapters(library, online);
+    await library.upsertDownload(legacy.copyWith(title: 'Renamed'));
+    await backfillLegacyDownloadChapters(
+        library, online.copyWith(description: '0:00 Stale\n1:00 Different'));
+    final saved = library.getDownloadByVideoId(legacy.videoId)!;
+    expect(saved.title, 'Renamed');
+    expect(saved.chapters!.map((chapter) => (chapter.title, chapter.start)), [
+      ('Introduction', Duration.zero),
+      ('Topic', const Duration(seconds: 30))
+    ]);
+    expect(await file.readAsBytes(), [3, 1, 4]);
+  });
+
+  test('chapter backfill never affects a different account or replacement',
+      () async {
+    final library = await SembastSqfDb.createInMemory();
+    addTearDown(library.close);
+    await library.useServer(_server.copyWith(profileId: library.profileId));
+    final server = await library.getCurrentlySelectedServer();
+    final legacy = _saved(audioOnly: false).copyWith(
+        profileId: library.profileId,
+        accountId: 'original-account',
+        playbackProvenance: null);
+    final online = _content().copyWith(
+      isListed: true,
+      playbackConnection: BackendPlayback(server),
+      description: '0:00 Opening\n0:30 Topic',
+    );
+    await library.upsertDownload(legacy);
+    await backfillLegacyDownloadChapters(library, online);
+    expect(library.getDownloadByVideoId(legacy.videoId)!.chapters, isNull);
+
+    final replacement = legacy.copyWith(
+      storageUri: 'content://provider/replacement',
+      accountId: server.accountId,
+      chapters: const [],
+    );
+    await library.upsertDownload(replacement);
+    const staleChapters = [
+      VideoChapter(title: 'Stale', start: Duration(seconds: 1))
+    ];
+    await library.backfillDownloadChapters(legacy, staleChapters);
+    await backfillLegacyDownloadChapters(library, online);
+    expect(library.getDownloadByVideoId(legacy.videoId)!.chapters, isEmpty);
   });
 
   test('optional preparation skips account lookup without usable provenance',

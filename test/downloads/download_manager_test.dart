@@ -41,6 +41,7 @@ import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/db/dearrow_cache.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
@@ -2499,7 +2500,8 @@ void main() {
   });
 
   for (final container in DownloadContainer.values) {
-    test('selected subtitles are embedded in $container and staging is removed',
+    test(
+        'subtitles and chapters are embedded in $container and staging is removed',
         () async {
       const muxChannel = MethodChannel('flutter.arthenica.com/ffmpeg_kit');
       const muxEvents = MethodChannel('flutter.arthenica.com/ffmpeg_kit_event');
@@ -2527,6 +2529,15 @@ void main() {
       service = _DownloadService(
           (id) async => Video(
               videoId: id,
+              lengthSeconds: 60,
+              description: '0:00 Description intro\n0:15 Description topic',
+              chapters: isMp4
+                  ? const [
+                      VideoChapter(
+                          title: 'Server chapter',
+                          start: Duration(seconds: 10)),
+                    ]
+                  : const [],
               adaptiveFormats: [track(true), track(false)],
               captions: [Caption('Spanish', 'es', '/captions')]),
           captions: (id, caption, server) async {
@@ -2537,6 +2548,7 @@ void main() {
       });
       late List<String> arguments;
       String? subtitlePath;
+      String? chapterPath;
       messenger.setMockMethodCallHandler(muxEvents, (_) async => null);
       messenger.setMockMethodCallHandler(muxChannel, (call) async {
         switch (call.method) {
@@ -2545,6 +2557,15 @@ void main() {
             subtitlePath =
                 arguments.firstWhere((arg) => arg.endsWith('.caption.vtt'));
             expect(await File(subtitlePath!).readAsString(), vtt);
+            chapterPath = arguments
+                .firstWhere((arg) => arg.endsWith('.chapters.ffmetadata'));
+            final metadata = await File(chapterPath!).readAsString();
+            expect(
+                metadata,
+                isMp4
+                    ? contains('START=10000\nEND=60000\ntitle=Server chapter')
+                    : contains(
+                        'START=15000\nEND=60000\ntitle=Description topic'));
             return {'sessionId': 1};
           case 'ffmpegSessionExecute':
             await File(arguments.last).writeAsBytes([1, 2, 3, 4]);
@@ -2576,10 +2597,18 @@ void main() {
             '-map',
             '2:s:0',
             '-c:s',
-            isMp4 ? 'mov_text' : 'webvtt'
+            isMp4 ? 'mov_text' : 'webvtt',
           ]));
+      expect(arguments, containsAllInOrder(['-map_chapters', '3']));
       expect(await File(subtitlePath!).exists(), isFalse);
-      final saved = manager.state.videos.single;
+      expect(await File(chapterPath!).exists(), isFalse);
+      final saved = db.getDownloadByVideoId(video.videoId)!;
+      expect(
+          saved.chapters!
+              .map((chapter) => (chapter.start.inSeconds, chapter.title)),
+          isMp4
+              ? [(10, 'Server chapter')]
+              : [(0, 'Description intro'), (15, 'Description topic')]);
       final offlineSubtitles = File(await saved.subtitlePath);
       expect(await offlineSubtitles.readAsString(), vtt);
       await manager.deleteVideo(saved);
@@ -4701,6 +4730,7 @@ void main() {
 
   for (final outcome in [
     'third succeeds',
+    'video succeeds with backup chapters',
     'budget exhausted',
     'format differs'
   ]) {
@@ -4724,6 +4754,8 @@ void main() {
       await db.upsertServer(backup);
       await db.upsertServer(third);
       final needsChoice = outcome == 'format differs';
+      final withVideo = outcome == 'video succeeds with backup chapters';
+      final succeeds = outcome == 'third succeeds' || withVideo;
       await InstanceActivityPreferences.save(
           db,
           InstanceActivity.downloads,
@@ -4734,10 +4766,27 @@ void main() {
                 if (!needsChoice) InstanceActivityPreferences.choiceId(third),
               ]));
       const contentId = 'abcdefghijk';
-      final remote = downloadRendition(contentId, primary);
+      Video renditionFrom(Server source) {
+        final audio = downloadRendition(contentId, source);
+        if (!withVideo) return audio;
+        return audio.copyWith(lengthSeconds: 60, chapters: [
+          VideoChapter(
+              title: source.accountId == primary.accountId
+                  ? 'Failed primary'
+                  : 'Winning backup',
+              start: const Duration(seconds: 7))
+        ], adaptiveFormats: [
+          ...audio.adaptiveFormats!,
+          AdaptiveFormat(null, '256000', null, '${source.url}/video', '247',
+              'video/webm', '8', '1', '', 'webm', 'vp9', '720p', null)
+        ]);
+      }
+
+      final remote = renditionFrom(primary);
       expect(
           await manager.addDownload(contentId,
-              audioOnly: true,
+              audioOnly: !withVideo,
+              quality: '720p',
               container: DownloadContainer.webm,
               video: const Video(videoId: contentId, isListed: true)),
           isTrue);
@@ -4751,7 +4800,7 @@ void main() {
       final part = File('${await queued.stagingPath}.audio.part');
       await part.writeAsBytes([7, 7, 7]);
       final rendition = RenditionIdentity.fromSelection(
-          remote, remote.adaptiveFormats!.single, primary)!;
+          remote, remote.adaptiveFormats!.first, primary)!;
       await File('${part.path}.identity').writeAsString(jsonEncode([
         queued.profileId,
         primary.accountId,
@@ -4788,9 +4837,8 @@ void main() {
       service = _DownloadService((id) async {
         final selected = metadataAccounts.last;
         if (selected.accountId == primary.accountId) return remote;
-        if (outcome == 'third succeeds' &&
-            selected.accountId == third.accountId) {
-          return downloadRendition(id, selected);
+        if (succeeds && selected.accountId == third.accountId) {
+          return renditionFrom(selected);
         }
         if (needsChoice) {
           return Video(videoId: id, adaptiveFormats: [
@@ -4801,6 +4849,38 @@ void main() {
         throw InvidiousServiceError('Temporary outage', statusCode: 503);
       }, onServer: (account) => metadataAccounts.add(account!));
 
+      if (withVideo) {
+        const muxChannel = MethodChannel('flutter.arthenica.com/ffmpeg_kit');
+        const muxEvents =
+            MethodChannel('flutter.arthenica.com/ffmpeg_kit_event');
+        late String output;
+        messenger.setMockMethodCallHandler(muxEvents, (_) async => null);
+        messenger.setMockMethodCallHandler(muxChannel, (call) async {
+          switch (call.method) {
+            case 'ffmpegSession':
+              final arguments =
+                  List<String>.from(call.arguments['arguments'] as List);
+              final metadata = arguments
+                  .firstWhere((arg) => arg.endsWith('.chapters.ffmetadata'));
+              expect(
+                  await File(metadata).readAsString(),
+                  allOf(contains('Winning backup'),
+                      isNot(contains('Failed primary'))));
+              output = arguments.last;
+              return {'sessionId': 1};
+            case 'ffmpegSessionExecute':
+              await File(output).writeAsBytes(bytes);
+              return null;
+            case 'abstractSessionGetReturnCode':
+              return 0;
+          }
+          return null;
+        });
+        addTearDown(() {
+          messenger.setMockMethodCallHandler(muxEvents, null);
+          messenger.setMockMethodCallHandler(muxChannel, null);
+        });
+      }
       await manager.setWifiOnly(false);
       await waitFor((state) =>
           (state.videos.single.downloadComplete ||
@@ -4817,12 +4897,15 @@ void main() {
       expect(firstRequests, [('bytes=3-', 'primary')]);
       expect(
           (await db.getCurrentlySelectedServer()).accountId, current.accountId);
-      if (outcome == 'third succeeds') {
+      if (succeeds) {
         expect(saved.downloadComplete, isTrue);
-        expect(thirdRequests, [(null, 'third')]);
+        expect(
+            thirdRequests, [(null, 'third'), if (withVideo) (null, 'third')]);
         expect(await File(await saved.downloadPath).readAsBytes(), bytes);
         expect(saved.accountId, third.accountId);
         expect(saved.playbackProvenance?.accountId, third.accountId);
+        expect(
+            saved.chapters?.single.title, withVideo ? 'Winning backup' : null);
       } else {
         expect(saved.downloadFailed, isTrue);
         expect(saved.accountId, primary.accountId);

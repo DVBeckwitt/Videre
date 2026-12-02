@@ -56,6 +56,7 @@ _DownloadedVideo _$DownloadedVideoFromJson(Map<String, dynamic> json) =>
                   .fromJson(e as Map<String, dynamic>))
               .toList() ??
           const [],
+      chapters: const _VideoChaptersConverter().fromJson(json['chapters']),
       sponsorEditSignature: json['sponsorEditSignature'] as String?,
       downloadComplete: json['downloadComplete'] as bool? ?? false,
       downloadFailed: json['downloadFailed'] as bool? ?? false,
@@ -107,6 +108,7 @@ Map<String, dynamic> _$DownloadedVideoToJson(_DownloadedVideo instance) =>
       'sponsorSegments': instance.sponsorSegments
           .map(const _SponsorSegmentConverter().toJson)
           .toList(),
+      'chapters': const _VideoChaptersConverter().toJson(instance.chapters),
       'sponsorEditSignature': instance.sponsorEditSignature,
       'downloadComplete': instance.downloadComplete,
       'downloadFailed': instance.downloadFailed,

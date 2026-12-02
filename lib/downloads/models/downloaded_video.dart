@@ -13,6 +13,7 @@ import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:path/path.dart' as p;
@@ -61,6 +62,7 @@ const downloadStagingSuffixes = [
   '.video.part',
   '.video.part.identity',
   '.caption.vtt',
+  '.chapters.ffmetadata',
   '.mux.webm',
   '.mux.mp4',
   '.mux.m4a',
@@ -106,6 +108,19 @@ class _SponsorSegmentConverter
 
   @override
   Map<String, dynamic> toJson(SponsorSegment segment) => segment.toJson();
+}
+
+class _VideoChaptersConverter
+    implements JsonConverter<List<VideoChapter>?, Object?> {
+  const _VideoChaptersConverter();
+
+  @override
+  List<VideoChapter>? fromJson(Object? json) =>
+      json is List ? VideoChapter.parseList(json) : null;
+
+  @override
+  Object? toJson(List<VideoChapter>? chapters) =>
+      chapters == null ? null : VideoChapter.writeList(chapters);
 }
 
 /// Remembers the owned destination across retries. A finished exported copy
@@ -192,6 +207,9 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
       @_SponsorSegmentConverter()
       @Default([])
       List<SponsorSegment> sponsorSegments,
+      // Null marks an older download. An empty list records that the source
+      // supplied no usable chapters when the file was saved.
+      @_VideoChaptersConverter() List<VideoChapter>? chapters,
       // Older downloads stored a hash of the retained intervals here.
       // Keep it verbatim because saved playback fingerprints include this value.
       String? sponsorEditSignature,
@@ -240,6 +258,32 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
 
   /// A physically shortened file uses a different timeline than its video.
   bool get sponsorSegmentsRemoved => sponsorEditSignature != null;
+
+  bool get canBackfillChapters =>
+      chapters == null &&
+      !audioOnly &&
+      !sponsorSegmentsRemoved &&
+      downloadComplete &&
+      !downloadFailed &&
+      !storageFailed &&
+      !authenticationRequired &&
+      lengthSeconds > 0;
+
+  bool hasSameChapterSource(DownloadedVideo other) =>
+      videoId == other.videoId &&
+      profileId == other.profileId &&
+      accountId == other.accountId &&
+      audioOnly == other.audioOnly &&
+      sponsorEditSignature == other.sponsorEditSignature &&
+      downloadComplete == other.downloadComplete &&
+      lengthSeconds == other.lengthSeconds &&
+      folderUri == other.folderUri &&
+      storageUri == other.storageUri &&
+      container == other.container &&
+      quality == other.quality &&
+      audioTrackId == other.audioTrackId &&
+      captionLabel == other.captionLabel &&
+      playbackProvenance == other.playbackProvenance;
 
   bool conflictsWithSponsorChoice(bool remove) {
     if (!audioOnly) return false;

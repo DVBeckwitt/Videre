@@ -4,8 +4,10 @@ import 'dart:io';
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
+import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:dio/dio.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_kit_config.dart';
 import 'package:ffmpeg_kit_flutter_new_audio/ffmpeg_session.dart';
@@ -14,6 +16,85 @@ import 'package:logging/logging.dart';
 import 'package:path/path.dart' as path;
 
 import 'download_space.dart';
+
+/// Encode chapter ranges for FFmpeg's metadata demuxer.
+String videoChapterMetadata(List<VideoChapter> chapters, Duration duration) {
+  final durationMs = duration.inMilliseconds;
+  final titlesByStart = <int, String>{};
+  for (final chapter in chapters) {
+    final start = chapter.start.inMilliseconds;
+    if (chapter.start.isNegative || start >= durationMs) continue;
+    final title = chapter.title
+        .replaceAll('\x00', '')
+        .replaceAll('\r\n', '\n')
+        .replaceAll('\r', '\n')
+        .trim();
+    if (title.isNotEmpty) titlesByStart.putIfAbsent(start, () => title);
+  }
+  if (titlesByStart.isEmpty) return '';
+
+  final starts = titlesByStart.keys.toList()..sort();
+  final metadata = StringBuffer(';FFMETADATA1\n');
+  final specialCharacters = RegExp(r'[=;#\\\n]');
+  for (var i = 0; i < starts.length; i++) {
+    final start = starts[i];
+    final end = i + 1 == starts.length ? durationMs : starts[i + 1];
+    final title = titlesByStart[start]!
+        .replaceAllMapped(specialCharacters, (match) => '\\${match[0]}');
+    metadata
+      ..writeln('[CHAPTER]')
+      ..writeln('TIMEBASE=1/1000')
+      ..writeln('START=$start')
+      ..writeln('END=$end')
+      ..writeln('title=$title');
+  }
+  return metadata.toString();
+}
+
+List<String> videoDownloadMuxArguments({
+  required String videoPath,
+  required String audioPath,
+  required String output,
+  required DownloadContainer container,
+  Caption? caption,
+  String? captionPath,
+  String? chapterPath,
+}) {
+  assert((caption == null) == (captionPath == null));
+  return [
+    '-y',
+    '-i',
+    videoPath,
+    '-i',
+    audioPath,
+    if (caption != null) ...['-i', captionPath!],
+    if (chapterPath != null) ...['-f', 'ffmetadata', '-i', chapterPath],
+    if (caption != null || chapterPath != null) ...[
+      '-map',
+      '0:v:0',
+      '-map',
+      '1:a:0',
+    ],
+    if (caption != null) ...[
+      '-map',
+      '2:s:0',
+      '-c:s',
+      container == DownloadContainer.mp4 ? 'mov_text' : 'webvtt',
+      '-metadata:s:s:0',
+      'title=${caption.label}',
+      if (caption.languageCode != null) ...[
+        '-metadata:s:s:0',
+        'language=${caption.languageCode}',
+      ],
+    ],
+    if (chapterPath != null) ...['-map_chapters', caption == null ? '2' : '3'],
+    '-c:v',
+    'copy',
+    '-c:a',
+    'copy',
+    output,
+  ];
+}
 
 String _inputDemuxer(DownloadedVideo video, MusicDownloadFormat? inputFormat) =>
     switch (inputFormat) {

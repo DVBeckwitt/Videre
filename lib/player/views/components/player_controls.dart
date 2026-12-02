@@ -33,6 +33,7 @@ import 'package:clipious/player/views/components/video_display_mode_picker.dart'
 import 'package:clipious/player/views/components/watch_local_subtitle_actions.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/screens/add_server.dart';
+import 'package:clipious/videos/views/components/watch_chapter_list.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -583,6 +584,9 @@ class _PlayerControlsState extends State<PlayerControls> {
             final fullscreenVideo = context.select(
               (PlayerCubit cubit) => _inFullscreenVideo(cubit.state),
             );
+            final hasOfflineChapters = fullscreenVideo &&
+                context.select(
+                    (PlayerCubit player) => player.canOpenOfflineChapters);
             final canLockTouch = flowGestures && fullscreenVideo;
             final touchLocked = canLockTouch && _touchLocked;
             final zoom = FullscreenVideoZoomScope.maybeOf(context);
@@ -962,6 +966,19 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                   MainAxisAlignment.end,
                                               children: [
                                                 if (hasChapterActions) ...[
+                                                  if (hasOfflineChapters)
+                                                    IconButton(
+                                                      key: const ValueKey(
+                                                          'watch-open-chapters'),
+                                                      tooltip:
+                                                          locals.videoChapters,
+                                                      icon: const Icon(Icons
+                                                          .segment_rounded),
+                                                      onPressed: () =>
+                                                          WatchChapterList
+                                                              .showOffline(
+                                                                  context),
+                                                    ),
                                                   IconButton(
                                                     tooltip:
                                                         locals.previousChapter,

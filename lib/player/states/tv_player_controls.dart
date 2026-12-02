@@ -23,6 +23,7 @@ final log = Logger('TvPlayerController');
 class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   final PlayerCubit player;
   Timer? _previewTimer;
+  bool _chapterListOpen = false;
 
   TvPlayerControlsCubit(super.initialState, this.player);
 
@@ -62,6 +63,16 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   showUi() {
     emit(state.copyWith(controlsOpacity: 1));
     hideControls();
+  }
+
+  Future<void> showChapterList(Future<void> Function() showList) async {
+    _chapterListOpen = true;
+    try {
+      await showList();
+    } finally {
+      _chapterListOpen = false;
+      if (!isClosed) showUi();
+    }
   }
 
   KeyEventResult handleRemoteEvents(FocusNode node, KeyEvent event) {
@@ -146,7 +157,7 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   hideControls() {
     EasyDebounce.debounce('tv-controls', controlFadeOut, () {
       // Settings remain open while sliders consume held remote key events.
-      if (!isClosed && !state.showSettings) {
+      if (!isClosed && !state.showSettings && !_chapterListOpen) {
         emit(state.copyWith(
             controlsOpacity: 0,
             showSettings: false,

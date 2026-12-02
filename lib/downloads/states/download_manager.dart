@@ -1784,6 +1784,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           final audioPath = '$staging.audio.part';
           final videoPath = '$staging.video.part';
           final captionPath = '$staging.caption.vtt';
+          final chapterPath = '$staging.chapters.ffmetadata';
           ({int? size, String path, String url, String identity}) mediaPart(
               AdaptiveFormat format, String path) {
             final size = int.tryParse(format.clen);
@@ -1828,6 +1829,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           // The retry already replaces this uncommitted output. Release it
           // before preflight so it can't prevent a retry after space is freed.
           await _deleteStagedMux(output);
+          if (!video.audioOnly) await _deleteStagedMux(chapterPath);
           var knownPartGrowth = 0;
           var knownInputBytes = 0;
           var allSizesKnown = true;
@@ -1972,6 +1974,13 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           currentMux = output;
           final captionBytes =
               caption == null ? 0 : await downloadFileBytes(captionPath);
+          // Each attempt gets chapters from its own metadata response. Only
+          // the attempt that publishes the file also publishes its chapters.
+          final duration = Duration(seconds: vid.lengthSeconds ?? 0);
+          final chapters = video.audioOnly ? null : vid.chaptersFor(duration);
+          final chapterBytes = chapters == null
+              ? const <int>[]
+              : utf8.encode(videoChapterMetadata(chapters, duration));
           final subtitlePath =
               caption == null ? null : await video.subtitlePath;
           final subtitleGrowth = subtitlePath == null
@@ -1979,12 +1988,12 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               : remainingDownloadGrowth(
                   captionBytes, await downloadFileBytes(subtitlePath));
           if (!video.storeAsMusic) {
-            var muxBudget = captionBytes;
+            var muxBudget = captionBytes + chapterBytes.length;
             for (final part in parts) {
               muxBudget += await File(part.path).length();
             }
             await checkDownloadSpace(storage, {
-              staging: muxBudget + subtitleGrowth,
+              staging: muxBudget + subtitleGrowth + chapterBytes.length,
               if (destination != null)
                 destination:
                     remainingDownloadGrowth(muxBudget, existingDestination),
@@ -2032,36 +2041,26 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             } else if (video.audioOnly) {
               await File(audioPath).copy(output);
             } else {
-              await runDownloadMux([
-                '-y',
-                '-i',
-                videoPath,
-                '-i',
-                audioPath,
-                if (caption != null) ...[
-                  '-i',
-                  captionPath,
-                  '-map',
-                  '0:v:0',
-                  '-map',
-                  '1:a:0',
-                  '-map',
-                  '2:s:0',
-                  '-c:s',
-                  container == DownloadContainer.mp4 ? 'mov_text' : 'webvtt',
-                  '-metadata:s:s:0',
-                  'title=${caption.label}',
-                  if (caption.languageCode != null) ...[
-                    '-metadata:s:s:0',
-                    'language=${caption.languageCode}',
-                  ],
-                ],
-                '-c:v',
-                'copy',
-                '-c:a',
-                'copy',
-                output
-              ], token);
+              try {
+                if (chapterBytes.isNotEmpty) {
+                  await File(chapterPath).writeAsBytes(chapterBytes);
+                }
+                recovery.checkCurrent();
+                await runDownloadMux(
+                    videoDownloadMuxArguments(
+                        videoPath: videoPath,
+                        audioPath: audioPath,
+                        output: output,
+                        container: container,
+                        caption: caption,
+                        captionPath: caption == null ? null : captionPath,
+                        chapterPath: chapterBytes.isEmpty ? null : chapterPath),
+                    token);
+              } finally {
+                if (chapterBytes.isNotEmpty) {
+                  await _deleteStagedMux(chapterPath);
+                }
+              }
             }
           }
           recovery.checkCurrent();
@@ -2150,6 +2149,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                       editedIntegrity.sha256),
               lengthSeconds: edit?.seconds ?? video.lengthSeconds,
               sponsorSegments: edit == null ? savedSegments : const [],
+              chapters: chapters,
               downloadComplete: true,
               downloadFailed: false,
               downloadFailureReason: null,

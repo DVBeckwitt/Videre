@@ -40,7 +40,11 @@ mixin _$DownloadedVideo {
   MusicMetadata? get musicMetadata;
   @_SponsorSegmentConverter()
   List<SponsorSegment>
-      get sponsorSegments; // Older downloads stored a hash of the retained intervals here.
+      get sponsorSegments; // Null marks an older download. An empty list records that the source
+// supplied no usable chapters when the file was saved.
+  @_VideoChaptersConverter()
+  List<VideoChapter>?
+      get chapters; // Older downloads stored a hash of the retained intervals here.
 // Keep it verbatim because saved playback fingerprints include this value.
   String? get sponsorEditSignature;
   bool get downloadComplete;
@@ -114,6 +118,7 @@ mixin _$DownloadedVideo {
                 other.musicMetadata == musicMetadata) &&
             const DeepCollectionEquality()
                 .equals(other.sponsorSegments, sponsorSegments) &&
+            const DeepCollectionEquality().equals(other.chapters, chapters) &&
             (identical(other.sponsorEditSignature, sponsorEditSignature) ||
                 other.sponsorEditSignature == sponsorEditSignature) &&
             (identical(other.downloadComplete, downloadComplete) ||
@@ -178,6 +183,7 @@ mixin _$DownloadedVideo {
         authorUrl,
         musicMetadata,
         const DeepCollectionEquality().hash(sponsorSegments),
+        const DeepCollectionEquality().hash(chapters),
         sponsorEditSignature,
         downloadComplete,
         downloadFailed,
@@ -203,7 +209,7 @@ mixin _$DownloadedVideo {
 
   @override
   String toString() {
-    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
+    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, chapters: $chapters, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
   }
 }
 
@@ -234,6 +240,7 @@ abstract mixin class $DownloadedVideoCopyWith<$Res> {
       String? authorUrl,
       @_MusicMetadataConverter() MusicMetadata? musicMetadata,
       @_SponsorSegmentConverter() List<SponsorSegment> sponsorSegments,
+      @_VideoChaptersConverter() List<VideoChapter>? chapters,
       String? sponsorEditSignature,
       bool downloadComplete,
       bool downloadFailed,
@@ -287,6 +294,7 @@ class _$DownloadedVideoCopyWithImpl<$Res>
     Object? authorUrl = freezed,
     Object? musicMetadata = freezed,
     Object? sponsorSegments = null,
+    Object? chapters = freezed,
     Object? sponsorEditSignature = freezed,
     Object? downloadComplete = null,
     Object? downloadFailed = null,
@@ -370,6 +378,10 @@ class _$DownloadedVideoCopyWithImpl<$Res>
           ? _self.sponsorSegments
           : sponsorSegments // ignore: cast_nullable_to_non_nullable
               as List<SponsorSegment>,
+      chapters: freezed == chapters
+          ? _self.chapters
+          : chapters // ignore: cast_nullable_to_non_nullable
+              as List<VideoChapter>?,
       sponsorEditSignature: freezed == sponsorEditSignature
           ? _self.sponsorEditSignature
           : sponsorEditSignature // ignore: cast_nullable_to_non_nullable
@@ -482,6 +494,7 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
       @_MusicMetadataConverter() this.musicMetadata,
       @_SponsorSegmentConverter()
       final List<SponsorSegment> sponsorSegments = const [],
+      @_VideoChaptersConverter() final List<VideoChapter>? chapters,
       this.sponsorEditSignature,
       this.downloadComplete = false,
       this.downloadFailed = false,
@@ -506,6 +519,7 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
       required this.quality})
       : _attemptedSourceIds = attemptedSourceIds,
         _sponsorSegments = sponsorSegments,
+        _chapters = chapters,
         super._();
   factory _DownloadedVideo.fromJson(Map<String, dynamic> json) =>
       _$DownloadedVideoFromJson(json);
@@ -567,6 +581,21 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
     if (_sponsorSegments is EqualUnmodifiableListView) return _sponsorSegments;
     // ignore: implicit_dynamic_type
     return EqualUnmodifiableListView(_sponsorSegments);
+  }
+
+// Null marks an older download. An empty list records that the source
+// supplied no usable chapters when the file was saved.
+  final List<VideoChapter>? _chapters;
+// Null marks an older download. An empty list records that the source
+// supplied no usable chapters when the file was saved.
+  @override
+  @_VideoChaptersConverter()
+  List<VideoChapter>? get chapters {
+    final value = _chapters;
+    if (value == null) return null;
+    if (_chapters is EqualUnmodifiableListView) return _chapters;
+    // ignore: implicit_dynamic_type
+    return EqualUnmodifiableListView(value);
   }
 
 // Older downloads stored a hash of the retained intervals here.
@@ -673,6 +702,7 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
                 other.musicMetadata == musicMetadata) &&
             const DeepCollectionEquality()
                 .equals(other._sponsorSegments, _sponsorSegments) &&
+            const DeepCollectionEquality().equals(other._chapters, _chapters) &&
             (identical(other.sponsorEditSignature, sponsorEditSignature) ||
                 other.sponsorEditSignature == sponsorEditSignature) &&
             (identical(other.downloadComplete, downloadComplete) ||
@@ -737,6 +767,7 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
         authorUrl,
         musicMetadata,
         const DeepCollectionEquality().hash(_sponsorSegments),
+        const DeepCollectionEquality().hash(_chapters),
         sponsorEditSignature,
         downloadComplete,
         downloadFailed,
@@ -762,7 +793,7 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
 
   @override
   String toString() {
-    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
+    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, chapters: $chapters, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
   }
 }
 
@@ -795,6 +826,7 @@ abstract mixin class _$DownloadedVideoCopyWith<$Res>
       String? authorUrl,
       @_MusicMetadataConverter() MusicMetadata? musicMetadata,
       @_SponsorSegmentConverter() List<SponsorSegment> sponsorSegments,
+      @_VideoChaptersConverter() List<VideoChapter>? chapters,
       String? sponsorEditSignature,
       bool downloadComplete,
       bool downloadFailed,
@@ -848,6 +880,7 @@ class __$DownloadedVideoCopyWithImpl<$Res>
     Object? authorUrl = freezed,
     Object? musicMetadata = freezed,
     Object? sponsorSegments = null,
+    Object? chapters = freezed,
     Object? sponsorEditSignature = freezed,
     Object? downloadComplete = null,
     Object? downloadFailed = null,
@@ -931,6 +964,10 @@ class __$DownloadedVideoCopyWithImpl<$Res>
           ? _self._sponsorSegments
           : sponsorSegments // ignore: cast_nullable_to_non_nullable
               as List<SponsorSegment>,
+      chapters: freezed == chapters
+          ? _self._chapters
+          : chapters // ignore: cast_nullable_to_non_nullable
+              as List<VideoChapter>?,
       sponsorEditSignature: freezed == sponsorEditSignature
           ? _self.sponsorEditSignature
           : sponsorEditSignature // ignore: cast_nullable_to_non_nullable

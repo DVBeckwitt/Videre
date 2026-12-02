@@ -3,6 +3,7 @@ import 'dart:collection';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -21,10 +22,12 @@ import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/flow_floating_mini.dart';
 import 'package:clipious/player/views/components/flow_video_gestures.dart';
 import 'package:clipious/player/views/components/fullscreen_video_zoom.dart';
+import 'package:clipious/player/views/components/mini_player_controls.dart';
 import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
 import 'package:clipious/player/views/components/player_controls.dart';
 import 'package:clipious/player/views/components/seek_preview.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
+import 'package:clipious/player/views/tv/components/player_controls.dart';
 import 'package:clipious/player/views/tv/components/player_settings.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -46,6 +49,9 @@ class _ControlsTestPlayer extends TestPlayerCubit {
 
   void replaceOccurrence() => emit(state.copyWith(
       currentlyPlaying: const Video(videoId: 'next-track', lengthSeconds: 60)));
+
+  void replaceOffline(DownloadedVideo download) =>
+      emit(state.copyWith(offlineCurrentlyPlaying: download));
 
   void replaceWithChapteredVideo() => emit(state.copyWith(
         currentlyPlaying: const Video(
@@ -258,9 +264,11 @@ void main() {
       {double aspectRatio = 16 / 9,
       int lengthSeconds = 60,
       Video? source,
+      DownloadedVideo? download,
       bool playing = true}) async {
-    final video =
-        source ?? Video(videoId: 'boost-test', lengthSeconds: lengthSeconds);
+    final video = download == null
+        ? source ?? Video(videoId: 'boost-test', lengthSeconds: lengthSeconds)
+        : null;
     await tester.runAsync(player.close);
     player = _ControlsTestPlayer(
       PlayerState.init(null).copyWith(
@@ -268,6 +276,7 @@ void main() {
         isHidden: false,
         isPlaying: playing,
         currentlyPlaying: video,
+        offlineCurrentlyPlaying: download,
         forwardStep: settings.state.skipStep,
         rewindStep: settings.state.skipStep,
         speed: 1.37,
@@ -278,6 +287,7 @@ void main() {
     final videoPlayer = _SpeedBoostVideo(
       VideoPlayerState(
         video: video,
+        offlineVideo: download,
         colors: const ColorScheme.dark(),
         overFlowTextColor: Colors.white,
         key: GlobalKey(),
@@ -1511,6 +1521,99 @@ void main() {
     await tester.tap(chapterAction);
     expect(player.state.position, const Duration(seconds: 30));
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  const offlineChapters = DownloadedVideo(
+    videoId: 'saved-chapters',
+    title: 'Saved video',
+    downloadComplete: true,
+    lengthSeconds: 90,
+    quality: '720p',
+    chapters: [
+      VideoChapter(title: 'Saved intro', start: Duration.zero),
+      VideoChapter(title: 'Saved setup', start: Duration(seconds: 30)),
+      VideoChapter(title: 'Saved results', start: Duration(seconds: 60)),
+    ],
+  );
+
+  testWidgets('saved chapter touch actions seek and reject a stale list',
+      (tester) async {
+    final videoPlayer = await createPlayingVideo(tester,
+        download: offlineChapters, playing: false);
+    player.setFullScreen(FullScreenState.fullScreen);
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 540,
+      height: 320,
+      child: PlayerControls(mediaPlayerCubit: videoPlayer),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Next chapter'));
+    expect(player.state.position, const Duration(seconds: 30));
+
+    player.setFullScreen(FullScreenState.notFullScreen);
+    await tester.pumpWidget(hostControls(const MiniPlayerControls()));
+    await tester.pumpAndSettle();
+    final opener = find.byKey(const ValueKey('watch-open-chapters'));
+    await tester.tap(opener);
+    await tester.pumpAndSettle();
+    final results = find.widgetWithText(ListTile, 'Saved results');
+    expect(find.descendant(of: results, matching: find.text('01:00')),
+        findsOneWidget);
+    await tester.tap(results);
+    await tester.pump();
+    expect(player.state.position, const Duration(seconds: 60));
+    expect(player.state.isPlaying, isFalse);
+
+    player.replaceOffline(offlineChapters.copyWith(chapters: null));
+    await tester.pump();
+    expect(tester.widget<ListTile>(results).enabled, isFalse);
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(opener, findsNothing);
+    player.replaceOffline(offlineChapters.copyWith(audioOnly: true));
+    await tester.pump();
+    expect(opener, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV remote selects a saved chapter and returns to transport',
+      (tester) async {
+    app_main.isTv = true;
+    addTearDown(() => app_main.isTv = false);
+    await createPlayingVideo(tester, download: offlineChapters, playing: false);
+    await tester.pumpWidget(hostControls(const SizedBox.expand(
+      child: TvPlayerControls(),
+    )));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    final opener = find.text('Chapters');
+    expect(opener, findsOneWidget);
+    Focus.of(tester.element(opener)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    Finder chapterLabel(String title) => find.descendant(
+        of: find.byKey(const ValueKey('watch-chapter-list')),
+        matching: find.text(title));
+    expect(
+        Focus.of(tester.element(chapterLabel('Saved intro'))).hasPrimaryFocus,
+        isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(
+        Focus.of(tester.element(chapterLabel('Saved setup'))).hasPrimaryFocus,
+        isTrue);
+    await tester.pump(controlFadeOut);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    expect(player.state.position, const Duration(seconds: 30));
+    expect(find.text('Saved setup'), findsNothing);
+    expect(Focus.of(tester.element(opener)).hasPrimaryFocus, isTrue);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(controlFadeOut);
   });
 
   for (final (layout, viewport, videoAspect) in [
