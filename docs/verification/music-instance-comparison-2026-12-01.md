@@ -66,3 +66,17 @@ then compare that recording with the configured backend and media-host
 approvals. After any operator repair, verify the same selection on Android and
 confirm the native playhead advances. This pass used no Android device or
 emulator.
+
+## December 2 follow-up on the DVBeckwitt instance
+
+The public DVBeckwitt address served two distinct failures. For the Toto Topic
+recording above, the upstream player returned `UNPLAYABLE` and supplied no
+stream. The official TOTO upload `FTQbiNvZqaY` and the Daft Punk Topic control
+`ARfJ55bUAw0` both delivered audio through the same instance.
+
+For `jNQXAC9IVRw`, the upstream player returned eight audio renditions.
+The frontend failed to serialize the details when optional storyboard data
+was absent. Both public frontends were updated to build `2026.12.02-a57871aa`
+after staging verification. Public HTTPS checks returned valid details and
+HTTP 206 with recognizable WebM audio and MP4 video. The Toto Topic recording
+continued to return HTTP 404. [Upstream storyboard issue](https://github.com/iv-org/invidious/issues/6018)
