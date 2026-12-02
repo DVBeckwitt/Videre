@@ -729,10 +729,15 @@ void main() {
     expect(extracts, hasLength(3));
   });
 
-  testWidgets('Classic purple colors the open Music player and mini player',
+  testWidgets('Music players start with Classic purple and update live',
       (tester) async {
     await pump(tester);
     final playButton = find.byKey(const ValueKey('music-player-play'));
+    expect(Theme.of(tester.element(playButton)).colorScheme,
+        ThemePalette.classicDark);
+
+    await tester.runAsync(() => settings.setThemePalette(ThemePalette.neutral));
+    await tester.pump();
     expect(Theme.of(tester.element(playButton)).colorScheme.surface,
         const Color(0xff121212));
     await tester

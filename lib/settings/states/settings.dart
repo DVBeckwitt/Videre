@@ -910,11 +910,13 @@ sealed class SettingsState with _$SettingsState {
   Country get country =>
       getCountryFromCode(_get(browsingCountry)?.value ?? 'US');
 
-  ThemePalette get themePalette => ThemePalette.values.firstWhere(
-      (value) => value.name == _get(themePaletteSettingName)?.value,
-      orElse: () => _get(dynamicTheme)?.value == 'true'
-          ? ThemePalette.dynamicColors
-          : ThemePalette.neutral);
+  ThemePalette get themePalette => ThemePalette.values
+      .firstWhere((value) => value.name == _get(themePaletteSettingName)?.value,
+          orElse: () => switch (_get(dynamicTheme)?.value) {
+                'true' => ThemePalette.dynamicColors,
+                'false' => ThemePalette.neutral,
+                _ => ThemePalette.classicPurple,
+              });
 
   bool get useDash => (_get(useDashSettingName)?.value ?? 'true') == 'true';
 
