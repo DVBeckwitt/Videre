@@ -3,9 +3,28 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/services/backend_discovery.dart';
 import 'package:clipious/settings/services/backend_browser.dart';
+import 'package:clipious/settings/states/server_settings.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+
+import 'server_account_dialogs.dart';
+
+Future<void> showAccountBackendPicker(
+        BuildContext context, ServerSettingsCubit account,
+        {bool television = false}) =>
+    runServerAccountAction(
+      context,
+      () => showBackendPicker(
+        context,
+        server: account.refreshAccount(),
+        onDiscover: account.discoverBackends,
+        onDiscoverFromPage: (uri, source) =>
+            account.discoverBrowserBackends(pageUri: uri, source: source),
+        onSave: account.setBackend,
+      ),
+      television: television,
+    );
 
 String backendLabel(BuildContext context, Server server) {
   final locals = AppLocalizations.of(context)!;

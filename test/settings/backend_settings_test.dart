@@ -1,12 +1,17 @@
 import 'dart:async';
+import 'dart:io';
+
+import 'package:auto_route/auto_route.dart';
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/service.dart';
+import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
+import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/services/backend_discovery.dart';
 import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/settings/views/components/backend_picker.dart';
@@ -18,9 +23,11 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:sembast/sembast_io.dart' show databaseFactoryIo;
 
 import '../support/media_companion_transport.dart';
 import '../test_app_cubit.dart';
+import '../test_settings_cubit.dart';
 
 class _CompanionCheck extends Service {
   final requests = <Server>[];
@@ -249,18 +256,91 @@ void main() {
     });
 
     testWidgets(
-        '${tv ? 'TV' : 'phone'} backend setting saves and reopens selection',
+        '${tv ? 'TV' : 'phone'} backend setting survives leaving the account and reopening its database',
         (tester) async {
-      final initial = server.copyWith(customHeaders: {
-        'Cookie': 'session=keep; COMPANION_ID=0',
-        'Authorization': 'Basic unchanged',
-      });
-      await tester.runAsync(() => db.upsertServer(initial));
-      await tester.pumpWidget(testApp(tv
-          ? TvManageSingleServerScreen(server: initial)
-          : ManageSingleServerScreen(server: initial)));
-      await tester.pumpAndSettle();
-      expect(setting, findsOneWidget);
+      final initial = server.copyWith(
+        id: 'backend-account',
+        name: 'Backend test account',
+        customHeaders: {
+          'Cookie': 'session=keep; COMPANION_ID=0',
+          'Authorization': 'Basic unchanged',
+        },
+      );
+      final directory = (await tester.runAsync(
+          () => Directory.systemTemp.createTemp('videre-saved-backend-')))!;
+      addTearDown(() => directory.delete(recursive: true));
+      final dbPath = '${directory.path}/settings.db';
+      Future<void> openDatabase() async {
+        db = SembastSqfDb(await databaseFactoryIo.openDatabase(dbPath));
+        await db.getProfiles();
+      }
+
+      final otherProfile = (await tester.runAsync(() async {
+        await db.close();
+        await openDatabase();
+        await db.upsertServer(
+            const Server(url: 'https://other.example', inUse: true));
+        await db.upsertServer(initial);
+        await db.upsertServer(selector.withSelection(
+            initial.copyWith(id: 'same-instance', name: 'Same instance'), '2'));
+        final profile = await db.createProfile('Another person');
+        await db.forProfile(profile.id).upsertServer(selector.withSelection(
+            initial.copyWith(profileId: profile.id), '3'));
+        return profile.id;
+      }))!;
+
+      final settings = TestSettingsCubit(SettingsState.init(), app);
+      addTearDown(settings.close);
+
+      Future<void> settle() async {
+        for (var i = 0; i < 8; i++) {
+          await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+          await tester.pump(const Duration(milliseconds: 100));
+        }
+      }
+
+      Future<RootStackRouter> openAccounts() async {
+        final router = RootStackRouter.build(routes: [
+          AutoRoute(
+              page: tv
+                  ? TvSettingsManageServersRoute.page
+                  : ManageServersRoute.page,
+              path: '/'),
+          AutoRoute(
+              page: tv
+                  ? TvManageSingleServerRoute.page
+                  : ManageSingleServerRoute.page),
+        ]);
+        addTearDown(router.dispose);
+        await tester.pumpWidget(MultiBlocProvider(
+          providers: [
+            BlocProvider<AppCubit>.value(value: app),
+            BlocProvider<SettingsCubit>.value(value: settings),
+          ],
+          child: MaterialApp.router(
+            routerConfig: router.config(),
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+          ),
+        ));
+        await settle();
+        final account = find.text(initial.name).first;
+        await tester.ensureVisible(account);
+        if (tv) {
+          final tile =
+              find.ancestor(of: account, matching: find.byType(ListTile)).first;
+          Focus.of(tester.element(tile)).requestFocus();
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        } else {
+          await tester.tap(account);
+        }
+        await settle();
+        expect(setting, findsOneWidget);
+        return router;
+      }
+
+      final router = await openAccounts();
       expect(find.text(selector.options.first.label), findsOneWidget);
 
       Future<void> openSetting() async {
@@ -284,11 +364,11 @@ void main() {
       expect(tester.widget<SwitchListTile>(automatic).value, isTrue);
       await selectChoice(tester, '4');
       await toggleAutomatic(tester);
-      expect(selector.selectedValue(db.getServer(server.url)!), '0');
+      expect(selector.selectedValue(db.getAccount(initial.accountId)!), '0');
       await tester.tap(save);
-      await tester.pumpAndSettle();
+      await settle();
       expect(find.byType(BackendPicker), findsNothing);
-      final saved = db.getServer(server.url)!;
+      final saved = db.getAccount(initial.accountId)!;
       expect(selector.selectedValue(saved), '4');
       expect(saved.backendSelector!.automaticFallback, isFalse);
       expect(saved.customHeaders['Cookie'], contains('session=keep'));
@@ -296,6 +376,18 @@ void main() {
       expect((await tester.runAsync(db.getCurrentlySelectedServer))!.url,
           'https://other.example');
 
+      router.pop();
+      await settle();
+      expect(setting, findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await settle();
+      await tester.runAsync(() async {
+        await db.close();
+        await openDatabase();
+      });
+
+      await openAccounts();
+      expect(find.text(selector.options[4].label), findsOneWidget);
       await openSetting();
       expect(tester.widget<ListTile>(choice('4')).selected, isTrue);
       expect(tester.widget<SwitchListTile>(automatic).value, isFalse);
@@ -303,10 +395,45 @@ void main() {
       await toggleAutomatic(tester);
       await tester.tap(cancel);
       await tester.pumpAndSettle();
-      expect(selector.selectedValue(db.getServer(server.url)!), '4');
-      expect(db.getServer(server.url)!.backendSelector!.automaticFallback,
+      expect(selector.selectedValue(db.getAccount(initial.accountId)!), '4');
+      expect(
+          db.getAccount(initial.accountId)!.backendSelector!.automaticFallback,
           isFalse);
+      expect(selector.selectedValue(db.getAccount('same-instance')!), '2');
+      expect(
+          selector.selectedValue(
+              db.forProfile(otherProfile).getAccount(initial.accountId)!),
+          '3');
       expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        '${tv ? 'TV' : 'phone'} reopens the backend picker with a preference saved while account settings stayed open',
+        (tester) async {
+      final initial = selector.withSelection(server, '0');
+      await tester.runAsync(() => db.upsertServer(initial));
+      await tester.pumpWidget(testApp(tv
+          ? TvManageSingleServerScreen(server: initial)
+          : ManageSingleServerScreen(server: initial)));
+      await tester.pumpAndSettle();
+
+      // Player preferences can change while this route stays mounted under
+      // phone playback or while another settings route is above it on TV.
+      await tester.runAsync(
+          () => db.upsertServer(selector.withSelection(initial, '4')));
+      await tester.ensureVisible(setting);
+      await tester.pumpAndSettle();
+      if (tv) {
+        final tile =
+            find.descendant(of: setting, matching: find.byType(ListTile)).first;
+        Focus.of(tester.element(tile)).requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      } else {
+        await tester.tap(setting);
+      }
+      await tester.pumpAndSettle();
+      expect(tester.widget<ListTile>(choice('4')).selected, isTrue);
     });
 
     testWidgets(

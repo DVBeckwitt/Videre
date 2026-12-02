@@ -128,15 +128,8 @@ class ManageSingleServerScreen extends StatelessWidget {
                             leading: const Icon(Icons.dns_outlined),
                             title: Text(backendLabel(context, server)),
                             description: Text(locals.backendHelp),
-                            onPressed: (context) => showBackendPicker(
-                              context,
-                              server: server,
-                              onDiscover: cubit.discoverBackends,
-                              onDiscoverFromPage: (uri, source) =>
-                                  cubit.discoverBrowserBackends(
-                                      pageUri: uri, source: source),
-                              onSave: cubit.setBackend,
-                            ),
+                            onPressed: (context) =>
+                                showAccountBackendPicker(context, cubit),
                           ),
                         ],
                       ),

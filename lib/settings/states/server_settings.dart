@@ -24,6 +24,12 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
     canDelete();
   }
 
+  Server refreshAccount() {
+    final saved = _savedServer();
+    if (!isClosed) emit(state.copyWith(server: saved));
+    return saved;
+  }
+
   Future<void> useServer(bool value) async {
     final server = await app.switchServer(state.server);
     if (!isClosed && server != null) emit(state.copyWith(server: server));

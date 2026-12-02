@@ -9,6 +9,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/media_handler.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/media_command.dart';
@@ -17,8 +18,10 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -61,6 +64,13 @@ class _ManualService extends Service {
     if (failure != null) throw failure!;
     return _loaded(videoId, request);
   }
+
+  @override
+  Future<Video> getMusicVideoForBackend(String videoId, BackendPlayback request,
+          {void Function(BackendPlayback request)? onBackendRequest,
+          bool Function()? isCurrent}) =>
+      getVideoForBackend(videoId, request,
+          onBackendRequest: onBackendRequest, isCurrent: isCurrent);
 
   @override
   Future<List<SponsorSegment>> getSponsorSegments(
@@ -199,6 +209,53 @@ void main() {
     expect(app.state.server, saved);
     expect(manualService.requested.single.matches(saved), isTrue);
   });
+
+  for (final activity in [InstanceActivity.video, InstanceActivity.music]) {
+    test(
+        '${activity.name} player saves a preferred backend for its activity account',
+        () async {
+      final account = preferred.copyWith(id: 'activity-account', inUse: false);
+      final selector = account.backendSelector!;
+      await db.upsertServer(account);
+      await InstanceActivityPreferences.save(
+          db,
+          activity,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(account)));
+
+      Future<ActivityInstanceRoute> resolve() =>
+          ActivityInstanceRoute.resolve(db, activity, publicContent: true);
+
+      final route = await resolve();
+      final request = BackendPlayback(route.primary, activityRoute: route);
+      final video = _loaded('recording', request).copyWith(
+          queueEntryId: 'entry-1',
+          isListed: true,
+          musicMetadata: activity == InstanceActivity.music
+              ? const MusicMetadata(title: 'Song', artist: 'Artist')
+              : null);
+      player.seed(player.state.copyWith(
+          currentlyPlaying: video,
+          videos: [video],
+          requestedBackend: request,
+          isAudio: activity == InstanceActivity.music));
+
+      await player.selectBackend('b',
+          saveAsPreferred: true,
+          expectedVideoId: video.videoId,
+          expectedRequest: request);
+
+      expect(selector.selectedValue(db.getAccount(account.accountId)!), 'b');
+      expect(
+          manualService.requested.single.server.accountId, account.accountId);
+      expect(selector.selectedValue(db.getAccount(preferred.accountId)!), 'a');
+      expect(await fileDb.getCurrentlySelectedServer(), preferred);
+      expect(app.state.server, preferred);
+      final reopened = await resolve();
+      expect(reopened.primary.accountId, account.accountId);
+      expect(selector.selectedValue(reopened.primary), 'b');
+    });
+  }
 
   test(
       'manual retry preserves a paused video and does not announce success at metadata',

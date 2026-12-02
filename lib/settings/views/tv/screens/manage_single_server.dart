@@ -196,14 +196,9 @@ class TvManageSingleServerScreen extends StatelessWidget {
                   description: locals.backendHelp,
                   leading: const Icon(Icons.dns_outlined),
                   trailing: const Icon(Icons.chevron_right),
-                  onSelected: (context) => showBackendPicker(
-                    context,
-                    server: server,
-                    onDiscover: cubit.discoverBackends,
-                    onDiscoverFromPage: (uri, source) => cubit
-                        .discoverBrowserBackends(pageUri: uri, source: source),
-                    onSave: cubit.setBackend,
-                  ),
+                  onSelected: (context) => showAccountBackendPicker(
+                      context, cubit,
+                      television: true),
                 ),
                 SettingsTitle(title: locals.authentication),
                 WatchSyncStatus(account: server),
