@@ -80,3 +80,12 @@ was absent. Both public frontends were updated to build `2026.12.02-a57871aa`
 after staging verification. Public HTTPS checks returned valid details and
 HTTP 206 with recognizable WebM audio and MP4 video. The Toto Topic recording
 continued to return HTTP 404. [Upstream storyboard issue](https://github.com/iv-org/invidious/issues/6018)
+
+The separate, authenticated GigaDrive deployment also returned an empty
+details response for the same short upload. Its patched frontend build
+`2026.12.02-1063334` returned eight audio renditions, and the Rick Astley
+control served valid WebM bytes. The media route still returned HTTP 403 for
+the short upload and official TOTO video. The upstream player marked the Toto
+and Daft Punk Topic controls unavailable at this deployment. Isolated routing
+comparisons did not improve those results. Public access still requires
+authentication.
