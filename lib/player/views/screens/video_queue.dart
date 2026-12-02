@@ -13,6 +13,7 @@ class VideoQueueScreen extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final route = ModalRoute.of(context);
     return Scaffold(
       appBar: AppBar(title: Text(AppLocalizations.of(context)!.videoQueue)),
       body: SafeArea(
@@ -23,10 +24,13 @@ class VideoQueueScreen extends StatelessWidget {
                 (SettingsCubit settings) => settings.state.autoplayQueue),
             onChanged: context.read<SettingsCubit>().setAutoplayQueue,
           ),
-          const Expanded(
+          Expanded(
               child: Padding(
-            padding: EdgeInsets.symmetric(horizontal: innerHorizontalPadding),
-            child: VideoQueue(),
+            padding:
+                const EdgeInsets.symmetric(horizontal: innerHorizontalPadding),
+            child: VideoQueue(onDismiss: () {
+              if (route != null && route.isCurrent) route.navigator?.maybePop();
+            }),
           )),
         ]),
       ),

@@ -7441,6 +7441,60 @@ void main() {
     expect(player.state.currentlyPlaying, songs.first);
   });
 
+  for (final wide in [false, true]) {
+    testWidgets('Music queue minimizes on a row flick at the top, wide=$wide',
+        (tester) async {
+      await pump(tester,
+          size: wide ? const Size(1024, 720) : const Size(390, 844));
+      if (!wide) await tap(tester, 'music-player-queue');
+      final playback = player.state;
+      final nextRow = find.byKey(ValueKey('music-queue-${next.videoId}'));
+      await tester.fling(nextRow, const Offset(-56, 0), 1200);
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicQueue), findsOneWidget);
+
+      await tester.fling(nextRow, const Offset(0, 56), 1200);
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicQueue), findsNothing);
+      expect(find.byKey(const ValueKey('music-player-queue')).hitTestable(),
+          findsOneWidget);
+      expect(player.state, same(playback));
+
+      await tap(tester, 'music-player-queue');
+      expect(nextRow.hitTestable(), findsOneWidget);
+      expect(player.state, same(playback));
+    });
+  }
+
+  testWidgets('Music queue scrolls to the top before a fresh pull can close it',
+      (tester) async {
+    final upcoming =
+        List.generate(25, (index) => next.copyWith(videoId: 'flick-$index'));
+    await player.seed(player.state.copyWith(
+      videos: [song, ...upcoming],
+      playQueue: ListQueue.of(upcoming.map(playbackQueueId)),
+    ));
+    await pump(tester);
+    await tap(tester, 'music-player-queue');
+    final viewport = find.descendant(
+        of: find.byType(MusicQueue), matching: find.byType(Scrollable));
+    final position = tester.state<ScrollableState>(viewport).position;
+    final start = tester.getTopLeft(viewport) + const Offset(100, 30);
+
+    await tester.dragFrom(start, const Offset(0, -125));
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(0));
+
+    await tester.flingFrom(start, const Offset(0, 220), 1200);
+    await tester.pumpAndSettle();
+    expect(position.extentBefore, 0);
+    expect(find.byType(MusicQueue), findsOneWidget);
+
+    await tester.flingFrom(start, const Offset(0, 56), 1200);
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicQueue), findsNothing);
+  });
+
   testWidgets(
       'opening a long queue and Jump to current reveal its active occurrence',
       (tester) async {

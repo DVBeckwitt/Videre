@@ -88,8 +88,26 @@ class FlowWatchBody extends StatelessWidget {
     );
   }
 
-  static void showQueue(BuildContext context) =>
-      _showPanel(context, const VideoQueue(), tall: true);
+  static void showQueue(BuildContext context) {
+    _showPanel(
+      context,
+      Builder(builder: (context) {
+        final route = ModalRoute.of(context);
+        return VideoQueue(onDismiss: () {
+          if (route != null && route.isCurrent) route.navigator?.pop();
+        });
+      }),
+      tall: true,
+    );
+  }
+
+  void _openQueue(BuildContext context, String title) {
+    if (onOpenPanel case final present?) {
+      present(title, const VideoQueue(), false);
+    } else {
+      showQueue(context);
+    }
+  }
 
   void _openPanel(BuildContext context, String title, Widget child,
       {bool scrollable = true}) {
@@ -325,9 +343,7 @@ class FlowWatchBody extends StatelessWidget {
                   key: const ValueKey('watch-open-queue'),
                   tooltip: locals.videoQueue,
                   icon: const Icon(Icons.playlist_play_rounded),
-                  onPressed: () => _openPanel(
-                      context, locals.videoQueue, const VideoQueue(),
-                      scrollable: false),
+                  onPressed: () => _openQueue(context, locals.videoQueue),
                 ),
             ],
           ]),

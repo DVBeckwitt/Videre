@@ -11,11 +11,14 @@ import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 
 import '../../../globals.dart';
+import 'minimize_on_swipe_down.dart';
 import 'playlist_loading_notice.dart';
 import 'player_modal_back_handler.dart';
 
 class VideoQueue extends StatefulWidget {
-  const VideoQueue({super.key});
+  final VoidCallback? onDismiss;
+
+  const VideoQueue({super.key, this.onDismiss});
 
   @override
   State<VideoQueue> createState() => _VideoQueueState();
@@ -146,10 +149,13 @@ class _VideoQueueState extends State<VideoQueue> {
   @override
   Widget build(BuildContext context) {
     var controller = context.read<PlayerCubit>();
+    final dismiss = widget.onDismiss;
+    final physics =
+        dismiss == null ? null : const AlwaysScrollableScrollPhysics();
     final hasVideos = context.select((PlayerCubit player) =>
         player.state.videos.isNotEmpty ||
         player.state.offlineVideos.isNotEmpty);
-    return hasVideos
+    final content = hasVideos
         ? BlocConsumer<PlayerCubit, PlayerState>(
             listenWhen: (previous, current) =>
                 previous.currentQueueId != current.currentQueueId,
@@ -184,6 +190,7 @@ class _VideoQueueState extends State<VideoQueue> {
                 buildDefaultDragHandles: false,
                 footer: const PlaylistLoadingNotice(),
                 scrollController: _scrollController,
+                physics: physics,
                 itemCount: entries.length,
                 onReorderStart: (index) => _drag = (
                   from: index,
@@ -252,5 +259,17 @@ class _VideoQueueState extends State<VideoQueue> {
               ),
             ),
           );
+    if (dismiss == null) return content;
+    return MinimizeOnSwipeDown.scrollablePanel(
+      onSwipeDown: dismiss,
+      child: hasVideos
+          ? content
+          : CustomScrollView(
+              physics: physics,
+              slivers: [
+                SliverFillRemaining(hasScrollBody: false, child: content)
+              ],
+            ),
+    );
   }
 }

@@ -2729,6 +2729,19 @@ void main() {
     });
   }
 
+  testWidgets('empty Watch queue flick returns to the previous screen',
+      (tester) async {
+    await _pumpHomepage(tester, const Size(390, 844));
+    await _openPhoneQueue(tester);
+    final emptyQueue = find.text('Your queue is empty');
+    expect(emptyQueue, findsOneWidget);
+
+    await tester.fling(emptyQueue, const Offset(0, 62), 1150);
+    await tester.pumpAndSettle();
+    expect(find.byType(VideoQueueScreen), findsNothing);
+    expect(find.byTooltip('More shortcuts').hitTestable(), findsOneWidget);
+  });
+
   testWidgets('open queue updates when videos are added and cleared',
       (tester) async {
     await _pumpHomepage(tester, const Size(390, 844));
@@ -3408,6 +3421,47 @@ void main() {
     await tester.tapAt(const Offset(10, 40));
     await tester.pumpAndSettle();
     expect(find.byType(ReorderableListView), findsNothing);
+    expect(player.state.isMini, isFalse);
+    expect(tester.state(decoder), same(decoderState));
+
+    await tester.tap(queue);
+    await tester.pumpAndSettle();
+    final list = find.byType(ReorderableListView);
+    await tester.flingFrom(tester.getTopLeft(list) + const Offset(18, 30),
+        const Offset(0, 62), 1150);
+    await tester.pumpAndSettle();
+    expect(list, findsNothing);
+    expect(queue.hitTestable(), findsOneWidget);
+    expect(player.state.playQueue, contains(next.videoId));
+    expect(player.state.isMini, isFalse);
+    expect(tester.state(decoder), same(decoderState));
+  });
+
+  testWidgets('wide Watch queue flick returns to the supporting pane',
+      (tester) async {
+    await _pumpExpandedPlayer(tester, const Size(1024, 768));
+    final decoder = find.byKey(const ValueKey('player'));
+    final decoderState = tester.state(decoder);
+    final player = tester.element(decoder).read<PlayerCubit>();
+    final next = (globals.service as _TestService).videos[1];
+    player.queueVideos([next]);
+    await tester.pumpAndSettle();
+
+    final pane = find.byKey(const ValueKey('flow-watch-side-pane'));
+    final queue = find.descendant(
+        of: pane, matching: find.byKey(const ValueKey('watch-open-queue')));
+    final list =
+        find.descendant(of: pane, matching: find.byType(ReorderableListView));
+    await tester.tap(queue);
+    await tester.pumpAndSettle();
+    expect(list, findsOneWidget);
+    await tester.flingFrom(tester.getTopLeft(list) + const Offset(18, 30),
+        const Offset(0, 62), 1150);
+    await tester.pumpAndSettle();
+
+    expect(list, findsNothing);
+    expect(queue.hitTestable(), findsOneWidget);
+    expect(player.state.playQueue, contains(next.videoId));
     expect(player.state.isMini, isFalse);
     expect(tester.state(decoder), same(decoderState));
   });
