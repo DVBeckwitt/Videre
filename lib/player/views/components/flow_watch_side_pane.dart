@@ -38,6 +38,7 @@ class FlowWatchSidePane extends StatelessWidget {
     final theme = Theme.of(context);
     final locals = AppLocalizations.of(context)!;
     if (panel case final current?) {
+      final content = current.child;
       return PlayerModalBackHandler(
         onBack: onClose,
         child: Column(
@@ -54,12 +55,14 @@ class FlowWatchSidePane extends StatelessWidget {
               child: current.scrollable
                   ? SingleChildScrollView(
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
-                      child: current.child,
+                      child: content,
                     )
-                  : CommentsPanelDismissal(
-                      onDismiss: onClose,
-                      child: current.child,
-                    ),
+                  : content is CommentsContainer
+                      ? CommentsPanelDismissal(
+                          onDismiss: onClose,
+                          child: content,
+                        )
+                      : content,
             ),
           ],
         ),

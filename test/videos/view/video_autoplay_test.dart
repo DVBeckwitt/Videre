@@ -1,6 +1,9 @@
 import 'dart:async';
 
 import 'package:auto_route/auto_route.dart';
+import 'package:clipious/comments/models/comment.dart';
+import 'package:clipious/comments/models/video_comments.dart';
+import 'package:clipious/comments/views/components/comments_container.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
@@ -21,6 +24,7 @@ import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/states/video.dart';
+import 'package:clipious/videos/views/screens/comments_tab.dart';
 import 'package:clipious/videos/views/screens/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart'
@@ -41,6 +45,7 @@ const _details = Video(
 class _Service extends Service {
   final response = Completer<Video>();
   final requestedIds = <String>[];
+  final comments = <Comment>[];
   bool unavailable = false;
 
   @override
@@ -52,6 +57,11 @@ class _Service extends Service {
     if (unavailable) return Future.error(StateError('Metadata unavailable'));
     return response.future;
   }
+
+  @override
+  Future<VideoComments> getComments(String videoId,
+          {String? continuation, String? sortBy, String? source}) async =>
+      VideoComments(comments.length, videoId, null, comments);
 
   @override
   Future<bool> isLoggedIn() async => false;
@@ -123,14 +133,14 @@ class _Downloads extends Cubit<DownloadManagerState>
 }
 
 class _Settings extends Fake implements SettingsCubit {
-  _Settings(bool autoplay)
+  _Settings(bool autoplay, {bool distractionFree = true})
       : state = SettingsState.init().copyWith(settings: {
           playerAutoplayOnLoad:
               SettingsValue(playerAutoplayOnLoad, '$autoplay'),
           useReturnYoutubeDislikeSettingName:
               SettingsValue(useReturnYoutubeDislikeSettingName, 'false'),
           distractionFreeModeSettingName:
-              SettingsValue(distractionFreeModeSettingName, 'true'),
+              SettingsValue(distractionFreeModeSettingName, '$distractionFree'),
         });
 
   @override
@@ -209,6 +219,99 @@ void main() {
     await db.close();
     service = originalService;
     debugDefaultTargetPlatformOverride = null;
+  });
+
+  testWidgets('tablet Video Details closes Comments to Info with a flick',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final before = player.state;
+    for (var index = 0; index < 14; index++) {
+      metadata.comments.add(Comment(
+        'Author',
+        [],
+        'comment-author',
+        '',
+        false,
+        'Detail comment $index',
+        'today',
+        0,
+        'comment-$index',
+        false,
+        null,
+        null,
+      ));
+    }
+    final router = RootStackRouter.build(routes: [
+      AutoRoute(page: VideoRoute.page, path: '/', children: [
+        AutoRoute(page: VideoInfoRoute.page),
+        AutoRoute(page: CommentsRoute.page),
+        AutoRoute(page: RecommendedRoute.page),
+      ]),
+    ]);
+    addTearDown(router.dispose);
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<SettingsCubit>.value(
+            value: _Settings(false, distractionFree: false)),
+        BlocProvider<PlayerCubit>.value(value: player),
+        BlocProvider<DownloadManagerCubit>.value(value: downloads),
+      ],
+      child: MaterialApp.router(
+        routerConfig: router.config(
+          deepLinkBuilder: (_) => DeepLink([
+            VideoRoute(videoId: _details.videoId, playNow: false),
+          ]),
+        ),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        locale: const Locale('en'),
+      ),
+    ));
+    await tester.pump();
+    metadata.response.complete(
+      _details.copyWith(authorId: null, description: 'Details description'),
+    );
+    for (var i = 0; i < 5; i++) {
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pump(const Duration(milliseconds: 100));
+    }
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(Tab, 'Comments'));
+    await tester.pumpAndSettle();
+    final tabs = AutoTabsRouter.of(tester.element(find.byType(CommentsTab)));
+    expect(tabs.current.name, CommentsRoute.name);
+    expect(find.byType(CommentsContainer), findsOneWidget);
+    final list = find
+        .descendant(
+          of: find.byType(CommentsTab),
+          matching: find.byType(Scrollable),
+        )
+        .first;
+    final position = tester.state<ScrollableState>(list).position;
+    final start = tester.getTopLeft(list) + const Offset(24, 84);
+
+    await tester.dragFrom(start, const Offset(0, -110));
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(0));
+    await tester.flingFrom(start, const Offset(0, 190), 1150);
+    await tester.pumpAndSettle();
+    expect(position.pixels, position.minScrollExtent);
+    expect(tabs.current.name, CommentsRoute.name);
+
+    await tester.fling(
+        find.text('Detail comment 0'), const Offset(0, 62), 1150);
+    await tester.pumpAndSettle();
+    expect(tabs.current.name, VideoInfoRoute.name);
+    expect(find.text('Details description'), findsOneWidget);
+    expect(find.byType(VideoScreen), findsOneWidget);
+    expect(tabs.stack.map((page) => page.routeData.name),
+        [VideoInfoRoute.name, CommentsRoute.name, RecommendedRoute.name]);
+    expect(player.state, same(before));
+    expect(player.playRequests, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final unavailable in [false, true]) {
