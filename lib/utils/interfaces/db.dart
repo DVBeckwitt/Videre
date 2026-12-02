@@ -17,6 +17,7 @@ import '../../videos/models/db/dearrow_cache.dart';
 import '../../videos/models/db/history_video_cache.dart';
 import '../../videos/models/db/progress.dart';
 import '../../videos/models/music_metadata.dart';
+import '../../videos/models/video_chapter.dart';
 import '../backup.dart';
 
 abstract class IDbClient {
@@ -257,6 +258,10 @@ abstract class IDbClient {
   List<DownloadedVideo> getAllDownloads();
 
   Future<void> upsertDownload(DownloadedVideo vid);
+
+  /// Adds metadata to a matching completed legacy video without writing media.
+  Future<void> backfillDownloadChapters(
+      DownloadedVideo expected, List<VideoChapter> chapters) async {}
 
   bool isPlaylistOwnedMusicDownload(String videoId) => false;
 

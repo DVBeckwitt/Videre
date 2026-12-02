@@ -1,7 +1,11 @@
+import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/utils.dart';
+import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../models/video_chapter.dart';
@@ -11,6 +15,7 @@ class WatchChapterList extends StatelessWidget {
   final List<VideoChapter> chapters;
   final bool Function() isCurrent;
   final bool showHeading;
+  final bool tv;
 
   const WatchChapterList({
     super.key,
@@ -18,7 +23,79 @@ class WatchChapterList extends StatelessWidget {
     required this.chapters,
     required this.isCurrent,
     required this.showHeading,
+    this.tv = false,
   });
+
+  static Future<void> showOffline(BuildContext context,
+      {bool tv = false}) async {
+    final player = context.read<PlayerCubit>();
+    if (!player.canOpenOfflineChapters) return;
+    final profile = db.profileId;
+    final occurrence = player.playbackOccurrenceRevision;
+    final queueId = player.state.currentQueueId;
+    final download = player.state.offlineCurrentlyPlaying;
+
+    final panel = WatchChapterList(
+      player: player,
+      chapters: player.watchChapters,
+      isCurrent: () =>
+          !player.isClosed &&
+          db.profileId == profile &&
+          player.playbackOccurrenceRevision == occurrence &&
+          player.state.currentQueueId == queueId &&
+          player.state.offlineCurrentlyPlaying == download &&
+          player.canOpenOfflineChapters,
+      showHeading: true,
+      tv: tv,
+    );
+
+    if (tv) {
+      await showDialog<void>(
+        context: context,
+        useRootNavigator: false,
+        animationStyle: AppMotion.dialogStyle(context),
+        builder: (context) => PlayerModalBackHandler(
+          child: Focus(
+            canRequestFocus: false,
+            onKeyEvent: (_, event) {
+              if (!isOk(event.logicalKey,
+                  physicalKeyboardKey: event.physicalKey)) {
+                return KeyEventResult.ignored;
+              }
+              // Activate on release so the transport cannot receive the
+              // closing dialog's Select and immediately reopen it.
+              if (event is KeyUpEvent) {
+                final focused = FocusManager.instance.primaryFocus?.context;
+                if (focused != null) {
+                  Actions.maybeInvoke(focused, const ActivateIntent());
+                }
+              }
+              return KeyEventResult.handled;
+            },
+            child: Dialog(
+              child: SizedBox(
+                width: 440,
+                height: MediaQuery.sizeOf(context).height * .65,
+                child: panel,
+              ),
+            ),
+          ),
+        ),
+      );
+    } else {
+      await showSafeModalBottomSheet<void>(
+        context: context,
+        isScrollControlled: true,
+        showDragHandle: true,
+        builder: (context) => PlayerModalBackHandler(
+          child: SizedBox(
+            height: MediaQuery.sizeOf(context).height * .72,
+            child: panel,
+          ),
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -67,6 +144,7 @@ class WatchChapterList extends StatelessWidget {
                 itemBuilder: (context, index) {
                   final chapter = chapters[index];
                   return ListTile(
+                    autofocus: tv && index == 0,
                     title: Text(chapter.title),
                     trailing: Text(prettyDurationCustom(chapter.start)),
                     selected: index == selection.active,
@@ -75,7 +153,9 @@ class WatchChapterList extends StatelessWidget {
                     enabled: selection.enabled,
                     onTap: selection.enabled
                         ? () {
-                            if (isCurrent()) player.seek(chapter.start);
+                            if (!isCurrent()) return;
+                            player.seek(chapter.start);
+                            if (tv) Navigator.of(context).pop();
                           }
                         : null,
                   );

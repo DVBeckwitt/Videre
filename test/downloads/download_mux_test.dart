@@ -5,9 +5,11 @@ import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/services/download_mux.dart';
+import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:dio/dio.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -22,6 +24,99 @@ void main() {
     quality: 'audio',
     audioOnly: true,
   );
+
+  test('chapter ranges use millisecond offsets and escape metadata text', () {
+    const chapters = [
+      VideoChapter(title: 'Fin', start: Duration(milliseconds: 2375)),
+      VideoChapter(
+          title: 'Intro = #1; C:\\source\r\n[CHAPTER]\x00',
+          start: Duration.zero),
+      VideoChapter(title: 'Duplicate', start: Duration(milliseconds: 2375)),
+      VideoChapter(title: 'Blank end', start: Duration(seconds: 5)),
+      VideoChapter(title: 'Negative', start: Duration(microseconds: -1)),
+      VideoChapter(title: ' \x00 ', start: Duration(seconds: 1)),
+    ];
+    expect(
+        videoChapterMetadata(chapters, const Duration(seconds: 5)),
+        [
+          ';FFMETADATA1',
+          '[CHAPTER]',
+          'TIMEBASE=1/1000',
+          'START=0',
+          'END=2375',
+          r'title=Intro \= \#1\; C:\\source' '\\',
+          '[CHAPTER]',
+          '[CHAPTER]',
+          'TIMEBASE=1/1000',
+          'START=2375',
+          'END=5000',
+          'title=Fin',
+          '',
+        ].join('\n'));
+    expect(videoChapterMetadata(chapters, Duration.zero), isEmpty);
+    expect(videoChapterMetadata([], const Duration(seconds: 5)), isEmpty);
+  });
+
+  test('chapter mux maps media, chapters and optional captions independently',
+      () {
+    for (final container in DownloadContainer.values) {
+      for (final withCaptions in [false, true]) {
+        final args = videoDownloadMuxArguments(
+          videoPath: 'video.part',
+          audioPath: 'audio.part',
+          output: 'out.${container.name}',
+          container: container,
+          chapterPath: 'chapters.ffmetadata',
+          caption: withCaptions ? Caption('English', 'eng', '') : null,
+          captionPath: withCaptions ? 'caption.vtt' : null,
+        );
+        expect(args, [
+          '-y',
+          '-i',
+          'video.part',
+          '-i',
+          'audio.part',
+          if (withCaptions) ...['-i', 'caption.vtt'],
+          '-f',
+          'ffmetadata',
+          '-i',
+          'chapters.ffmetadata',
+          '-map',
+          '0:v:0',
+          '-map',
+          '1:a:0',
+          if (withCaptions) ...[
+            '-map',
+            '2:s:0',
+            '-c:s',
+            container == DownloadContainer.mp4 ? 'mov_text' : 'webvtt',
+            '-metadata:s:s:0',
+            'title=English',
+            '-metadata:s:s:0',
+            'language=eng',
+          ],
+          '-map_chapters',
+          withCaptions ? '3' : '2',
+          '-c:v',
+          'copy',
+          '-c:a',
+          'copy',
+          'out.${container.name}',
+        ]);
+      }
+    }
+    final withoutChapters = videoDownloadMuxArguments(
+      videoPath: 'video.part',
+      audioPath: 'audio.part',
+      output: 'out.mp4',
+      container: DownloadContainer.mp4,
+      caption: Caption('English', null, ''),
+      captionPath: 'caption.vtt',
+    );
+    expect(withoutChapters, isNot(contains('ffmetadata')));
+    expect(withoutChapters, isNot(contains('-map_chapters')));
+    expect(withoutChapters, containsAllInOrder(['2:s:0', 'mov_text']));
+  });
 
   test('WebM Opus exports copy audio into Ogg with only the selected song tags',
       () {

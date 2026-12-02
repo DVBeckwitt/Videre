@@ -19,6 +19,7 @@ import 'package:clipious/videos/models/db/dearrow_cache.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:logging/logging.dart';
 import 'package:path/path.dart' as p;
 import 'package:path_provider/path_provider.dart';
@@ -1471,9 +1472,14 @@ class SembastSqfDb extends IDbClient {
           vid.notificationTicket == null &&
           IDbClient.isSameAudioDownloadJob(
               DownloadedVideo.fromJson(previous), vid);
+      final previousChapters = previous?['chapters'];
+      final preserveChapters = previousChapters is List &&
+          vid.canBackfillChapters &&
+          vid.hasSameChapterSource(DownloadedVideo.fromJson(previous!));
       // Transfers save job snapshots that may predate an ownership change.
       await record.put(txn, {
         ...vid.toJson(),
+        if (preserveChapters) 'chapters': previousChapters,
         if (adoptedSnapshot) ...{
           'notificationTicket': previous['notificationTicket'],
           if (previous['musicMetadata'] != null)
@@ -1483,6 +1489,23 @@ class SembastSqfDb extends IDbClient {
       });
     });
   }
+
+  @override
+  Future<void> backfillDownloadChapters(
+          DownloadedVideo expected, List<VideoChapter> chapters) =>
+      _writeProfile((owner, txn) async {
+        if (chapters.isEmpty || expected.profileId != owner.profileId) return;
+        final record = owner.downloadedVideosStore.record(expected.videoId);
+        final previous = await record.get(txn);
+        if (previous == null) return;
+        final current = DownloadedVideo.fromJson(previous);
+        if (!current.canBackfillChapters ||
+            !current.hasSameChapterSource(expected)) {
+          return;
+        }
+        await record
+            .update(txn, {'chapters': VideoChapter.writeList(chapters)});
+      });
 
   @override
   bool isPlaylistOwnedMusicDownload(String videoId) {

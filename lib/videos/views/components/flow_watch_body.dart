@@ -173,10 +173,9 @@ class FlowWatchBody extends StatelessWidget {
     final channel = video.author ?? '';
     final title = video.title ?? '';
     final viewCount = video.viewCount;
-    final chapters =
-        inPlayer && video.liveNow != true && video.isUpcoming != true
-            ? video.chaptersFor(Duration(seconds: video.lengthSeconds ?? 0))
-            : const <VideoChapter>[];
+    final chapters = inPlayer
+        ? context.read<PlayerCubit>().watchChapters
+        : const <VideoChapter>[];
     final metadata = [
       if (viewCount != null && viewCount > 0)
         video.viewCountText ?? compactCurrency.format(viewCount),

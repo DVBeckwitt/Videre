@@ -7351,6 +7351,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       } else {
         offlineCurrentlyPlaying =
             preparedMusic?.entry as DownloadedVideo? ?? video;
+        // The Downloads view can still hold the pre-backfill snapshot.
+        if (offlineCurrentlyPlaying.canBackfillChapters) {
+          final saved = _profileDatabase.getDownloadByVideoId(video.videoId);
+          if (saved != null &&
+              saved.chapters != null &&
+              offlineCurrentlyPlaying.hasSameChapterSource(saved)) {
+            offlineCurrentlyPlaying =
+                offlineCurrentlyPlaying.copyWith(chapters: saved.chapters);
+          }
+        }
         if (retainOnFailure) startAt = state.position;
         mediaCommand = MediaCommand(MediaCommandType.switchToOfflineVideo,
             value: offlineCurrentlyPlaying);
@@ -7473,6 +7483,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               : null,
           requestedBackend: currentlyPlaying?.backendPlayback,
           offlineCurrentlyPlaying: offlineCurrentlyPlaying));
+      if (!state.isAudio && currentlyPlaying != null) {
+        unawaited(
+            backfillLegacyDownloadChapters(_profileDatabase, currentlyPlaying)
+                .catchError((Object error) {
+          log.fine('Could not save download chapters (${error.runtimeType})');
+        }));
+      }
       if (selectionTap != null && preparedMusic != null) {
         _completeMusicTap(selectionTap);
       }
@@ -11286,25 +11303,43 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     return true;
   }
 
-  ({VideoChapter? previous, VideoChapter? next}) get fullscreenChapterTargets {
+  List<VideoChapter> get watchChapters {
+    if (state.isAudio) return const [];
+    final offline = state.offlineCurrentlyPlaying;
+    if (offline != null) {
+      return offline.audioOnly ? const [] : offline.chapters ?? const [];
+    }
     final video = state.currentlyPlaying;
-    if (video == null ||
-        video.liveNow == true ||
-        video.isUpcoming == true ||
-        state.isAudio ||
-        state.isMini ||
-        state.isPip ||
-        state.isHidden ||
-        state.isClosing ||
-        state.backendRecovery != null ||
-        state.mediaEvent.state == MediaState.error ||
-        (!isTv && state.fullScreenState != FullScreenState.fullScreen) ||
-        !canSeekCurrentMedia) {
+    if (video == null || video.liveNow == true || video.isUpcoming == true) {
+      return const [];
+    }
+    if (video.downloadPlaybackOnly) {
+      return admittedMusicDownload(video)?.chapters ?? const [];
+    }
+    return video.chaptersFor(Duration(seconds: video.lengthSeconds ?? 0));
+  }
+
+  bool get _canSeekWatchChapters =>
+      !state.isMini &&
+      !state.isPip &&
+      !state.isHidden &&
+      !state.isClosing &&
+      state.backendRecovery == null &&
+      state.mediaEvent.state != MediaState.error &&
+      canSeekCurrentMedia;
+
+  bool get canOpenOfflineChapters =>
+      state.offlineCurrentlyPlaying != null &&
+      _canSeekWatchChapters &&
+      watchChapters.isNotEmpty;
+
+  ({VideoChapter? previous, VideoChapter? next}) get fullscreenChapterTargets {
+    if (!_canSeekWatchChapters ||
+        (!isTv && state.fullScreenState != FullScreenState.fullScreen)) {
       return (previous: null, next: null);
     }
 
-    final chapters =
-        video.chaptersFor(Duration(seconds: video.lengthSeconds ?? 0));
+    final chapters = watchChapters;
     final position = state.position;
     final current =
         chapters.lastIndexWhere((chapter) => chapter.start <= position);

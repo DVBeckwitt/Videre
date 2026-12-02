@@ -3,6 +3,7 @@ import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/player/views/components/playback_speed_controls.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/videos/views/components/video_transcript_button.dart';
+import 'package:clipious/videos/views/components/watch_chapter_list.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -137,6 +138,16 @@ class MiniPlayerControls extends StatelessWidget {
                     ),
                   ),
                   if (!inSheet) const Spacer(),
+                  if (!inSheet &&
+                      context.select((PlayerCubit player) =>
+                          player.canOpenOfflineChapters))
+                    IconButton(
+                      key: const ValueKey('watch-open-chapters'),
+                      style: buttonStyle,
+                      tooltip: AppLocalizations.of(context)!.videoChapters,
+                      icon: const Icon(Icons.segment_rounded),
+                      onPressed: () => WatchChapterList.showOffline(context),
+                    ),
                   if (context.select((PlayerCubit player) =>
                       canChoosePlayerBackend(player.state)))
                     IconButton(
