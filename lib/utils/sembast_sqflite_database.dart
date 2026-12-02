@@ -32,6 +32,8 @@ import '../settings/states/settings.dart';
 import '../music/models/deleted_music_playlist.dart';
 import '../music/services/music_playlist_covers.dart';
 import '../network/media_companion.dart';
+import '../player/models/playback_session.dart';
+import '../player/models/playback_session_persistence.dart';
 import '../playlists/services/playlist_progress.dart';
 import '../playlists/services/playlist_library_service.dart';
 import '../playlists/models/local_playlist_entries.dart';
@@ -120,6 +122,10 @@ class SembastSqfDb extends IDbClient {
 
   /// Background work may check cancellation without reading a deleted library.
   bool get isProfileAvailable => profileExists(_fixedProfileId ?? profileId);
+
+  @override
+  PlaybackSessionPersistence get playbackSessionPersistence =>
+      PlaybackSessionPersistence.forProfile(_database, profileId);
 
   bool profileExists(String id) =>
       _profilesStore.record(id).getSync(_database) != null;
@@ -1121,7 +1127,7 @@ class SembastSqfDb extends IDbClient {
       return forProfile(profileId).deleteLocalHistory(videoId);
     }
     _cancelPendingHistory(videoId: videoId);
-    return db.transaction((txn) async {
+    Future<void> remove(Transaction txn) async {
       await ensureProfileExists(txn);
       await historyVideoCacheStore.record(videoId).delete(txn);
       for (final origin in PlaybackHistoryOrigin.values) {
@@ -1139,10 +1145,12 @@ class SembastSqfDb extends IDbClient {
             finder: Finder(filter: Filter.equals('videoId', videoId)));
       }
       // Remove the deleted video from any saved playback session as well.
-      await settingsStore.record('playback-session').delete(txn);
-      await settingsStore.record('suspended-music-session').delete(txn);
+      await settingsStore.record(playbackSessionSetting).delete(txn);
+      await settingsStore.record(suspendedMusicSessionSetting).delete(txn);
       await _resetPlaylistProgress(txn, videoId: videoId);
-    });
+    }
+
+    return playbackSessionPersistence.reset(() => db.transaction(remove));
   }
 
   @override
@@ -1151,7 +1159,7 @@ class SembastSqfDb extends IDbClient {
       return forProfile(profileId).clearLocalHistory();
     }
     _cancelPendingHistory();
-    return db.transaction((txn) async {
+    Future<void> remove(Transaction txn) async {
       await ensureProfileExists(txn);
       await historyVideoCacheStore.delete(txn);
       for (final origin in PlaybackHistoryOrigin.values) {
@@ -1162,10 +1170,12 @@ class SembastSqfDb extends IDbClient {
       for (final name in ['watchState', 'watchMembership', 'watchOutbox']) {
         await stringMapStoreFactory.store('$name:$profileId').delete(txn);
       }
-      await settingsStore.record('playback-session').delete(txn);
-      await settingsStore.record('suspended-music-session').delete(txn);
+      await settingsStore.record(playbackSessionSetting).delete(txn);
+      await settingsStore.record(suspendedMusicSessionSetting).delete(txn);
       await _resetPlaylistProgress(txn);
-    });
+    }
+
+    return playbackSessionPersistence.reset(() => db.transaction(remove));
   }
 
   Future<void> _resetPlaylistProgress(DatabaseClient txn,
@@ -1250,7 +1260,7 @@ class SembastSqfDb extends IDbClient {
       _musicListeningEvents: 'id',
     };
     // Commit the library together; a failed restore must leave the old data usable.
-    await db.transaction((txn) async {
+    Future<void> restore(Transaction txn) async {
       await ensureProfileExists(txn);
       for (final entry in stores.entries) {
         if (backup.subscriptionsOnly && entry.key != 'subscriptions') continue;
@@ -1396,11 +1406,17 @@ class SembastSqfDb extends IDbClient {
         }
         await settingsStore.record(playlistLibrarySettingName).put(txn,
             SettingsValue(playlistLibrarySettingName, bookmarkValue).toJson());
-        await settingsStore.record('playback-session').delete(txn);
-        await settingsStore.record('suspended-music-session').delete(txn);
+        await settingsStore.record(playbackSessionSetting).delete(txn);
+        await settingsStore.record(suspendedMusicSessionSetting).delete(txn);
         if (replace) await _resetPlaylistProgress(txn);
       }
-    });
+    }
+
+    if (backup.subscriptionsOnly) {
+      await db.transaction(restore);
+    } else {
+      await playbackSessionPersistence.reset(() => db.transaction(restore));
+    }
     PlaylistLibraryService.notifyProfileChanged(this, profileId);
     playbackHistoryRevision.value++;
   }

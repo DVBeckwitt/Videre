@@ -5,6 +5,7 @@ import 'package:clipious/offline_subscriptions/models/offline_subscription.dart'
 import '../../downloads/models/downloaded_video.dart';
 import '../../home/models/db/home_layout.dart';
 import '../../music/models/music_listening_event.dart';
+import '../../player/models/playback_session_persistence.dart';
 import '../../search/models/db/search_history_item.dart';
 import '../../settings/models/db/app_logs.dart';
 import '../../settings/models/db/server.dart';
@@ -22,6 +23,9 @@ import '../backup.dart';
 
 abstract class IDbClient {
   String get profileId => PersonProfile.defaultId;
+
+  PlaybackSessionPersistence get playbackSessionPersistence =>
+      PlaybackSessionPersistence.forProfile(this, profileId);
 
   Future<List<PersonProfile>> getProfiles() async =>
       [PersonProfile.defaultProfile];

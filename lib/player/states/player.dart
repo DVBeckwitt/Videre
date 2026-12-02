@@ -109,6 +109,7 @@ import '../../videos/models/watch_video_selection.dart';
 import '../../videos/models/video_chapter.dart';
 import '../models/android_music_resumption.dart';
 import '../models/playback_session.dart';
+import '../models/playback_session_persistence.dart';
 import '../models/sponsor_skip_notice.dart';
 import '../models/playback_queue.dart';
 import '../models/named_music_queue.dart';
@@ -434,23 +435,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   static PlayerCubit? _sessionOwner;
 
-  static final _suspendedMusicChanges = ValueNotifier<int>(0);
-  static final _heldSuspendedMusic =
-      Expando<Map<String, ({Object write, String value})>>();
-  static Map<String, ({Object write, String value})> _suspendedMusicForProfile(
-          IDbClient root) =>
-      _heldSuspendedMusic[root] ??= {};
-
   ({String value, PlaybackSession? session})? _decodedSuspendedMusic;
+  int _sessionHistoryRevision = 0;
 
   /// A paused Music preview is independent of the mounted Watch transport.
   ValueListenable<int> get suspendedMusicRevision =>
-      PlayerCubit._suspendedMusicChanges;
+      PlaybackSessionPersistence.revision;
 
   String? get _suspendedMusicValue {
     final database = _profileDatabase;
-    return PlayerCubit._suspendedMusicForProfile(db)[database.profileId]
-            ?.value ??
+    final persistence = database.playbackSessionPersistence;
+    if (persistence.resetting) return null;
+    return persistence.heldMusic?.value ??
         (_rememberMusicQueue
             ? database.getSettings(suspendedMusicSessionSetting)?.value
             : null);
@@ -510,13 +506,15 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         _suspendedMusicValue?.isNotEmpty != true) {
       return Future.value();
     }
-    return _writeSuspendedMusic('');
+    return _writeSuspendedMusic('', dismissed: suspendedMusicSession);
   }
 
   /// Resolve the saved source while Watch stays mounted. Only an admitted
   /// Play request can install a different queue or move media controls to it.
   Future<bool> resumeSuspendedMusic({bool expandPlayer = true}) async {
     final database = _profileDatabase;
+    final persistence = database.playbackSessionPersistence;
+    final historyRevision = persistence.resetRevision;
     final value = _suspendedMusicValue;
     final saved = suspendedMusicSession;
     final scope = _playbackSessionScope;
@@ -530,6 +528,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             identical(database, _profileDatabase) &&
             identical(owner, _sessionOwner) &&
             scope == _playbackSessionScope &&
+            historyRevision == persistence.resetRevision &&
             _suspendedMusicValue == value,
         onCommit: () => _musicRequests.restore(saved, suspended: value));
     if (restored) await PlayerCubit._sessionWrite;
@@ -558,7 +557,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   ({String id, LocalMusicTrack track})? _pendingOpenedAudio;
   ({String id, LocalMusicTrack track})? _currentOpenedAudio;
   String? _queuedDeviceSelectionId;
-  static Future<void> _sessionWrite = Future.value();
+  static Future<void> get _sessionWrite =>
+      PlaybackSessionPersistence.pendingWrites;
   final _namedMusicQueuesRevision = ValueNotifier(0);
   String? _activeNamedMusicQueueId;
   String? _namedMusicQueuesValue;
@@ -1608,7 +1608,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         unawaited(handler.clearSession());
       }
       final database = _profileDatabase;
-      _sessionWrite = _sessionWrite.then((_) async {
+      unawaited(_queueSessionWrite(() async {
         final saved = PlaybackSession.decode(
             database.getSettings(playbackSessionSetting)?.value);
         if (removed.contains(saved?.currentId)) {
@@ -1617,7 +1617,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }).catchError((Object error) {
         log.warning(
             'Could not clear the unavailable device playlist session', error);
-      });
+      }));
       emit(state.copyWith(
           videos: [],
           currentlyPlaying: null,
@@ -1728,18 +1728,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _notifyNamedMusicQueues(database);
   }
 
-  static Future<T> _queueSessionWrite<T>(Future<T> Function() write) {
-    final result = _sessionWrite.then((_) => write());
-    _sessionWrite = result.then<void>((_) {}, onError: (Object error) {
-      log.warning('Could not save playback queues', error.runtimeType);
-    });
-    return result;
-  }
+  static Future<T> _queueSessionWrite<T>(Future<T> Function() write) =>
+      PlaybackSessionPersistence.enqueue(write);
 
   static Future<void> saveMusicQueueRestartPreference(
       IDbClient database, SettingsValue preference) async {
     final enabled = preference.value != 'false';
-    final suspended = _suspendedMusicForProfile(db);
+    final persistence = database.playbackSessionPersistence;
     await _queueSessionWrite(() async {
       final wasEnabled = _remembersMusicQueue(database);
       final raw = database.getSettings(playbackSessionSetting)?.value;
@@ -1755,8 +1750,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       } else if (forget && saved != null) {
         updatedSession = _MusicRequests.removeFromSession(raw!);
       }
-      final profile = database.profileId;
-      final held = suspended[profile];
+      final held = persistence.heldMusic;
       final pausedValue = held?.value ??
           database.getSettings(suspendedMusicSessionSetting)?.value;
       // Keep the pause until the app closes when restart recovery is off.
@@ -1768,14 +1762,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         if (updatedSession != null)
           SettingsValue(playbackSessionSetting, updatedSession),
       ]);
-      if (identical(suspended[profile], held)) {
+      if (identical(persistence.heldMusic, held)) {
         if (enabled) {
-          suspended.remove(profile);
+          persistence.heldMusic = null;
         } else if (pausedValue?.isNotEmpty == true) {
-          suspended[profile] = (write: Object(), value: pausedValue!);
+          persistence.heldMusic = (write: Object(), value: pausedValue!);
         }
       }
-      _suspendedMusicChanges.value++;
+      PlaybackSessionPersistence.revision.value++;
       if (!enabled) {
         for (final player in _runtimePlayers) {
           if (player._profileDatabase.profileId == database.profileId &&
@@ -1947,7 +1941,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           playedVideos: [],
           playQueue: ListQueue<String>()));
       final database = _profileDatabase;
-      _sessionWrite = _sessionWrite.then((_) async {
+      unawaited(_queueSessionWrite(() async {
         final saved = PlaybackSession.decode(
             database.getSettings(playbackSessionSetting)?.value);
         if (removed.contains(saved?.currentId)) {
@@ -1956,7 +1950,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }).catchError((Object error) {
         log.warning(
             'Could not clear the unavailable local Music session', error);
-      });
+      }));
       return;
     }
     DownloadedVideo refresh(DownloadedVideo entry) {
@@ -2411,8 +2405,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final id = snapshot.currentlyPlaying?.videoId ??
         snapshot.offlineCurrentlyPlaying!.videoId;
     final database = _profileDatabase;
-    final profile = database.profileId;
-    final suspended = _suspendedMusicForProfile(db);
+    final persistence = database.playbackSessionPersistence;
+    if (persistence.resetting) return _sessionWrite;
+    final historyRevision = _sessionHistoryRevision;
     final watchRepository = _watchRepository;
     final watchRevision = _watchRevision;
     final encoded = saved.encode();
@@ -2434,17 +2429,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           ]);
         }
       }
+      if (historyRevision != persistence.resetRevision) return;
       final rememberMusic = _remembersMusicQueue(database);
-      final held = suspended[profile];
+      final held = persistence.heldMusic;
       final replacePause = replacingSuspended?.isNotEmpty == true &&
           replacingSuspended ==
               (held?.value ??
                   database.getSettings(suspendedMusicSessionSetting)?.value);
       final clearPause = SettingsValue(suspendedMusicSessionSetting, '');
       void finishReplacement() {
-        if (replacePause && identical(suspended[profile], held)) {
-          suspended.remove(profile);
-          _suspendedMusicChanges.value++;
+        if (replacePause && identical(persistence.heldMusic, held)) {
+          persistence.heldMusic = null;
+          PlaybackSessionPersistence.revision.value++;
         }
       }
 
@@ -4645,6 +4641,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   @override
   close() async {
+    if (isTv && _initialFromMusic && _sessionOwner == this && _inMusicQueue) {
+      // TV playback owns a route-local controller. Capture its mounted source
+      // before disposal so a later Watch route can recover the exact queue.
+      _suspendMusicForWatch(liveOnly: true);
+    }
     _isDisposing = true;
     invalidateSponsorReplay();
     _clearVideoAutoplayCountdown();
@@ -5037,7 +5038,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _recoverLearning();
     restoreSession();
     _notifyNamedMusicQueues(_profileDatabase);
-    _suspendedMusicChanges.value++;
+    PlaybackSessionPersistence.revision.value++;
   }
 
   Future<void> _bindWatchSession(String videoId,
@@ -7606,8 +7607,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       } else {
         _currentOpenedAudio = null;
       }
-      final replacingSuspended = targetIsMusic ? _suspendedMusicValue : null;
       final snapshot = installQueue?.call(state) ?? state;
+      final persistence = _profileDatabase.playbackSessionPersistence;
+      if (!automatic) _sessionHistoryRevision = persistence.resetRevision;
+      final replacingSuspended =
+          targetIsMusic && _isIntentionalMusicOccurrence(snapshot, video)
+              ? _suspendedMusicValue
+              : null;
       committedQueue = true;
       if (selectionTap != null) {
         _preparingSelectedSong = false;
