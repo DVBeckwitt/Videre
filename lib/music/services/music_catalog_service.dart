@@ -256,7 +256,8 @@ abstract class MusicCatalogService {
 
   /// Loads the channel before its uploads when supported. The display name can
   /// help the provider check whether an unavailable Topic channel has a match.
-  Future<MusicArtistPage> getArtistOverview(String id, {String? artistName}) =>
+  Future<MusicArtistPage> getArtistOverview(String id,
+          {String? artistName, Server? expectedServer}) =>
       getArtist(id);
 
   Future<List<MusicTrack>> getArtistUploads(

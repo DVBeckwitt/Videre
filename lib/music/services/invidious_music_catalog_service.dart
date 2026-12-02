@@ -1391,11 +1391,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       _getArtist(id, deferUploads: false);
 
   @override
-  Future<MusicArtistPage> getArtistOverview(String id, {String? artistName}) =>
-      _getArtist(id, deferUploads: true, artistName: artistName);
+  Future<MusicArtistPage> getArtistOverview(String id,
+          {String? artistName, Server? expectedServer}) =>
+      _getArtist(id,
+          deferUploads: true,
+          artistName: artistName,
+          expectedServer: expectedServer);
 
   Future<MusicArtistPage> _getArtist(String id,
-      {required bool deferUploads, String? artistName}) {
+      {required bool deferUploads,
+      String? artistName,
+      Server? expectedServer}) {
     if (!_channelId.hasMatch(id)) {
       throw const MusicCatalogException('Invalid music artist.');
     }
@@ -1466,7 +1472,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       return page(_searchArtist(channel),
           description: channel.description,
           latest: requestedTopic ? channel.latestVideos : null);
-    });
+    }, expectedServer: expectedServer);
   }
 
   static bool _unavailableArtistProfile(InvidiousServiceError error) =>

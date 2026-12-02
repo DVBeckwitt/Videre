@@ -62,6 +62,7 @@ import 'package:clipious/service.dart' show Service, VideoLoadObserver;
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/views/screens/browsing.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -221,6 +222,8 @@ class _Catalog extends MusicCatalogService {
   final songRequests = <String>[];
   final artistRequests = <String>[];
   final artistOverviewRequests = <(String, String?)>[];
+  final artistOverviewServers = <Server?>[];
+  final artistUploadServers = <Server?>[];
   final releaseArtistIds = <String>[];
   final artistSongRequests = <({
     String artistId,
@@ -329,7 +332,9 @@ class _Catalog extends MusicCatalogService {
   }
 
   @override
-  Future<MusicArtistPage> getArtistOverview(String id, {String? artistName}) {
+  Future<MusicArtistPage> getArtistOverview(String id,
+      {String? artistName, Server? expectedServer}) {
+    artistOverviewServers.add(expectedServer);
     artistOverviewRequests.add((id, artistName));
     return getArtist(id);
   }
@@ -365,6 +370,7 @@ class _Catalog extends MusicCatalogService {
       Server? expectedServer,
       List<MusicTrack>? topicRecentUploads,
       bool Function()? isCurrent}) async {
+    artistUploadServers.add(expectedServer);
     if (uploadPages.isEmpty) {
       return super.getArtistUploadsPage(id,
           continuation: continuation,
@@ -5050,12 +5056,48 @@ void main() {
     });
   }
 
+  Future<void> selectArtistMusicSource(WidgetTester tester) async {
+    const selected = Server(url: 'https://private.example', name: 'QA-A');
+    const music = Server(url: 'https://music.example', name: 'QA-B');
+    await tester.runAsync(() async {
+      await db.useServer(selected);
+      await db.upsertServer(music);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(music)));
+    });
+    app.setServer(selected);
+  }
+
+  testWidgets('changing the Music instance retires a pending Topic error',
+      (tester) async {
+    await selectArtistMusicSource(tester);
+    catalog.pendingArtist = Completer<MusicArtistPage>();
+    await show(tester,
+        screen: const MusicScreen(
+            artistId: 'UCONGElgDdV3FXSX-x7gBN4A',
+            artistName: 'Daniel Rosenfeld - Topic'));
+    expect(
+        catalog.artistOverviewServers.map((server) => server?.name), ['QA-B']);
+    await tester.runAsync(() => InstanceActivityPreferences.save(
+        db, InstanceActivity.music, InstanceActivityPreference()));
+    catalog.pendingArtist!
+        .completeError(InvidiousServiceError('Not found', statusCode: 404));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('this artist’s songs'), findsNothing);
+    expect(
+        find.byKey(const ValueKey('music-search-topic-songs')), findsNothing);
+    expect(catalog.artistRequests, hasLength(1));
+  });
+
   for (final fromCatalog in [true, false]) {
     testWidgets('Topic overview HTTP 404 can retry (catalog=$fromCatalog)',
         (tester) async {
       const topic = 'UCONGElgDdV3FXSX-x7gBN4A';
       catalog.pendingArtist = Completer<MusicArtistPage>();
-      app.setServer(const Server(url: 'https://private.example', name: 'Home'));
+      await selectArtistMusicSource(tester);
       await show(tester,
           screen: MusicScreen(
               artistId: topic,
@@ -5063,7 +5105,9 @@ void main() {
       catalog.pendingArtist!
           .completeError(InvidiousServiceError('Not found', statusCode: 404));
       await tester.pumpAndSettle();
-      expect(find.text('Couldn’t load this artist’s songs on Home.'),
+      expect(catalog.artistOverviewServers.map((server) => server?.name),
+          ['QA-B']);
+      expect(find.text('Couldn’t load this artist’s songs on QA-B.'),
           findsOneWidget);
       final retry = find.ancestor(
           of: find.text('Retry'),
@@ -5148,13 +5192,14 @@ void main() {
     catalog.uploadPages[null] =
         const MusicArtistUploads(topicUploadsUnavailable: true);
     catalog.releasePages[null] = const MusicArtistReleases(releases: [release]);
-    app.setServer(const Server(url: 'https://private.example', name: 'Home'));
+    await selectArtistMusicSource(tester);
     await show(tester, screen: MusicScreen(artistId: topic.id));
     await tester.pumpAndSettle();
     expect(catalog.searches, isEmpty);
     expect(catalog.verifiedPageRequests, isEmpty);
     expect(find.text(release.title), findsOneWidget);
-    expect(find.text('Couldn’t load this artist’s songs on Home.'),
+    expect(catalog.artistUploadServers.map((server) => server?.name), ['QA-B']);
+    expect(find.text('Couldn’t load this artist’s songs on QA-B.'),
         findsOneWidget);
     expect(
         find.text('Could not load music. Check your connection and try again.'),
@@ -5201,7 +5246,7 @@ void main() {
           loadsUploadsSeparately: true,
           topicRecentUploads: [first]));
     catalog.releasePages[null] = const MusicArtistReleases(releases: [release]);
-    app.setServer(const Server(url: 'https://private.example', name: 'Home'));
+    await selectArtistMusicSource(tester);
     await show(tester, screen: MusicScreen(artistId: topic.id));
 
     catalog.uploadRequests.single.completeError(InvidiousServiceError(
@@ -5223,7 +5268,8 @@ void main() {
     final scrollable =
         find.descendant(of: trackList, matching: find.byType(Scrollable)).first;
     await tester.scrollUntilVisible(retry, 140, scrollable: scrollable);
-    expect(find.text('Couldn’t load this artist’s songs on Home.'),
+    expect(catalog.artistUploadServers.map((server) => server?.name), ['QA-B']);
+    expect(find.text('Couldn’t load this artist’s songs on QA-B.'),
         findsOneWidget);
     expect(
         find.byKey(const ValueKey('music-search-topic-songs')), findsOneWidget);

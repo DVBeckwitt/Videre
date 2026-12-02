@@ -209,9 +209,11 @@ class _OnlineSearchListing {
 }
 
 class _ArtistOverviewNotFound implements Exception {
-  const _ArtistOverviewNotFound(this.session, this.proxyRevision, this.query);
+  const _ArtistOverviewNotFound(
+      this.session, this.server, this.proxyRevision, this.query);
 
   final AppState session;
+  final Server? server;
   final int proxyRevision;
   final String? query;
 }
@@ -232,11 +234,13 @@ class _ArtistPageProgress {
 }
 
 class _ArtistReleaseListing {
-  _ArtistReleaseListing(MusicArtistPage page, this.requestedArtistId)
+  _ArtistReleaseListing(
+      MusicArtistPage page, this.requestedArtistId, this.server)
       : uploads = page.songs,
         topicRecentUploads = page.topicRecentUploads;
 
   final String requestedArtistId;
+  final Server? server;
   final proxy = NetworkProxy.instance.config;
   bool retired = false;
   final uploadProgress = _ArtistPageProgress();
@@ -2063,15 +2067,16 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       (generation, session) async {
         bool current() => _active(generation, session);
         final proxyRevision = NetworkProxy.instance.revision;
+        final server = _effectiveMusicPrimary(session);
         Future<MusicArtistPage> loadOverview(String artistId,
             {String? artistName}) async {
           try {
             return await musicCatalogService.getArtistOverview(artistId,
-                artistName: artistName);
+                artistName: artistName, expectedServer: server);
           } on InvidiousServiceError catch (error) {
             if (error.statusCode == 404 && !musicDiscoveryMustStop(error)) {
-              throw _ArtistOverviewNotFound(
-                  session, proxyRevision, _topicSearchQuery(artistName));
+              throw _ArtistOverviewNotFound(session, server, proxyRevision,
+                  _topicSearchQuery(artistName));
             }
             rethrow;
           }
@@ -2095,7 +2100,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           artist = await loadOverview(chosen);
         }
         if (current()) {
-          final releases = _ArtistReleaseListing(artist, id);
+          final releases = _ArtistReleaseListing(artist, id, server);
           setState(() {
             _artistPage = artist;
             _artistReleases = releases;
@@ -2208,7 +2213,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               artistId,
               continuation: continuation,
               topicRecentUploads: listing.topicRecentUploads,
-              expectedServer: _effectiveMusicPrimary(session),
+              expectedServer: listing.server,
               isCurrent: current,
             );
       if (!current()) return;
@@ -2233,7 +2238,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         listing.uploadsFailed = true;
         listing.uploadsFailure = error;
         final delay = error is InvidiousServiceError
-            ? error.localRetryAfterFor(_effectiveMusicPrimary(session)?.url)
+            ? error.localRetryAfterFor(listing.server?.url)
             : null;
         if (delay != null && delay > Duration.zero) {
           _artistUploadCooldown?.cancel();
@@ -2279,7 +2284,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     try {
       final page = await musicCatalogService.getArtistReleases(artistId,
           continuation: continuation,
-          expectedServer: _effectiveMusicPrimary(session),
+          expectedServer: listing.server,
           isCurrent: current);
       if (!current() || canAppend?.call() == false) return;
       final previousCount = listing.releases.length;
@@ -2305,7 +2310,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       if (!current()) return;
       listing.failed = true;
       final delay = error is InvidiousServiceError
-          ? error.localRetryAfterFor(_effectiveMusicPrimary(session)?.url)
+          ? error.localRetryAfterFor(listing.server?.url)
           : null;
       if (delay != null && delay > Duration.zero) {
         _artistReleaseCooldown?.cancel();
@@ -3122,7 +3127,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             Text(
                 artistFailure == null
                     ? _catalogError(failure, locals)
-                    : _artistUploadsError(locals, artistFailure.session.server),
+                    : _artistUploadsError(locals, artistFailure.server),
                 textAlign: TextAlign.center),
             const SizedBox(height: 12),
             Wrap(
@@ -3890,7 +3895,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       MusicCatalogArtistSearch(
         artistId: artist.id,
         artistName: _artistName(artist),
-        server: _effectiveMusicPrimary(session),
+        server: listing.server,
         isSourceCurrent: current,
         cachedSongs: [
           ..._savedArtistTracks(
@@ -4148,7 +4153,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         locals.instanceUnauthorizedHelp,
       _ => null,
     };
-    final message = help ?? _artistUploadsError(locals, session.server);
+    final message = help ?? _artistUploadsError(locals, listing.server);
     final artistName = artist.name.trim();
     final query = _topicSearchQuery(artistName) ?? artistName;
     final canSearch = !blocked &&
