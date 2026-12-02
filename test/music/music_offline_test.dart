@@ -93,6 +93,8 @@ void main() {
   setUp(() async {
     db = await SembastSqfDb.createInMemory();
     app = _App();
+    await db.upsertServer(_firstAccount);
+    await db.upsertServer(_secondAccount);
   });
 
   tearDown(() async {

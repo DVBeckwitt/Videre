@@ -9087,14 +9087,23 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     final video = state.currentlyPlaying;
     final offline = state.offlineCurrentlyPlaying;
-    final watchRequest = video?.musicMetadata == null
+    final previousWatch = video?.musicMetadata == null
         ? video?.playbackConnection ?? video?.backendPlayback
         : null;
-    final watchOrigin = watchRequest?.preferredServer;
-    if (watchOrigin != null &&
-        !_watchOriginIsCurrent(watchOrigin, watchRequest)) {
-      return Future.value();
+    BackendPlayback? watchRequest;
+    if (previousWatch != null) {
+      // Retry starts a new request on the same account and endpoint, including
+      // any credentials or media-host decisions updated since the failure.
+      final previous = previousWatch.preferredServer;
+      final live = db.getAccount(previous.accountId);
+      if (live == null ||
+          live.profileId != previous.profileId ||
+          live.url != previous.url) return Future.value();
+      watchRequest =
+          BackendPlayback(live, activityRoute: previousWatch.activityRoute);
+      if (!_watchOriginIsCurrent(live, watchRequest)) return Future.value();
     }
+    final watchOrigin = watchRequest?.preferredServer;
     final IdedVideo? retry = switch (video) {
       final Video candidate
           when candidate.playbackSourceId is MusicAlternateUpload =>

@@ -87,7 +87,15 @@ class _App extends Cubit<AppState> implements AppCubit {
             0, const Server(url: 'https://music.example'), HomeLayout(),
             profileId: db.profileId));
 
-  void change(AppState state) => emit(state);
+  Future<void> change(WidgetTester tester, AppState next) async {
+    final server = next.server;
+    if (server != null &&
+        server != state.server &&
+        server.profileId == next.profileId) {
+      await tester.runAsync(() => db.upsertServer(server));
+    }
+    emit(next);
+  }
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
@@ -425,6 +433,7 @@ void main() {
     previousCatalog = musicCatalogService;
     musicCatalogService = catalog = _Catalog();
     app = _App();
+    await db.upsertServer(app.state.server!);
     player = _Player();
     router = _Router();
     searches = 0;
@@ -503,12 +512,11 @@ void main() {
     final server = (await tester.runAsync(() async {
       final profile = await db.createProfile('Second');
       await db.useProfile(profile.id);
-      final account = Server(
+      return Server(
           url: 'https://second.example', profileId: profile.id, inUse: true);
-      await db.upsertServer(account);
-      return account;
     }))!;
-    app.change(app.state.copyWith(profileId: server.profileId, server: server));
+    await app.change(tester,
+        app.state.copyWith(profileId: server.profileId, server: server));
   }
 
   Finder starterControl(String name) => find.byKey(ValueKey(name));
@@ -540,7 +548,6 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
     final artwork = (await tester.runAsync(() async {
-      await db.upsertServer(app.state.server!);
       final recorder = ui.PictureRecorder();
       ui.Canvas(recorder).drawColor(const Color(0xff14865e), ui.BlendMode.src);
       final picture = recorder.endRecording();
@@ -699,12 +706,17 @@ void main() {
           await db.useProfile(profile.id);
           return profile;
         }))!;
-        app.change(app.state.copyWith(
-            profileId: other.id,
-            server: Server(url: 'https://other.example', profileId: other.id)));
+        await app.change(
+            tester,
+            app.state.copyWith(
+                profileId: other.id,
+                server:
+                    Server(url: 'https://other.example', profileId: other.id)));
       } else {
-        app.change(app.state
-            .copyWith(server: const Server(url: 'https://other.example')));
+        await app.change(
+            tester,
+            app.state
+                .copyWith(server: const Server(url: 'https://other.example')));
       }
       await tester.pump();
       pending.complete([stale]);
@@ -736,8 +748,10 @@ void main() {
     final other = (await tester
         .runAsync(() => db.createProfile('Other starter profile')))!;
     await tester.runAsync(() => db.useProfile(other.id));
-    app.change(app.state.copyWith(
-        profileId: other.id, server: server.copyWith(profileId: other.id)));
+    await app.change(
+        tester,
+        app.state.copyWith(
+            profileId: other.id, server: server.copyWith(profileId: other.id)));
     await tester.pumpAndSettle();
 
     const otherArtist = MusicArtist(
@@ -755,7 +769,8 @@ void main() {
     expect(otherPick, findsOneWidget);
 
     await tester.runAsync(() => db.useProfile(original));
-    app.change(app.state.copyWith(profileId: original, server: server));
+    await app.change(
+        tester, app.state.copyWith(profileId: original, server: server));
     await tester.pumpAndSettle();
     expect(otherPick, findsNothing);
     expect(find.text('Choose artists'), findsNothing);
@@ -1658,10 +1673,12 @@ void main() {
           final next =
               (await tester.runAsync(() => db.createProfile('Second')))!;
           await tester.runAsync(() => db.useProfile(next.id));
-          app.change(app.state.copyWith(profileId: next.id));
+          await app.change(tester, app.state.copyWith(profileId: next.id));
         case 'server':
-          app.change(app.state
-              .copyWith(server: const Server(url: 'https://second.example')));
+          await app.change(
+              tester,
+              app.state.copyWith(
+                  server: const Server(url: 'https://second.example')));
         case 'proxy':
           await tester.runAsync(() =>
               NetworkProxy.instance.apply(SocksProxyConfig(enabled: true)));
@@ -2085,7 +2102,7 @@ void main() {
     expect(find.text('Waiting for Wi-Fi'), findsOneWidget);
 
     // The profile can listen and opt out even when the catalog is unavailable.
-    app.change(app.state.copyWith(server: null));
+    await app.change(tester, app.state.copyWith(server: null));
     await tester.pumpAndSettle();
     expect(keep, findsNothing);
     final secondRow =
@@ -2754,17 +2771,18 @@ void main() {
   testWidgets('discovery starts once a usable server session is available',
       (tester) async {
     final server = app.state.server;
-    app.change(app.state.copyWith(server: null));
+    await app.change(tester, app.state.copyWith(server: null));
     catalog.holdDiscovery = true;
     await show(tester);
     expect(catalog.discoveryCalls, 0);
 
-    app.change(
+    await app.change(tester,
         app.state.copyWith(server: server, sessionRecoveryRequired: true));
     await tester.pumpAndSettle();
     expect(catalog.discoveryCalls, 0);
 
-    app.change(app.state.copyWith(sessionRecoveryRequired: false));
+    await app.change(
+        tester, app.state.copyWith(sessionRecoveryRequired: false));
     await tester.pump();
     await tester.pump();
     expect(catalog.discoveryCalls, 1);
@@ -2818,8 +2836,10 @@ void main() {
     testWidgets('$connection discovery starts on entering Home',
         (tester) async {
       if (connection == 'onion') {
-        app.change(app.state
-            .copyWith(server: const Server(url: 'http://musicexample.onion')));
+        await app.change(
+            tester,
+            app.state.copyWith(
+                server: const Server(url: 'http://musicexample.onion')));
       } else if (connection == 'SOCKS') {
         await NetworkProxy.instance.initialize(
             saved: '{"enabled":true,"host":"127.0.0.1","port":9050}',
@@ -2974,17 +2994,19 @@ void main() {
       await show(tester, settle: false);
       final original = catalog.discoveries.single;
       final current = catalog.discoveryGuards.single!;
-      app.change(switch (transition) {
-        'server' => app.state
-            .copyWith(server: const Server(url: 'https://other.example')),
-        'account' => app.state.copyWith(
-            server: app.state.server!.copyWith(id: 'another-account')),
-        'backend' => app.state.copyWith(
-            server: app.state.server!
-                .copyWith(customHeaders: {'Cookie': 'backend=second'})),
-        'loading' => app.state.copyWith(globalLoading: true),
-        _ => app.state.copyWith(sessionRevision: 1),
-      });
+      await app.change(
+          tester,
+          switch (transition) {
+            'server' => app.state
+                .copyWith(server: const Server(url: 'https://other.example')),
+            'account' => app.state.copyWith(
+                server: app.state.server!.copyWith(id: 'another-account')),
+            'backend' => app.state.copyWith(
+                server: app.state.server!
+                    .copyWith(customHeaders: {'Cookie': 'backend=second'})),
+            'loading' => app.state.copyWith(globalLoading: true),
+            _ => app.state.copyWith(sessionRevision: 1),
+          });
       expect(current(), isFalse);
       await tester.pump();
       original.complete([_discovered]);
@@ -3124,7 +3146,7 @@ void main() {
 
     final next = (await tester.runAsync(() => db.createProfile('Second')))!;
     await tester.runAsync(() => db.useProfile(next.id));
-    app.change(app.state.copyWith(profileId: next.id));
+    await app.change(tester, app.state.copyWith(profileId: next.id));
     await tester.pumpAndSettle();
     expect(song, findsNothing);
     expect(find.text('This source is no longer available.'), findsOneWidget);
@@ -3332,8 +3354,10 @@ void main() {
     await show(tester);
     final original = catalog.genreResponses.single;
     final current = catalog.genreGuards.single!;
-    app.change(app.state
-        .copyWith(server: const Server(url: 'https://second.example')));
+    await app.change(
+        tester,
+        app.state
+            .copyWith(server: const Server(url: 'https://second.example')));
     expect(current(), isFalse);
     original.complete(_genreTracks('pop'));
     await tester.pumpAndSettle();
@@ -3486,7 +3510,7 @@ void main() {
 
     final next = (await tester.runAsync(() => db.createProfile('Second')))!;
     await tester.runAsync(() => db.useProfile(next.id));
-    app.change(app.state.copyWith(profileId: next.id));
+    await app.change(tester, app.state.copyWith(profileId: next.id));
     speedDial.onOpen();
     random.onPressed!();
     expect(router.pushed, isNull);
@@ -3640,7 +3664,7 @@ void main() {
         .first);
     final next = (await tester.runAsync(() => db.createProfile('Second')))!;
     await tester.runAsync(() => db.useProfile(next.id));
-    app.change(app.state.copyWith(profileId: next.id));
+    await app.change(tester, app.state.copyWith(profileId: next.id));
     stale.onTap!();
     expect(router.pushed, isNull);
     await tester.pumpAndSettle();
@@ -3663,13 +3687,15 @@ void main() {
       await show(tester);
       final stale =
           tester.widget<InkWell>(find.byKey(const ValueKey('music-explore-0')));
-      app.change(switch (transition) {
-        'server' => app.state
-            .copyWith(server: const Server(url: 'https://other.example')),
-        'loading' => app.state.copyWith(globalLoading: true),
-        'recovery' => app.state.copyWith(sessionRecoveryRequired: true),
-        _ => app.state.copyWith(sessionRevision: 1),
-      });
+      await app.change(
+          tester,
+          switch (transition) {
+            'server' => app.state
+                .copyWith(server: const Server(url: 'https://other.example')),
+            'loading' => app.state.copyWith(globalLoading: true),
+            'recovery' => app.state.copyWith(sessionRecoveryRequired: true),
+            _ => app.state.copyWith(sessionRevision: 1),
+          });
       stale.onTap!();
       expect(router.pushed, isNull);
       await tester.pumpAndSettle();

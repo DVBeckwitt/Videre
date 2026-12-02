@@ -13,6 +13,7 @@ import 'package:clipious/music/views/components/cached_music_library.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
@@ -126,6 +127,8 @@ void main() {
     wasTv = app_globals.isTv;
     app_globals.isTv = false;
     db = await SembastSqfDb.createInMemory();
+    await db.upsertServer(_firstAccount);
+    await db.upsertServer(_secondAccount.copyWith(inUse: false));
     app = _App();
     player = _Player();
     downloads = _Downloads();
@@ -425,6 +428,7 @@ void main() {
 
     await open(tester);
     expect(accounts, [_firstAccount.accountId]);
+    await tester.runAsync(() => db.useServer(_secondAccount));
     app.select(_secondAccount);
     await tester.pumpAndSettle();
     held.complete([_song('aaaaaaaaaaa', 'Previous account song', 'a')]);
@@ -432,6 +436,42 @@ void main() {
     expect(accounts, [_firstAccount.accountId, _secondAccount.accountId]);
     expect(find.text('Current account song'), findsOneWidget);
     expect(find.text('Previous account song'), findsNothing);
+  }, variant: android);
+
+  testWidgets('Music primary change isolates caches on the same host',
+      (tester) async {
+    final held = Completer<List<Map<String, Object>>>();
+    final accounts = <String>[];
+    messenger.setMockMethodCallHandler(_channel, (call) async {
+      final account = call.arguments['accountId'] as String;
+      accounts.add(account);
+      return account == _firstAccount.accountId
+          ? await held.future
+          : [_song('bbbbbbbbbbb', 'Pinned account song', 'b')];
+    });
+
+    await open(tester);
+    expect(accounts, [_firstAccount.accountId]);
+    await tester.runAsync(() => InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(_secondAccount),
+          ),
+        ));
+    await tester.pumpAndSettle();
+    held.complete([_song('aaaaaaaaaaa', 'Previous account song', 'a')]);
+    await tester.pumpAndSettle();
+
+    expect(accounts, [_firstAccount.accountId, _secondAccount.accountId]);
+    expect(find.text('Previous account song'), findsNothing);
+    expect(find.text('Pinned account song'), findsOneWidget);
+    await tester.tap(find.text('Pinned account song'));
+    await tester.pumpAndSettle();
+    expect(player.selections.single.owner.accountId, _secondAccount.accountId);
+    expect(app.state.server, _firstAccount);
+    final selected = await tester.runAsync(db.getCurrentlySelectedServer);
+    expect(selected?.accountId, _firstAccount.accountId);
   }, variant: android);
 
   testWidgets('A later cached song tap wins during a slow cache recheck',
