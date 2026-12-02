@@ -26,12 +26,14 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
+import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/manual_music_preparation.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_queue_shuffle.dart';
 import 'package:clipious/player/models/playback_queue.dart';
+import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/states/player.dart';
@@ -62,6 +64,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart' show ProgressiveAudioSource;
 
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
@@ -2284,6 +2287,7 @@ void main() {
     Future<void> open(List<String> ids,
         {int index = 0,
         String? savedOnly,
+        Set<String> publicIds = const {},
         Map<String, String> albumIds = const {}}) async {
       final server = await db.getCurrentlySelectedServer();
       final songs = [
@@ -2291,6 +2295,7 @@ void main() {
           Video(
               videoId: id,
               title: id,
+              isListed: publicIds.contains(id) ? true : null,
               downloadPlaybackOnly: id == savedOnly,
               musicMetadata: MusicMetadata(
                   title: id,
@@ -2385,6 +2390,106 @@ void main() {
           messenger.setMockMethodCallHandler(access, null);
           messenger.setMockMethodCallHandler(proxy, null);
           debugDefaultTargetPlatformOverride = platform;
+        }
+      });
+    }
+
+    for (final separateMusicAccount in [false, true]) {
+      test(
+          'a fully cached next song opens on its Music account (separate: $separateMusicAccount)',
+          () async {
+        final previous = debugDefaultTargetPlatformOverride;
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        final current = await db.getCurrentlySelectedServer();
+        final music = separateMusicAccount
+            ? const Server(url: 'https://music.example', id: 'music')
+            : current;
+        if (separateMusicAccount) {
+          await db.upsertServer(music);
+          await InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.music,
+              InstanceActivityPreference(
+                  primaryChoice: InstanceActivityPreferences.choiceId(music)));
+        }
+        const channel = MethodChannel('videre/proxy');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'musicOpening':
+              return call.arguments['accountId'] == music.accountId &&
+                      call.arguments['contentId'] == 'b'
+                  ? 'complete'
+                  : 'missing';
+            case 'cachedMusicSongs':
+              return [
+                {
+                  'videoId': 'b',
+                  'title': 'b',
+                  'artist': 'Artist',
+                  'rendition': 'a' * 64,
+                  'lengthSeconds': 30
+                }
+              ];
+            case 'playbackCacheStatus':
+              return {'enabled': true, 'supported': true};
+            default:
+              throw MissingPluginException();
+          }
+        });
+        player.awaitMusicStandby = (_) async => true;
+        policy.value = MusicPrefetchAdmission.waitingForWifi;
+        try {
+          await open(['a', 'b'], publicIds: {'b'});
+          player.setMusicOpeningPlaybackReady(true);
+          await until(() => ready
+              .any((e) => e is Video && CachedMusicPlayback.of(e) != null));
+          final staged =
+              ready.whereType<Video>().singleWhere((e) => e.videoId == 'b');
+          Future<void> verifyDecoder(Video video) async {
+            final plan = await resolveAudioPlaybackSources(
+                video: video,
+                offlineVideo: null,
+                sessionId: 'next',
+                isCurrent: () => true);
+            expect((plan!.sources.single as ProgressiveAudioSource).uri.scheme,
+                'videre-cache');
+            expect(
+                CachedMusicPlayback.of(video)!.owner, cachedMusicOwner(music));
+          }
+
+          await verifyDecoder(staged);
+          player.setEvent(const MediaEvent(state: MediaState.completed));
+          await until(() => player.state.currentQueueId == 'b');
+          await verifyDecoder(player.state.currentlyPlaying!);
+          expect((await db.getCurrentlySelectedServer()).accountId,
+              current.accountId);
+          expect(catalog.requests.where((id) => id == 'b'), isEmpty);
+          final saved = PlaybackSession(
+              videos: [staged],
+              currentId: playbackQueueId(staged),
+              seconds: 7,
+              audio: true);
+          await db.saveSetting(
+              SettingsValue(playbackSessionSetting, saved.encode()));
+          expect(player.savedSession?.seconds, 7);
+          if (separateMusicAccount) {
+            await db.upsertServer(music.copyWith(url: '${music.url}/replaced'));
+            expect(player.savedSession, isNull);
+            await expectLater(
+                resolveAudioPlaybackSources(
+                    video: staged,
+                    offlineVideo: null,
+                    sessionId: 'replaced',
+                    isCurrent: () => true),
+                throwsStateError);
+          }
+        } finally {
+          player.setMusicOpeningPlaybackReady(false);
+          player.awaitMusicStandby = null;
+          messenger.setMockMethodCallHandler(channel, null);
+          debugDefaultTargetPlatformOverride = previous;
         }
       });
     }

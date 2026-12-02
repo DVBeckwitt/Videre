@@ -1542,11 +1542,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   PlaybackSession? _admittedPlaybackSession(PlaybackSession saved) {
-    final cached = saved.videos.map(CachedMusicPlayback.of).nonNulls;
-    if (cached.isEmpty) return saved;
-    final server = settings.appCubit.state.server;
-    final owner = server == null ? null : cachedMusicOwner(server);
-    return cached.every((song) => song.owner == owner) ? saved : null;
+    for (final video in saved.videos) {
+      final cached = CachedMusicPlayback.of(video);
+      if (cached == null) continue;
+      final binding = video.watchSource;
+      final server = binding == null
+          ? settings.appCubit.state.server
+          : binding.resolve(_profileDatabase);
+      if (server == null || cached.owner != cachedMusicOwner(server))
+        return null;
+    }
+    return saved;
   }
 
   bool _deviceRepairPending(String id) {

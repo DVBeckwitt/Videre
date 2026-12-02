@@ -98,12 +98,15 @@ extension _RollingMusic on _AdjacentMusicPreparation {
   }
 
   void _admitCached(
-      _AdjacentSong song, Video entry, String owner, String rendition) {
+      _AdjacentSong song, Video entry, Server server, CachedMusicPlayback pin) {
     final source = song.source;
     final cached = source is Video ? CachedMusicPlayback.of(source) : null;
-    if (cached?.owner != owner || cached?.rendition != rendition) {
-      song.source = entry.copyWith(
-          playbackSourceId: CachedMusicPlayback(owner, rendition));
+    final account = WatchVideoAccount.fromServer(server);
+    if (cached?.owner != pin.owner ||
+        cached?.rendition != pin.rendition ||
+        source is! Video ||
+        source.watchSource != account) {
+      song.source = entry.copyWith(playbackSourceId: pin, watchSource: account);
     }
     song.stage = true;
     _publish();
@@ -270,7 +273,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       if (!current()) return MusicPreparationStatus.deferred;
       if (exact != MusicOpeningState.complete)
         return MusicPreparationStatus.failed;
-      _admitCached(song, entry, explicit.owner, explicit.rendition);
+      _admitCached(song, entry, selected, explicit);
       return MusicPreparationStatus.offline;
     }
     final prepared = song.source;
@@ -307,8 +310,12 @@ extension _RollingMusic on _AdjacentMusicPreparation {
                 ? descriptor['key']
                 : null;
             if (representation is String && ownerId != null) {
-              _admitCached(song, entry, ownerId,
-                  sha256.convert(utf8.encode(representation)).toString());
+              _admitCached(
+                  song,
+                  entry,
+                  selected,
+                  CachedMusicPlayback(ownerId,
+                      sha256.convert(utf8.encode(representation)).toString()));
             }
           }
           return result;
@@ -327,7 +334,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
           .firstOrNull;
       if (!current()) return MusicPreparationStatus.deferred;
       if (complete != null && ownerId != null) {
-        _admitCached(song, entry, ownerId, complete.rendition);
+        _admitCached(song, entry, selected,
+            CachedMusicPlayback(ownerId, complete.rendition));
         return MusicPreparationStatus.offline;
       }
     }

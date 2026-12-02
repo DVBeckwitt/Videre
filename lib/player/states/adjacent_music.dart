@@ -371,6 +371,7 @@ class _AdjacentMusicPreparation {
                   rendition: cached.rendition) ==
               MusicOpeningState.complete;
       return available &&
+              activity.isCurrentPrimary() &&
               _active &&
               identical(_songs[id], song) &&
               identical(db, database)
