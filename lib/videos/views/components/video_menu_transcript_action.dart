@@ -120,13 +120,14 @@ class _VideoMenuTranscriptActionState extends State<VideoMenuTranscriptAction> {
   String? _message;
 
   Future<void> _copy() async {
+    final route = ModalRoute.of(context);
     bool current() =>
-        mounted &&
-        ModalRoute.of(context)?.isCurrent == true &&
-        widget._sessionCurrent();
+        mounted && route?.isCurrent == true && widget._sessionCurrent();
     if (_loading || !current()) return;
 
     final locals = AppLocalizations.of(context)!;
+    final navigator = Navigator.of(context);
+    final messenger = ScaffoldMessenger.maybeOf(widget._origin);
     setState(() {
       _loading = true;
       _message = null;
@@ -137,8 +138,7 @@ class _VideoMenuTranscriptActionState extends State<VideoMenuTranscriptAction> {
       final result = await copyTranscriptText(transcript?.plainText ?? '');
       if (!current()) return;
       if (result == TranscriptClipboardResult.copied) {
-        final messenger = ScaffoldMessenger.maybeOf(widget._origin);
-        Navigator.of(context).pop();
+        navigator.pop();
         messenger?.hideCurrentSnackBar();
         messenger
             ?.showSnackBar(SnackBar(content: Text(locals.transcriptCopied)));
