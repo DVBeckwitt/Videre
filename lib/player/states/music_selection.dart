@@ -1,5 +1,11 @@
 part of 'player.dart';
 
+typedef _MusicRecordingBackup = ({
+  String videoId,
+  BackendPlayback primaryRequest,
+  Server target,
+});
+
 /// Music rows can resolve a route asynchronously before they reach a player
 /// entry point. Carry the initiating tap across those awaits, including when
 /// an older resolver finishes after a newer row was tapped.
@@ -12,8 +18,12 @@ class _MusicTap {
   final done = Completer<void>();
   int? openingGeneration;
   bool committed = false;
+  final _MusicRecordingBackup? backupAttempt;
+  _MusicRecordingBackup? offeredBackup;
+  RecordingPlaybackFailure? failure;
 
-  _MusicTap(this.owner, this.occurrence, this.play, this.isCurrent, this.scope);
+  _MusicTap(this.owner, this.occurrence, this.play, this.isCurrent, this.scope,
+      this.backupAttempt);
 
   bool get current =>
       identical(this, owner._musicTap) &&
@@ -67,8 +77,8 @@ extension on PlayerCubit {
     }
     tap.openingGeneration = null;
     if (_preparingSelectedSong) _abandonMusicSelection();
-    musicSelectionFeedback.value =
-        MusicSelectionStatus(tap.occurrence, failed: true);
+    musicSelectionFeedback.value = MusicSelectionStatus(tap.occurrence,
+        failed: true, failure: tap.failure, backup: tap.offeredBackup?.target);
   }
 
   void _completeMusicTap(_MusicTap tap) {

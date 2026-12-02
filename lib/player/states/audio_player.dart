@@ -38,6 +38,8 @@ import '../models/music_audio_quality.dart';
 import '../models/local_music_playback.dart';
 import '../models/manual_music_preparation.dart';
 import '../models/playback_instance_fallback.dart';
+import '../models/playback_recovery.dart';
+import '../models/recording_playback_failure.dart';
 import '../models/watch_audio_track.dart';
 import 'player.dart'
     show AndroidMusicResumptionPlayer, musicUploadFailureReasonFor;
@@ -616,7 +618,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   @override
   Future<bool> prepareMusicSelection(
       IdedVideo entry, Duration startAt, bool Function() isCurrent,
-      {bool skipDownload = false}) async {
+      {bool skipDownload = false,
+      void Function(ManualMusicSourceFailure)? onSourceFailure}) async {
     cancelMusicSelection();
     if (isClosed || player.isClosed || audioPlayer == null || !isCurrent()) {
       return false;
@@ -644,8 +647,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     if (!identical(_manual, request)) return false;
     if (ready && request.inScope && request.decoderReady) return true;
     final failure = request.inScope ? request.exhaustedSourceFailure : null;
+    final terminalFailure =
+        request.inScope ? request.terminalSourceFailure : null;
     cancelMusicSelection();
     if (failure != null) throw failure;
+    if (terminalFailure != null) onSourceFailure?.call(terminalFailure);
     return false;
   }
 
@@ -1398,7 +1404,20 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     } else if (reason == null && temporaryStreamFailure) {
       reason = PlaybackFailureReason.temporaryStreamFailure;
     }
-    player.setEvent(MediaEvent(state: MediaState.error, value: reason));
+    final source = state.video;
+    final route = source?.playbackConnection ?? source?.backendPlayback;
+    final details = !_playbackOffline &&
+            route != null &&
+            (reason == null ||
+                reason == PlaybackFailureReason.temporaryStreamFailure ||
+                reason == PlaybackFailureReason.separateMediaHost)
+        ? RecordingPlaybackFailure(
+            error: error,
+            instance: route.server,
+            stage: RecordingFailureStage.audio,
+            reason: reason)
+        : reason;
+    player.setEvent(MediaEvent(state: MediaState.error, value: details));
     emit(state.copyWith(error: 'Audio playback failed', loading: false));
   }
 

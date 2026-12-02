@@ -1,5 +1,11 @@
+import '../../l10n/generated/app_localizations.dart';
+import '../../network/gateway_session_bridge.dart';
+import '../../network/nerdvpn_access.dart';
+import '../../settings/models/db/server.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
+import '../../videos/models/video.dart';
 import 'backend_playback.dart';
+import 'local_music_playback.dart';
 
 /// Invidious also returns 404 for missing endpoints. Only its structured
 /// recording-specific response establishes that this upload is unavailable.
@@ -11,6 +17,107 @@ bool isUnavailableMusicVideo(Object error) =>
     !error.isGatewayAccessFailure &&
     !error.retryAfterIsInvalid &&
     error.retryAfter == null;
+
+bool isPrivateRecordingPlaceholder(Object error) =>
+    error is PrivateRecordingPlaceholder;
+
+bool isUnexplainedRecordingNotFound(Object error) =>
+    error is InvidiousServiceError &&
+    error.statusCode == 404 &&
+    !isUnavailableMusicVideo(error) &&
+    !error.isGatewayAccessFailure &&
+    !error.retryAfterIsInvalid &&
+    error.retryAfter == null;
+
+/// A bare 404 can justify a user-initiated retry of a separately verified public
+/// recording. Unknown structured errors could indicate an access restriction.
+bool canOfferRecordingBackupFor(Object error) =>
+    isUnexplainedRecordingNotFound(error) &&
+    error is InvidiousServiceError &&
+    (error.responseWasHtml ||
+        const {null, '', 'not found', '404', '404 not found'}
+            .contains(error.errorCode?.trim().toLowerCase()));
+
+bool isKnownPublicRecording(Video video) =>
+    video.canRoutePublicly &&
+    !isLocalMusicPlaybackId(video.videoId) &&
+    video.explicitMusicDownload == null &&
+    !video.downloadPlaybackOnly;
+
+enum RecordingFailureStage { metadata, audio, video }
+
+String playbackInstanceLabel(AppLocalizations l10n, Server? instance) {
+  final name = instance?.name.trim();
+  return name == null || name.isEmpty ? l10n.playbackUnnamedInstance : name;
+}
+
+String recordingBackupActionLabel(AppLocalizations l10n, Server instance) {
+  final name = instance.name.trim();
+  return name.isEmpty ? l10n.playbackTryBackup : l10n.playbackTryOn(name);
+}
+
+bool recordingRequiresSignIn(Object error, RecordingFailureStage stage) {
+  if (error is GatewayAuthenticationRequired) return true;
+  if (error is NerdVpnAccessRequired) {
+    return const {'signInRequired', 'missing'}.contains(error.state);
+  }
+  if (error is! InvidiousServiceError) return false;
+  final code = error.errorCode?.trim().toLowerCase();
+  if (error.isGatewayAccessFailure) {
+    return const {'credentials_required', 'invalid_credentials'}.contains(code);
+  }
+  return stage == RecordingFailureStage.metadata &&
+      error.isAuthenticationFailure &&
+      (error.statusCode == 401 ||
+          const {'invalid token', 'unauthorized', 'sign in required'}
+              .contains(code));
+}
+
+String getRecordingFailureMessage(AppLocalizations l10n, Object error,
+    {required String instance, required RecordingFailureStage stage}) {
+  if (error is NerdVpnAccessRequired || error is GatewayTransportUnavailable) {
+    return error.toString();
+  }
+  if (recordingRequiresSignIn(error, stage)) {
+    return l10n.playbackRecordingSignIn(instance);
+  }
+  if (error is InvidiousServiceError) {
+    if (error.isRateLimited || error.isGatewayAccessFailure) {
+      return error.message;
+    }
+  }
+  if (isPrivateRecordingPlaceholder(error)) {
+    return l10n.playbackPrivateRecording(instance);
+  }
+  return switch (stage) {
+    RecordingFailureStage.metadata =>
+      l10n.playbackRecordingLoadFailed(instance),
+    RecordingFailureStage.audio => l10n.playbackAudioStartFailed(instance),
+    RecordingFailureStage.video => l10n.playbackVideoStartFailed(instance),
+  };
+}
+
+String recordingFailureDetails(
+    AppLocalizations l10n, Object error, RecordingFailureStage stage) {
+  final operation = switch (stage) {
+    RecordingFailureStage.metadata => l10n.playbackFailureMetadata,
+    RecordingFailureStage.audio => l10n.playbackFailureAudio,
+    RecordingFailureStage.video => l10n.playbackFailureVideo,
+  };
+  final status = error is InvidiousServiceError ? error.statusCode : null;
+  return [
+    operation,
+    if (status != null) l10n.playbackFailureHttpStatus(status),
+    if (error is RecordingRetryCooldown)
+      error.message
+    else if (isPrivateRecordingPlaceholder(error))
+      l10n.playbackFailurePrivatePlaceholder
+    else if (error is InvidiousServiceError && error.responseWasHtml)
+      l10n.playbackFailureHtmlResponse
+    else if (isUnavailableMusicVideo(error))
+      l10n.playbackFailureUnavailableResponse,
+  ].join('\n');
+}
 
 /// Shared by every decoder for one queue occurrence, including mode changes.
 class PlaybackRecoveryBudget {

@@ -1,19 +1,23 @@
 import '../../videos/models/ided_video.dart';
+import 'media_event.dart';
 
 /// Native opening exhausted the admitted renditions for this selection.
 class ManualMusicSourceFailure implements Exception {
   final Object cause;
   final bool canTryInstanceFallback;
+  final PlaybackFailureReason? reason;
 
   const ManualMusicSourceFailure(this.cause,
-      {this.canTryInstanceFallback = false});
+      {this.canTryInstanceFallback = false, this.reason});
 }
 
 /// Prepares a selected Music occurrence while the current decoder keeps playing.
 abstract interface class ManualMusicPreparer {
+  /// A rejected source can report local failure details while returning false.
   Future<bool> prepareMusicSelection(
       IdedVideo entry, Duration startAt, bool Function() isCurrent,
-      {bool skipDownload = false});
+      {bool skipDownload = false,
+      void Function(ManualMusicSourceFailure)? onSourceFailure});
 
   void cancelMusicSelection();
 }

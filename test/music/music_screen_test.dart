@@ -46,6 +46,9 @@ import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
 import 'package:clipious/music/views/components/music_collection_sort_menu.dart';
 import 'package:clipious/player/models/named_music_queue.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
@@ -437,6 +440,12 @@ class _Player extends TestPlayerCubit {
 
   MusicCardOrigin? cardOrigin;
   final resultSongs = <String>[];
+  final backupActions = <MusicSelectionStatus>[];
+
+  @override
+  Future<void> tryMusicSelectionBackup(MusicSelectionStatus expected) async {
+    backupActions.add(expected);
+  }
 
   @override
   Future<void> playMusicResultSong(Video song,
@@ -3453,6 +3462,55 @@ void main() {
     expect(selected.musicMetadata, entry.musicMetadata);
   });
 
+  testWidgets('a public shelf route shows recovery for its own failed tap',
+      (tester) async {
+    final api = await configureSongLinkBackup(tester);
+    final entry = first.toVideo().copyWith(isListed: true);
+    await show(tester,
+        screen:
+            MusicScreen(videoId: first.videoId, queue: [entry], startIndex: 0));
+    await tester.pumpAndSettle();
+    expect(catalog.songRequests, isEmpty);
+    expect(player.calls.single.videos.single.videoId, first.videoId);
+    final occurrence = player.musicSelectionFeedback.value!.occurrence;
+    final failed = MusicSelectionStatus(occurrence,
+        failed: true,
+        failure: RecordingPlaybackFailure(
+            error: InvidiousServiceError('Not Found',
+                statusCode: 404, responseWasHtml: true),
+            instance: app.state.server,
+            stage: RecordingFailureStage.metadata),
+        backup: api.target);
+    player.musicSelectionFeedback.value = failed;
+    await tester.pumpAndSettle();
+    expect(api.requests, isEmpty);
+    expect(player.backupActions, isEmpty);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('404'), findsOneWidget);
+    await tester.tap(find.text('Close'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Try backup instance'));
+    await tester.pumpAndSettle();
+    expect(player.backupActions.single, same(failed));
+  });
+
+  testWidgets('a pasted song link shows its 404 without offering a backup',
+      (tester) async {
+    final api = await configureSongLinkBackup(tester);
+    await show(tester, screen: MusicScreen(videoId: first.videoId));
+    catalog.song.completeError(InvidiousServiceError('Not Found',
+        statusCode: 404, responseWasHtml: true));
+    await tester.pumpAndSettle();
+    expect(player.calls, isEmpty);
+    expect(api.requests, isEmpty);
+    expect(find.text('Try backup instance'), findsNothing);
+    expect(find.text('Retry').hitTestable(), findsOneWidget);
+    await tester.tap(find.text('Details'));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('404'), findsOneWidget);
+  });
+
   testWidgets('a missing shelf upload retains its recording for the player',
       (tester) async {
     final api = await configureSongLinkBackup(tester);
@@ -4992,6 +5050,47 @@ void main() {
     });
   }
 
+  for (final fromCatalog in [true, false]) {
+    testWidgets('Topic overview HTTP 404 can retry (catalog=$fromCatalog)',
+        (tester) async {
+      const topic = 'UCONGElgDdV3FXSX-x7gBN4A';
+      catalog.pendingArtist = Completer<MusicArtistPage>();
+      app.setServer(const Server(url: 'https://private.example', name: 'Home'));
+      await show(tester,
+          screen: MusicScreen(
+              artistId: topic,
+              artistName: fromCatalog ? 'Daniel Rosenfeld - Topic' : null));
+      catalog.pendingArtist!
+          .completeError(InvidiousServiceError('Not found', statusCode: 404));
+      await tester.pumpAndSettle();
+      expect(find.text('Couldn’t load this artist’s songs on Home.'),
+          findsOneWidget);
+      final retry = find.ancestor(
+          of: find.text('Retry'),
+          matching: find.byWidgetPredicate((widget) => widget is FilledButton));
+      expect(retry, findsOneWidget);
+      final search = find.byKey(const ValueKey('music-search-topic-songs'));
+      expect(search, fromCatalog ? findsOneWidget : findsNothing);
+      expect(catalog.verifiedPageRequests, isEmpty);
+      if (fromCatalog) {
+        await tester.tap(search);
+        await tester.pump();
+        await tester.pump(const Duration(milliseconds: 350));
+        final opening = catalog.verifiedPageRequests.single;
+        expect((opening.query, opening.page), ('Daniel Rosenfeld', 1));
+        opening.response.complete(_page(const [MusicCatalogSongHit(first)]));
+        await tester.pumpAndSettle();
+        await tester.pageBack();
+        await tester.pumpAndSettle();
+      }
+      catalog.pendingArtist = null;
+      await tester.tap(retry);
+      await tester.pumpAndSettle();
+      expect(catalog.artistRequests, [topic, topic]);
+      expect(find.text('Artist description'), findsOneWidget);
+    });
+  }
+
   testWidgets('artist saved songs match catalog identity rather than names',
       (tester) async {
     const identity = 'UCabcdefghijklmnopqrstuv';
@@ -5049,14 +5148,13 @@ void main() {
     catalog.uploadPages[null] =
         const MusicArtistUploads(topicUploadsUnavailable: true);
     catalog.releasePages[null] = const MusicArtistReleases(releases: [release]);
+    app.setServer(const Server(url: 'https://private.example', name: 'Home'));
     await show(tester, screen: MusicScreen(artistId: topic.id));
     await tester.pumpAndSettle();
     expect(catalog.searches, isEmpty);
     expect(catalog.verifiedPageRequests, isEmpty);
     expect(find.text(release.title), findsOneWidget);
-    expect(
-        find.text(
-            'This instance has no uploads available for this Topic channel.'),
+    expect(find.text('Couldn’t load this artist’s songs on Home.'),
         findsOneWidget);
     expect(
         find.text('Could not load music. Check your connection and try again.'),
@@ -5089,6 +5187,55 @@ void main() {
     expect(find.text(topic.name), findsOneWidget);
     expect(find.byKey(const ValueKey('music-retry-artist-uploads')),
         findsOneWidget);
+  });
+
+  testWidgets(
+      'Topic upload HTTP 404 keeps its recent songs and releases available',
+      (tester) async {
+    const topic = MusicArtist(
+        id: 'UCONGElgDdV3FXSX-x7gBN4A', name: 'Daniel Rosenfeld - Topic');
+    const release = MusicCollection(id: 'OLAK5uy_release', title: 'A release');
+    catalog.pendingArtist = Completer<MusicArtistPage>()
+      ..complete(const MusicArtistPage(
+          artist: topic,
+          loadsUploadsSeparately: true,
+          topicRecentUploads: [first]));
+    catalog.releasePages[null] = const MusicArtistReleases(releases: [release]);
+    app.setServer(const Server(url: 'https://private.example', name: 'Home'));
+    await show(tester, screen: MusicScreen(artistId: topic.id));
+
+    catalog.uploadRequests.single.completeError(InvidiousServiceError(
+        'Not found',
+        statusCode: 404,
+        responseWasHtml: true));
+    await tester.pumpAndSettle();
+    expect(find.text(release.title), findsOneWidget);
+    expect(find.text(first.title), findsOneWidget);
+    expect(find.text('Recent uploads'), findsOneWidget);
+    expect(find.textContaining('private.example'), findsNothing);
+    final retry = find.byKey(const ValueKey('music-retry-artist-uploads'));
+    final trackList = find.byKey(PageStorageKey((
+      'music-catalog-artist-tracks',
+      app.state.profileId,
+      app.state.sessionRevision,
+      topic.id,
+    )));
+    final scrollable =
+        find.descendant(of: trackList, matching: find.byType(Scrollable)).first;
+    await tester.scrollUntilVisible(retry, 140, scrollable: scrollable);
+    expect(find.text('Couldn’t load this artist’s songs on Home.'),
+        findsOneWidget);
+    expect(
+        find.byKey(const ValueKey('music-search-topic-songs')), findsOneWidget);
+
+    await tester.tap(retry);
+    await tester.pump();
+    expect(catalog.uploadRequests, hasLength(2));
+    expect(catalog.releaseRequests, [null]);
+    catalog.uploadRequests.last.complete([second]);
+    await tester.pumpAndSettle();
+    expect(find.text(second.title), findsOneWidget);
+    expect(retry, findsNothing);
   });
 
   testWidgets(
@@ -5172,6 +5319,7 @@ void main() {
     expect(find.text(first.title), findsOneWidget);
     final retry = find.byKey(const ValueKey('music-retry-artist-uploads'));
     expect(tester.widget<TextButton>(retry).onPressed, isNull);
+    expect(find.textContaining('asked you to wait 15 seconds'), findsOneWidget);
     await tester.pump(const Duration(seconds: 15));
     expect(attempts, 1);
     await tester.ensureVisible(retry);

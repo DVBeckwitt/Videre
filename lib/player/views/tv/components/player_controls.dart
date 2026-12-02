@@ -6,6 +6,7 @@ import 'package:clipious/player/views/components/seek_preview.dart';
 import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/backend_request_indicator.dart';
@@ -67,6 +68,8 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
               context.select((PlayerCubit value) => value.state.position);
           final failureReason = context
               .select((PlayerCubit value) => value.playbackFailureReason);
+          final recordingFailure = context
+              .select((PlayerCubit cubit) => cubit.recordingPlaybackFailure);
           final errored = context.select((PlayerCubit value) =>
                   value.state.mediaEvent.state == MediaState.error) ||
               failureReason != null;
@@ -525,7 +528,8 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                     liveRegion: true,
                                     child: Text(
                                       playbackFailureText(locals, failureReason,
-                                          recovery: recovery),
+                                          recovery: recovery,
+                                          failure: recordingFailure),
                                       style:
                                           const TextStyle(color: Colors.white),
                                       textAlign: TextAlign.center,
@@ -539,6 +543,24 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                     icon: const Icon(Icons.refresh),
                                     label: Text(locals.retry),
                                   ),
+                                  if (recordingFailure != null) ...[
+                                    if (recordingFailure.watchBackup
+                                        case final backup?)
+                                      TextButton.icon(
+                                        onPressed: () =>
+                                            player.tryWatchRecordingBackup(
+                                                recordingFailure),
+                                        icon: const Icon(Icons.dns_outlined),
+                                        label: Text(recordingBackupActionLabel(
+                                            locals, backup.target)),
+                                      ),
+                                    RecordingFailureDetailsButton(
+                                        failure: recordingFailure),
+                                    RecordingMediaHostButton(
+                                        failure: recordingFailure),
+                                    RecordingConnectionActionButton(
+                                        failure: recordingFailure),
+                                  ],
                                   if (canChooseBackend)
                                     TextButton.icon(
                                       key: const ValueKey(
@@ -552,8 +574,7 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                   TextButton.icon(
                                     onPressed: () =>
                                         AddServerScreen.showConnectionHelp(
-                                            context,
-                                            videoId: currentlyPlaying?.videoId),
+                                            context),
                                     icon: const Icon(Icons.wifi_find),
                                     label: Text(locals.connectionHelp),
                                   ),

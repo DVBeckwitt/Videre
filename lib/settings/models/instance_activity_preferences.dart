@@ -31,6 +31,9 @@ abstract final class InstanceActivityPreferences {
   static String _setting(InstanceActivity activity) =>
       'instanceActivityPreference.${activity.name}';
 
+  static bool isConfigured(IDbClient owner, InstanceActivity activity) =>
+      owner.getSettings(_setting(activity))?.value != null;
+
   /// Migrate on read until this activity is edited. An explicitly empty
   /// backup list is stored and takes precedence over the old playback setting.
   static InstanceActivityPreference preference(

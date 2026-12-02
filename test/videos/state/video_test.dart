@@ -32,6 +32,8 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_session.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/player.dart' as widgets;
@@ -51,6 +53,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/video.dart';
 import 'package:clipious/videos/views/components/backend_status.dart';
+import 'package:clipious/videos/views/components/watch_recording_failure.dart';
 import 'package:clipious/player/views/components/backend_request_indicator.dart';
 import 'package:clipious/player/views/components/backend_retry_notice.dart';
 import 'package:river_player/river_player.dart';
@@ -109,6 +112,10 @@ class ControlledMetadataService extends FakeService {
     }
   }
 
+  Server? eligibleBackup;
+  final explicitAttempts = <Server>[];
+  final explicitResponse = Completer<Video?>();
+
   @override
   Future<Video> getVideo(String videoId,
       {Server? serverOverride,
@@ -137,6 +144,23 @@ class ControlledMetadataService extends FakeService {
     backupCurrent = isCurrent;
     if (!backupStarted.isCompleted) backupStarted.complete();
     return backupResponse.future;
+  }
+
+  @override
+  Future<Server?> savedRecordingBackup(Server primary,
+          {required String videoId}) async =>
+      eligibleBackup;
+
+  @override
+  Future<Video?> fetchRecordingOnSavedBackup(Video original,
+      {required Server primary,
+      required Server target,
+      required bool Function() isCurrent}) {
+    expect(isKnownPublicRecording(original), isTrue);
+    expect(primary.url, 'https://inv.example');
+    expect(isCurrent(), isTrue);
+    explicitAttempts.add(target);
+    return explicitResponse.future;
   }
 }
 
@@ -440,7 +464,11 @@ void main() {
                           : isComments
                               ? {'videoId': recording, 'comments': []}
                               : metadata
-                      : {'error': 'Metadata request failed'}),
+                      : {
+                          'error': status == 404
+                              ? 'Not found'
+                              : 'Metadata request failed'
+                        }),
                   status,
                   request: request,
                   headers: {'content-type': 'application/json'});
@@ -495,6 +523,32 @@ void main() {
           'watch-b.example',
           'watch-c.example',
         ]);
+        expect(
+            (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
+      });
+
+      test('a public Watch 404 offers the named video backup for one tap',
+          () async {
+        await saveVideoRoute(
+            first: primary, backups: [firstBackup, secondBackup]);
+        statuses['watch-a.example'] = 404;
+        final failed = await open(
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: recording, isListed: true)));
+        expect(failed.recordingFailure?.instance?.accountId, primary.accountId);
+        expect(
+            failed.recordingFailure?.backup?.accountId, firstBackup.accountId);
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-a.example']);
+
+        final screen = screens.single;
+        final opened = screen.tryRecordingBackup();
+        await screen.tryRecordingBackup();
+        await opened;
+        expect(screen.state.error, isEmpty);
+        expect(screen.state.video?.playbackConnection?.server.accountId,
+            firstBackup.accountId);
+        expect(getWatchRequests().map((uri) => uri.host),
+            ['watch-a.example', 'watch-b.example']);
         expect(
             (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
       });
@@ -659,6 +713,7 @@ void main() {
     });
 
     group('metadata backend status', () {
+      const recording = 'abc123XYZ09';
       late ControlledMetadataService metadata;
       late TestAppCubit app;
       late TestSettingsCubit settings;
@@ -677,8 +732,9 @@ void main() {
         player = MetadataStatusPlayerCubit(
             PlayerState(playQueue: ListQueue()), settings);
         downloads = DownloadManagerCubit(const DownloadManagerState(), player);
-        video = VideoCubit(VideoState.init(videoId: 'metadata-status'),
-            downloads, player, settings);
+        video = VideoCubit(
+            VideoState.init(videoId: recording), downloads, player, settings);
+        await metadata.waitForRequests(1);
         final selector = BackendSelector(
             'ROUTE',
             const [
@@ -695,11 +751,14 @@ void main() {
         if (!video.isClosed) await video.close();
         for (final response in metadata.responses) {
           if (!response.isCompleted) {
-            response.complete(Video(videoId: 'metadata-status'));
+            response.complete(Video(videoId: recording));
           }
         }
         if (!metadata.backupResponse.isCompleted) {
           metadata.backupResponse.complete(null);
+        }
+        if (!metadata.explicitResponse.isCompleted) {
+          metadata.explicitResponse.complete(null);
         }
         await downloads.close();
         if (!player.isClosed) await player.close();
@@ -709,24 +768,161 @@ void main() {
 
       Future<BackendPlayback> enableBackup() async {
         final selected = await db.getCurrentlySelectedServer();
-        const backup =
-            Server(url: 'https://backup.example', id: 'watch-backup');
+        const backup = Server(
+            url: 'https://backup.example', id: 'watch-backup', name: 'Backup');
         await db.upsertServer(backup);
         await PlaybackInstanceFallback.save(db, backup.accountId);
+        metadata.eligibleBackup = backup;
         final previous = metadata.responses.single;
         metadata.responses.clear();
         metadata.observers.clear();
         metadata.loadObservers.clear();
         await video.close();
-        video = VideoCubit(VideoState.init(videoId: 'metadata-status'),
-            downloads, player, settings,
+        video = VideoCubit(
+            VideoState.init(videoId: recording), downloads, player, settings,
             selection: WatchVideoSelection.fromVideo(
-                const Video(videoId: 'metadata-status', isListed: true)));
-        previous.complete(Video(videoId: 'metadata-status'));
+                const Video(videoId: recording, isListed: true)));
+        previous.complete(Video(videoId: recording));
         await metadata.waitForRequests(1);
         metadata.observers.single!(BackendPlayback(selected));
         return BackendPlayback.instanceFallback(selected, backup);
       }
+
+      test('public Watch 404 opens B only on an explicit choice', () async {
+        final route = await enableBackup();
+        final failed = video.stream.firstWhere((state) => !state.loadingVideo);
+        metadata.responses.single.completeError(InvidiousServiceError(
+            'Not found',
+            statusCode: 404,
+            responseWasHtml: true));
+        await failed;
+        expect(video.state.recordingFailure?.backup?.accountId,
+            route.server.accountId);
+        expect(metadata.backupRequests, isEmpty);
+        expect(metadata.explicitAttempts, isEmpty);
+
+        final opened = video.tryRecordingBackup();
+        await video.tryRecordingBackup();
+        expect(metadata.explicitAttempts, [route.server]);
+        metadata.explicitResponse.complete(Video(
+            videoId: recording,
+            title: 'Original recording',
+            playbackConnection: route));
+        await opened;
+        expect(video.state.video?.title, 'Original recording');
+        expect(video.state.video?.playbackConnection, same(route));
+        expect(route.takeInitialPlaybackHandoff(), isTrue);
+        expect(
+            (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
+      });
+
+      test('a Watch ID without public origin stays on its original account',
+          () async {
+        final backup = await enableBackup();
+        await video.close();
+        metadata.responses.single.complete(Video(videoId: recording));
+        final nextRequest = metadata.responses.length + 1;
+        video = VideoCubit(
+            VideoState.init(videoId: recording), downloads, player, settings);
+        await metadata.waitForRequests(nextRequest);
+        final failed = video.stream.firstWhere((state) => !state.loadingVideo);
+        final request = BackendPlayback(await db.getCurrentlySelectedServer());
+        metadata.observers.last!(request);
+        metadata.responses.last
+            .completeError(InvidiousServiceError('Not found', statusCode: 404));
+        await failed;
+        expect(video.state.recordingFailure?.backup, isNull);
+        expect(metadata.backupRequests, isEmpty);
+        await db.useServer(backup.server);
+        final requestCount = metadata.responses.length;
+        await video.onReady();
+        expect(metadata.responses, hasLength(requestCount));
+        expect(video.state.recordingFailure?.instance?.accountId,
+            request.server.accountId);
+      });
+
+      for (final error in [
+        PrivateRecordingPlaceholder(200),
+        InvidiousServiceError('Unavailable',
+            statusCode: 404, errorCode: 'Video unavailable'),
+        InvidiousServiceError('Too many requests',
+            statusCode: 429, retryAfter: const Duration(minutes: 1)),
+      ]) {
+        test('Watch ${error.message} stays on the original instance', () async {
+          await enableBackup();
+          final failed =
+              video.stream.firstWhere((state) => !state.loadingVideo);
+          metadata.responses.single.completeError(error);
+          await failed;
+          expect(video.state.recordingFailure?.cause, same(error));
+          expect(video.state.recordingFailure?.backup, isNull);
+          expect(metadata.explicitAttempts, isEmpty);
+          expect(metadata.backupRequests, isEmpty);
+          if (error.isRateLimited) {
+            expect(video.state.recordingFailure?.retryAt, isNotNull);
+            await video.onReady();
+            expect(metadata.responses, hasLength(1));
+          }
+        });
+      }
+
+      test('a Watch backup cooldown leaves Retry on A available', () async {
+        await enableBackup();
+        Future<void> failPrimary() async {
+          final failed =
+              video.stream.firstWhere((state) => !state.loadingVideo);
+          metadata.responses.last.completeError(
+              InvidiousServiceError('Not found', statusCode: 404));
+          await failed;
+        }
+
+        await failPrimary();
+        final opened = video.tryRecordingBackup();
+        metadata.explicitResponse.completeError(InvidiousServiceError(
+            'Too many requests',
+            statusCode: 429,
+            retryAfter: const Duration(minutes: 1)));
+        await opened;
+        expect(video.state.recordingFailure?.instance?.name, 'Backup');
+        expect(video.state.recordingFailure?.retryAt, isNull);
+
+        final retry = video.onReady();
+        await metadata.waitForRequests(2);
+        await failPrimary();
+        await retry;
+        expect(metadata.responses, hasLength(2));
+        expect(video.state.recordingFailure?.backup, isNull);
+      });
+
+      testWidgets('Watch displays the 404 stage and status in Details',
+          (tester) async {
+        await tester.pumpWidget(MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+              body: WatchRecordingFailureView(
+                  cubit: video,
+                  state: video.state.copyWith(
+                      recordingFailure: WatchRecordingFailure(
+                          InvidiousServiceError('No route',
+                              statusCode: 404, responseWasHtml: true),
+                          const Server(
+                              url: 'https://private.example', name: 'Origin'),
+                          backup: const Server(
+                              url: 'https://backup.example',
+                              name: 'Backup'))))),
+        ));
+        expect(
+            find.text('Origin couldn’t load this recording.'), findsOneWidget);
+        expect(find.text('Retry'), findsOneWidget);
+        expect(find.text('Try on Backup'), findsOneWidget);
+        expect(find.textContaining('404'), findsNothing);
+        await tester.tap(find.text('Details'));
+        await tester.pumpAndSettle();
+        expect(find.textContaining('HTTP status 404'), findsOneWidget);
+        expect(find.textContaining('HTML'), findsOneWidget);
+        expect(find.textContaining('private.example'), findsNothing);
+      });
 
       test('a terminal retryable metadata failure opens one selected backup',
           () async {
@@ -739,7 +935,7 @@ void main() {
         expect(metadata.backupRequests.single.playbackConnection!.server.url,
             'https://inv.example');
         metadata.backupResponse.complete(Video(
-            videoId: 'metadata-status',
+            videoId: recording,
             title: 'Backup result',
             playbackConnection: backup));
         await loaded;
@@ -775,12 +971,12 @@ void main() {
         final retry = video.onReady();
         expect(metadata.backupCurrent!(), isFalse);
         metadata.backupResponse.complete(Video(
-            videoId: 'metadata-status',
+            videoId: recording,
             title: 'Stale backup',
             playbackConnection: backup));
         await metadata.waitForRequests(2);
-        metadata.responses.last.complete(
-            Video(videoId: 'metadata-status', title: 'Primary result'));
+        metadata.responses.last
+            .complete(Video(videoId: recording, title: 'Primary result'));
         await retry;
         expect(video.state.video?.title, 'Primary result');
         expect(video.state.error, isEmpty);
@@ -796,7 +992,7 @@ void main() {
         metadata.observers.single!(alternate);
         expect(video.state.requestedBackend, same(alternate));
         final loaded = video.stream.firstWhere((state) => !state.loadingVideo);
-        metadata.responses.single.complete(Video(videoId: 'metadata-status'));
+        metadata.responses.single.complete(Video(videoId: recording));
         await loaded;
         expect(video.state.requestedBackend, same(alternate));
         expect(video.state.error, isEmpty);
@@ -815,7 +1011,7 @@ void main() {
         expect(video.state.requestedBackend, isNull);
         expect(video.state.loadingVideo, isTrue);
         metadata.observers.last!(initialRequest);
-        metadata.responses.last.complete(Video(videoId: 'metadata-status'));
+        metadata.responses.last.complete(Video(videoId: recording));
         await retry;
         expect(video.state.requestedBackend, same(initialRequest));
       });
@@ -842,10 +1038,10 @@ void main() {
 
           final retry = video.onReady();
           expect(video.state.error, isEmpty);
-          metadata.responses.last.complete(Video(videoId: 'metadata-status'));
+          metadata.responses.last.complete(Video(videoId: recording));
           await retry;
           expect(video.state.error, isEmpty);
-          expect(video.state.video?.videoId, 'metadata-status');
+          expect(video.state.video?.videoId, recording);
         });
       }
 
@@ -870,10 +1066,10 @@ void main() {
         final currentObserver = metadata.loadObservers.last!;
         currentObserver.onRetry();
         expect(video.state.retryingVideo, isTrue);
-        metadata.responses.last.complete(Video(videoId: 'metadata-status'));
+        metadata.responses.last.complete(Video(videoId: recording));
         await retry;
         expect(video.state.retryingVideo, isFalse);
-        expect(video.state.video?.videoId, 'metadata-status');
+        expect(video.state.video?.videoId, recording);
         currentObserver.onRetry();
         expect(video.state.retryingVideo, isFalse);
 
@@ -893,7 +1089,7 @@ void main() {
         finalObserver.onRetry();
         expect(video.state, same(snapshot));
         await closing;
-        metadata.responses.last.complete(Video(videoId: 'metadata-status'));
+        metadata.responses.last.complete(Video(videoId: recording));
         await pending;
         expect(video.state, same(snapshot));
       });
@@ -912,7 +1108,7 @@ void main() {
         metadata.observers.last!(initialRequest.next()!);
         expect(video.state, same(snapshot));
         await closing;
-        metadata.responses.last.complete(Video(videoId: 'metadata-status'));
+        metadata.responses.last.complete(Video(videoId: recording));
         await retry;
         expect(video.state, same(snapshot));
       });
@@ -928,7 +1124,7 @@ void main() {
         final loaded = video.state.copyWith(
             loadingVideo: false,
             requestedBackend: initialRequest,
-            video: Video(videoId: 'metadata-status'));
+            video: Video(videoId: recording));
         final alternate = initialRequest.next()!;
         try {
           await tester.pumpWidget(MaterialApp(
@@ -944,12 +1140,11 @@ void main() {
               requestedBackend: initialRequest)));
           expect(find.byType(BackendRequestIndicator), findsNothing);
           await update(() {
-            expect(player.setRequestedBackend('metadata-status', alternate),
-                isTrue);
+            expect(player.setRequestedBackend(recording, alternate), isTrue);
           });
           expect(find.byType(BackendRequestIndicator), findsNothing);
           await update(() {
-            expect(player.setRequestedBackend('metadata-status', null), isTrue);
+            expect(player.setRequestedBackend(recording, null), isTrue);
           });
           expect(find.byType(BackendRequestIndicator), findsNothing);
           expect(tester.takeException(), isNull);
@@ -2202,15 +2397,23 @@ void main() {
         () async {
       player.events.clear();
       final failed = player.waitForError();
+      final instance = await db.getCurrentlySelectedServer();
       cubit.switchVideo(Video(
         videoId: 'invalid-video',
         dashUrl: 'not a URL',
         formatStreams: [],
+        playbackConnection: BackendPlayback(instance),
       ));
       await failed;
 
       expect(controller.pauseCalls, 1);
       expect(player.errorEvents, hasLength(1));
+      expect(
+          player.errorEvents.single.value,
+          isA<RecordingPlaybackFailure>()
+              .having((failure) => failure.stage, 'stage',
+                  RecordingFailureStage.video)
+              .having((failure) => failure.instance, 'instance', instance));
     });
 
     test('stops an old setup again after invalid replacement metadata',

@@ -10,7 +10,6 @@ import 'package:clipious/videos/models/ided_video.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import '../../utils/models/image_object.dart';
-import '../../utils/video_post_processing.dart' show privateVideoString;
 import 'adaptive_format.dart';
 import 'caption.dart';
 import 'format_stream.dart';
@@ -162,14 +161,18 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
 
   const Video._();
 
+  static const privatePlaceholderTitle = '[Private video]';
+
   bool get hasRestrictedDownloadVisibility =>
       isListed == false || paid == true || premium == true;
 
-  bool get canRoutePublicly =>
+  bool get canRoutePublicly => hasPublicWatchOrigin();
+
+  bool hasPublicWatchOrigin({bool fromPublicListing = false}) =>
       watchSource == null &&
-      isListed == true &&
       !hasRestrictedDownloadVisibility &&
-      title != privateVideoString;
+      title != privatePlaceholderTitle &&
+      (isListed == true || fromPublicListing);
 
   factory Video.fromJson(Map<String, Object?> json) =>
       _restoreMusicArtwork(_$VideoFromJson(json));
@@ -335,22 +338,31 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   }
 
   /// Playback responses describe the upload; retain its queue occurrence and
-  /// the song's catalog identity when fetching fresh stream URLs.
+  /// the song's catalog identity and known visibility when fetching streams.
   Video preservingMusicMetadataFrom(Video source) {
     final music = source.musicMetadata;
     if (source.videoId != videoId) return this;
     final account = source.watchSource ?? watchSource;
-    final listed =
-        isListed ?? (source.canRoutePublicly ? true : source.isListed);
+    final listed = source.isListed == false ||
+            source.title == privatePlaceholderTitle ||
+            title == privatePlaceholderTitle
+        ? false
+        : isListed ?? source.isListed;
+    final keepPaid = source.paid == true ? true : paid;
+    final keepPremium = source.premium == true ? true : premium;
     if (music == null) {
       return queueEntryId == source.queueEntryId &&
               account == watchSource &&
-              listed == isListed
+              listed == isListed &&
+              keepPaid == paid &&
+              keepPremium == premium
           ? this
           : copyWith(
               queueEntryId: source.queueEntryId,
               watchSource: account,
-              isListed: listed);
+              isListed: listed,
+              paid: keepPaid,
+              premium: keepPremium);
     }
     final labels = resolveMusicMetadata(music);
     var frames = videoThumbnails;
@@ -375,6 +387,8 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       queueEntryId: source.queueEntryId,
       watchSource: account,
       isListed: listed,
+      paid: keepPaid,
+      premium: keepPremium,
       musicMetadata: labels,
       title: labels.title,
       author: labels.artist,

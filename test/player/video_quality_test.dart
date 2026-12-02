@@ -15,6 +15,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/models/video_quality.dart';
 import 'package:clipious/player/services/watch_local_subtitles.dart';
 import 'package:clipious/player/states/player.dart';
@@ -210,6 +211,7 @@ void main() {
               .copyWith(
                   isListed: true,
                   queueEntryId: 'entry-1',
+                  isListed: true,
                   playbackConnection: BackendPlayback(selected));
       final alternate =
           _video(original.videoId, heights: [360], serverUrl: backup.url);
@@ -311,6 +313,7 @@ void main() {
       final original = _video('watch_video', heights: [360]).copyWith(
           isListed: true,
           queueEntryId: 'shared-watch-entry',
+          isListed: true,
           playbackConnection: BackendPlayback(selected));
       final alternate =
           _video(original.videoId, heights: [360], serverUrl: backup.url)
@@ -558,7 +561,12 @@ void main() {
     video.onVideoListener(BetterPlayerEvent(BetterPlayerEventType.exception,
         parameters: {'mediaOriginBlocked': true}));
     expect(
-        player.state.mediaEvent.value, PlaybackFailureReason.separateMediaHost);
+        player.state.mediaEvent.value,
+        isA<RecordingPlaybackFailure>()
+            .having((failure) => failure.reason, 'reason',
+                PlaybackFailureReason.separateMediaHost)
+            .having((failure) => failure.instance?.url, 'admitted instance',
+                'https://instance.example'));
 
     video.switchVideo(_video('second', heights: [360]));
     await _flush();
@@ -659,8 +667,10 @@ void main() {
         expect(source['playbackCache']['resources'].first['url'], signed);
       } else {
         expect(sources, isEmpty);
-        expect(player.state.mediaEvent.value,
-            PlaybackFailureReason.separateMediaHost);
+        expect(
+            player.state.mediaEvent.value,
+            isA<RecordingPlaybackFailure>().having((failure) => failure.reason,
+                'reason', PlaybackFailureReason.separateMediaHost));
       }
     });
   }
@@ -1325,8 +1335,12 @@ void main() {
         } else {
           expect(sources, isEmpty);
           expect(player.state.mediaEvent.state, MediaState.error);
-          expect(player.state.mediaEvent.value,
-              PlaybackFailureReason.separateMediaHost);
+          expect(
+              player.state.mediaEvent.value,
+              isA<RecordingPlaybackFailure>().having(
+                  (failure) => failure.reason,
+                  'reason',
+                  PlaybackFailureReason.separateMediaHost));
         }
       });
     }

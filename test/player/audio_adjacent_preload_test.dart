@@ -617,9 +617,12 @@ void main() {
           'audio/mp4', '100', '1', 'RECTANGULAR', 'mp4', 'mp4a', null, null),
     ]);
     blockedTracks.addAll(['next', 'last']);
+    final failures = <ManualMusicSourceFailure>[];
     expect(
-        await audio.prepareMusicSelection(selected, Duration.zero, () => true),
+        await audio.prepareMusicSelection(selected, Duration.zero, () => true,
+            onSourceFailure: failures.add),
         isFalse);
+    expect(failures.single.reason, PlaybackFailureReason.separateMediaHost);
     expect(loaded('last'), hasLength(1));
     expectOriginalPlaying(original);
     expect(player.events.where((event) => event.state == MediaState.error),

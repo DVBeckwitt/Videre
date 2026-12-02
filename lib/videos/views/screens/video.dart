@@ -8,7 +8,6 @@ import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
-import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/utils/views/components/device_widget.dart';
 import 'package:clipious/utils/views/components/placeholders.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -25,6 +24,7 @@ import '../../../player/views/components/video_retry_notice.dart';
 import '../../../utils.dart';
 import '../../models/watch_video_selection.dart';
 import '../components/backend_status.dart';
+import '../components/watch_recording_failure.dart';
 import '../components/add_to_queue_button.dart';
 import '../components/flow_watch_body.dart';
 import '../components/play_button.dart';
@@ -392,38 +392,11 @@ class VideoScreen extends StatelessWidget {
                                     child: AnimatedSwitcher(
                                         duration: AppMotion.duration(context),
                                         child: videoState.error.isNotEmpty
-                                            ? Container(
-                                                alignment: Alignment.center,
-                                                child: Column(
-                                                  mainAxisSize:
-                                                      MainAxisSize.min,
-                                                  children: [
-                                                    Text(videoState.error ==
-                                                            coulnotLoadVideos
-                                                        ? locals
-                                                            .couldntLoadVideo
-                                                        : videoState.error),
-                                                    TextButton.icon(
-                                                      onPressed: context
-                                                          .read<VideoCubit>()
-                                                          .onReady,
-                                                      icon: const Icon(
-                                                          Icons.refresh),
-                                                      label: Text(locals.retry),
-                                                    ),
-                                                    TextButton.icon(
-                                                      onPressed: () =>
-                                                          AddServerScreen
-                                                              .showConnectionHelp(
-                                                                  context,
-                                                                  videoId:
-                                                                      videoId),
-                                                      icon: const Icon(
-                                                          Icons.wifi_find),
-                                                      label: Text(locals
-                                                          .connectionHelp),
-                                                    ),
-                                                  ],
+                                            ? Center(
+                                                child:
+                                                    WatchRecordingFailureView(
+                                                  cubit: cubit,
+                                                  state: videoState,
                                                 ),
                                               )
                                             : videoState.loadingVideo

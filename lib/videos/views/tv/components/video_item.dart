@@ -62,6 +62,7 @@ class TvVideoItem extends StatelessWidget {
   final Video video;
   final bool autoFocus;
   final bool showCommunityLabels;
+  final bool publicRecordingSource;
   final bool musicArtwork;
   final void Function(bool focus)? onFocusChange;
   final Function(BuildContext context, Video video)? onSelect;
@@ -71,6 +72,7 @@ class TvVideoItem extends StatelessWidget {
       required this.video,
       required this.autoFocus,
       this.showCommunityLabels = false,
+      this.publicRecordingSource = false,
       this.musicArtwork = false,
       this.onSelect,
       this.onFocusChange});
@@ -90,7 +92,10 @@ class TvVideoItem extends StatelessWidget {
         if (!(video.isUpcoming ?? false)) {
           AutoRouter.of(context).push(TvVideoRoute(
               videoId: e.videoId,
-              selection: WatchVideoSelection.fromVideo(e,
+              selection: WatchVideoSelection.fromVideo(
+                  publicRecordingSource
+                      ? WatchVideoSelection.fromPublicListing(e)
+                      : e,
                   originatingAccount:
                       context.read<AppCubit?>()?.state.server)));
         }

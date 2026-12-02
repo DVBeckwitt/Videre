@@ -181,30 +181,33 @@ class TvSearchScreen extends StatelessWidget {
                                                   }
                                                 },
                                                 child: TvHorizontalVideoList(
+                                                    publicRecordingSource: true,
                                                     paginatedVideoList:
                                                         PageBasedPaginatedList<
                                                             Video>(
-                                                  getItemsFunc: (page,
-                                                          maxResults) =>
-                                                      service
-                                                          .search(query,
-                                                              page: page,
-                                                              type: SearchType
-                                                                  .video)
-                                                          .then((value) {
-                                                    if (page == 1 &&
-                                                        searchCubit
-                                                            .isShowingResultsFor(
-                                                                scope)) {
-                                                      tvCubit.setHasVideo(
-                                                          scope,
-                                                          value.videos
-                                                              .isNotEmpty);
-                                                    }
-                                                    return value.videos;
-                                                  }),
-                                                  maxResults: searchPageSize,
-                                                ))),
+                                                      getItemsFunc: (page,
+                                                              maxResults) =>
+                                                          service
+                                                              .search(query,
+                                                                  page: page,
+                                                                  type:
+                                                                      SearchType
+                                                                          .video)
+                                                              .then((value) {
+                                                        if (page == 1 &&
+                                                            searchCubit
+                                                                .isShowingResultsFor(
+                                                                    scope)) {
+                                                          tvCubit.setHasVideo(
+                                                              scope,
+                                                              value.videos
+                                                                  .isNotEmpty);
+                                                        }
+                                                        return value.videos;
+                                                      }),
+                                                      maxResults:
+                                                          searchPageSize,
+                                                    ))),
                                             Visibility(
                                                 visible: tv.hasChannels,
                                                 child: Text(

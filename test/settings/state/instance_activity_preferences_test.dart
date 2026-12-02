@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -39,6 +40,62 @@ void main() {
   });
 
   tearDown(() => database.close());
+
+  test('explicit Music Off cannot fall back to an older playback choice',
+      () async {
+    await database.saveSetting(SettingsValue(_legacyKey, _b.accountId));
+    await _Preferences.save(database, _music, InstanceActivityPreference());
+    final music = await ActivityInstanceRoute.resolve(database, _music,
+        publicContent: true);
+    final watch = await ActivityInstanceRoute.resolve(database, _video,
+        publicContent: true);
+    expect(music.requiresScopedPlayback, isTrue);
+    expect(music.peekNextBackup(), isNull);
+    expect(watch.peekNextBackup()?.accountId, _b.accountId);
+  });
+
+  test('a named retry uses exactly the offered account and one attempt',
+      () async {
+    await _Preferences.save(
+        database,
+        _music,
+        InstanceActivityPreference(
+            backups: [_Preferences.choiceId(_b), _Preferences.choiceId(_c)]));
+    final route = await ActivityInstanceRoute.resolve(database, _music,
+        publicContent: true);
+    final offered = route.peekNextBackup()!;
+    expect(offered.accountId, _b.accountId);
+    expect(route.peekNextBackup(), offered);
+    expect(route.takeNamedBackup(_c), isNull);
+
+    bool skipB(Server account) => account.accountId != _b.accountId;
+    expect(route.takeNamedBackup(offered, eligible: skipB), isNull);
+    expect(route.peekNextBackup(eligible: skipB)?.accountId, _c.accountId);
+
+    await _Preferences.save(database, _music,
+        InstanceActivityPreference(backups: [_Preferences.choiceId(_c)]));
+    expect(route.peekNextBackup(), isNull);
+    expect(route.takeNamedBackup(offered), isNull);
+    await _Preferences.save(
+        database,
+        _music,
+        InstanceActivityPreference(
+            backups: [_Preferences.choiceId(_b), _Preferences.choiceId(_c)]));
+
+    await database.upsertServer(_b.copyWith(gatewayEnabled: true));
+    expect(route.takeNamedBackup(offered), isNull);
+    expect(route.takeNamedBackup(route.peekNextBackup()!)?.accountId,
+        _b.accountId);
+    expect(route.takeNamedBackup(offered), isNull);
+    expect(route.peekNextBackup()?.accountId, _c.accountId);
+    var remainingAttempts = 0;
+    while (route.reserveAttempt()) {
+      remainingAttempts++;
+    }
+    expect(remainingAttempts, 5);
+    expect(route.peekNextBackup(), isNull);
+    expect(route.takeNamedBackup(_c), isNull);
+  });
 
   test(
       'missing and explicit Off legacy preferences follow the current instance',

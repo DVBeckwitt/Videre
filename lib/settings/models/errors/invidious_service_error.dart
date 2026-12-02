@@ -48,3 +48,22 @@ class InvidiousServiceError extends Error {
   @override
   String toString() => message;
 }
+
+/// An instance returned successful HTTP with its private-video placeholder.
+class PrivateRecordingPlaceholder extends InvidiousServiceError {
+  PrivateRecordingPlaceholder(int httpStatus)
+      : super('The instance returned a private recording placeholder.',
+            statusCode: httpStatus);
+}
+
+/// A recently received Retry-After still applies. No new HTTP request was sent.
+class RecordingRetryCooldown extends InvidiousServiceError {
+  RecordingRetryCooldown(Duration remaining)
+      : super(
+            'Too many requests. Try again in '
+            '${(remaining.inMilliseconds / 1000).ceil()} seconds.',
+            retryAfter: remaining);
+
+  @override
+  bool get isRateLimited => true;
+}

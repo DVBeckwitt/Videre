@@ -194,6 +194,7 @@ class TvChannelScreen extends StatelessWidget {
                                               )
                                             : const SizedBox.shrink(),
                                         TvHorizontalVideoList(
+                                            publicRecordingSource: true,
                                             onItemFocus: (video, index,
                                                     focus) =>
                                                 tvCubit.scrollTo(
@@ -222,6 +223,7 @@ class TvChannelScreen extends StatelessWidget {
                                               )
                                             : const SizedBox.shrink(),
                                         TvHorizontalVideoList(
+                                            publicRecordingSource: true,
                                             onItemFocus: (video, index,
                                                     focus) =>
                                                 tvCubit.scrollTo(
@@ -250,6 +252,7 @@ class TvChannelScreen extends StatelessWidget {
                                               )
                                             : const SizedBox.shrink(),
                                         TvHorizontalVideoList(
+                                            publicRecordingSource: true,
                                             onItemFocus: (video, index, focus) =>
                                                 tvCubit.scrollTo(
                                                     tvCubit.streamTitle, focus),

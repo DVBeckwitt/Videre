@@ -30,6 +30,9 @@ import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart'
+    show InstanceActivityPreferences;
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/utils/video_post_processing.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
@@ -119,9 +122,11 @@ class VideoLoadObserver {
 
 enum _MetadataRetry { sameRoute, preferAlternate, none }
 
+typedef _VideoMetadata = ({Video video, int httpStatus});
+
 class _InteractiveVideoRequest {
   final observers = <VideoLoadObserver>{};
-  late final Future<Video> result;
+  late final Future<_VideoMetadata> result;
   bool retrying = false;
 
   bool get hasActiveObserver =>
@@ -171,6 +176,7 @@ class Service {
   ),
       _InteractiveVideoRequest>{};
   final _browseCache = <String, ({DateTime expires, Response response})>{};
+  final _recordingCooldowns = <String, ({DateTime started, Duration delay})>{};
   int _sessionRevision = 0;
 
   /// Changes when instance-scoped requests and caches are retired.
@@ -474,7 +480,7 @@ class Service {
   dynamic _handleResponse(Response response,
       {bool privateSuggestion = false, String? logRoute}) {
     final body = utf8
-        .decode(response.bodyBytes, allowMalformed: response.statusCode == 429)
+        .decode(response.bodyBytes, allowMalformed: response.statusCode >= 400)
         .trim();
     final contentType = response.headers['content-type']?.toLowerCase() ?? '';
     final isSuccessful =
@@ -813,7 +819,7 @@ class Service {
       throw TimeoutException('Video metadata request expired.');
     });
     check();
-    final video = _decodeVideoMetadata(response);
+    final video = _decodeVideoMetadata(response).video;
     if (video.videoId != videoId) {
       throw const FormatException('The server returned another video.');
     }
@@ -948,7 +954,8 @@ class Service {
       if (!active()) throw StateError('The video load was cancelled.');
       try {
         video = await _getVideoMetadata(videoId, playback?.server ?? server,
-            requireAvailableMusic: !enrichResults && serverOverride == null,
+            rejectPrivatePlaceholder: serverOverride == null &&
+                (!enrichResults || interactivePlayback),
             backendRequest: playback ?? initialRequest,
             onBackendRequest: onBackendRequest,
             loadObserver: observer,
@@ -1027,7 +1034,7 @@ class Service {
       Video loaded;
       try {
         loaded = await _getVideoMetadata(videoId, playback.server,
-            requireAvailableMusic: !enrichResults,
+            rejectPrivatePlaceholder: true,
             backendRequest: playback,
             onBackendRequest: onBackendRequest,
             metadataRetry: playback.canRetry
@@ -1109,33 +1116,77 @@ class Service {
 
   Future<Video> _getVideoMetadata(String videoId, Server server,
       {BackendPlayback? backendRequest,
-      bool requireAvailableMusic = false,
+      bool rejectPrivatePlaceholder = false,
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver,
       Future<void> Function()? beforeRequest,
       _MetadataRetry metadataRetry = _MetadataRetry.sameRoute}) async {
-    final video = await _loadVideoMetadata(videoId, server,
-        backendRequest: backendRequest,
-        onBackendRequest: onBackendRequest,
-        loadObserver: loadObserver,
-        beforeRequest: beforeRequest,
-        metadataRetry: metadataRetry);
+    final _VideoMetadata metadata;
+    try {
+      metadata = await _loadVideoMetadata(videoId, server,
+          backendRequest: backendRequest,
+          onBackendRequest: onBackendRequest,
+          loadObserver: loadObserver,
+          beforeRequest: beforeRequest,
+          metadataRetry: metadataRetry);
+    } on InvidiousServiceError catch (error) {
+      if (backendRequest != null && error.statusCode == 429) {
+        _rememberRecordingCooldown(server, error);
+      }
+      rethrow;
+    }
+    final video = metadata.video;
     // A successful HTTP response can still belong to another cache key. Reject
     // it before source admission, post-processing, or any backend retry.
     if (video.videoId != videoId) {
       throw const FormatException('The server returned another video.');
     }
     // Some instances return this exact placeholder in a successful response.
-    // Keep it visible to browse APIs, but never substitute the queue's saved
-    // title and send a private upload to the decoder as an empty source.
-    if (requireAvailableMusic && video.title == privateVideoString) {
-      throw InvidiousServiceError('Video unavailable',
-          statusCode: 404, errorCode: 'Video unavailable');
+    // Browsing may inspect it. Playback reports the placeholder separately
+    // from a server error and keeps the actual HTTP status for Details.
+    if (rejectPrivatePlaceholder && video.title == privateVideoString) {
+      throw PrivateRecordingPlaceholder(metadata.httpStatus);
     }
     return video;
   }
 
-  Video _decodeVideoMetadata(Response response) {
+  String? _recordingOrigin(Server server) {
+    final uri = Uri.tryParse(server.url);
+    return uri != null &&
+            uri.host.isNotEmpty &&
+            (uri.scheme == 'http' || uri.scheme == 'https')
+        ? uri.origin
+        : null;
+  }
+
+  Duration? _recordingCooldown(Server server) {
+    final origin = _recordingOrigin(server);
+    final cooldown = _recordingCooldowns[origin];
+    if (cooldown == null) return null;
+    final remaining = cooldown.delay - _now().difference(cooldown.started);
+    if (remaining > Duration.zero) return remaining;
+    _recordingCooldowns.remove(origin);
+    return null;
+  }
+
+  void _rememberRecordingCooldown(Server server, InvidiousServiceError error) {
+    final origin = _recordingOrigin(server);
+    final delay = error.localRetryAfterFor(server.url);
+    if (origin == null ||
+        delay == null ||
+        delay <= (_recordingCooldown(server) ?? Duration.zero)) {
+      return;
+    }
+    final now = _now();
+    _recordingCooldowns.removeWhere(
+        (_, entry) => now.difference(entry.started) >= entry.delay);
+    if (_recordingCooldowns.length >= 64) {
+      _recordingCooldowns.remove(_recordingCooldowns.keys.first);
+    }
+    _recordingCooldowns[origin] = (started: now, delay: delay);
+  }
+
+  _VideoMetadata _decodeVideoMetadata(Response response) {
     InvidiousServiceError invalidMetadata() => InvidiousServiceError(
           'The server returned incomplete or invalid video details. '
           'Try again later or choose another server.',
@@ -1157,7 +1208,7 @@ class Service {
     // object. Keep its actual HTTP status so invalid data cannot grant a retry.
     if (json is! Map<String, dynamic>) throw invalidMetadata();
     try {
-      return Video.fromJson(json);
+      return (video: Video.fromJson(json), httpStatus: response.statusCode);
     } on TypeError {
       throw invalidMetadata();
     } on FormatException {
@@ -1165,7 +1216,7 @@ class Service {
     }
   }
 
-  Future<Video> _loadVideoMetadata(String videoId, Server server,
+  Future<_VideoMetadata> _loadVideoMetadata(String videoId, Server server,
       {BackendPlayback? backendRequest,
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver,
@@ -1213,6 +1264,8 @@ class Service {
         throw StateError('The video load was cancelled.');
       }
       onBackendRequest?.call(backendRequest);
+      final cooldown = _recordingCooldown(server);
+      if (cooldown != null) throw RecordingRetryCooldown(cooldown);
       if (loadObserver != null || backendRequest.activityRoute != null) {
         return _getInteractiveVideoMetadata(
             request,
@@ -1260,7 +1313,7 @@ class Service {
     var expired = false;
     Duration remaining() => budget - _now().difference(started);
 
-    Future<Video> load() async {
+    Future<_VideoMetadata> load() async {
       final response = await get();
       try {
         return _decodeVideoMetadata(response);
@@ -1319,7 +1372,7 @@ class Service {
     });
   }
 
-  Future<Video> _getInteractiveVideoMetadata(
+  Future<_VideoMetadata> _getInteractiveVideoMetadata(
       ServerRequest request, BackendPlayback route, VideoLoadObserver observer,
       {required Future<bool> Function() unchanged,
       required _MetadataRetry retry}) async {
@@ -1356,7 +1409,7 @@ class Service {
     }
   }
 
-  Future<Video> _loadInteractiveVideoMetadata(
+  Future<_VideoMetadata> _loadInteractiveVideoMetadata(
       ServerRequest request, _InteractiveVideoRequest pending,
       {required Future<bool> Function() unchanged,
       required _MetadataRetry retry,
@@ -1377,7 +1430,7 @@ class Service {
       }
     }
 
-    Future<Video> load() async {
+    Future<_VideoMetadata> load() async {
       await checkCurrent();
       final client = _instanceReader(checkCurrent);
       Response? response;
@@ -1469,7 +1522,7 @@ class Service {
         Video loaded;
         try {
           loaded = await _getVideoMetadata(video.videoId, next.server,
-              requireAvailableMusic: video.musicMetadata != null,
+              rejectPrivatePlaceholder: true,
               backendRequest: next,
               onBackendRequest: onRetry,
               metadataRetry: next.canRetry
@@ -1509,21 +1562,106 @@ class Service {
     }
   }
 
+  /// Resolves an opted-in backup for the named recording recovery action.
+  /// This lookup is local. It does not validate or contact the destination.
+  Future<Server?> savedRecordingBackup(Server primary,
+      {required String videoId}) async {
+    if (_recordingId.stringMatch(videoId) != videoId ||
+        NetworkProxy.instance.isChanging) {
+      return null;
+    }
+    final owner = db;
+    final revision = _sessionRevision;
+    final route = BackendPlayback(primary);
+    final accounts = await owner.getServers();
+    final selected = accounts.where((account) => account.inUse).firstOrNull;
+    if (!identical(db, owner) ||
+        _sessionRevision != revision ||
+        NetworkProxy.instance.isChanging ||
+        selected == null ||
+        primary.gatewayEnabled != selected.gatewayEnabled ||
+        !route.matchesPlaybackConnection(owner, selected)) {
+      return null;
+    }
+    final target = PlaybackInstanceFallback.target(owner, selected, accounts,
+        recentlyFailed: (account) =>
+            _recordingCooldown(account) != null ||
+            backendHealth.hasRecentInstanceStartupFailure(account));
+    return target != null && _recordingCooldown(target) == null ? target : null;
+  }
+
+  bool _usesLegacyRecordingBackup(
+      IDbClient owner, InstanceActivity activity, String legacy) {
+    final effective = InstanceActivityPreferences.preference(owner, activity);
+    return effective.primaryChoice == null &&
+        effective.backups.length == 1 &&
+        effective.backups.single == legacy;
+  }
+
+  bool _sameRecordingConnection(Server expected, Server actual) =>
+      expected.gatewayEnabled == actual.gatewayEnabled &&
+      BackendPlayback(expected).matches(actual);
+
+  /// Inspect the next eligible destination without spending an attempt or
+  /// making a request. The click must still carry this operation's connection.
+  Future<Server?> savedRecordingBackupFor(BackendPlayback primaryRequest,
+      {required String videoId,
+      InstanceActivity activity = InstanceActivity.video}) async {
+    final plan = primaryRequest.activityRoute;
+    if (_recordingId.stringMatch(videoId) != videoId ||
+        primaryRequest.manualSelection ||
+        primaryRequest.isInstanceFallback) return null;
+    if (plan == null) {
+      final legacy = PlaybackInstanceFallback.preference(db);
+      if (legacy != null && !_usesLegacyRecordingBackup(db, activity, legacy)) {
+        return null;
+      }
+      return savedRecordingBackup(primaryRequest.preferredServer,
+          videoId: videoId);
+    }
+    if (!primaryRequest.isAdmitted(db)) return null;
+    return plan.peekNextBackup(
+        eligible: (account) => _recordingCooldown(account) == null);
+  }
+
+  /// Revalidate the exact backup offered to the user. Public visibility comes
+  /// from the initiating surface, and a bare recording ID proves no visibility.
+  Future<Video?> fetchRecordingOnSavedBackup(Video original,
+          {required Server primary,
+          required Server target,
+          required bool Function() isCurrent}) =>
+      _fetchPlaybackInstanceFallback(original,
+          isCurrent: isCurrent,
+          expectedPrimary: primary,
+          expectedTarget: target);
+
   /// Opens a fresh source for this recording on the profile's opted-in backup.
   /// Only the playback caller can authorize one attempt after primary recovery.
   Future<Video?> fetchPlaybackInstanceFallback(Video original,
-      {required bool Function() isCurrent}) async {
+          {required bool Function() isCurrent}) =>
+      _fetchPlaybackInstanceFallback(original, isCurrent: isCurrent);
+
+  static final _recordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
+
+  Future<Video?> _fetchPlaybackInstanceFallback(Video original,
+      {required bool Function() isCurrent,
+      Server? expectedPrimary,
+      Server? expectedTarget}) async {
     final source = original.playbackConnection ?? original.backendPlayback;
-    if (original.explicitMusicDownload != null ||
-        original.downloadPlaybackOnly ||
-        !original.canRoutePublicly ||
+    if (!isKnownPublicRecording(original) ||
         source?.manualSelection == true ||
-        RegExp(r'^[A-Za-z0-9_-]{11}$').stringMatch(original.videoId) !=
-            original.videoId) {
+        _recordingId.stringMatch(original.videoId) != original.videoId) {
       return null;
     }
     if (source?.activityRoute != null) {
-      return _fetchNextPlaybackInstance(original, source!, isCurrent);
+      if (expectedPrimary != null &&
+          (source!.isInstanceFallback ||
+              !_sameRecordingConnection(
+                  expectedPrimary, source.preferredServer))) {
+        return null;
+      }
+      return _fetchNextPlaybackInstance(original, source!, isCurrent,
+          expectedTarget: expectedTarget);
     }
     if (source?.isInstanceFallback == true) return null;
     final owner = db;
@@ -1538,20 +1676,37 @@ class Service {
         !NetworkProxy.instance.isChanging &&
         identical(NetworkProxy.instance.config, proxy);
 
-    if (!active() || PlaybackInstanceFallback.preference(owner) == null) {
+    final activity = original.musicMetadata == null
+        ? InstanceActivity.video
+        : InstanceActivity.music;
+    final legacy = PlaybackInstanceFallback.preference(owner);
+    if (!active() ||
+        legacy == null ||
+        !_usesLegacyRecordingBackup(owner, activity, legacy)) {
       return null;
     }
     final accounts = await owner.getServers();
     final selected = accounts.where((account) => account.inUse).firstOrNull;
     if (!active() ||
         selected == null ||
+        (expectedPrimary != null &&
+            (!BackendPlayback(expectedPrimary).matches(selected) ||
+                expectedPrimary.gatewayEnabled != selected.gatewayEnabled)) ||
         (source != null &&
             !source.matchesPlaybackConnection(owner, selected))) {
       return null;
     }
-    final target = PlaybackInstanceFallback.target(owner, selected, accounts,
-        recentlyFailed: backendHealth.hasRecentInstanceStartupFailure);
-    if (target == null) return null;
+    final target = expectedTarget == null
+        ? PlaybackInstanceFallback.target(owner, selected, accounts,
+            recentlyFailed: backendHealth.hasRecentInstanceStartupFailure)
+        : PlaybackInstanceFallback.admittedTarget(owner, selected,
+            PlaybackInstanceFallback.choiceId(owner, expectedTarget));
+    if (target == null || _recordingCooldown(target) != null) return null;
+    if (expectedTarget != null &&
+        (!BackendPlayback(expectedTarget).matches(target) ||
+            expectedTarget.gatewayEnabled != target.gatewayEnabled)) {
+      return null;
+    }
     // Sharing authorizes playback with the destination credentials, not
     // migration or background mirroring of the other profile's account.
     final server = target.profileId == profile
@@ -1559,7 +1714,9 @@ class Service {
         : target;
     final route = BackendPlayback.instanceFallback(selected, server);
     bool admitted() {
-      if (!active()) return false;
+      if (!active() || !_usesLegacyRecordingBackup(owner, activity, legacy)) {
+        return false;
+      }
       final current = owner.getAccount(selected.accountId);
       return current != null && route.matchesPlaybackConnection(owner, current);
     }
@@ -1568,7 +1725,7 @@ class Service {
     final Video loaded;
     try {
       loaded = await _getVideoMetadata(original.videoId, server,
-          requireAvailableMusic: original.musicMetadata != null,
+          rejectPrivatePlaceholder: true,
           backendRequest: route,
           loadObserver: VideoLoadObserver(isCurrent: admitted, onRetry: () {}),
           metadataRetry: _MetadataRetry.none);
@@ -1579,14 +1736,17 @@ class Service {
       }
       rethrow;
     }
-    if (!admitted() || loaded.isUpcoming == true) {
+    if (!admitted() ||
+        loaded.isUpcoming == true ||
+        loaded.hasRestrictedDownloadVisibility) {
       return null;
     }
     return _videoOnBackup(original, loaded, route);
   }
 
   Future<Video?> _fetchNextPlaybackInstance(
-      Video original, BackendPlayback source, bool Function() isCurrent) async {
+      Video original, BackendPlayback source, bool Function() isCurrent,
+      {Server? expectedTarget}) async {
     final plan = source.activityRoute!;
     final owner = db;
     final revision = _sessionRevision;
@@ -1603,8 +1763,17 @@ class Service {
     }
     try {
       while (active()) {
-        final target = plan.takeNextBackup();
+        final target = expectedTarget == null
+            ? plan.takeNextBackup()
+            : plan.takeNamedBackup(expectedTarget,
+                eligible: (account) => _recordingCooldown(account) == null);
         if (target == null) return null;
+        if (expectedTarget != null &&
+            !_sameRecordingConnection(expectedTarget, target)) return null;
+        if (_recordingCooldown(target) != null) {
+          if (expectedTarget != null) return null;
+          continue;
+        }
         // Shared playback does not authorize editing its saved credentials.
         final server = target.profileId == owner.profileId
             ? await preparePlaybackServer(serverOverride: target)
@@ -1612,24 +1781,34 @@ class Service {
         final route = source.nextInstance(server);
         bool admitted() => active() && route.isAdmitted(owner);
         if (!active()) return null;
-        if (!admitted()) continue;
+        if (!admitted()) {
+          if (expectedTarget != null) return null;
+          continue;
+        }
         final Video loaded;
         try {
           loaded = await _getVideoMetadata(original.videoId, server,
-              requireAvailableMusic: plan.activity == InstanceActivity.music,
+              rejectPrivatePlaceholder: true,
               backendRequest: route,
               loadObserver:
                   VideoLoadObserver(isCurrent: admitted, onRetry: () {}),
               metadataRetry: _MetadataRetry.none);
         } catch (error) {
           if (!active()) return null;
-          if (!admitted()) continue;
+          if (!admitted()) {
+            if (expectedTarget != null) return null;
+            continue;
+          }
           if (!isBackendRetryable(error)) rethrow;
           backendHealth.recordInstanceStartupFailure(target);
           route.recordDecoderOutcome(owner, success: false);
+          if (expectedTarget != null) rethrow;
           continue;
         }
-        if (!admitted()) continue;
+        if (!admitted()) {
+          if (expectedTarget != null) return null;
+          continue;
+        }
         if (loaded.isUpcoming == true ||
             loaded.hasRestrictedDownloadVisibility ||
             loaded.title == privateVideoString) {
@@ -1644,9 +1823,7 @@ class Service {
   }
 
   Video _preservePlaybackVisibility(Video loaded, Video selection) =>
-      loaded.preservingMusicMetadataFrom(selection).copyWith(
-          isListed: loaded.isListed ?? selection.isListed,
-          watchSource: selection.watchSource);
+      loaded.preservingMusicMetadataFrom(selection);
 
   Video _videoOnBackup(Video original, Video loaded, BackendPlayback route) {
     return _preservePlaybackVisibility(
@@ -1690,7 +1867,7 @@ class Service {
     final Video loaded;
     try {
       loaded = await _getVideoMetadata(video.videoId, connection.server,
-          requireAvailableMusic: video.musicMetadata != null,
+          rejectPrivatePlaceholder: true,
           backendRequest: connection,
           loadObserver: VideoLoadObserver(isCurrent: active, onRetry: () {}),
           metadataRetry: _MetadataRetry.none);

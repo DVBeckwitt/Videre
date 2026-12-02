@@ -1,3 +1,5 @@
+import 'package:flutter/foundation.dart' show listEquals;
+
 import '../settings/models/db/server.dart';
 import '../settings/models/instance_activity_preferences.dart';
 import '../utils/interfaces/db.dart';
@@ -92,7 +94,9 @@ final class ActivityInstanceRoute {
     return ActivityInstanceRoute._(
         source, owner, activity, primary, backups, preference, shared,
         requiresScopedPlayback: publicContent
-            ? preference.primaryChoice != null || preference.backups.isNotEmpty
+            ? preference.primaryChoice != null ||
+                preference.backups.isNotEmpty ||
+                InstanceActivityPreferences.isConfigured(owner, activity)
             : originatingAccount != null);
   }
 
@@ -153,6 +157,41 @@ final class ActivityInstanceRoute {
   }
 
   void releaseInstanceRecovery() => _recoveringInstances = false;
+
+  ({int index, Server account})? _nextEligibleBackup(
+      bool Function(Server)? eligible) {
+    if (!hasAttempt || _source.profileId != owner.profileId) return null;
+    final current = InstanceActivityPreferences.preference(owner, activity);
+    if (current.primaryChoice != _preference.primaryChoice ||
+        !listEquals(current.backups, _preference.backups)) {
+      return null;
+    }
+    for (var index = _backupIndex; index < backups.length; index++) {
+      final account = liveAccount(backups[index]);
+      if (account != null && (eligible == null || eligible(account))) {
+        return (index: index, account: account);
+      }
+    }
+    return null;
+  }
+
+  /// Displaying a named retry must not spend the user's next attempt.
+  Server? peekNextBackup({bool Function(Server)? eligible}) =>
+      _nextEligibleBackup(eligible)?.account;
+
+  /// A button naming a destination can authorize only that exact connection.
+  /// A revoked grant, new cooldown, or changed login invalidates the offer.
+  Server? takeNamedBackup(Server expected, {bool Function(Server)? eligible}) {
+    final next = _nextEligibleBackup(eligible);
+    if (next == null ||
+        next.account.copyWith(inUse: expected.inUse, name: expected.name) !=
+            expected ||
+        !reserveAttempt()) {
+      return null;
+    }
+    _backupIndex = next.index + 1;
+    return next.account;
+  }
 
   Server? takeNextBackup() {
     while (hasBackups) {

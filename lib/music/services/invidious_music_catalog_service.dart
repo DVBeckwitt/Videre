@@ -203,7 +203,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         channelIdFromAuthorUrl(video.authorUrl);
     final uploaderHandle = channelHandleFromAuthorUrl(video.authorUrl);
     final isListed = video.hasRestrictedDownloadVisibility ||
-            video.title == privateVideoString
+            video.title?.trim() == privateVideoString
         ? false
         : video.isListed ?? (knownPublic ? true : null);
     return MusicTrack(
@@ -1226,6 +1226,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       return _track(video, covers, server,
           knownPublic: entry.canRoutePublicly,
+          sourceBound: !entry.canRoutePublicly,
           playbackVideo: loadObserver == null
               ? null
               : video.copyWith(
@@ -1660,7 +1661,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final page = MusicArtistUploads(
         songs: [
           for (final video in videos.videos)
-            _track(video, covers, server, knownPublic: true)
+            _track(video, covers, server,
+                knownPublic: _belongsToArtist(video, id))
         ],
         sourceSignature:
             _artistPageSignature(source.map((video) => video.videoId)),
@@ -1742,7 +1744,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         seenPages.contains(signature) ||
         page >= _maximumPlaylistPages;
     return MusicArtistUploads(
-      songs: _ownedUploads(id, playlist.videos, server),
+      songs: _ownedUploads(id, playlist.videos, server,
+          sourceBound:
+              playlist.isListed == false || playlist.type == invidiousPlaylist),
       sourceSignature: signature,
       recent: true,
       loadMorePlaylist: done
@@ -1766,21 +1770,26 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     return sha256.convert(utf8.encode(jsonEncode(sorted))).toString();
   }
 
-  List<MusicTrack> _ownedUploads(String id, List<Video> videos, Server server) {
+  List<MusicTrack> _ownedUploads(String id, List<Video> videos, Server server,
+      {bool sourceBound = false}) {
     final seen = <String>{};
     final covers = _savedCovers(server);
     return [
       for (final video in videos)
         if (_videoId.hasMatch(video.videoId) &&
             video.title?.trim().isNotEmpty == true &&
-            (normalizeChannelId(video.authorId) ??
-                    channelIdFromAuthorUrl(video.authorUrl)) ==
-                id &&
+            _belongsToArtist(video, id) &&
             musicVideoAllowed(video) &&
             seen.add(video.videoId))
-          _track(video, covers, server, knownPublic: true),
+          _track(video, covers, server,
+              knownPublic: !sourceBound, sourceBound: sourceBound),
     ];
   }
+
+  static bool _belongsToArtist(Video video, String id) =>
+      (normalizeChannelId(video.authorId) ??
+          channelIdFromAuthorUrl(video.authorUrl)) ==
+      id;
 
   @override
   Future<MusicArtistSongSearchPage> searchArtistSongs(

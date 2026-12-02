@@ -8,6 +8,7 @@ import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -257,6 +258,50 @@ void main() {
     expect(
         (await db.getCurrentlySelectedServer()).accountId, _server.accountId);
   });
+
+  for (final scoped in [false, true]) {
+    testWidgets('Music video closes when a shared backup is revoked ($scoped)',
+        (tester) async {
+      final (database, owner, connection) = (await tester.runAsync(() async {
+        final database = await SembastSqfDb.createInMemory();
+        await database.upsertServer(_server.copyWith(inUse: true));
+        final selected = await database.getCurrentlySelectedServer();
+        final profile = await database.createProfile('Shared');
+        final owner = database.forProfile(profile.id);
+        final backup =
+            Server(url: 'https://visual-backup.example', profileId: profile.id);
+        await owner.upsertServer(backup);
+        await PlaybackInstanceFallback.saveSharing(owner, true);
+        final choice = PlaybackInstanceFallback.choiceId(database, backup);
+        await PlaybackInstanceFallback.save(database, choice);
+        final route = await ActivityInstanceRoute.resolve(
+            database, InstanceActivity.music,
+            publicContent: true);
+        final connection = scoped
+            ? BackendPlayback(route.primary, activityRoute: route)
+                .nextInstance(route.backups.single)
+            : BackendPlayback.instanceFallback(
+                selected, owner.getAccount(backup.accountId)!);
+        return (database, owner, connection);
+      }))!;
+      addTearDown(database.close);
+      db = database;
+      await mount(tester,
+          video: _video().copyWith(
+              playbackConnection: connection,
+              formatStreams: [_format(url: '${connection.server.url}/video')]));
+      expect(
+          calls.where((call) => call.method == 'setDataSource'), hasLength(1));
+      expect(failures, 0);
+
+      await tester
+          .runAsync(() => PlaybackInstanceFallback.saveSharing(owner, false));
+      await flushNativeShutdown(tester);
+      expect(calls.where((call) => call.method == 'dispose'), hasLength(1));
+      expect(failures, 1);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('video follows song time and controls without taking audio focus',
       (tester) async {

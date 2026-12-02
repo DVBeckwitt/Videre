@@ -9,6 +9,7 @@ import '../../../network/network_proxy.dart';
 import '../../../player/models/backend_playback.dart';
 import '../../../player/models/media_command.dart';
 import '../../../player/models/media_event.dart';
+import '../../../player/models/playback_instance_fallback.dart';
 import '../../../player/states/player.dart';
 import '../../../videos/models/video.dart';
 import '../../services/music_video_source.dart';
@@ -202,17 +203,22 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
     _lastEvent = _player.state.mediaEvent;
     _observeSong(_player.state);
     WidgetsBinding.instance.addObserver(this);
-    if (widget.connection != null) {
+    final connection = widget.connection;
+    if (connection != null) {
       NetworkProxy.instance.addBeforeApply(_profileChanging);
+      if (connection.server.profileId != connection.preferredServer.profileId) {
+        PlaybackInstanceFallback.revision.addListener(_backupConsentChanged);
+      }
     }
     unawaited(_open());
   }
 
   Future<bool> _validateConnection(BackendPlayback connection) async {
     final owner = db;
-    final admitted = connection.activityRoute == null
-        ? connection.matches(await owner.getCurrentlySelectedServer())
-        : connection.isAdmitted(owner);
+    final admitted =
+        connection.activityRoute != null || connection.isInstanceFallback
+            ? connection.isAdmitted(owner)
+            : connection.matches(await owner.getCurrentlySelectedServer());
     if (!_active) return false;
     if (admitted && identical(owner, db) && !NetworkProxy.instance.isChanging) {
       return true;
@@ -436,6 +442,16 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
     }
   }
 
+  void _backupConsentChanged() {
+    if (!_active) return;
+    try {
+      if (widget.connection?.isAdmitted(db) == true) return;
+    } catch (_) {
+      // A removed profile cannot confirm the playback grant.
+    }
+    unawaited(_fail(tryNext: false));
+  }
+
   Future<void> _profileChanging() => _release ?? _fail(tryNext: false);
 
   Future<void> _fail({bool tryNext = true}) async {
@@ -447,6 +463,7 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
   Future<void> _close() => _release ??= _disposeNative();
 
   Future<void> _disposeNative() async {
+    PlaybackInstanceFallback.revision.removeListener(_backupConsentChanged);
     _timeout?.cancel();
     _startTimer?.cancel();
     try {

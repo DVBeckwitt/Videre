@@ -41,6 +41,7 @@ class VideoListItem extends StatelessWidget {
   final Function(BuildContext context, Video video)? openVideoOverride;
   final bool allowModalSheet;
   final bool showCommunityLabels;
+  final bool publicRecordingSource;
   final VideoCardLayout layout;
   final bool showChannel;
   final Widget? resumeAction;
@@ -55,6 +56,7 @@ class VideoListItem extends StatelessWidget {
       this.showVideoModalSheet,
       this.allowModalSheet = true,
       this.showCommunityLabels = false,
+      this.publicRecordingSource = false,
       this.layout = VideoCardLayout.standard,
       this.showChannel = true,
       this.resumeAction,
@@ -77,7 +79,11 @@ class VideoListItem extends StatelessWidget {
             AutoRouter.of(context).push(VideoRoute(
                 videoId: video!.videoId,
                 playNow: autoplay ? true : null,
-                selection: WatchVideoSelection.fromVideo(cubit.state.video!,
+                selection: WatchVideoSelection.fromVideo(
+                    publicRecordingSource
+                        ? WatchVideoSelection.fromPublicListing(
+                            cubit.state.video!)
+                        : cubit.state.video!,
                     originatingAccount:
                         context.read<AppCubit?>()?.state.server)));
           }

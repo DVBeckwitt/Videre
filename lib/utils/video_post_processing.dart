@@ -5,7 +5,7 @@ import 'package:logging/logging.dart';
 import '../videos/models/video.dart';
 
 var log = Logger('Video post process');
-const privateVideoString = "[Private video]";
+const privateVideoString = Video.privatePlaceholderTitle;
 
 Future<List<Video>> postProcessVideos(List<Video> toProcess,
     {bool enrichResults = true}) async {
