@@ -4,13 +4,16 @@ import 'dart:collection';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/services/music_video_source.dart';
 import 'package:clipious/music/views/components/music_video_surface.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/interfaces/db.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -217,6 +220,42 @@ void main() {
     ]);
     expect(sources.every((s) => s.videoOnly && s.showNotification != true),
         isTrue);
+  });
+
+  testWidgets('Music video opens from the admitted unselected account',
+      (tester) async {
+    const visualAccount =
+        Server(id: 'music-visual', url: 'https://music-visual.example');
+    final (database, route) = (await tester.runAsync(() async {
+      final database = await SembastSqfDb.createInMemory();
+      await database.upsertServer(_server.copyWith(inUse: true));
+      await database.upsertServer(visualAccount);
+      await InstanceActivityPreferences.save(
+          database,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice:
+                  InstanceActivityPreferences.choiceId(visualAccount)));
+      return (
+        database,
+        await ActivityInstanceRoute.resolve(database, InstanceActivity.music,
+            publicContent: true)
+      );
+    }))!;
+    addTearDown(database.close);
+    db = database;
+    final uri = '${visualAccount.url}/visual.mp4';
+    await mount(tester,
+        video: _video().copyWith(
+            playbackConnection:
+                BackendPlayback(route.primary, activityRoute: route),
+            formatStreams: [_format(url: uri)]));
+
+    final source = calls.singleWhere((call) => call.method == 'setDataSource');
+    expect((source.arguments['dataSource'] as Map)['uri'], uri);
+    expect(failures, 0);
+    expect(
+        (await db.getCurrentlySelectedServer()).accountId, _server.accountId);
   });
 
   testWidgets('video follows song time and controls without taking audio focus',

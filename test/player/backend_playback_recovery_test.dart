@@ -12,6 +12,7 @@ import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -28,6 +29,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/format_stream.dart';
@@ -188,6 +190,7 @@ Video _video(String id, BackendPlayback? playback, {int sources = 1}) {
   return Video(
       videoId: id,
       lengthSeconds: 60,
+      isListed: true,
       backendPlayback: playback,
       formatStreams: [
         for (var i = sources; i > 0; i--)
@@ -927,6 +930,145 @@ void main() {
         backendRetries: PlaybackInstanceFallback.backendRetries(db));
     expect(manual.label, 'c');
     expect(manual.next(), isNull);
+  });
+
+  test('Watch admits two ordered decoder backups at the intended position',
+      () async {
+    const first = Server(
+        id: 'activity-a',
+        url: 'https://first.example',
+        customHeaders: {'X-Activity-Account': 'A'});
+    const next = Server(
+        id: 'activity-b',
+        url: 'https://second.example',
+        customHeaders: {'X-Activity-Account': 'B'});
+    const last = Server(
+        id: 'activity-c',
+        url: 'https://third.example',
+        customHeaders: {'X-Activity-Account': 'C'});
+    for (final server in [first, next, last]) {
+      await db.upsertServer(server);
+    }
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(first),
+            backups: [
+              InstanceActivityPreferences.choiceId(next),
+              InstanceActivityPreferences.choiceId(last),
+            ]));
+    const id = 'recording01';
+    final requests = <(String, String?)>[];
+    final client = MockClient((request) async {
+      expect(request.url.path, '/api/v1/videos/$id');
+      requests.add((request.url.origin, request.headers['X-Activity-Account']));
+      final video =
+          _video(id, null).copyWith(adaptiveFormats: [], formatStreams: [
+        FormatStream('${request.url.origin}/media.mp4', '18', 'video/mp4',
+            'medium', 'mp4', 'h264', '360p', '360p', '640x360'),
+      ]);
+      return http.Response(jsonEncode(video.toJson()), 200,
+          request: request, headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    final plan = await ActivityInstanceRoute.resolve(db, InstanceActivity.video,
+        publicContent: true);
+    final primary = await service.getActivityVideo(id, plan);
+    failedUrls['${first.url}/media.mp4'] = true;
+    failedUrls['${next.url}/media.mp4'] = true;
+    player.emit(
+        player.state.copyWith(currentlyPlaying: primary, isHidden: false));
+    final controller = _VideoWithoutAutostart(
+        VideoPlayerState(
+            video: primary,
+            colors: ColorScheme.fromSeed(seedColor: Colors.blue),
+            overFlowTextColor: Colors.white,
+            key: GlobalKey()),
+        player,
+        settings);
+    try {
+      await controller.playVideo(false, startAt: const Duration(seconds: 23));
+      await _flush();
+      expect(requests, [(first.url, 'A'), (next.url, 'B'), (last.url, 'C')]);
+      expect(sources.map((source) => source['uri']), [
+        '${first.url}/media.mp4',
+        '${next.url}/media.mp4',
+        '${last.url}/media.mp4',
+      ]);
+      expect(sources.last['initialPositionMs'], 23000);
+      expect(nativePlaying, isTrue);
+      expect(player.state.currentlyPlaying!.videoId, id);
+      expect(
+          player.state.currentlyPlaying!.playbackConnection!.server.accountId,
+          last.accountId);
+      expect((await db.getCurrentlySelectedServer()).accountId,
+          preferred.accountId);
+      expect(plan.hasBackups, isFalse);
+      final listen = await resolveAudioPlaybackSources(
+          video: player.state.currentlyPlaying,
+          offlineVideo: null,
+          watchAudio: (trackId: null, progressiveUrl: null),
+          sessionId: 'listen-handoff',
+          isCurrent: () => true);
+      final audio = listen!.sources.single as UriAudioSource;
+      expect(audio.uri.toString(), '${last.url}/media.mp4');
+      expect(audio.headers?['X-Activity-Account'], 'C');
+      expect(requests, hasLength(3));
+    } finally {
+      await controller.close();
+    }
+  });
+
+  test('Watch metadata and backend recovery share the instance budget',
+      () async {
+    final primary = await db.getCurrentlySelectedServer();
+    final backups = [
+      for (final label in ['one', 'two', 'three'])
+        Server(id: label, url: 'https://$label.example'),
+    ];
+    for (final account in backups) {
+      await db.upsertServer(account);
+    }
+    await PlaybackInstanceFallback.saveBackendRetries(db, 4);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+          backups: backups.map(InstanceActivityPreferences.choiceId),
+        ));
+    const id = 'recording01';
+    final destinations = <String>[];
+    final client = MockClient((request) async {
+      destinations.add(request.url.origin);
+      return http.Response('{"error":"Temporarily unavailable"}', 503,
+          request: request, headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client, wait: (_) async {});
+    final plan = await ActivityInstanceRoute.resolve(db, InstanceActivity.video,
+        publicContent: true);
+    BackendPlayback? request;
+    await expectLater(
+        api.getActivityVideo(id, plan,
+            onBackendRequest: (value) => request = value),
+        throwsA(isA<InvidiousServiceError>()));
+    final selection =
+        Video(videoId: id, isListed: true, playbackConnection: request);
+    expect(
+        await api.fetchPlaybackInstanceFallback(selection,
+            isCurrent: () => true),
+        isNull);
+    expect(
+        await api.fetchPlaybackInstanceFallback(selection,
+            isCurrent: () => true),
+        isNull);
+    expect(destinations, [
+      for (var i = 0; i < 4; i++) primary.url,
+      backups[0].url,
+      backups[1].url,
+    ]);
   });
 
   test('reliability ranks retries without changing an admitted backup',

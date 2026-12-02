@@ -56,20 +56,12 @@ extension _MusicUploadRecovery on PlayerCubit {
         !pending.choices.any((candidate) => identical(candidate, choice))) {
       return;
     }
-    final Server selected;
-    try {
-      selected = await db.getCurrentlySelectedServer();
-    } catch (_) {
-      if (!isClosed && identical(pending, _alternateChoice))
-        _clearMusicUploadChoice();
-      return;
-    }
     if (isClosed || !identical(pending, _alternateChoice)) return;
     if (_isDisposing ||
         _switchingProfile ||
         NetworkProxy.instance.isChanging ||
         pending.generation != _videoSwitchGeneration ||
-        !route.matchesPlaybackConnection(db, selected) ||
+        !route.isAdmitted(db) ||
         !musicVideoAllowed(pending.original) ||
         !musicVideoAllowed(choice)) {
       _clearMusicUploadChoice();

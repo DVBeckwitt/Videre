@@ -47,6 +47,7 @@ Future<Video?> prepareDownloadedPlaybackVideo({
   Server? server,
   required bool audioOnly,
   required bool Function() isCurrent,
+  bool requireSelectedAccount = true,
   int? preferredQuality,
   void Function(DownloadPlaybackSource source)? onPrepared,
 }) async {
@@ -100,6 +101,7 @@ Future<Video?> prepareDownloadedPlaybackVideo({
         video: video.adaptiveFormats?.isNotEmpty == true ? video : candidate,
         server: server,
         audioOnly: audioOnly,
+        requireSelectedAccount: requireSelectedAccount,
         sessionId: 'prepare:${DateTime.now().microsecondsSinceEpoch}',
         isCurrent: isCurrent,
         preferredQuality: preferredQuality);
@@ -124,6 +126,7 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
   required bool audioOnly,
   required String sessionId,
   required bool Function() isCurrent,
+  bool requireSelectedAccount = true,
   int? preferredQuality,
 }) async {
   if (kIsWeb ||
@@ -214,12 +217,17 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
     if (cache == null) return null;
     final path = await download.effectivePath;
     if (!isCurrent() || database.profileId != server.profileId) return null;
-    final selected = await database.getCurrentlySelectedServer();
+    final saved = requireSelectedAccount
+        ? await database.getCurrentlySelectedServer()
+        : library.getAccount(server.accountId);
     if (!isCurrent() ||
         database.profileId != server.profileId ||
-        selected.profileId != server.profileId ||
-        selected.accountId != server.accountId ||
-        Uri.parse(selected.url).origin != Uri.parse(server.url).origin ||
+        saved == null ||
+        (requireSelectedAccount
+            ? saved.profileId != server.profileId ||
+                saved.accountId != server.accountId ||
+                Uri.parse(saved.url).origin != Uri.parse(server.url).origin
+            : !BackendPlayback(server).matchesConnection(saved)) ||
         jsonEncode(library.getDownloadByVideoId(video.videoId)?.toJson()) !=
             jsonEncode(download.toJson())) {
       return null;

@@ -23,6 +23,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -157,6 +158,145 @@ void main() {
     client.close();
     await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
     await db.close();
+  });
+
+  const musicPrimary = Server(
+      id: 'music-primary',
+      name: 'Music primary',
+      url: 'https://music-primary.example',
+      customHeaders: {'x-activity-account': 'music'});
+  const musicBackup = Server(
+      id: 'music-backup',
+      name: 'Music backup',
+      url: 'https://music-backup.example',
+      customHeaders: {'x-activity-account': 'backup'});
+
+  Future<void> setMusicSource() async {
+    await db.upsertServer(musicPrimary);
+    await db.upsertServer(musicBackup);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.music,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(musicPrimary),
+            backups: [InstanceActivityPreferences.choiceId(musicBackup)]));
+  }
+
+  test(
+      'Music entry points keep the saved primary after the current account changes',
+      () async {
+    await setMusicSource();
+    await db.useServer(musicBackup);
+    respond = (request) async {
+      expect(request.url.origin, musicPrimary.url);
+      expect(request.headers['x-activity-account'], 'music');
+      if (request.url.path.endsWith('/$_channelId')) {
+        return _json(_channel(), request);
+      }
+      if (request.url.path.endsWith('/$_songId')) {
+        return _json({..._song(), 'genre': 'Music'}, request);
+      }
+      if (request.url.path.endsWith('/$_playlistId')) {
+        return _json({..._playlist(count: 1), 'isListed': true}, request);
+      }
+      expect(request.url.path, '/api/v1/search');
+      return _json([_song()], request);
+    };
+
+    final song = (await catalog.searchSongs('test track')).single;
+    expect(song.toVideo().canRoutePublicly, isTrue);
+    expect((await catalog.getArtistOverview(_channelId)).artist.id, _channelId);
+    expect((await catalog.getDiscoverySongs()).single.videoId, _songId);
+    final playlist = await catalog.getPublicPlaylistProgressively(_playlistId,
+        onProgress: (_) {}, isCurrent: () => true);
+    expect(playlist.catalogAccount?.accountId, musicPrimary.accountId);
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/search',
+      '/api/v1/channels/$_channelId',
+      '/api/v1/search',
+      '/api/v1/videos/$_songId',
+      '/api/v1/playlists/$_playlistId',
+    ]);
+    expect((await db.getCurrentlySelectedServer()).accountId,
+        musicBackup.accountId);
+  });
+
+  test('Music search contacts a backup only when explicitly requested',
+      () async {
+    await setMusicSource();
+    respond = (request) async {
+      if (request.url.origin == musicPrimary.url) {
+        return http.Response('Unavailable', 503,
+            request: request, headers: {'content-type': 'text/plain'});
+      }
+      expect(request.url.origin, musicBackup.url);
+      expect(request.headers['x-activity-account'], 'backup');
+      return _json([_song()], request);
+    };
+
+    await expectLater(catalog.searchSongs('public query'),
+        throwsA(isA<InvidiousServiceError>()));
+    expect(requests.map((request) => request.url.origin), [musicPrimary.url]);
+    final backup = (await catalog.publicSearchBackups()).single;
+    expect(backup.accountId, musicBackup.accountId);
+    final page = await catalog.searchPageOn(
+        'public query', MusicCatalogSearchType.songs, 1, backup);
+    expect(page.hits.single.id, _songId);
+    expect(requests.map((request) => request.url.origin),
+        [musicPrimary.url, musicBackup.url]);
+    expect((await db.getCurrentlySelectedServer()).url,
+        'https://invidious.example');
+  });
+
+  test('a preference edit retires late results and reads from the new source',
+      () async {
+    await setMusicSource();
+    final sent = Completer<http.Request>();
+    final response = Completer<http.Response>();
+    respond = (request) async {
+      if (request.url.origin == musicPrimary.url) {
+        sent.complete(request);
+        return response.future;
+      }
+      expect(request.url.origin, musicBackup.url);
+      return _json([_song(id: 'aaaaaaaaaaa')], request);
+    };
+
+    final pending = catalog.searchSongs('same query');
+    final rejected =
+        expectLater(pending, throwsA(isA<MusicCatalogException>()));
+    final first = await sent.future;
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.music,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(musicBackup)));
+    response.complete(_json([_song()], first));
+    await rejected;
+
+    final current = await catalog.searchSongs('same query');
+    expect(current.single.videoId, 'aaaaaaaaaaa');
+    expect(requests.map((request) => request.url.origin),
+        [musicPrimary.url, musicBackup.url]);
+  });
+
+  test('unknown link and playlist keep their source account', () async {
+    await setMusicSource();
+    respond = (request) async {
+      expect(request.url.origin, 'https://invidious.example');
+      expect(request.headers['x-activity-account'], isNull);
+      return request.url.path.contains('/playlists/')
+          ? _json({..._playlist(count: 1), 'isListed': false}, request)
+          : _json(_song(), request);
+    };
+
+    final song = await catalog.getSong(_songId,
+        loadObserver: VideoLoadObserver(isCurrent: () => true, onRetry: () {}));
+    final collection = await catalog.getPlaylist(_playlistId);
+    final source = await db.getCurrentlySelectedServer();
+    expect(song.toVideo().watchSource?.resolve(db), source);
+    expect(collection.tracks.single.toVideo().watchSource?.resolve(db), source);
+    expect(requests, hasLength(2));
   });
 
   test('Music only verifies the selected instance and preserves raw progress',

@@ -161,6 +161,48 @@ void main() {
     expect(session.videos, hasLength(4));
   });
 
+  test('private playlist entries stay bound across an account switch',
+      () async {
+    final private =
+        initial.copyWith(playlistId: 'IVPprivate', type: invidiousPlaylist);
+    final session = open(playlist: private);
+    await _until(() => pages.requests.length == 1);
+    const another = Server(url: 'https://first.example', id: 'another');
+    await db.upsertServer(another);
+    await db.useServer(another);
+    pages.responses[0].complete(private.copyWith(videoCount: 2, videos: [
+      const Video(videoId: 'ABCDEFGHIJK', isListed: true),
+      const Video(videoId: 'LMNOPQRSTUV'),
+    ]));
+    await _until(() => session.complete && !session.loading);
+    expect(pages.requests.single.server?.accountId, original.accountId);
+    expect(
+        session.videos.map((entry) => entry.canRoutePublicly), [false, false]);
+    expect(
+        session.videos
+            .map((entry) => entry.watchSource?.resolve(db)?.accountId),
+        [original.accountId, original.accountId]);
+  });
+
+  test('a listed public playlist does not authorize unverified recordings',
+      () async {
+    final session = open();
+    await _until(() => pages.requests.length == 1);
+    pages.responses[0]
+        .complete(initial.copyWith(isListed: true, videoCount: 3, videos: [
+      const Video(videoId: 'ABCDEFGHIJK', isListed: true),
+      const Video(videoId: 'LMNOPQRSTUV', isListed: false),
+      const Video(videoId: 'WXYZABCDEFG'),
+    ]));
+    await _until(() => session.complete && !session.loading);
+    expect(session.videos.map((entry) => entry.canRoutePublicly),
+        [true, false, false]);
+    expect(
+        session.videos
+            .map((entry) => entry.watchSource?.resolve(db)?.accountId),
+        [null, original.accountId, original.accountId]);
+  });
+
   test('repeated pages stop with retryable error instead of an infinite queue',
       () async {
     final session = open();

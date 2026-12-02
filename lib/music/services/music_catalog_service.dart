@@ -141,6 +141,20 @@ abstract class MusicCatalogService {
     ]);
   }
 
+  /// Saved same-profile alternatives offered only after a public search fails.
+  Future<List<Server>> publicSearchBackups() async => const [];
+
+  Future<MusicCatalogSearchPage> searchPageOn(
+    String query,
+    MusicCatalogSearchType type,
+    int page,
+    Server backup, {
+    bool Function()? isCurrent,
+    bool verifySongs = false,
+    void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
+  }) async =>
+      throw const MusicCatalogUnsupported();
+
   /// Online Songs search restricted to uploads categorized as Music.
   Future<MusicCatalogSearchPage> searchVerifiedSongsPage(String query, int page,
           {bool Function()? isCurrent}) async =>
@@ -179,6 +193,14 @@ abstract class MusicCatalogService {
           required void Function() onInstanceFailure}) =>
       getRelatedSongs([seedId], isCurrent: isCurrent);
 
+  Future<List<MusicTrack>> getRelatedToSong(Video seed,
+          {required bool Function() isCurrent,
+          void Function()? onInstanceFailure}) =>
+      onInstanceFailure == null
+          ? getRelatedSongs([seed.videoId], isCurrent: isCurrent)
+          : getSongRadioRelatedSongs(seed.videoId,
+              isCurrent: isCurrent, onInstanceFailure: onInstanceFailure);
+
   /// Inspects a small followed-channel upload pool. Feed metadata alone does
   /// not establish that an upload is music or that its creator matches.
   Future<List<MusicTrack>> getSubscriptionSongs(Iterable<Video> uploads,
@@ -189,11 +211,20 @@ abstract class MusicCatalogService {
           {VideoLoadObserver? loadObserver}) async =>
       throw const MusicCatalogUnsupported();
 
+  /// A Music row can carry public proof or an exact account; a bare ID cannot.
+  Future<MusicTrack> getSongForPlayback(Video entry,
+          {required VideoLoadObserver loadObserver}) =>
+      getSong(entry.videoId, loadObserver: loadObserver);
+
   /// Checks one catalog recording with fresh metadata. Only a definitive
   /// recording-level result is reported as missing. Indeterminate results throw.
   Future<MusicRecordingAvailability> checkRecordingAvailability(String videoId,
           {required bool Function() isCurrent}) async =>
       throw const MusicCatalogUnsupported();
+
+  Future<MusicRecordingAvailability> checkRecordingSource(Video entry,
+          {required bool Function() isCurrent}) =>
+      checkRecordingAvailability(entry.videoId, isCurrent: isCurrent);
 
   /// A visual counterpart for the active online recording, if its selected
   /// instance supplies one. Local files and downloaded recordings stay local.
@@ -282,6 +313,13 @@ abstract class MusicCatalogService {
       getPlaylist(id);
 
   /// Opens a saved playlist, which may publish its last complete snapshot first.
+  /// Opens a playlist whose ID came from a public Music catalog result.
+  Future<MusicCollection> getPublicPlaylistProgressively(String id,
+          {required void Function(MusicCollection) onProgress,
+          required bool Function() isCurrent}) =>
+      getPlaylistProgressively(id,
+          onProgress: onProgress, isCurrent: isCurrent);
+
   Future<MusicCollection> getSavedPlaylistProgressively(String id,
           {required void Function(MusicCollection) onProgress,
           required bool Function() isCurrent,

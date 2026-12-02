@@ -129,8 +129,7 @@ class _ReplacementDialogState extends State<_ReplacementDialog> {
   }
 
   Future<MusicRecordingAvailability> _probeOriginal() async {
-    final availability = await _catalog.checkRecordingAvailability(
-        widget.original.videoId,
+    final availability = await _catalog.checkRecordingSource(widget.original,
         isCurrent: _isCurrent);
     if (!_isCurrent()) throw StateError('The Music connection changed.');
     if (availability == MusicRecordingAvailability.missing &&
@@ -171,7 +170,7 @@ class _ReplacementDialogState extends State<_ReplacementDialog> {
     final locals = _locals;
     _run(() async {
       final candidateStatus = await _catalog
-          .checkRecordingAvailability(candidate.videoId, isCurrent: _isCurrent);
+          .checkRecordingSource(candidate.toVideo(), isCurrent: _isCurrent);
       if (!_isCurrent()) return;
       if (candidateStatus != MusicRecordingAvailability.available) {
         _error = locals.musicPlaylistReplacementUnavailable;

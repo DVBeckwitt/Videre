@@ -1,6 +1,7 @@
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/utils/models/image_object.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 
 class MusicCollection {
   final String id;
@@ -14,6 +15,8 @@ class MusicCollection {
   final int? videoCount;
   final int? updated;
   final bool loadingComplete;
+  final WatchVideoAccount? catalogAccount;
+  final bool? isListed;
 
   const MusicCollection({
     required this.id,
@@ -27,5 +30,7 @@ class MusicCollection {
     this.videoCount,
     this.updated,
     this.loadingComplete = true,
+    this.catalogAccount,
+    this.isListed,
   });
 }

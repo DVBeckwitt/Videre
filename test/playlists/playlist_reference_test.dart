@@ -81,6 +81,27 @@ void main() {
         throwsStateError);
   });
 
+  test('a legacy queue recovers only recorded private playlist occurrences',
+      () async {
+    const original = Server(url: 'https://one.example', id: 'original');
+    const other = Server(url: 'https://one.example', id: 'other');
+    await database.upsertServer(original);
+    await database.upsertServer(other);
+    await database.useServer(other);
+    final reference =
+        PlaylistReference.forPlaylist(private, database, server: original);
+    const member =
+        Video(videoId: 'ABCDEFGHIJK', queueEntryId: 'member', isListed: true);
+    const queuedCopy =
+        Video(videoId: 'ABCDEFGHIJK', queueEntryId: 'added', isListed: true);
+    final recovered =
+        reference.recoverWatchSources(database, [member, queuedCopy], [member]);
+    expect(recovered.first.watchSource?.resolve(database)?.accountId,
+        original.accountId);
+    expect(recovered.first.canRoutePublicly, isFalse);
+    expect(recovered.last.canRoutePublicly, isTrue);
+  });
+
   test('local playlists and malformed saved sources cannot cross profiles',
       () async {
     const local = Playlist(

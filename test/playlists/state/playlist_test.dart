@@ -11,6 +11,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -187,6 +188,40 @@ void main() {
     await expectLater(cubit.removeVideoFromPlayList(video), throwsStateError);
     await expectLater(cubit.deletePlaylist(), throwsStateError);
     expect(playlists.deletions, isEmpty);
+  });
+
+  test('playlist Play and Details preserve the captured private account',
+      () async {
+    final captured = await db.getCurrentlySelectedServer();
+    const other = Server(url: 'https://playlist.example', id: 'other');
+    await db.upsertServer(other);
+    await db.useServer(other);
+
+    final entry = cubit.state.playlist.videos.single;
+    final playback = await cubit.playbackRequest(video: entry);
+    final details = await cubit.prepareWatchEntry(entry);
+    expect(playback?.videos.single.watchSource?.resolve(db)?.accountId,
+        captured.accountId);
+    expect(details?.watchSource?.resolve(db)?.accountId, captured.accountId);
+    expect(details?.canRoutePublicly, isFalse);
+  });
+
+  test('saving a source-bound recording locally keeps its owner', () async {
+    final captured = await db.getCurrentlySelectedServer();
+    await service.appendLocalPlaylistEntries(localWatchLaterId, [
+      WatchVideoSelection.bind(
+          const Video(videoId: 'ABCDEFGHIJK', isListed: true), captured),
+    ]);
+    const other = Server(url: 'https://playlist.example', id: 'other');
+    await db.upsertServer(other);
+    await db.useServer(other);
+
+    final local = service
+        .getLocalPlaylists()
+        .singleWhere((playlist) => playlist.playlistId == localWatchLaterId);
+    final saved = local.videos.single;
+    expect(saved.watchSource?.resolve(db)?.accountId, captured.accountId);
+    expect(saved.canRoutePublicly, isFalse);
   });
 
   test('remote public bookmarks delete only their captured account bookmark',

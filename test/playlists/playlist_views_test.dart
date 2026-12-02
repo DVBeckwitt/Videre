@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -19,8 +20,10 @@ import 'package:clipious/playlists/views/components/playlist_playback_actions.da
 import 'package:clipious/playlists/views/screens/playlist.dart';
 import 'package:clipious/playlists/views/tablet/playlist_inner_view.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -105,6 +108,7 @@ class _SnapshotLoader extends Fake implements PlaylistLoadSession {
 class _Downloads extends Cubit<DownloadManagerState>
     implements DownloadManagerCubit {
   final queued = <List<String>>[];
+  Map<String, DownloadSourcePlan> queuedSourcePlans = {};
   MusicOfflinePolicy? queuedAudioPolicy;
 
   _Downloads() : super(const DownloadManagerState());
@@ -117,8 +121,14 @@ class _Downloads extends Cubit<DownloadManagerState>
       DownloadContainer? container,
       String? audioTrackId,
       String? captionLabel,
-      Map<String, Video> videosById = const {}}) async {
+      Map<String, Video> videosById = const {},
+      DownloadSourcePlan? sourcePlan,
+      Map<String, DownloadSourcePlan> sourcePlansById = const {},
+      bool publicContent = false,
+      Server? originatingAccount,
+      bool Function()? stillRequested}) async {
     queued.add(videoIds.toList());
+    queuedSourcePlans = sourcePlansById;
     if (audioOnly) queuedAudioPolicy = musicPolicy;
     return videoIds.length;
   }
@@ -458,6 +468,8 @@ void main() {
 
   testWidgets('complete playlist download queues each video once',
       (tester) async {
+    await tester.runAsync(() =>
+        db.upsertServer(const Server(url: 'https://playlist-download.test')));
     late BuildContext context;
     await pump(tester, Builder(builder: (value) {
       context = value;
@@ -503,6 +515,38 @@ void main() {
     expect(find.byIcon(Icons.playlist_add), findsWidgets);
     expect(find.byIcon(Icons.delete_outline), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('bulk options keep each captured account after selection changes',
+      (tester) async {
+    const first = Server(url: 'https://playlist-download.test', id: 'first');
+    const second = Server(url: 'https://playlist-download.test', id: 'second');
+    await tester.runAsync(() async {
+      await db.upsertServer(first);
+      await db.upsertServer(second);
+    });
+    final data = _playlist.copyWith(videos: [
+      WatchVideoSelection.bind(_first, first),
+      WatchVideoSelection.bind(_second.copyWith(videoId: 'another'), second),
+    ]);
+    late BuildContext context;
+    await pump(tester, Builder(builder: (value) {
+      context = value;
+      return const SizedBox.shrink();
+    }), data: data, loadSession: _SnapshotLoader(complete: true));
+
+    final downloading =
+        PlaylistViewScreen(playlist: data, canDeleteVideos: false)
+            .downloadPlaylist(context);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => db.useServer(second));
+    await tester.tap(find.text('Download'));
+    await tester.pumpAndSettle();
+    await downloading;
+    expect(
+        downloads.queuedSourcePlans.values
+            .map((plan) => plan.accounts[plan.startIndex].accountId),
+        [first.accountId, second.accountId]);
   });
 
   testWidgets('cached previews wait for refresh before playback or queuing',

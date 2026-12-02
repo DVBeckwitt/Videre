@@ -29,6 +29,7 @@ import 'package:clipious/http_overrides.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/notifications/notifications.dart';
+import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/podcasts/services/podcast_downloads.dart';
 import 'package:clipious/router.dart';
@@ -188,6 +189,28 @@ class MyApp extends StatefulWidget {
 class _MyAppState extends State<MyApp> {
   Route<void>? _openedAudioPage;
   VoidCallback? _retireOpenedAudio;
+  Object? _announcedPlaybackSource;
+
+  void _announcePlaybackInstance(BuildContext context, PlayerState state) {
+    final video = state.currentlyPlaying;
+    final route = video?.playbackConnection;
+    final source = video?.playbackSourceId;
+    if (source == null ||
+        identical(source, _announcedPlaybackSource) ||
+        route?.isInstanceFallback != true ||
+        !route!.isAdmitted(db)) {
+      return;
+    }
+    final server = route.server;
+    final name = server.name.trim();
+    final label = name.isEmpty ? Uri.parse(server.url).host : name;
+    final messenger = scaffoldKey.currentState;
+    if (messenger == null) return;
+    _announcedPlaybackSource = source;
+    messenger.showSnackBar(SnackBar(
+        duration: const Duration(seconds: 3),
+        content: Text(AppLocalizations.of(context)!.playingOnInstance(label))));
+  }
 
   Future<void> _openAudio(
       PlayerCubit player, Uri uri, bool Function() isCurrent) async {
@@ -361,15 +384,22 @@ class _MyAppState extends State<MyApp> {
               builder: (context, child) => MotionScope(
                   preference: motionPreference,
                   child: Stack(children: [
-                    SessionFocusGuard(
-                        blocked: state.globalLoading ||
-                            state.sessionRecoveryRequired,
-                        restoreFocus: isTv,
-                        child: MusicScreenPrivacyScope(
-                            enabled: musicScreenPrivacy,
-                            child: KeyedSubtree(
-                                key: ValueKey(state.sessionRevision),
-                                child: child!))),
+                    BlocListener<PlayerCubit, PlayerState>(
+                        listenWhen: (previous, current) =>
+                            !identical(
+                                previous.mediaEvent, current.mediaEvent) &&
+                            current.mediaEvent.state == MediaState.playing &&
+                            current.mediaEvent.type == MediaEventType.play,
+                        listener: _announcePlaybackInstance,
+                        child: SessionFocusGuard(
+                            blocked: state.globalLoading ||
+                                state.sessionRecoveryRequired,
+                            restoreFocus: isTv,
+                            child: MusicScreenPrivacyScope(
+                                enabled: musicScreenPrivacy,
+                                child: KeyedSubtree(
+                                    key: ValueKey(state.sessionRevision),
+                                    child: child!)))),
                     if (state.sessionRecoveryRequired)
                       Positioned.fill(
                         child: Material(

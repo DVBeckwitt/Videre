@@ -13,6 +13,7 @@ import '../../../recommendations/recommendation_service.dart';
 import '../../../router.dart';
 import '../../models/community_video_filter.dart';
 import '../../models/video.dart';
+import '../../models/watch_video_selection.dart';
 import 'community_browse.dart';
 import 'compact_video.dart';
 import 'recommendation_actions.dart';
@@ -175,7 +176,10 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
       return;
     }
     if (player.state.hasVideo && !player.state.isMini) player.showMiniPlayer();
-    AutoRouter.of(context).push(VideoRoute(videoId: item.videoId));
+    AutoRouter.of(context).push(VideoRoute(
+        videoId: item.videoId,
+        selection: WatchVideoSelection.fromVideo(item,
+            originatingAccount: widget.video.playbackConnection?.server)));
   }
 
   Widget _watchRelatedList(List<Video> items) => LayoutBuilder(

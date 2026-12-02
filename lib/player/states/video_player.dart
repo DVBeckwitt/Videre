@@ -870,10 +870,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           NetworkProxy.instance.isChanging) {
         return false;
       }
-      final selected = database.getAccount(route.preferredServer.accountId);
-      return selected != null &&
-          selected.inUse &&
-          route.matchesPlaybackConnection(database, selected);
+      return route.isAdmitted(database);
     };
     // Retire callbacks and in-flight seeks from the failed decoder. The
     // existing source list advances once and retains the latest user intent.
@@ -915,11 +912,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       return;
     }
     try {
-      final selected =
-          owner.database.getAccount(owner.route.preferredServer.accountId);
-      if (selected == null ||
-          !selected.inUse ||
-          !owner.route.matchesPlaybackConnection(owner.database, selected)) {
+      if (!owner.route.isAdmitted(owner.database)) {
         return;
       }
       _decoderOutcomeRecorded = true;
@@ -1084,25 +1077,29 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         }
       }
       final route = video.playbackConnection ?? video.backendPlayback;
+      final plan = route?.activityRoute;
       if (_sourceMediaOriginBlocked ||
           _instanceFallbackDisqualified ||
           _usingSavedRendition ||
           video.downloadPlaybackOnly ||
           route?.manualSelection == true ||
-          route?.isInstanceFallback == true ||
-          PlaybackInstanceFallback.preference(db) == null) {
+          (plan == null
+              ? route?.isInstanceFallback == true ||
+                  PlaybackInstanceFallback.preference(db) == null
+              : !plan.hasBackups)) {
         return false;
       }
       final alternate =
           await player.tryPlaybackInstanceFallback(video, isCurrent: active);
       if (!active()) return true;
       if (alternate == null) return false;
+      final previous = _pendingInstanceFallback?.previous ?? video;
       _backendRecoveryPending = false;
       try {
         await _playVideo(false,
             startAt: _pendingSeek ?? resumeAt,
             preservePlaybackIntent: true,
-            instanceFallback: (previous: video, alternate: alternate));
+            instanceFallback: (previous: previous, alternate: alternate));
       } finally {
         if (identical(_pendingInstanceFallback?.alternate, alternate)) {
           _emitTerminalPlaybackError();
@@ -1189,6 +1186,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                     : null,
                 throwRetryable: state.video?.backendPlayback != null ||
                     _recoveringInitializedPlayback ||
+                    _playbackOwner?.route.activityRoute?.hasBackups == true ||
                     PlaybackInstanceFallback.preference(db) != null,
                 onMissingCheck: () => missingCheck = true,
                 onMediaOriginBlocked:
@@ -1661,12 +1659,14 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         ];
       } else {
         final database = db;
-        final selectedServer = await database.getCurrentlySelectedServer();
+        final playback = newState.video?.backendPlayback;
+        final connection = playback ?? newState.video?.playbackConnection;
+        final selectedServer = connection?.activityRoute != null
+            ? connection!.preferredServer
+            : await database.getCurrentlySelectedServer();
         if (!_isCurrentAttempt(generation, 0) || player.state.isAudio) {
           return;
         }
-        final playback = newState.video?.backendPlayback;
-        final connection = playback ?? newState.video?.playbackConnection;
         if (connection != null &&
             !connection.matchesPlaybackConnection(database, selectedServer)) {
           // Cached queue entries may outlive credentials or proxy changes.
@@ -1693,9 +1693,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                 player.state.currentQueueId != queueId) {
               return false;
             }
-            final selected = database.getAccount(selectedServer.accountId);
-            return selected != null &&
-                connection.matchesPlaybackConnection(database, selected);
+            return connection.isAdmitted(database);
           };
         }
         _playbackVideoId = newState.video!.videoId;
@@ -1735,6 +1733,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                 video: newState.video!,
                 server: server,
                 audioOnly: false,
+                requireSelectedAccount: connection?.activityRoute == null,
                 sessionId:
                     '$generation:${DateTime.now().microsecondsSinceEpoch}',
                 preferredQuality: _videoQuality,
@@ -2023,12 +2022,15 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         state.video?.playbackConnection ?? state.video?.backendPlayback;
     if (route == null || NetworkProxy.instance.isChanging) return false;
     try {
-      final selected = await database.getCurrentlySelectedServer();
+      final admitted = route.activityRoute != null
+          ? route.isAdmitted(database)
+          : route.matchesPlaybackConnection(
+              database, await database.getCurrentlySelectedServer());
       return identical(database, db) &&
           database.profileId == route.preferredServer.profileId &&
           !NetworkProxy.instance.isChanging &&
           _isCurrentAttempt(generation, index) &&
-          route.matchesPlaybackConnection(database, selected);
+          admitted;
     } catch (_) {
       return false;
     }

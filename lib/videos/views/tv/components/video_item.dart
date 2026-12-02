@@ -2,9 +2,11 @@ import 'dart:math';
 
 import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
+import 'package:clipious/app/states/app.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
 import 'package:duration/duration.dart';
 import 'package:flutter/material.dart';
@@ -86,7 +88,11 @@ class TvVideoItem extends StatelessWidget {
         onSelect!(context, e);
       } else {
         if (!(video.isUpcoming ?? false)) {
-          AutoRouter.of(context).push(TvVideoRoute(videoId: e.videoId));
+          AutoRouter.of(context).push(TvVideoRoute(
+              videoId: e.videoId,
+              selection: WatchVideoSelection.fromVideo(e,
+                  originatingAccount:
+                      context.read<AppCubit?>()?.state.server)));
         }
       }
       return KeyEventResult.handled;

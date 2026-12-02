@@ -23,6 +23,7 @@ import '../../../../player/states/player.dart';
 import '../../../../player/views/components/video_retry_notice.dart';
 import '../../../models/community_video_filter.dart';
 import '../../../models/video.dart';
+import '../../../models/watch_video_selection.dart';
 import '../../../states/tv_video.dart';
 import '../../../states/video.dart';
 import '../../components/video_thumbnail.dart';
@@ -34,8 +35,10 @@ import '../../components/watch_status_button.dart';
 class TvVideoScreen extends StatelessWidget {
   final String videoId;
   final Duration? startAt;
+  final WatchVideoSelection? selection;
 
-  const TvVideoScreen({super.key, required this.videoId, this.startAt});
+  const TvVideoScreen(
+      {super.key, required this.videoId, this.startAt, this.selection});
 
   playVideo(BuildContext context, Video video) {
     AutoRouter.of(context).push(TvPlayerRoute(videos: [
@@ -63,7 +66,7 @@ class TvVideoScreen extends StatelessWidget {
         BlocProvider(
             create: (context) => VideoCubit(VideoState.init(videoId: videoId),
                 downloadManager, player, settings,
-                startAt: startAt)),
+                startAt: startAt, selection: selection)),
         BlocProvider(
           create: (context) => TvVideoCubit(const TvVideoState()),
         )
@@ -75,7 +78,7 @@ class TvVideoScreen extends StatelessWidget {
             (SettingsCubit cubit) => cubit.state.useReturnYoutubeDislike);
         var tvCubit = context.read<TvVideoCubit>();
 
-        return DefaultTextStyle(
+        final content = DefaultTextStyle(
           style: textTheme.bodyLarge!,
           child: AnimatedCrossFade(
             crossFadeState:
@@ -400,6 +403,7 @@ class TvVideoScreen extends StatelessWidget {
                   ),
           ),
         );
+        return WatchArtworkScope(video: videoState.video, child: content);
       })),
     );
   }

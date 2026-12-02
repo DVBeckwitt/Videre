@@ -5,8 +5,10 @@ import '../../globals.dart' as globals;
 import '../../service.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/db/video_filter.dart';
+import '../../settings/models/errors/no_server_selected.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
+import '../../videos/models/watch_video_selection.dart';
 import '../models/playlist.dart';
 import '../models/playlist_reference.dart';
 
@@ -45,6 +47,7 @@ class PlaylistLoadSession {
   bool _started = false;
   bool _disposed = false;
   bool _hasFreshPage = false;
+  bool _capturedSource = false;
 
   PlaylistLoadSession({
     required Playlist playlist,
@@ -70,6 +73,7 @@ class PlaylistLoadSession {
   bool get complete => _complete;
   Object? get error => _error;
   bool get hasPlayableSnapshot => !_refreshOnOpen || _hasFreshPage;
+  bool get hasWatchSource => _capturedSource;
   Stream<PlaylistLoadSnapshot> get changes => _changes.stream;
 
   void retain() {
@@ -107,6 +111,12 @@ class PlaylistLoadSession {
     }
     if (_playlist.isLocal) {
       _reference ??= PlaylistReference.forPlaylist(_playlist, _database);
+      try {
+        final server = await _database.getCurrentlySelectedServer();
+        if (_current(generation)) _server = server;
+      } on NoServerSelected {
+        // Local device entries and explicit offline playback need no account.
+      }
       return;
     }
     final reference = _reference;
@@ -120,6 +130,40 @@ class PlaylistLoadSession {
     _server = server;
     _reference ??=
         PlaylistReference.forPlaylist(_playlist, _database, server: server);
+  }
+
+  Video watchEntry(Video video) {
+    if (video.queueEntryId != null) {
+      final existing = _playlist.videos
+          .where((entry) =>
+              entry.videoId == video.videoId &&
+              entry.queueEntryId == video.queueEntryId)
+          .firstOrNull;
+      if (existing != null) {
+        return identical(existing, video)
+            ? video
+            : video.copyWith(
+                watchSource: existing.watchSource, isListed: existing.isListed);
+      }
+    }
+    return _bindWatchEntry(_playlist, video);
+  }
+
+  Video _bindWatchEntry(Playlist listing, Video video) {
+    if (video.videoId.startsWith('device:')) return video;
+    final kind = _reference?.kind;
+    if (kind == PlaylistSourceKind.local &&
+        (video.watchSource != null || video.canRoutePublicly)) {
+      return video;
+    }
+    // A listed playlist can include unlisted uploads. Its visibility alone
+    // does not authorize sending every recording ID to another instance.
+    if (kind == PlaylistSourceKind.public &&
+        listing.isListed == true &&
+        video.canRoutePublicly) {
+      return video;
+    }
+    return WatchVideoSelection.bind(video, _server);
   }
 
   Future<Playlist> _fetchPage(int page) async {
@@ -171,8 +215,14 @@ class PlaylistLoadSession {
               _reference!.playlistId != _playlist.playlistId)) {
         throw StateError('The playlist source no longer matches this screen');
       }
-      if (_reference == null || (!_playlist.isLocal && _server == null)) {
+      if (!_capturedSource) {
         await _captureSource(generation);
+        if (!_current(generation)) return;
+        _capturedSource = true;
+        _playlist = _playlist.copyWith(
+            videos: _playlist.videos
+                .map((video) => _bindWatchEntry(_playlist, video))
+                .toList());
       }
       if (!_current(generation)) return;
       if (!_ready.isCompleted) _ready.complete();
@@ -206,7 +256,9 @@ class PlaylistLoadSession {
             merged.map(playlistSourceEntryId).whereType<String>().toSet();
         for (final video in page.videos) {
           final identity = playlistSourceEntryId(video);
-          if (identity == null || identities.add(identity)) merged.add(video);
+          if (identity == null || identities.add(identity)) {
+            merged.add(_bindWatchEntry(page, video));
+          }
         }
         merged = assignPlaylistEntryIds(merged);
         if (_nextPage > 1 &&

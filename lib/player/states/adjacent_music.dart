@@ -30,6 +30,7 @@ class _AdjacentMusicPreparation {
   bool _playbackReady = false;
   static int _openingRequest = 0;
   bool _scheduled = false;
+  InstanceActivityPreference? _musicInstancePreference;
   Video? recentlyPlayed;
 
   _AdjacentMusicPreparation(this.player);
@@ -38,6 +39,9 @@ class _AdjacentMusicPreparation {
     if (!_listeners.add(listener)) return;
     if (_listeners.length == 1) {
       player.musicPrefetchNetworkPolicy.addListener(_policyChanged);
+      _musicInstancePreference =
+          InstanceActivityPreferences.preference(db, InstanceActivity.music);
+      InstanceActivityPreferences.revision.addListener(_activityChanged);
       final settings = player.settings;
       (PlayerRepeat, int, MusicStreamingQuality, bool) preferences(
               SettingsState s) =>
@@ -62,6 +66,7 @@ class _AdjacentMusicPreparation {
     _listeners.remove(listener);
     if (_listeners.isEmpty) {
       player.musicPrefetchNetworkPolicy.removeListener(_policyChanged);
+      InstanceActivityPreferences.revision.removeListener(_activityChanged);
       unawaited(_repeatChanges?.cancel());
       _repeatChanges = null;
       reset();
@@ -78,6 +83,7 @@ class _AdjacentMusicPreparation {
 
   void dispose() {
     player.musicPrefetchNetworkPolicy.removeListener(_policyChanged);
+    InstanceActivityPreferences.revision.removeListener(_activityChanged);
     reset();
     rolling.dispose();
     _listeners.clear();
@@ -145,6 +151,34 @@ class _AdjacentMusicPreparation {
     }
   }
 
+  void _activityChanged() {
+    final preference =
+        InstanceActivityPreferences.preference(db, InstanceActivity.music);
+    final previous = _musicInstancePreference;
+    if (previous != null &&
+        previous.primaryChoice == preference.primaryChoice &&
+        listEquals(previous.backups, preference.backups)) {
+      return;
+    }
+    _musicInstancePreference = preference;
+    _policyChanged();
+  }
+
+  bool _matchesActivity(BackendPlayback route, ActivityInstanceRoute fresh) =>
+      route.matches(fresh.primary) &&
+      (route.activityRoute?.sameDestinations(fresh) ??
+          !fresh.requiresScopedPlayback);
+
+  Future<ActivityInstanceRoute?> _activityFor(Video entry, IDbClient database) {
+    final source = entry.watchSource;
+    final origin = source?.resolve(database);
+    if (source != null && origin == null) return Future.value(null);
+    return ActivityInstanceRoute.resolve(database, InstanceActivity.music,
+        publicContent: entry.canRoutePublicly,
+        originatingAccount: origin,
+        recentlyFailed: service.backendHealth.hasRecentInstanceStartupFailure);
+  }
+
   bool _hasCurrentRetryLimit(BackendPlayback route, IDbClient database) =>
       route.server.backendSelector?.automaticFallback != true ||
       route.backendRetryLimit ==
@@ -189,11 +223,14 @@ class _AdjacentMusicPreparation {
         resolved = await player._resolvePlaybackVideo(entry,
             audio: true, active: current);
       } else if (entry is Video && !isLocalMusicPlaybackId(entry.videoId)) {
-        final selected = await database.getCurrentlySelectedServer();
-        if (!current()) return null;
+        final activity = await _activityFor(entry, database);
+        if (!current() || activity == null || !activity.isCurrentPrimary()) {
+          return null;
+        }
+        final selected = activity.primary;
         final playing = player.state.currentlyPlaying;
         final route = playing?.playbackConnection ?? playing?.backendPlayback;
-        if (route != null && !route.matches(selected) ||
+        if (route != null && !route.isAdmitted(database) ||
             route == null && token == null) return null;
         // The rolling worker already verified the bytes of any local
         // candidate before asking this method for a remote rendition.
@@ -232,43 +269,49 @@ class _AdjacentMusicPreparation {
                   (cached.formatStreams != null ||
                       cached.playbackSourceId is MusicAlternateUpload) &&
                   connection != null &&
-                  connection.matches(selected) &&
+                  _matchesActivity(connection, activity) &&
                   _hasCurrentRetryLimit(connection, database)
               ? cached
-              : token != null
-                  ? await service.getCatalogSongVideo(entry.videoId, selected,
-                      VideoLoadObserver(isCurrent: current, onRetry: () {}),
-                      () async {
-                      if (!current() ||
-                          !BackendPlayback(selected).matches(
-                              await database.getCurrentlySelectedServer()) ||
-                          !current()) {
-                        throw StateError(
-                            'The Music preparation route changed.');
-                      }
-                    })
-                  : await service.getMusicVideo(entry.videoId,
-                      onBackendRequest: (request) {
-                      // The active account may change between the local probe
-                      // and the metadata service choosing its request route.
-                      if (!current() || !request.matches(selected)) {
-                        throw StateError(
-                            'The Music playback connection changed.');
-                      }
-                    },
-                      loadObserver: VideoLoadObserver(
-                          isCurrent: current, onRetry: () {}));
+              : activity.requiresScopedPlayback
+                  ? await service.getActivityVideo(entry.videoId, activity,
+                      loadObserver:
+                          VideoLoadObserver(isCurrent: current, onRetry: () {}))
+                  : token != null
+                      ? await service.getCatalogSongVideo(
+                          entry.videoId,
+                          selected,
+                          VideoLoadObserver(isCurrent: current, onRetry: () {}),
+                          () async {
+                          if (!current() ||
+                              !BackendPlayback(selected).matches(await database
+                                  .getCurrentlySelectedServer()) ||
+                              !current()) {
+                            throw StateError(
+                                'The Music preparation route changed.');
+                          }
+                        })
+                      : await service.getMusicVideo(entry.videoId,
+                          onBackendRequest: (request) {
+                          // The active account may change between the local probe
+                          // and the metadata service choosing its request route.
+                          if (!current() || !request.matches(selected)) {
+                            throw StateError(
+                                'The Music playback connection changed.');
+                          }
+                        },
+                          loadObserver: VideoLoadObserver(
+                              isCurrent: current, onRetry: () {}));
           if (!current() || video.videoId != entry.videoId) return null;
           if (token != null && video.title == privateVideoString) {
             throw InvidiousServiceError('Video unavailable',
                 statusCode: 404, errorCode: 'Video unavailable');
           }
-          final activeServer = await database.getCurrentlySelectedServer();
           final loadedRoute = video.playbackConnection ?? video.backendPlayback;
           if (!current() ||
-              route != null && !route.matches(activeServer) ||
+              !activity.isCurrentPrimary() ||
+              route != null && !route.isAdmitted(database) ||
               loadedRoute == null ||
-              !loadedRoute.matches(activeServer) ||
+              !loadedRoute.matches(selected) ||
               !_hasCurrentRetryLimit(loadedRoute, database)) {
             return null;
           }
@@ -318,7 +361,9 @@ class _AdjacentMusicPreparation {
     if (downloaded == null && source.downloadPlaybackOnly) return null;
     if (CachedMusicPlayback.of(source) case final cached?) {
       final database = db;
-      final selected = await database.getCurrentlySelectedServer();
+      final activity = await _activityFor(entry, database);
+      if (activity == null || !activity.isCurrentPrimary()) return downloaded;
+      final selected = activity.primary;
       final owner = musicCacheOwnerDescriptor(selected);
       final available = owner != null &&
           cached.source(selected, source.videoId) != null &&
@@ -335,11 +380,14 @@ class _AdjacentMusicPreparation {
     final route = source.playbackConnection ?? source.backendPlayback;
     if (route == null) return downloaded;
     final database = db;
-    final selected = await database.getCurrentlySelectedServer();
+    final activity = await _activityFor(entry, database);
     if (!_active ||
         !identical(_songs[id], song) ||
         !identical(db, database) ||
-        !route.matches(selected) ||
+        activity == null ||
+        !activity.isCurrentPrimary() ||
+        (downloaded == null && !_matchesActivity(route, activity)) ||
+        (downloaded != null && !route.matches(activity.primary)) ||
         (downloaded == null &&
             CachedMusicPlayback.of(source) == null &&
             !_hasCurrentRetryLimit(route, database))) {

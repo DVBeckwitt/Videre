@@ -23,6 +23,7 @@ import 'package:clipious/network/content_link.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/youtube_privacy.dart';
 import 'package:clipious/player/media_source.dart';
@@ -40,6 +41,7 @@ import 'package:clipious/utils/video_post_processing.dart'
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:crypto/crypto.dart';
 
 part 'saved_music_playlist_cache.dart';
@@ -68,21 +70,50 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   static const _maximumPlaylistPages = 50;
 
   Future<T> _inSession<T>(
-      Future<T> Function(Service, Server, Future<void> Function()) load,
-      {Server? expectedServer}) async {
+    Future<T> Function(Service, Server, Future<void> Function()) load, {
+    Server? expectedServer,
+    Server? publicSearchBackup,
+    BackendPlayback? playbackSource,
+    bool sourceBound = false,
+    Server? originatingAccount,
+  }) async {
     final owner = db;
     final profileId = owner.profileId;
     final proxyRevision = NetworkProxy.instance.revision;
     final api = _service ?? service;
     final revision = api.sessionRevision;
-    if (expectedServer != null &&
-        !BackendPlayback(expectedServer)
-            .matchesConnection(await owner.getCurrentlySelectedServer())) {
-      throw const MusicCatalogException(
-          'The music connection changed. Retry the request.');
+    Future<ActivityInstanceRoute> resolve() =>
+        ActivityInstanceRoute.resolve(owner, InstanceActivity.music,
+            publicContent: !sourceBound,
+            originatingAccount: originatingAccount,
+            allowSharedBackups: false);
+
+    const changed = MusicCatalogException(
+        'The music connection changed. Retry the request.');
+    final operation = playbackSource == null ? await resolve() : null;
+    final Server selected;
+    if (playbackSource != null) {
+      // Music video and replacement-upload searches belong to the admitted
+      // recording. A playback-only sharing grant does not admit catalog use.
+      selected = playbackSource.preferredServer;
+      if (playbackSource.server.profileId != profileId ||
+          !playbackSource.isAdmitted(owner)) {
+        throw changed;
+      }
+    } else if (publicSearchBackup != null) {
+      final admitted = operation!.backups
+          .where(BackendPlayback(publicSearchBackup).matchesConnection)
+          .firstOrNull;
+      if (admitted == null) throw changed;
+      selected = admitted;
+    } else {
+      selected = operation!.primary;
     }
-    final server =
-        await api.preparePlaybackServer(serverOverride: expectedServer);
+    if (expectedServer != null &&
+        !BackendPlayback(expectedServer).matchesConnection(selected)) {
+      throw changed;
+    }
+    final server = await api.preparePlaybackServer(serverOverride: selected);
     final route = BackendPlayback(server);
     bool current() =>
         identical(owner, db) &&
@@ -91,16 +122,23 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         !NetworkProxy.instance.isChanging &&
         NetworkProxy.instance.revision == proxyRevision;
     Future<void> check() async {
-      if (!current()) {
-        throw const MusicCatalogException(
-            'The music connection changed. Retry the request.');
+      if (!current()) throw changed;
+      if (playbackSource != null) {
+        if (!playbackSource.isAdmitted(owner)) throw changed;
+        return;
       }
-      final selected = await owner.getCurrentlySelectedServer();
+      final effective = await resolve();
+      final candidate = publicSearchBackup == null
+          ? effective.primary
+          : effective.backups.where(route.matchesConnection).firstOrNull;
       if (!current() ||
-          !route.matchesConnection(selected) ||
-          server.gatewayEnabled != selected.gatewayEnabled) {
-        throw const MusicCatalogException(
-            'The music connection changed. Retry the request.');
+          candidate == null ||
+          !route.matchesConnection(candidate) ||
+          candidate.gatewayEnabled != server.gatewayEnabled ||
+          (publicSearchBackup != null &&
+              (operation!.primary.accountId != effective.primary.accountId ||
+                  operation.primary.url != effective.primary.url))) {
+        throw changed;
       }
     }
 
@@ -109,6 +147,30 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     await check();
     return value;
   }
+
+  @override
+  Future<List<Server>> publicSearchBackups() async {
+    final route = await ActivityInstanceRoute.resolve(
+        db, InstanceActivity.music,
+        publicContent: true, allowSharedBackups: false);
+    return route.backups;
+  }
+
+  @override
+  Future<MusicCatalogSearchPage> searchPageOn(
+    String query,
+    MusicCatalogSearchType type,
+    int page,
+    Server backup, {
+    bool Function()? isCurrent,
+    bool verifySongs = false,
+    void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
+  }) =>
+      _searchPage(query, type, page,
+          isCurrent: isCurrent,
+          verifySongs: verifySongs,
+          onArtistPreview: onArtistPreview,
+          publicSearchBackup: backup);
 
   Map<String, List<ImageObject>> _savedCovers(Server server) =>
       MusicLibraryService.forProfile(db, server.profileId).coversBySongId;
@@ -126,7 +188,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       {Video? playbackVideo,
       String? albumPlaylistId,
       String? albumTitle,
-      bool playlistEntry = false}) {
+      bool playlistEntry = false,
+      bool knownPublic = false,
+      bool sourceBound = false}) {
     if (!_videoId.hasMatch(video.videoId) ||
         video.title == null ||
         video.title!.trim().isEmpty) {
@@ -138,6 +202,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         normalizeChannelId(video.authorUrl) ??
         channelIdFromAuthorUrl(video.authorUrl);
     final uploaderHandle = channelHandleFromAuthorUrl(video.authorUrl);
+    final isListed = video.hasRestrictedDownloadVisibility ||
+            video.title == privateVideoString
+        ? false
+        : video.isListed ?? (knownPublic ? true : null);
     return MusicTrack(
       videoId: video.videoId,
       title: video.title!,
@@ -161,6 +229,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       videoThumbnails: stockSongThumbnails(video.videoId, video.videoThumbnails,
           instanceUrl: server.url),
       isArtTrack: video.isStockArtTrack,
+      isListed: isListed,
+      watchSource: isListed == true && !sourceBound
+          ? null
+          : WatchVideoAccount.fromServer(server),
       playbackVideo: playbackVideo,
     );
   }
@@ -200,7 +272,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final results =
           await api.searchMusic(query.trim(), SearchType.video, server, check);
       return [
-        for (final video in results.videos) _track(video, covers, server)
+        for (final video in results.videos)
+          _track(video, covers, server, knownPublic: true)
       ];
     });
   }
@@ -323,7 +396,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       });
       await check();
       return [for (final match in matches) match.playlist];
-    });
+    }, sourceBound: true);
   }
 
   @override
@@ -350,6 +423,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     bool Function()? isCurrent,
     void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
     bool verifySongs = false,
+    Server? publicSearchBackup,
   }) async {
     if (page < 1) throw ArgumentError.value(page, 'page');
     _requireCurrentDiscovery(isCurrent);
@@ -413,7 +487,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               final video = Video.fromJson(row);
               if (video.title?.trim().isNotEmpty == true &&
                   video.title != privateVideoString) {
-                hits[key] = MusicCatalogSongHit(_track(video, covers, server));
+                hits[key] = MusicCatalogSongHit(
+                    _track(video, covers, server, knownPublic: true));
               }
             case MusicCatalogSearchType.albums:
               if (row['title'] case final String title
@@ -487,8 +562,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           await Future.wait(batch.map((candidate) async {
             final (key, id) = candidate;
             hits[key] = verifySongs
-                ? await _verifySearchSong(
-                    api, server, id, covers, verificationCurrent)
+                ? await _verifySearchSong(api, server, id, covers,
+                    verificationCurrent, checkVerification)
                 : await _verifySearchArtist(api, server, id, checkVerification);
           }), eagerError: true);
           await publishArtistPreview();
@@ -503,7 +578,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           hits: hits.values.whereType<MusicCatalogSearchHit>().toList(),
           rawKeys: rawKeys,
           rawCount: rows.length);
-    });
+    }, publicSearchBackup: publicSearchBackup);
   }
 
   Future<MusicCatalogSongHit?> _verifySearchSong(
@@ -511,9 +586,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       Server server,
       String id,
       Map<String, List<ImageObject>> covers,
-      bool Function() isCurrent) async {
+      bool Function() isCurrent,
+      Future<void> Function() check) async {
     try {
-      final video = await _discoveryVideo(api, server, id, isCurrent);
+      final video = await _discoveryVideo(api, server, id, isCurrent, check);
       final title = video.title?.trim();
       if (!_hasMusicGenre(video) ||
           title == null ||
@@ -522,7 +598,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           db.getAllFilters().any((filter) => filter.filterVideo(video))) {
         return null;
       }
-      return MusicCatalogSongHit(_track(video, covers, server));
+      return MusicCatalogSongHit(
+          _track(video, covers, server, knownPublic: true));
     } on InvidiousServiceError catch (error) {
       final removed = const {404, 410}.contains(error.statusCode) &&
           error.errorCode == 'Video unavailable';
@@ -659,7 +736,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
       return _inspectDiscoverySongs(api, server, candidates, check, isCurrent,
-          onInstanceFailure: onInstanceFailure);
+          onInstanceFailure: onInstanceFailure, knownPublic: true);
     });
   }
 
@@ -675,8 +752,27 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       _getRelatedSongs([seedId],
           isCurrent: isCurrent, onAccessRejection: onInstanceFailure);
 
+  @override
+  Future<List<MusicTrack>> getRelatedToSong(Video seed,
+      {required bool Function() isCurrent,
+      void Function()? onInstanceFailure}) {
+    final source = seed.watchSource;
+    final account = source?.resolve(db);
+    if (source != null && account == null) {
+      throw const MusicCatalogException('The music source is unavailable.');
+    }
+    return _getRelatedSongs([seed.videoId],
+        isCurrent: isCurrent,
+        onAccessRejection: onInstanceFailure,
+        publicSeed: seed.canRoutePublicly,
+        originatingAccount: account);
+  }
+
   Future<List<MusicTrack>> _getRelatedSongs(Iterable<String> seedIds,
-      {bool Function()? isCurrent, void Function()? onAccessRejection}) async {
+      {bool Function()? isCurrent,
+      void Function()? onAccessRejection,
+      bool publicSeed = false,
+      Server? originatingAccount}) async {
     final seeds = <String>{};
     for (final id in seedIds) {
       if (_videoId.hasMatch(id)) seeds.add(id);
@@ -691,7 +787,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       for (final seed in seeds) {
         await check();
         try {
-          final video = await _discoveryVideo(api, server, seed, isCurrent);
+          final video =
+              await _discoveryVideo(api, server, seed, isCurrent, check);
           lanes.add(_relatedLane(video, excluding: seeds));
         } catch (error) {
           await check();
@@ -707,7 +804,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       return _inspectDiscoverySongs(
           api, server, _interleaveDiscoveryLanes(lanes), check, isCurrent,
           seedFailures: seedFailures, onAccessRejection: onAccessRejection);
-    });
+    }, sourceBound: !publicSeed, originatingAccount: originatingAccount);
   }
 
   @override
@@ -838,10 +935,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       error is GatewayAuthenticationRequired ||
       error is GatewayTransportUnavailable;
 
-  static Future<Video> _discoveryVideo(
-      Service api, Server server, String id, bool Function()? isCurrent) async {
+  static Future<Video> _discoveryVideo(Service api, Server server, String id,
+      bool Function()? isCurrent, Future<void> Function() check) async {
     final video = await api.getDiscoveryVideoMetadata(id,
-        serverOverride: server, isCurrent: () => isCurrent?.call() != false);
+        serverOverride: server, isCurrent: isCurrent, beforeRequest: check);
     if (video.videoId != id) {
       throw const MusicCatalogException(
           'The server returned another music track.');
@@ -881,7 +978,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       return _inspectDiscoverySongs(
           api, server, authors.keys.toList(), check, isCurrent,
           accept: (video) => video.authorId == authors[video.videoId]);
-    });
+    }, sourceBound: true);
   }
 
   static bool _hasMusicGenre(Video video) =>
@@ -897,7 +994,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function()? onAccessRejection,
       bool Function(Video)? accept,
-      void Function(Video)? onVerified}) async {
+      void Function(Video)? onVerified,
+      bool knownPublic = false}) async {
     final covers = _savedCovers(server);
     Future<
         ({
@@ -915,7 +1013,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         // One noninteractive lookup per candidate. Service retains its own
         // transport policy (short 429 and NerdVPN startup retries), but
         // discovery neither rotates backends nor adds retries or refills.
-        final video = await _discoveryVideo(api, server, id, isCurrent);
+        final video = await _discoveryVideo(api, server, id, isCurrent, check);
         if (accept?.call(video) != false &&
             _hasMusicGenre(video) &&
             video.title != privateVideoString &&
@@ -924,7 +1022,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             (video.premiereTimestamp ?? 0) <=
                 DateTime.now().millisecondsSinceEpoch ~/ 1000 &&
             !db.getAllFilters().any((filter) => filter.filterVideo(video))) {
-          verified = (_track(video, covers, server), video);
+          verified =
+              (_track(video, covers, server, knownPublic: knownPublic), video);
         }
       } catch (error) {
         // One unavailable or malformed candidate must not hide other verified
@@ -1010,13 +1109,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     final connection = song.backendPlayback ?? song.playbackConnection;
     if (!isCurrent() ||
         connection == null ||
+        connection.server.profileId != db.profileId ||
+        !connection.isAdmitted(db) ||
         song.downloadPlaybackOnly ||
         song.musicMetadata == null ||
         !_videoId.hasMatch(song.videoId)) {
       return null;
     }
     return _inSession((api, selected, checkSession) async {
-      if (!isCurrent() || !connection.matches(selected)) return null;
+      if (!isCurrent()) return null;
       if (!musicVideoAllowed(song)) return null;
       if (isVisualMusicUpload(song) && hasMusicVideoSource(song)) return song;
 
@@ -1075,22 +1176,46 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
       return null;
-    });
+    }, playbackSource: connection);
   }
 
   @override
   Future<MusicTrack> getSong(String videoId,
-      {VideoLoadObserver? loadObserver}) {
+          {VideoLoadObserver? loadObserver}) =>
+      _getSong(Video(videoId: videoId), loadObserver);
+
+  @override
+  Future<MusicTrack> getSongForPlayback(Video entry,
+          {required VideoLoadObserver loadObserver}) =>
+      _getSong(entry, loadObserver);
+
+  Future<MusicTrack> _getSong(Video entry, VideoLoadObserver? loadObserver) {
+    final videoId = entry.videoId;
     if (!_videoId.hasMatch(videoId)) {
       throw const MusicCatalogException('Invalid music track.');
+    }
+    final source = entry.watchSource;
+    final account = source?.resolve(db);
+    if (source != null && account == null) {
+      throw const MusicCatalogException('The music source is unavailable.');
     }
     return _inSession((api, server, check) async {
       final covers = _savedCovers(server);
       final connection = BackendPlayback(server);
       final Video video;
       try {
-        video =
-            await api.getCatalogSongVideo(videoId, server, loadObserver, check);
+        final activity = loadObserver == null ||
+                !entry.canRoutePublicly && account == null
+            ? null
+            : await ActivityInstanceRoute.resolve(db, InstanceActivity.music,
+                publicContent: entry.canRoutePublicly,
+                originatingAccount: account);
+        await check();
+        video = activity?.requiresScopedPlayback == true
+            ? await api.getActivityVideo(videoId, activity!,
+                loadObserver: loadObserver)
+            : await api.getCatalogSongVideo(
+                videoId, server, loadObserver, check);
       } on FormatException {
         throw const MusicCatalogException(
             'The server returned an invalid music track.');
@@ -1100,6 +1225,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             'The server returned another music track.');
       }
       return _track(video, covers, server,
+          knownPublic: entry.canRoutePublicly,
           playbackVideo: loadObserver == null
               ? null
               : video.copyWith(
@@ -1108,20 +1234,32 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                   playbackConnection: video.playbackConnection ??
                       video.backendPlayback ??
                       connection));
-    });
+    }, sourceBound: !entry.canRoutePublicly, originatingAccount: account);
   }
 
   @override
   Future<MusicRecordingAvailability> checkRecordingAvailability(String videoId,
+          {required bool Function() isCurrent}) =>
+      checkRecordingSource(Video(videoId: videoId), isCurrent: isCurrent);
+
+  @override
+  Future<MusicRecordingAvailability> checkRecordingSource(Video entry,
       {required bool Function() isCurrent}) async {
+    final videoId = entry.videoId;
     if (_videoId.stringMatch(videoId) != videoId) {
       throw const MusicCatalogException('Invalid music track.');
     }
+    final source = entry.watchSource;
+    final account = source?.resolve(db);
+    if (source != null && account == null) {
+      throw const MusicCatalogException('The music source is unavailable.');
+    }
     _requireCurrentDiscovery(isCurrent);
-    final availability = await _inSession((api, server, _) async {
+    final availability = await _inSession((api, server, check) async {
       _requireCurrentDiscovery(isCurrent);
       try {
-        final video = await _discoveryVideo(api, server, videoId, isCurrent);
+        final video =
+            await _discoveryVideo(api, server, videoId, isCurrent, check);
         final title = video.title?.trim();
         if (title == null || title.isEmpty) {
           throw const MusicCatalogException(
@@ -1143,7 +1281,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
         rethrow;
       }
-    });
+    }, sourceBound: !entry.canRoutePublicly, originatingAccount: account);
     _requireCurrentDiscovery(isCurrent);
     return availability;
   }
@@ -1156,6 +1294,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     if (!isCurrent()) return;
     await _inSession((api, server, check) async {
       final seen = <String>{};
+      final sources = {
+        for (final entry
+            in MusicLibraryService.forProfile(db, server.profileId).entries)
+          if (entry.watchSource case final source?) entry.id: source,
+      };
       var previousServerFailure = false;
       for (final id in ids.take(musicLibraryMaximumEntries)) {
         if (!isCurrent()) return;
@@ -1165,10 +1308,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
         MusicLibraryEntry? details;
         var serverFailure = false;
-        if (_videoId.stringMatch(id) == id) {
+        final source = sources[id];
+        if (_videoId.stringMatch(id) == id &&
+            (source == null ||
+                source.resolve(db)?.accountId == server.accountId)) {
           try {
             final video = await api.getDiscoveryVideoMetadata(id,
-                serverOverride: server, isCurrent: isCurrent);
+                serverOverride: server,
+                isCurrent: isCurrent,
+                beforeRequest: check);
             if (video.videoId == id && video.title != privateVideoString) {
               details = _savedSongDetails(video, server);
             }
@@ -1201,7 +1349,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         if (!isCurrent()) return;
         await onResult(id, details);
       }
-    });
+    }, sourceBound: true);
   }
 
   MusicLibraryEntry? _savedSongDetails(Video video, Server server) {
@@ -1511,7 +1659,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final next = videos.continuation;
       final page = MusicArtistUploads(
         songs: [
-          for (final video in videos.videos) _track(video, covers, server)
+          for (final video in videos.videos)
+            _track(video, covers, server, knownPublic: true)
         ],
         sourceSignature:
             _artistPageSignature(source.map((video) => video.videoId)),
@@ -1629,7 +1778,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 id &&
             musicVideoAllowed(video) &&
             seen.add(video.videoId))
-          _track(video, covers, server),
+          _track(video, covers, server, knownPublic: true),
     ];
   }
 
@@ -1673,7 +1822,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 (normalizeChannelId(video.authorId) ??
                         channelIdFromAuthorUrl(video.authorUrl)) ==
                     artistId)
-              _track(video, covers, server),
+              _track(video, covers, server, knownPublic: true),
         ],
         hasMore: result.rawCount > 0 && page < Service.channelSearchMaximumPage,
         sourceIds: {
@@ -1811,9 +1960,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           required bool Function() isCurrent}) =>
       _loadPlaylist(id, onProgress: onProgress, isCurrent: isCurrent);
 
+  @override
+  Future<MusicCollection> getPublicPlaylistProgressively(String id,
+          {required void Function(MusicCollection) onProgress,
+          required bool Function() isCurrent}) =>
+      _loadPlaylist(id,
+          onProgress: onProgress, isCurrent: isCurrent, knownPublic: true);
+
   Future<MusicCollection> _loadPlaylist(String id,
       {void Function(MusicCollection)? onProgress,
-      bool Function()? isCurrent}) {
+      bool Function()? isCurrent,
+      bool knownPublic = false}) {
     final playlistId = id.startsWith('VL') ? id.substring(2) : id;
     if (!_playlistId.hasMatch(playlistId)) {
       throw const MusicCatalogException('Invalid music playlist.');
@@ -1827,9 +1984,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
 
       return (await _fetchPlaylist(playlistId, api, server, check,
-              onProgress: onProgress))
+              onProgress: onProgress, knownPublic: knownPublic))
           .collection;
-    });
+    }, sourceBound: !knownPublic);
   }
 
   @override
@@ -1943,7 +2100,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       } finally {
         pending.observers.remove(progress);
       }
-    });
+    }, sourceBound: true);
   }
 
   Future<MusicCollection> _refreshSavedPlaylist(
@@ -1987,7 +2144,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       Future<void> Function() check,
       {void Function(MusicCollection)? onProgress,
       void Function(Playlist)? onFirstPage,
-      bool requireComplete = false}) async {
+      bool requireComplete = false,
+      bool knownPublic = false}) async {
     final covers = _savedCovers(server);
     if (playlistId.startsWith('RD')) {
       final mix = await api.getMix(playlistId,
@@ -2004,11 +2162,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           ],
           videoCount: mix.videoCount,
           updated: mix.updated,
+          catalogAccount: WatchVideoAccount.fromServer(server),
         ),
         cacheable: false
       );
     }
     final first = await api.getMusicPlaylistPage(playlistId, 1, server, check);
+    final sourceBound =
+        first.isListed == false || first.type == invidiousPlaylist;
+    if (knownPublic && sourceBound) {
+      throw const MusicPlaylistAccessChanged();
+    }
     if (onFirstPage != null) {
       await check();
       onFirstPage(first);
@@ -2039,6 +2203,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           videoCount: first.videoCount,
           updated: first.updated,
           loadingComplete: complete,
+          catalogAccount: WatchVideoAccount.fromServer(server),
+          isListed: sourceBound ? false : first.isListed,
         );
 
     for (var pageNumber = 1;
@@ -2067,7 +2233,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           tracks.add(_track(video, covers, server,
               albumPlaylistId: albumId,
               albumTitle: albumTitle,
-              playlistEntry: true));
+              playlistEntry: true,
+              sourceBound: sourceBound));
         }
       }
       // Invidious pages can overlap. Filtered entries have already lost their

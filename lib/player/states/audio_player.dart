@@ -1629,6 +1629,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     void checkFallbackRoute() {
       final connection = (instanceFallback ?? video)?.playbackConnection;
       final route = connection?.isInstanceFallback == true ||
+              connection?.activityRoute != null ||
               video?.playbackSourceId is MusicAlternateUpload
           ? connection
           : originFallbackRoute;
@@ -1648,7 +1649,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     try {
       while (active()) {
         if (failure != null) {
-          final source = video;
+          final source = instanceFallback ?? video;
           if (_playbackOffline ||
               !_retryableAudioFailure(failure) ||
               source?.playbackSourceId is MusicAlternateUpload ||
@@ -1665,7 +1666,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           Video? next;
           var sameRoute = false;
           try {
-            if (allowStreamRefresh || source.downloadPlaybackOnly) {
+            if ((allowStreamRefresh && instanceFallback == null) ||
+                source.downloadPlaybackOnly) {
               try {
                 next = await player.refreshCurrentPlayback(source,
                     isCurrent: active);
@@ -1698,7 +1700,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 !failureFromDownload &&
                 !source.downloadPlaybackOnly &&
                 route?.manualSelection != true &&
-                route?.isInstanceFallback != true &&
+                (route?.isInstanceFallback != true ||
+                    route?.activityRoute?.hasBackups == true) &&
                 (failure is _AudioPlaybackStall ||
                     _transientAudioOpenFailure(failure))) {
               eligibleBackupFailure = true;
@@ -2133,7 +2136,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         } catch (error) {
           if (!active()) return false;
           if (requestedWatchTrack != null) return false;
-          if (instanceFallback != null) rethrow;
+          if (instanceFallback != null &&
+              (instanceFallback.playbackConnection?.activityRoute?.hasBackups !=
+                      true ||
+                  !_transientAudioOpenFailure(error))) {
+            rethrow;
+          }
           failure = error;
         }
       }

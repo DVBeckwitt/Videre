@@ -208,6 +208,7 @@ void main() {
       final original =
           _video('watch_video', heights: mixedFailures ? [480, 360] : [360])
               .copyWith(
+                  isListed: true,
                   queueEntryId: 'entry-1',
                   playbackConnection: BackendPlayback(selected));
       final alternate =
@@ -308,6 +309,7 @@ void main() {
       await PlaybackInstanceFallback.save(
           db, PlaybackInstanceFallback.choiceId(db, backup));
       final original = _video('watch_video', heights: [360]).copyWith(
+          isListed: true,
           queueEntryId: 'shared-watch-entry',
           playbackConnection: BackendPlayback(selected));
       final alternate =

@@ -206,7 +206,9 @@ class UserBackup {
               // The download itself and its account binding stay on this device.
               return video.toJson()
                 ..remove('playedFromDownload')
-                ..remove('downloadAccountId');
+                ..remove('downloadAccountId')
+                ..remove('watchSource')
+                ..remove('publicRecording');
             case 'musicListeningEvents':
               return portableMusicListeningEvent(value);
             case 'filters':
@@ -372,7 +374,9 @@ class UserBackup {
       'musicMetadata': _safeMusicMetadata(entry.musicMetadata)?.toJson(),
     }
       ..remove('playedFromDownload')
-      ..remove('downloadAccountId');
+      ..remove('downloadAccountId')
+      ..remove('watchSource')
+      ..remove('publicRecording');
     final playlist = event.playlist;
     return event.toJson()
       ..['entry'] = portableEntry

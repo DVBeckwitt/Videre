@@ -6,15 +6,18 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../../app/states/app.dart';
 import '../../../../globals.dart';
 import '../../../../l10n/generated/app_localizations.dart';
+import '../../../../settings/models/db/server.dart';
 import '../../../../utils/models/paginated_list.dart';
 import '../../../../utils/motion.dart';
 import '../../../../utils/states/item_list.dart';
 import '../../../../utils/views/tv/components/tv_button.dart';
 import '../../../../utils/views/tv/components/tv_overscan.dart';
 import '../../../models/video.dart';
+import '../../../models/watch_video_selection.dart';
 import '../../../states/video_in_list.dart';
 import '../../../states/history.dart';
 import '../../components/history_video.dart';
+import '../../components/video_thumbnail.dart';
 import '../components/video_item.dart';
 
 class TvHistoryScreen extends StatefulWidget {
@@ -136,6 +139,7 @@ class _TvHistoryScreenState extends State<TvHistoryScreen> {
                               key: ValueKey(state.items[index]),
                               videoId: state.items[index],
                               source: source,
+                              historyAccount: server,
                               onOpen: (cardContext, video) async {
                                 final oldIndex =
                                     list.state.items.indexOf(video.videoId);
@@ -242,12 +246,14 @@ Widget _action({
 class _HistoryVideo extends StatefulWidget {
   final String videoId;
   final HistorySource source;
+  final Server? historyAccount;
   final Future<void> Function(BuildContext context, Video video) onOpen;
 
   const _HistoryVideo(
       {super.key,
       required this.videoId,
       required this.source,
+      this.historyAccount,
       required this.onOpen});
 
   @override
@@ -260,7 +266,19 @@ class _HistoryVideoState extends State<_HistoryVideo> {
   Future<Video> _loadVideo() async {
     final cached = widget.source.cached(widget.videoId);
     // Viewing server history must not mark its entries watched on this device.
-    return cached?.toVideo() ?? await service.getVideo(widget.videoId);
+    if (widget.source != HistorySource.server) {
+      return cached?.toVideo() ?? await service.getVideo(widget.videoId);
+    }
+    final captured = widget.historyAccount;
+    final account = captured == null
+        ? null
+        : WatchVideoAccount.fromServer(captured).resolve(db);
+    if (account == null) {
+      throw StateError('The history account is unavailable.');
+    }
+    final video = cached?.toVideo() ??
+        await service.getVideo(widget.videoId, serverOverride: account);
+    return WatchVideoSelection.bind(video, account);
   }
 
   @override
@@ -287,20 +305,23 @@ class _HistoryVideoState extends State<_HistoryVideo> {
             child: MotionLoadingIndicator(child: CircularProgressIndicator()),
           );
         }
-        return TvVideoItem(
-          key: ValueKey(widget.videoId),
+        return WatchArtworkScope(
           video: video,
-          musicArtwork: widget.source == HistorySource.music,
-          autoFocus: false,
-          onSelect: widget.onOpen,
-          onFocusChange: (focused) {
-            if (focused) {
-              Scrollable.ensureVisible(context,
-                  duration: AppMotion.duration(context),
-                  alignmentPolicy:
-                      ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
-            }
-          },
+          child: TvVideoItem(
+            key: ValueKey(widget.videoId),
+            video: video,
+            musicArtwork: widget.source == HistorySource.music,
+            autoFocus: false,
+            onSelect: widget.onOpen,
+            onFocusChange: (focused) {
+              if (focused) {
+                Scrollable.ensureVisible(context,
+                    duration: AppMotion.duration(context),
+                    alignmentPolicy:
+                        ScrollPositionAlignmentPolicy.keepVisibleAtEnd);
+              }
+            },
+          ),
         );
       },
     );

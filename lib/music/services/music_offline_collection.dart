@@ -9,6 +9,7 @@ import '../../downloads/services/explicit_music_download.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/models/local_music_playback.dart';
 import '../../player/models/playback_queue.dart';
+import '../../settings/models/db/server.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/ided_video.dart';
 import '../../videos/models/video.dart';
@@ -45,6 +46,7 @@ Future<String?> verifyOfflineMusicDownload({
   required Video? song,
   required String? pinnedFileProof,
   required bool Function() isCurrent,
+  Server? sourceAccount,
 }) async {
   bool current() => database.profileId == session.profileId && isCurrent();
   if (!current()) return null;
@@ -62,7 +64,7 @@ Future<String?> verifyOfflineMusicDownload({
     }
     BackendPlayback? route;
     if (song != null) {
-      final server = session.server;
+      final server = sourceAccount ?? session.server;
       // Older and progressive downloads can be opened explicitly by their
       // fingerprint, but cannot establish a matching online rendition.
       if (server == null || provenance == null) return null;
@@ -94,6 +96,7 @@ Future<String?> verifyOfflineMusicDownload({
           audioOnly: true,
           server: server,
           isCurrent: current,
+          requireSelectedAccount: sourceAccount == null,
         );
         final admitted = admittedMusicDownload(prepared);
         if (!current() ||
@@ -111,7 +114,7 @@ Future<String?> verifyOfflineMusicDownload({
       return null;
     }
     if (route != null &&
-        !route.matches(await database.getCurrentlySelectedServer())) {
+        !await _matchesSource(database, route, sourceAccount)) {
       return null;
     }
     return current() &&
@@ -123,6 +126,14 @@ Future<String?> verifyOfflineMusicDownload({
   }
 }
 
+Future<bool> _matchesSource(
+    IDbClient database, BackendPlayback route, Server? sourceAccount) async {
+  final saved = sourceAccount == null
+      ? await database.getCurrentlySelectedServer()
+      : database.getAccount(sourceAccount.accountId);
+  return saved != null && route.matches(saved);
+}
+
 /// Resolves each collection occurrence in place. Every admitted remote ID
 /// carries an explicit local source so eviction or revocation cannot send the
 /// filtered queue back to a streaming backend.
@@ -132,9 +143,10 @@ Future<List<Video?>> resolveOfflineMusicCollection({
   required List<Video> videos,
   required bool Function() isCurrent,
   bool verifyDeviceFiles = false,
+  Server? sourceAccount,
 }) async {
   final resolved = List<Video?>.filled(videos.length, null);
-  final server = session.server;
+  final server = sourceAccount ?? session.server;
   bool current() =>
       !session.globalLoading &&
       !session.sessionRecoveryRequired &&
@@ -179,6 +191,7 @@ Future<List<Video?>> resolveOfflineMusicCollection({
             pinnedFileProof:
                 pinned == null ? null : pinnedMusicDownloadFileProof(pinned),
             isCurrent: current,
+            sourceAccount: sourceAccount,
           );
         }
         final pin = verifiedDownloads[key];
@@ -209,7 +222,7 @@ Future<List<Video?>> resolveOfflineMusicCollection({
         };
         if (matches.isNotEmpty &&
             current() &&
-            route.matches(await database.getCurrentlySelectedServer()) &&
+            await _matchesSource(database, route, sourceAccount) &&
             current()) {
           for (final index in cacheIndices) {
             final video = videos[index];
@@ -299,6 +312,7 @@ Future<Set<String>> verifiedOfflineMusicQueueIds({
   required AppState session,
   required List<IdedVideo> entries,
   required bool Function() isCurrent,
+  Server? sourceAccount,
 }) async {
   final videos = <Video>[];
   for (final entry in entries) {
@@ -339,6 +353,7 @@ Future<Set<String>> verifiedOfflineMusicQueueIds({
       session: session,
       videos: videos,
       isCurrent: isCurrent,
-      verifyDeviceFiles: true);
+      verifyDeviceFiles: true,
+      sourceAccount: sourceAccount);
   return resolved.nonNulls.map(playbackQueueId).toSet();
 }

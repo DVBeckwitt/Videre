@@ -7,9 +7,11 @@ import '../../../downloads/models/downloaded_video.dart';
 import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../network/activity_instance_route.dart';
 import '../../../player/models/playback_queue.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
+import '../../../playlists/models/playlist_reference.dart';
 import '../../../settings/models/db/server.dart';
 import '../../../videos/models/ided_video.dart';
 import '../../../videos/models/video.dart';
@@ -43,9 +45,53 @@ bool _canDownload(Video row, Server server) {
       !DownloadedVideo.isSafeFileId(row.videoId)) {
     return false;
   }
+  final bound = row.watchSource;
+  if (bound != null && bound.resolve(db)?.accountId != server.accountId) {
+    return false;
+  }
   final connection = row.playbackConnection ?? row.backendPlayback;
-  return (connection == null || connection.matchesConnection(server)) &&
+  return (connection == null ||
+          cachedMusicOwner(connection.preferredServer) ==
+              cachedMusicOwner(server)) &&
       db.getDownloadByVideoId(row.videoId) == null;
+}
+
+Server? _savedQueueAccount(Server account) {
+  final key = cachedMusicOwner(account);
+  if (key == null) return null;
+  final saved = db.getAccount(account.accountId);
+  return saved != null && key == cachedMusicOwner(saved) ? saved : null;
+}
+
+Future<Server?> _queueAccount(
+    PlayerCubit player, List<IdedVideo> entries, AppState session) async {
+  final reference = player.playlistReference;
+  try {
+    final owner = db.forProfile(session.profileId);
+    if (reference?.kind == PlaylistSourceKind.account) {
+      return reference!.resolveServer(owner);
+    }
+    final playing = player.state.currentlyPlaying;
+    for (final row in [
+      if (playing != null) playing,
+      ...entries.whereType<Video>()
+    ]) {
+      if (row.watchSource case final bound?) return bound.resolve(owner);
+      final connection = row.playbackConnection ?? row.backendPlayback;
+      if (connection != null) {
+        return _savedQueueAccount(connection.preferredServer);
+      }
+      if (CachedMusicPlayback.of(row) case final cached?) {
+        return (await owner.getServers())
+            .where((account) => cachedMusicOwner(account) == cached.owner)
+            .firstOrNull;
+      }
+    }
+    return ActivityInstanceRoute.primaryFor(
+        owner, InstanceActivity.music, session.server);
+  } on StateError {
+    return null;
+  }
 }
 
 Future<void> showMusicQueueOptions(BuildContext context,
@@ -69,12 +115,14 @@ Future<void> showMusicQueueOptions(BuildContext context,
         showPrepare: showPrepare,
         isCurrent: isCurrent,
         savedQueues: () => showMusicSavedQueues(context),
-        download: (entries, songs) async {
+        download: (entries, songs, owner) async {
           bool current() =>
-              isCurrent() && listEquals(entries, _upcoming(player));
+              isCurrent() &&
+              listEquals(entries, _upcoming(player)) &&
+              _savedQueueAccount(owner) != null;
           if (!current()) return;
           await MusicLibraryActions.download(context, songs,
-              inPlayer: true, upcomingQueue: true, canDownload: current);
+              inPlayer: true, queueOwner: owner, canDownload: current);
         },
       ),
     ),
@@ -95,7 +143,7 @@ class _QueueOptions extends StatefulWidget {
   final bool showPrepare;
   final bool Function() isCurrent;
   final Future<void> Function() savedQueues;
-  final Future<void> Function(List<IdedVideo>, List<Video>) download;
+  final Future<void> Function(List<IdedVideo>, List<Video>, Server) download;
 
   @override
   State<_QueueOptions> createState() => _QueueOptionsState();
@@ -105,7 +153,8 @@ class _QueueOptionsState extends State<_QueueOptions>
     with WidgetsBindingObserver {
   List<IdedVideo>? _checked;
   List<DownloadedVideo>? _downloads;
-  Future<Set<String>>? _probe;
+  AppState? _session;
+  Future<({Server? owner, Set<String> offline})>? _probe;
 
   @override
   void initState() {
@@ -137,17 +186,28 @@ class _QueueOptionsState extends State<_QueueOptions>
     if (!current) {
       _checked = null;
       _probe = null;
-    } else if (!listEquals(_checked, entries) ||
+    } else if (_session?.sessionRevision != session.sessionRevision ||
+        _session?.server != session.server ||
+        !listEquals(_checked, entries) ||
         !listEquals(_downloads, downloads)) {
+      _session = session;
       _checked = entries;
       _downloads = downloads;
-      _probe = Future.microtask(() => verifiedOfflineMusicQueueIds(
-            database: db,
-            session: session,
-            entries: entries,
-            isCurrent: () =>
-                mounted && identical(_checked, entries) && widget.isCurrent(),
-          ));
+      _probe = Future.microtask(() async {
+        bool stillCurrent() =>
+            mounted && identical(_checked, entries) && widget.isCurrent();
+        if (!stillCurrent()) return (owner: null, offline: <String>{});
+        final owner = await _queueAccount(player, entries, session);
+        if (!stillCurrent()) return (owner: null, offline: <String>{});
+        final offline = await verifiedOfflineMusicQueueIds(
+          database: db,
+          session: session,
+          entries: entries,
+          sourceAccount: owner,
+          isCurrent: stillCurrent,
+        );
+        return (owner: owner, offline: offline);
+      });
     }
     return PlayerModalBackHandler(
       priority: 5,
@@ -170,13 +230,14 @@ class _QueueOptionsState extends State<_QueueOptions>
                 },
               ),
             ),
-          FutureBuilder<Set<String>>(
+          FutureBuilder<({Server? owner, Set<String> offline})>(
             future: _probe,
             builder: (context, snapshot) {
-              final ready = snapshot.connectionState == ConnectionState.done
+              final result = snapshot.connectionState == ConnectionState.done
                   ? snapshot.data
                   : null;
-              final source = session.server;
+              final ready = result?.offline;
+              final source = result?.owner;
               final songs = <Video>[
                 if (current &&
                     !widget.television &&
@@ -209,7 +270,7 @@ class _QueueOptionsState extends State<_QueueOptions>
                             listEquals(entries, _upcoming(player))) {
                           final download = widget.download;
                           Navigator.pop(
-                              context, () => download(entries, songs));
+                              context, () => download(entries, songs, source!));
                         }
                       },
               );

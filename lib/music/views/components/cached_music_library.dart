@@ -8,6 +8,7 @@ import '../../../app/states/app.dart';
 import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../network/activity_instance_route.dart';
 import '../../../player/states/player.dart';
 import '../../../settings/models/db/server.dart';
 import '../../../utils.dart' show prettyDurationCustom;
@@ -115,7 +116,9 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
           state.profileId == database.profileId &&
           state.profileId == server.profileId &&
           state.sessionRevision == session.sessionRevision &&
-          state.server == server;
+          ActivityInstanceRoute.primaryFor(
+                  db, InstanceActivity.music, state.server) ==
+              server;
     };
   }
 
@@ -359,7 +362,9 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
         selected.every((song) => _selection.contains(_songId(song)));
 
     return MusicSongSelectionBar(
-      selected: [for (final song in selected) song.playbackEntry(owner)],
+      selected: [
+        for (final song in selected) song.playbackEntry(owner, server: server)
+      ],
       allSelected: _selection.allSelected(ids),
       onToggleAll: _checking || songs.isEmpty
           ? null

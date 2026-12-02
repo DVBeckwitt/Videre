@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:bloc/bloc.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/download_failure.dart';
 import 'package:clipious/downloads/services/download_recovery.dart';
@@ -13,6 +14,8 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/services/media_companion_downloads.dart';
 import 'package:clipious/utils/interfaces/db.dart';
+import 'package:clipious/utils/video_post_processing.dart'
+    show privateVideoString;
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/services/download_audio_tracks.dart';
@@ -22,23 +25,35 @@ part 'download_modal_sheet.freezed.dart';
 
 class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
   final Video video;
+  final bool lockVideoOnly;
   late final IDbClient _source;
   late final IDbClient _owner;
   late final Service _client;
-  late final Future<Server> _account;
+  late final Future<DownloadSourcePlan> _sourcePlan;
+  late final bool _requiresSelectedAccount;
   final _token = CancelToken();
   DownloadRecovery? _loadedRecovery;
+  DownloadSourcePlan? transferPlan;
+  Server? get account => _loadedRecovery?.account;
   bool _pending = false;
   Video? _metadata;
   bool _hasProgressiveAudio = false;
   DownloadFailureDetails? _failure;
   DownloadFailureDetails? get failure => _failure;
 
-  DownloadModalSheetCubit(super.initialState, this.video) {
+  DownloadModalSheetCubit(super.initialState, this.video,
+      {DownloadSourcePlan? sourcePlan, this.lockVideoOnly = false}) {
     _source = db;
     _owner = db.forProfile(db.profileId);
     _client = service;
-    _account = _owner.getCurrentlySelectedServer();
+    _requiresSelectedAccount = sourcePlan == null &&
+        !video.canRoutePublicly &&
+        video.watchSource == null &&
+        video.playbackConnection == null &&
+        video.backendPlayback == null;
+    _sourcePlan = sourcePlan == null
+        ? Future.sync(() => DownloadSourcePlan.forVideo(_owner, video))
+        : Future.value(sourcePlan);
     unawaited(init());
   }
 
@@ -49,13 +64,16 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
       db.profileId == _owner.profileId;
 
   bool _isCurrentAccount(Server account) =>
-      _current && _owner.getAccount(account.accountId)?.inUse == true;
+      _current &&
+      (!_requiresSelectedAccount ||
+          _owner.getAccount(account.accountId)?.inUse == true);
 
   Future<bool> canStartDownload() async {
     try {
-      if (!_isCurrentAccount(await _account)) return false;
       final recovery = _loadedRecovery;
-      if (recovery == null) return false;
+      if (recovery == null || !_isCurrentAccount(recovery.account)) {
+        return false;
+      }
       recovery.checkCurrent();
       return true;
     } catch (_) {
@@ -67,15 +85,21 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
     if (_pending || !_current) return;
     _pending = true;
     _loadedRecovery = null;
+    transferPlan = null;
     _failure = null;
     var stage = DownloadFailureReason.metadata;
     emit(state.copyWith(loading: true, failed: false, retryAt: null));
     Server? account;
     try {
-      final selected = account = await _account;
+      final plan = await _sourcePlan;
+      final selected = account = plan.accountAt(_owner, plan.startIndex);
+      if (selected == null) {
+        throw StateError('The download instance is unavailable.');
+      }
       if (!_isCurrentAccount(selected)) return;
-      final recovery =
-          await DownloadRecovery.start(_client, _owner, selected, _token);
+      final recovery = await DownloadRecovery.start(
+          _client, _owner, selected, _token,
+          plan: plan, sourceIndex: plan.startIndex);
       void checkSelected() {
         if (!_isCurrentAccount(selected)) {
           throw StateError('The selected download account changed.');
@@ -83,61 +107,82 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
         recovery.checkCurrent();
       }
 
-      final (vid, audioTrackDiscoveryFailed, hasProgressiveAudio) =
-          await recovery.run((route) async {
-        stage = DownloadFailureReason.metadata;
-        checkSelected();
-        var vid = await _client.getDownloadVideo(video.videoId,
-            route: route, checkCurrent: checkSelected);
-        checkSelected();
-        stage = DownloadFailureReason.formats;
-        bool admitsCompanion(Uri target) =>
-            mediaCompanionDownloadConsentOrigin(_owner, route.server, target) !=
-            null;
-        vid = vid.copyWith(
-            adaptiveFormats: vid.adaptiveFormats
-                ?.where((format) =>
-                    downloadMediaUrl(format.url, route.server,
-                        admitsCompanion: admitsCompanion) !=
-                    null)
-                .toList());
-        var discoveryFailed = false;
-        try {
-          vid = await loadDownloadAudioTracks(vid, route.server,
-              client: _client.httpClient,
-              admitsCompanion: admitsCompanion,
-              checkCurrent: checkSelected);
-        } catch (error) {
-          // Instance-wide cooldowns and gateway refusals apply to the download
-          // too, even if the original metadata has a playable audio track.
-          if (error is InvidiousServiceError &&
-              (error.isGatewayAccessFailure ||
-                  error.isRateLimited ||
-                  error.retryAfterIsInvalid ||
-                  (error.retryAfter ?? Duration.zero) > Duration.zero)) {
-            rethrow;
-          }
-          if (DownloadFormats(vid.adaptiveFormats).audioContainer == null) {
-            rethrow;
-          }
-          discoveryFailed = true;
-        }
-        checkSelected();
-        final hasAdaptiveAudio =
-            DownloadFormats(vid.adaptiveFormats).audioContainer != null;
-        final hasProgressiveAudio = !hasAdaptiveAudio &&
-            progressiveDownloadAudio(vid, route.server,
-                    admitsCompanion: admitsCompanion) !=
+      var sourceCanChange = true;
+      final (
+        vid,
+        audioTrackDiscoveryFailed,
+        hasProgressiveAudio
+      ) = await recovery.run(
+          (route) async {
+            stage = DownloadFailureReason.metadata;
+            checkSelected();
+            var vid = await _client.getDownloadVideo(video.videoId,
+                route: route, checkCurrent: checkSelected);
+            checkSelected();
+            if (vid.hasRestrictedDownloadVisibility ||
+                vid.title == privateVideoString) {
+              sourceCanChange = false;
+            }
+            stage = DownloadFailureReason.formats;
+            bool admitsCompanion(Uri target) =>
+                mediaCompanionDownloadConsentOrigin(
+                    _owner, route.server, target) !=
                 null;
-        if (!hasAdaptiveAudio && !hasProgressiveAudio) {
-          throw const DownloadFormatsUnavailable();
-        }
-        return (vid, discoveryFailed, hasProgressiveAudio);
-      }, onWaiting: (retryAt) {
-        if (_isCurrentAccount(selected)) emit(state.copyWith(retryAt: retryAt));
-      });
+            vid = vid.copyWith(
+                adaptiveFormats: vid.adaptiveFormats
+                    ?.where((format) =>
+                        downloadMediaUrl(format.url, route.server,
+                            admitsCompanion: admitsCompanion) !=
+                        null)
+                    .toList());
+            var discoveryFailed = false;
+            try {
+              vid = await loadDownloadAudioTracks(vid, route.server,
+                  client: _client.httpClient,
+                  admitsCompanion: admitsCompanion,
+                  checkCurrent: checkSelected);
+            } catch (error) {
+              // Instance-wide cooldowns and gateway refusals apply to the download
+              // too, even if the original metadata has a playable audio track.
+              if (error is InvidiousServiceError &&
+                  (error.isGatewayAccessFailure ||
+                      error.isRateLimited ||
+                      error.retryAfterIsInvalid ||
+                      (error.retryAfter ?? Duration.zero) > Duration.zero)) {
+                rethrow;
+              }
+              if (DownloadFormats(vid.adaptiveFormats).audioContainer == null) {
+                rethrow;
+              }
+              discoveryFailed = true;
+            }
+            checkSelected();
+            final hasAdaptiveAudio =
+                DownloadFormats(vid.adaptiveFormats).audioContainer != null;
+            final hasProgressiveAudio = !hasAdaptiveAudio &&
+                progressiveDownloadAudio(vid, route.server,
+                        admitsCompanion: admitsCompanion) !=
+                    null;
+            if (!hasAdaptiveAudio && !hasProgressiveAudio) {
+              throw const DownloadFormatsUnavailable();
+            }
+            if (lockVideoOnly &&
+                DownloadFormats(vid.adaptiveFormats).videoOptions().isEmpty) {
+              throw const DownloadFormatsUnavailable();
+            }
+            return (vid, discoveryFailed, hasProgressiveAudio);
+          },
+          canSwitchInstance: () => sourceCanChange,
+          onWaiting: (retryAt) {
+            if (_isCurrentAccount(selected)) {
+              emit(state.copyWith(retryAt: retryAt));
+            }
+          });
       checkSelected();
       _loadedRecovery = recovery;
+      transferPlan = sourceCanChange
+          ? plan.startingAt(recovery.sourceIndex)
+          : plan.stayingAt(recovery.sourceIndex);
 
       _metadata = vid;
       _hasProgressiveAudio = hasProgressiveAudio;
@@ -168,6 +213,36 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
     }
   }
 
+  DownloadContainer? get resolvedContainer {
+    final formats = DownloadFormats(_metadata?.adaptiveFormats,
+        audioTrackId: state.audioTrackId);
+    final selected =
+        formats.videoFor(state.quality, container: state.container);
+    return state.container ??
+        (state.audioOnly
+            ? formats.audioContainer ??
+                (_hasProgressiveAudio ? DownloadContainer.mp4 : null)
+            : selected == null
+                ? null
+                : DownloadContainer.forVideo(selected));
+  }
+
+  String? get renditionSelection {
+    final container = resolvedContainer;
+    if (container == null) return null;
+    final formats = DownloadFormats(_metadata?.adaptiveFormats,
+        audioTrackId: state.audioTrackId);
+    return downloadRenditionSelection(
+        container,
+        state.audioOnly
+            ? null
+            : formats.videoFor(state.quality, container: container),
+        formats.audioFor(container),
+        state.captions
+            .where((caption) => caption.label == state.captionLabel)
+            .firstOrNull);
+  }
+
   void cancel() => _token.cancel();
 
   @override
@@ -177,7 +252,7 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
   }
 
   void setAudioOnly(bool value) {
-    if (!_current || (!value && !canSelectVideo)) return;
+    if (!_current || lockVideoOnly || (!value && !canSelectVideo)) return;
     emit(state.copyWith(
         audioOnly: value, captionLabel: value ? null : state.captionLabel));
     _refreshFormats();

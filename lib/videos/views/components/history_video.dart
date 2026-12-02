@@ -8,11 +8,14 @@ import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
+import 'package:clipious/videos/views/components/video_thumbnail.dart';
 
 import '../../../utils/views/components/placeholders.dart';
 import '../../states/history.dart';
+import '../../models/watch_video_selection.dart';
 
 Future<void> openHistoryEntry(
     BuildContext context, HistorySource source, Video video,
@@ -35,10 +38,13 @@ Future<void> openHistoryEntry(
   }
   if (!music) {
     final router = AutoRouter.of(context);
+    final selection = WatchVideoSelection.fromVideo(video);
     if (television) {
-      await router.push(TvVideoRoute(videoId: video.videoId));
+      await router
+          .push(TvVideoRoute(videoId: video.videoId, selection: selection));
     } else {
-      await router.push(VideoRoute(videoId: video.videoId));
+      await router
+          .push(VideoRoute(videoId: video.videoId, selection: selection));
     }
     return;
   }
@@ -57,32 +63,40 @@ class HistoryVideoView extends StatelessWidget {
   final String videoId;
   final VoidCallback? onLongPress;
   final HistorySource source;
+  final Server? historyAccount;
 
   const HistoryVideoView(
       {super.key,
       required this.videoId,
       this.onLongPress,
-      this.source = HistorySource.device});
+      this.source = HistorySource.device,
+      this.historyAccount});
 
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
-      create: (context) =>
-          HistoryItemCubit(HistoryItemState(videoId: videoId), source: source),
+      create: (context) => HistoryItemCubit(HistoryItemState(videoId: videoId),
+          source: source, historyAccount: historyAccount),
       child: BlocBuilder<HistoryItemCubit, HistoryItemState>(
           builder: (context, state) {
+        final cached = state.cachedVid?.toVideo();
+        final video = cached == null || source != HistorySource.server
+            ? cached
+            : WatchVideoSelection.bind(cached, historyAccount);
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onLongPress: onLongPress,
           child: AnimatedCrossFade(
             firstChild: const CompactVideoPlaceHolder(),
-            secondChild: state.cachedVid != null
-                ? CompactVideo(
-                    musicArtwork: source == HistorySource.music,
-                    onTap: () => openHistoryEntry(
-                        context, source, state.cachedVid!.toVideo(),
-                        television: false),
-                    video: state.cachedVid?.toVideo(),
+            secondChild: video != null
+                ? WatchArtworkScope(
+                    video: video,
+                    child: CompactVideo(
+                      musicArtwork: source == HistorySource.music,
+                      onTap: () => openHistoryEntry(context, source, video,
+                          television: false),
+                      video: video,
+                    ),
                   )
                 : const CompactVideoPlaceHolder(),
             crossFadeState: state.loading

@@ -39,13 +39,16 @@ import 'package:clipious/music/views/components/music_starter_artists.dart';
 import 'package:clipious/music/views/components/music_track_results.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
 import 'package:clipious/music/views/screens/music.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart' show PlayerCubit;
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/recommendations/views/recommendation_settings.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/interfaces/db.dart';
@@ -81,6 +84,14 @@ class _MusicHomePageState extends State<MusicHomePage> {
   final _loading = _DiscoveryLoading();
   final _songSelection = MusicDiscoverySelectionOwner();
 
+  @override
+  void initState() {
+    super.initState();
+    InstanceActivityPreferences.revision.addListener(_instanceChanged);
+  }
+
+  void _instanceChanged() => setState(() {});
+
   void _showDiscovery() {
     final target = _discovery.currentContext;
     if (target != null) Scrollable.ensureVisible(target);
@@ -88,6 +99,7 @@ class _MusicHomePageState extends State<MusicHomePage> {
 
   @override
   void dispose() {
+    InstanceActivityPreferences.revision.removeListener(_instanceChanged);
     _scroll.dispose();
     _loading.dispose();
     _songSelection.dispose();
@@ -103,6 +115,9 @@ class _MusicHomePageState extends State<MusicHomePage> {
       return state != null &&
           (state.isPip || (!state.isHidden && !state.isMini));
     });
+    final session = context.watch<AppCubit>().state;
+    final source = ActivityInstanceRoute.primaryFor(
+        db, InstanceActivity.music, session.server);
     final home = TickerMode(
       enabled: !covered,
       child: MusicDiscoverySelectionScope(
@@ -122,11 +137,15 @@ class _MusicHomePageState extends State<MusicHomePage> {
                       },
               ),
               const MusicStarterArtistsSection(),
-              const MusicRecommendationShelves(),
+              KeyedSubtree(
+                  key: ValueKey(('recommendations', source?.hashCode)),
+                  child: const MusicRecommendationShelves()),
               const _SnoozedSongs(),
               _SavedSongs(onLibrary: widget.onLibrary),
               freshShelves,
-              const _MusicExplore(),
+              KeyedSubtree(
+                  key: ValueKey(('explore', source?.hashCode)),
+                  child: const _MusicExplore()),
               KeyedSubtree(key: _discovery, child: songs),
             ],
           ),
@@ -698,12 +717,15 @@ class _DiscoverySession {
   final AppState app;
   final IDbClient database;
   final SocksProxyConfig proxy;
+  final Server? musicServer;
   final String country;
   final String filters;
 
   _DiscoverySession(this.app)
       : database = db,
         proxy = NetworkProxy.instance.config,
+        musicServer = ActivityInstanceRoute.primaryFor(
+            db, InstanceActivity.music, app.server),
         country = db.getSettings(browsingCountry)?.value ?? 'US',
         filters = jsonEncode([
           for (final filter in db.getAllFilters())
@@ -713,6 +735,7 @@ class _DiscoverySession {
   bool sameConnection(_DiscoverySession other) =>
       identical(database, other.database) &&
       !_sessionChanged(app, other.app) &&
+      musicServer == other.musicServer &&
       identical(proxy, other.proxy);
 
   bool matches(_DiscoverySession other) =>
@@ -721,7 +744,7 @@ class _DiscoverySession {
       filters == other.filters;
 
   bool get eligible =>
-      app.server != null &&
+      musicServer != null &&
       _sameSession(app, app) &&
       !NetworkProxy.instance.isChanging;
 }
@@ -811,7 +834,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
 
   void _pause(InvidiousServiceError error) {
     _pauseFailure = error;
-    final delay = error.localRetryAfterFor(_session?.app.server?.url);
+    final delay = error.localRetryAfterFor(_session?.musicServer?.url);
     if (delay == null || delay <= Duration.zero) return;
     _cooldown?.cancel();
     _cooldown = Timer(delay, () {
@@ -1004,7 +1027,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     context.watch<SettingsCubit?>();
     final session = _DiscoverySession(context.watch<AppCubit>().state);
     if (_session?.matches(session) != true) {
-      if (_session?.app.server != session.app.server ||
+      if (_session?.musicServer != session.musicServer ||
           !identical(_session?.proxy, session.proxy) ||
           _session?.app.profileId != session.app.profileId) {
         _clearPause();
@@ -1460,7 +1483,7 @@ class _MusicExploreState extends State<_MusicExplore>
     bool current() => visit == _visit && _same(session) && _visible;
     void stopBatch(InvidiousServiceError error) {
       if (!current() || !musicDiscoveryMustStop(error)) return;
-      if (error.localRetryAfterFor(session.app.server?.url) case final delay?
+      if (error.localRetryAfterFor(session.musicServer?.url) case final delay?
           when delay > Duration.zero) {
         _retryAfter = DateTime.now().add(delay);
       }
@@ -1861,7 +1884,7 @@ class _FreshSelectionState extends State<_FreshSelection>
           _failure = error;
         }
         if (error is InvidiousServiceError && musicDiscoveryMustStop(error)) {
-          final delay = error.localRetryAfterFor(session.app.server?.url);
+          final delay = error.localRetryAfterFor(session.musicServer?.url);
           if (delay != null && delay > Duration.zero) {
             _cooldown?.cancel();
             _cooldown = Timer(delay, () {

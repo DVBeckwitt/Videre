@@ -225,17 +225,14 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       return MusicPreparationStatus.offline;
     }
     if (entry is! Video) return MusicPreparationStatus.failed;
-    final selected = await database.getCurrentlySelectedServer();
-    final route = BackendPlayback(selected);
-    bool current() {
-      final active = database.getAccount(selected.accountId);
-      return token.isCurrent &&
-          _canPrepare &&
-          identical(db, database) &&
-          active != null &&
-          active.inUse &&
-          route.matches(active);
-    }
+    final activity = await _activityFor(entry, database);
+    if (activity == null) return MusicPreparationStatus.deferred;
+    final selected = activity.primary;
+    bool current() =>
+        token.isCurrent &&
+        _canPrepare &&
+        identical(db, database) &&
+        activity.isCurrentPrimary();
 
     if (!current()) return MusicPreparationStatus.deferred;
     final explicit = CachedMusicPlayback.of(entry);
@@ -353,8 +350,13 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     if (!_mayWarm(token)) return _waiting;
     final song = _song(entry);
     final database = db;
-    final selected = await database.getCurrentlySelectedServer();
-    if (!_mayWarm(token) || !identical(database, db)) return _waiting;
+    if (entry is! Video) return MusicPreparationStatus.deferred;
+    final activity = await _activityFor(entry, database);
+    if (activity == null ||
+        !activity.isCurrentPrimary() ||
+        !_mayWarm(token) ||
+        !identical(database, db)) return _waiting;
+    final selected = activity.primary;
     try {
       song.speculativeMetadata = true;
       try {
@@ -370,13 +372,13 @@ extension _RollingMusic on _AdjacentMusicPreparation {
             classifyMusicAlternateFailure(error) ==
                 MusicAlternateUploadStatus.exhausted;
         if (!missing ||
-            entry is! Video ||
             (song.source is Video &&
                 (song.source as Video).playbackSourceId
                     is MusicAlternateUpload)) rethrow;
         bool current() =>
             _mayWarm(token) &&
             identical(db, database) &&
+            activity.isCurrentPrimary() &&
             identical(_songs[playbackQueueId(entry)], song);
         if (!current()) return _waiting;
         final match = await musicCatalogService.prepareAlternateUpload(entry,

@@ -46,6 +46,7 @@ class AudioPlayer extends StatelessWidget {
                 const SizedBox.shrink()
             else if (video case final source?)
               VideoThumbnailView(
+                playbackSource: source.playbackConnection,
                 images: source.deArrowThumbnailUrl == null
                     ? source.videoThumbnails
                     : null,

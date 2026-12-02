@@ -408,6 +408,7 @@ class _FlowCommentsPreview extends StatelessWidget {
     final blurPreview = context
         .select((SettingsCubit cubit) => cubit.state.hideCommentsByDefault);
     return BlocProvider(
+      key: ValueKey((video.videoId, video.playbackSourceId, video.watchSource)),
       create: (_) => CommentsCubit(
         CommentsState.init(video: video, source: 'youtube', sortBy: 'top'),
       ),

@@ -6,7 +6,10 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/network/youtube_privacy.dart';
+import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/invidious_image.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/states/thumbnail.dart';
@@ -43,6 +46,8 @@ class Thumbnail extends StatelessWidget {
   /// Keep on-screen Music artwork in the owning profile's catalog cache.
   final bool musicArtwork;
 
+  final BackendPlayback? playbackSource;
+
   const Thumbnail(
       {super.key,
       this.child,
@@ -53,6 +58,7 @@ class Thumbnail extends StatelessWidget {
       this.useInvidiousProxy = true,
       this.instanceOnly = false,
       this.musicArtwork = false,
+      this.playbackSource,
       required this.decoration,
       this.width,
       this.height});
@@ -64,7 +70,23 @@ class Thumbnail extends StatelessWidget {
         (!musicArtwork || (images ?? thumbnails ?? const []).isEmpty)) {
       return _build(context, null);
     }
-    return SelectedServerBuilder(builder: _build);
+    if (playbackSource case final route?) {
+      return ListenableBuilder(
+          listenable: InstanceActivityPreferences.revision,
+          builder: (context, _) =>
+              _build(context, route.isAdmitted(db) ? route.server : null));
+    }
+    if (!musicArtwork ||
+        context.dependOnInheritedWidgetOfExactType<ServerScope>() != null) {
+      return SelectedServerBuilder(builder: _build);
+    }
+    return SelectedServerBuilder(
+        builder: (context, selected) => ListenableBuilder(
+            listenable: InstanceActivityPreferences.revision,
+            builder: (context, _) => _build(
+                context,
+                ActivityInstanceRoute.primaryFor(
+                    db, InstanceActivity.music, selected))));
   }
 
   Widget _build(BuildContext context, Server? owner) {

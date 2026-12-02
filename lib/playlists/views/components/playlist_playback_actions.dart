@@ -5,6 +5,7 @@ import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/views/components/add_to_queue_button.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -329,7 +330,8 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
     {Future<void> Function()? onRemove}) async {
   final locals = AppLocalizations.of(context)!;
   final player = context.read<PlayerCubit>();
-  final canQueue = context.read<PlaylistCubit>().canPlayEntries &&
+  final playlist = context.read<PlaylistCubit>();
+  final canQueue = playlist.canPlayEntries &&
       !video.filtered &&
       !video.filterHide &&
       video.isUpcoming != true;
@@ -344,19 +346,24 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
           ListTile(
             leading: const Icon(Icons.info_outline),
             title: Text(locals.playlistViewDetails),
-            onTap: () {
+            onTap: () async {
               Navigator.of(sheetContext).pop();
-              AutoRouter.of(context)
-                  .push(VideoRoute(videoId: video.videoId, playNow: false));
+              final entry = await playlist.prepareWatchEntry(video);
+              if (entry == null || !context.mounted) return;
+              AutoRouter.of(context).push(VideoRoute(
+                  videoId: entry.videoId,
+                  playNow: false,
+                  selection: WatchVideoSelection.fromVideo(entry)));
             },
           ),
           ListTile(
             enabled: canQueue,
             leading: const Icon(Icons.playlist_add),
             title: Text(locals.addToQueueList),
-            onTap: () {
+            onTap: () async {
               Navigator.of(sheetContext).pop();
-              player.queueVideos([video]);
+              final entry = await playlist.prepareWatchEntry(video);
+              if (entry != null && context.mounted) player.queueVideos([entry]);
             },
           ),
           if (onRemove != null)

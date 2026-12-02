@@ -10,12 +10,14 @@ import 'package:clipious/videos/models/ided_video.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 
 import '../../utils/models/image_object.dart';
+import '../../utils/video_post_processing.dart' show privateVideoString;
 import 'adaptive_format.dart';
 import 'caption.dart';
 import 'format_stream.dart';
 import 'music_metadata.dart';
 import 'storyboard.dart';
 import 'video_chapter.dart';
+import 'watch_video_selection.dart';
 
 part 'video.freezed.dart';
 part 'video.g.dart';
@@ -98,6 +100,10 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       @Default(false) bool allowRatings,
       double? rating,
       bool? isListed,
+      // A credential-free account binding from Videre's originating context.
+      // API metadata cannot set or replace it.
+      @JsonKey(includeFromJson: false, includeToJson: false)
+      WatchVideoAccount? watchSource,
       bool? liveNow,
       String? hlsUrl,
       @JsonKey(fromJson: _parseAdaptiveFormats)
@@ -158,6 +164,12 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
 
   bool get hasRestrictedDownloadVisibility =>
       isListed == false || paid == true || premium == true;
+
+  bool get canRoutePublicly =>
+      watchSource == null &&
+      isListed == true &&
+      !hasRestrictedDownloadVisibility &&
+      title != privateVideoString;
 
   factory Video.fromJson(Map<String, Object?> json) =>
       _restoreMusicArtwork(_$VideoFromJson(json));
@@ -327,10 +339,18 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   Video preservingMusicMetadataFrom(Video source) {
     final music = source.musicMetadata;
     if (source.videoId != videoId) return this;
+    final account = source.watchSource ?? watchSource;
+    final listed =
+        isListed ?? (source.canRoutePublicly ? true : source.isListed);
     if (music == null) {
-      return queueEntryId == source.queueEntryId
+      return queueEntryId == source.queueEntryId &&
+              account == watchSource &&
+              listed == isListed
           ? this
-          : copyWith(queueEntryId: source.queueEntryId);
+          : copyWith(
+              queueEntryId: source.queueEntryId,
+              watchSource: account,
+              isListed: listed);
     }
     final labels = resolveMusicMetadata(music);
     var frames = videoThumbnails;
@@ -353,6 +373,8 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
     }
     return copyWith(
       queueEntryId: source.queueEntryId,
+      watchSource: account,
+      isListed: listed,
       musicMetadata: labels,
       title: labels.title,
       author: labels.artist,

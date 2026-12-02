@@ -14,7 +14,9 @@ import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
+import '../../../network/activity_instance_route.dart';
 import '../../../player/states/player.dart';
+import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../utils.dart' show prettyDurationCustom;
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../../videos/models/video.dart';
@@ -38,11 +40,17 @@ class _OfflineMusicPageState extends State<OfflineMusicPage> {
   bool _showCache = false;
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+      listenable: InstanceActivityPreferences.revision,
+      builder: (context, _) => _buildPage(context));
+
+  Widget _buildPage(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     final state = context.watch<AppCubit>().state;
     final cacheSupported = PlaybackCache.supported;
     final showCache = cacheSupported && _showCache;
+    final musicServer = ActivityInstanceRoute.primaryFor(
+        db, InstanceActivity.music, state.server);
     final session = (state.profileId, state.sessionRevision);
     final body = Column(
       crossAxisAlignment: CrossAxisAlignment.stretch,
@@ -75,10 +83,10 @@ class _OfflineMusicPageState extends State<OfflineMusicPage> {
                     state.sessionRecoveryRequired ||
                     state.profileId != db.profileId =>
               const Center(child: CircularProgressIndicator()),
-            AppState(:final server) when showCache => CachedMusicLibrary(
-                key: ValueKey((db, session, server?.accountId)),
+            _ when showCache => CachedMusicLibrary(
+                key: ValueKey((db, session, musicServer?.accountId)),
                 active: TickerMode.of(context),
-                server: server,
+                server: musicServer,
                 onPlay: isTv
                     ? (songs,
                         {required startIndex,
@@ -88,7 +96,10 @@ class _OfflineMusicPageState extends State<OfflineMusicPage> {
                         if (owner == null) return;
                         await MusicScreen.playTracks(
                           context,
-                          [for (final song in songs) song.playbackEntry(owner)],
+                          [
+                            for (final song in songs)
+                              song.playbackEntry(owner, server: server)
+                          ],
                           startIndex: startIndex,
                           queueTitle: queueTitle,
                         );

@@ -22,24 +22,30 @@ class MusicOfflinePolicy {
 
   final MusicQueueDownload? queueRequest;
 
+  /// The saved queue account of a new request. A legacy request used the job's
+  /// transfer account for both owners.
+  final String? queueAccountId;
+
   const MusicOfflinePolicy({
     this.quality = MusicOfflineQuality.highest,
     this.wifiOnly = false,
     this.removeSponsorSegments = true,
     this.queueRequest,
+    this.queueAccountId,
   });
 
   factory MusicOfflinePolicy.fromJson(Object? json) {
     if (json is! Map) {
       return const MusicOfflinePolicy(removeSponsorSegments: false);
     }
+    final queue = json['queueRequest'];
     return MusicOfflinePolicy(
       quality: MusicOfflineQuality.values.asNameMap()[json['quality']] ??
           MusicOfflineQuality.highest,
       wifiOnly: json['wifiOnly'] == true,
       // Queued jobs and playlist pins created before this choice saved full audio.
       removeSponsorSegments: json['removeSponsorSegments'] == true,
-      queueRequest: switch (json['queueRequest']) {
+      queueRequest: switch (queue) {
         null => null,
         {'sourceOwner': final String owner, 'order': final int order} => (
             sourceOwner: owner,
@@ -48,6 +54,12 @@ class MusicOfflinePolicy {
         // A malformed source binding cannot match an instance.
         _ => (sourceOwner: '', order: 0),
       },
+      queueAccountId: queue is Map && queue.containsKey('queueAccountId')
+          ? switch (queue['queueAccountId']) {
+              final String id => id,
+              _ => '',
+            }
+          : null,
     );
   }
 
@@ -58,7 +70,8 @@ class MusicOfflinePolicy {
         if (queueRequest case final request?)
           'queueRequest': {
             'sourceOwner': request.sourceOwner,
-            'order': request.order
+            'order': request.order,
+            if (queueAccountId case final id?) 'queueAccountId': id,
           },
       };
 
@@ -67,6 +80,7 @@ class MusicOfflinePolicy {
     bool? wifiOnly,
     bool? removeSponsorSegments,
     MusicQueueDownload? queueRequest,
+    String? queueAccountId,
   }) =>
       MusicOfflinePolicy(
         quality: quality ?? this.quality,
@@ -74,6 +88,7 @@ class MusicOfflinePolicy {
         removeSponsorSegments:
             removeSponsorSegments ?? this.removeSponsorSegments,
         queueRequest: queueRequest ?? this.queueRequest,
+        queueAccountId: queueAccountId ?? this.queueAccountId,
       );
 
   @override
@@ -82,9 +97,10 @@ class MusicOfflinePolicy {
       other.quality == quality &&
       other.wifiOnly == wifiOnly &&
       other.removeSponsorSegments == removeSponsorSegments &&
-      other.queueRequest == queueRequest;
+      other.queueRequest == queueRequest &&
+      other.queueAccountId == queueAccountId;
 
   @override
-  int get hashCode =>
-      Object.hash(quality, wifiOnly, removeSponsorSegments, queueRequest);
+  int get hashCode => Object.hash(
+      quality, wifiOnly, removeSponsorSegments, queueRequest, queueAccountId);
 }

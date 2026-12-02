@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../network/activity_instance_route.dart';
 import '../../network/media_companion.dart';
 import '../../network/network_proxy.dart';
 import '../../settings/models/db/server.dart';
@@ -173,6 +174,7 @@ class BackendPlayback {
   /// True for a player-side choice, including its bounded fallback attempts.
   final bool manualSelection;
   final bool isInstanceFallback;
+  final ActivityInstanceRoute? activityRoute;
 
   /// The attempt represented by this snapshot, independent of later retries.
   final int retryIndex;
@@ -180,19 +182,22 @@ class BackendPlayback {
   factory BackendPlayback(Server server,
       {BackendHealth? health,
       int backendRetries = PlaybackInstanceFallback.defaultBackendRetries,
-      IDbClient? reliabilityOwner}) {
+      IDbClient? reliabilityOwner,
+      ActivityInstanceRoute? activityRoute}) {
     final budget = _BackendRetryBudget(server, health,
         retries: backendRetries, reliabilityOwner: reliabilityOwner);
     final selected = server.backendSelector?.selectedValue(server);
     if (selected != null) budget.attempted.add(selected);
     return BackendPlayback._(
-        server, server, budget, NetworkProxy.instance.config);
+        server, server, budget, NetworkProxy.instance.config,
+        activityRoute: activityRoute);
   }
 
   factory BackendPlayback.manual(Server preferredServer, String? value,
       {BackendHealth? health,
       int backendRetries = PlaybackInstanceFallback.defaultBackendRetries,
-      IDbClient? reliabilityOwner}) {
+      IDbClient? reliabilityOwner,
+      ActivityInstanceRoute? activityRoute}) {
     final selector = preferredServer.backendSelector;
     if (selector == null) throw StateError('No backend selector is available');
     final selected = selector.withSelection(preferredServer, value);
@@ -201,7 +206,7 @@ class BackendPlayback {
     if (value != null) budget.attempted.add(value);
     return BackendPlayback._(
         preferredServer, selected, budget, NetworkProxy.instance.config,
-        manualSelection: true);
+        manualSelection: true, activityRoute: activityRoute);
   }
 
   factory BackendPlayback.instanceFallback(Server selected, Server target) =>
@@ -209,9 +214,20 @@ class BackendPlayback {
           NetworkProxy.instance.config,
           isInstanceFallback: true);
 
+  BackendPlayback nextInstance(Server target) => BackendPlayback._(
+      preferredServer,
+      target,
+      _BackendRetryBudget(target, null,
+          retries: _budget.limit, reliabilityOwner: _budget.reliabilityOwner),
+      _proxyConfiguration,
+      isInstanceFallback: true,
+      activityRoute: activityRoute);
+
   BackendPlayback._(
       this.preferredServer, this.server, this._budget, this._proxyConfiguration,
-      {this.manualSelection = false, this.isInstanceFallback = false})
+      {this.manualSelection = false,
+      this.isInstanceFallback = false,
+      this.activityRoute})
       : retryIndex = _budget.retries,
         _healthAttempt =
             _budget.health == null ? 0 : ++_budget.health!._attempt;
@@ -222,7 +238,9 @@ class BackendPlayback {
   /// A Watch details route can forward its fresh alternate once when playback
   /// begins. Queue entries and saved state cannot renew this admission.
   void allowInitialPlaybackHandoff() {
-    if (isInstanceFallback) _budget.initialPlaybackHandoff = true;
+    if (isInstanceFallback || activityRoute != null) {
+      _budget.initialPlaybackHandoff = true;
+    }
   }
 
   bool takeInitialPlaybackHandoff() {
@@ -237,6 +255,7 @@ class BackendPlayback {
         selector == null ||
         !selector.automaticFallback ||
         _budget.retries >= _budget.limit ||
+        activityRoute?.canRetrySameInstance == false ||
         NetworkProxy.instance.isChanging ||
         !identical(NetworkProxy.instance.config, _proxyConfiguration)) {
       return null;
@@ -280,14 +299,16 @@ class BackendPlayback {
       }
       final selected = owner.getAccount(preferredServer.accountId);
       if (selected == null ||
-          !selected.inUse ||
+          (activityRoute == null && !selected.inUse) ||
           !matchesPlaybackConnection(owner, selected)) {
         return;
       }
-      final account = isInstanceFallback
-          ? PlaybackInstanceFallback.admittedTarget(
-              owner, selected, PlaybackInstanceFallback.choiceId(owner, server))
-          : selected;
+      final account = activityRoute != null
+          ? activityRoute!.liveAccount(isInstanceFallback ? server : selected)
+          : isInstanceFallback
+              ? PlaybackInstanceFallback.admittedTarget(owner, selected,
+                  PlaybackInstanceFallback.choiceId(owner, server))
+              : selected;
       if (account == null) return;
       final selector = server.backendSelector;
       final value = selector?.selectedValue(server);
@@ -363,6 +384,7 @@ class BackendPlayback {
   /// Backup playback must still own the selected account and the
   /// separately authorized transport account on each admission.
   bool matchesPlaybackConnection(IDbClient owner, Server selected) {
+    if (activityRoute != null) return isAdmitted(owner);
     if (!isInstanceFallback) return matches(selected);
     if (!_matchesPreferred(selected) || NetworkProxy.instance.isChanging) {
       return false;
@@ -378,6 +400,28 @@ class BackendPlayback {
             trustedMediaCompanionOrigins(target));
   }
 
+  bool isAdmitted(IDbClient owner) {
+    if (owner.profileId != preferredServer.profileId ||
+        NetworkProxy.instance.isChanging ||
+        !identical(NetworkProxy.instance.config, _proxyConfiguration)) {
+      return false;
+    }
+    final activity = activityRoute;
+    if (activity != null) {
+      final target = isInstanceFallback ? server : preferredServer;
+      final saved = activity.liveAccount(target);
+      return saved != null &&
+          target.gatewayEnabled == saved.gatewayEnabled &&
+          _sameConnection(target, saved) &&
+          setEquals(trustedMediaCompanionOrigins(target),
+              trustedMediaCompanionOrigins(saved));
+    }
+    final selected = owner.getAccount(preferredServer.accountId);
+    return selected != null &&
+        selected.inUse &&
+        matchesPlaybackConnection(owner, selected);
+  }
+
   static bool _sameConnection(Server expected, Server current) =>
       expected.url == current.url &&
       expected.profileId == current.profileId &&
@@ -390,6 +434,7 @@ class BackendPlayback {
   BackendPlayback? next() {
     final value = _nextValue;
     if (value == null) return null;
+    if (activityRoute?.reserveSameInstanceRetry() == false) return null;
     // Reserve before awaiting anything, including a metadata request. Failed
     // attempts and repeated native error notifications cannot reset the limit.
     _budget.attempted.add(value);
@@ -397,7 +442,7 @@ class BackendPlayback {
     final nextServer = server.backendSelector!.withSelection(server, value);
     return BackendPlayback._(
         preferredServer, nextServer, _budget, _proxyConfiguration,
-        manualSelection: manualSelection);
+        manualSelection: manualSelection, activityRoute: activityRoute);
   }
 
   String get label {

@@ -7,6 +7,7 @@ import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
@@ -123,7 +124,8 @@ class _Downloads implements DownloadManagerCubit {
     String quality,
     MusicOfflinePolicy? musicPolicy,
     DownloadContainer? container,
-    Video? video
+    Video? video,
+    DownloadSourcePlan? sourcePlan,
   })>[];
 
   @override
@@ -137,14 +139,20 @@ class _Downloads implements DownloadManagerCubit {
       Video? video,
       DownloadContainer? container,
       String? audioTrackId,
-      String? captionLabel}) async {
+      String? captionLabel,
+      DownloadSourcePlan? sourcePlan,
+      bool publicContent = false,
+      Server? originatingAccount,
+      bool Function()? stillRequested,
+      String? renditionSelection}) async {
     calls.add((
       id: videoId,
       audioOnly: audioOnly,
       quality: quality,
       musicPolicy: musicPolicy,
       container: container,
-      video: video
+      video: video,
+      sourcePlan: sourcePlan,
     ));
     return acceptsDownload;
   }
@@ -338,6 +346,8 @@ void main() {
       title: 'Second song',
       musicMetadata: MusicMetadata(
           title: 'Second song', artist: 'Artist', album: 'Album'));
+  const downloadAccount = Server(
+      id: 'download-fixture', url: 'https://downloads.example', inUse: true);
   late Service previousService;
   late bool previousTv;
   late _App app;
@@ -540,6 +550,10 @@ void main() {
         ),
       ),
     ));
+  }
+
+  Future<void> saveDownloadAccount(WidgetTester tester) async {
+    await tester.runAsync(() => db.upsertServer(downloadAccount));
   }
 
   Widget songRow(Video video,
@@ -2230,6 +2244,7 @@ void main() {
 
   testWidgets('Music explains a Watch download conflict and preserves its row',
       (tester) async {
+    expect(await db.getServers(), isEmpty);
     final watch = DownloadedVideo(
         videoId: first.videoId,
         title: 'Watch video',
@@ -2256,6 +2271,37 @@ void main() {
     expect(downloads.destinationRequests, 0);
     expect(downloads.calls, isEmpty);
     expect(db.getDownloadByVideoId(first.videoId), watch);
+  });
+
+  testWidgets('an existing-only picker never enqueues a removed recording',
+      (tester) async {
+    final existing = DownloadedVideo(
+        videoId: first.videoId,
+        title: 'Downloaded song',
+        profileId: db.profileId,
+        downloadComplete: true,
+        audioOnly: true,
+        lengthSeconds: 20,
+        quality: 'audio');
+    await tester.runAsync(() => db.upsertDownload(existing));
+    final downloads = _Downloads();
+    await show(tester,
+        body: BlocProvider<DownloadManagerCubit>.value(
+          value: downloads,
+          child: const MusicLibraryActions(videos: [first]),
+        ));
+    await tester.tap(find.byTooltip('Music actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Download audio'));
+    await tester.pumpAndSettle();
+    expect(find.text('Download'), findsOneWidget);
+    await tester.runAsync(() => db.deleteDownload(existing));
+    await tester.tap(find.text('Download'));
+    await tester.pumpAndSettle();
+    expect(downloads.calls, isEmpty);
+    expect(downloads.destinationRequests, 0);
+    expect(find.text('No songs were added to the download queue.'),
+        findsOneWidget);
   });
 
   testWidgets(
@@ -2293,6 +2339,7 @@ void main() {
       final downloads = _Downloads();
       final library = MusicLibraryService.forProfile(db, db.profileId);
       if (action == 'Download audio') {
+        await saveDownloadAccount(tester);
         await tester.runAsync(() => MusicDownloadFormat.opus.save(db));
       }
       await show(tester,
@@ -3028,6 +3075,7 @@ void main() {
     ) async {
       final downloads = _Downloads();
       final saving = action == 'Save to playlist';
+      if (action == 'Download audio') await saveDownloadAccount(tester);
       if (saving) {
         await tester.runAsync(
           () => service.addVideoToPlaylist(
@@ -3108,6 +3156,7 @@ void main() {
     testWidgets(
         'reports the outcome of queuing an audio download ($acceptsDownload)',
         (tester) async {
+      await saveDownloadAccount(tester);
       final downloads = _Downloads(acceptsDownload: acceptsDownload);
       await show(tester,
           body: BlocProvider<DownloadManagerCubit>.value(
@@ -3127,6 +3176,9 @@ void main() {
         }).timeout(const Duration(seconds: 5));
       });
       expect(downloads.calls.single.id, first.videoId);
+      final plan = downloads.calls.single.sourcePlan!;
+      expect(plan.accountAt(db, plan.startIndex)?.accountId,
+          downloadAccount.accountId);
       expect(find.text(message), findsOneWidget);
     });
   }

@@ -100,6 +100,8 @@ class MusicPlaybackArtwork extends StatelessWidget {
           ? placeholder
           : Thumbnail(
               musicArtwork: true,
+              playbackSource:
+                  video?.playbackConnection ?? video?.backendPlayback,
               images: images,
               fallback: placeholder,
               artworkImageBuilder: artworkImageBuilder,

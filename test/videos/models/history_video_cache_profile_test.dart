@@ -7,6 +7,8 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
+import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -92,6 +94,40 @@ void main() {
 
     expect(loaded.toJson(), cached.toJson());
     expect(database.getLocalHistory().length, 1);
+  });
+
+  test('device history protects private provenance without exporting it',
+      () async {
+    const first = Server(url: 'https://same.example', id: 'one');
+    const second = Server(url: 'https://same.example', id: 'two');
+    await database.upsertServer(first);
+    await database.upsertServer(second);
+    const public = Video(videoId: 'ABCDEFGHIJK', isListed: true);
+    const restricted = Video(videoId: 'LMNOPQRSTUV', isListed: true);
+    final privateEntry =
+        HistoryVideoCache(restricted.videoId, 'Private', null, '')
+          ..rememberPlaybackSource(WatchVideoSelection.bind(restricted, first),
+              profileId: database.profileId);
+    final publicEntry = HistoryVideoCache(public.videoId, 'Public', null, '')
+      ..rememberPlaybackSource(public, profileId: database.profileId);
+    const section = PlaybackHistoryOrigin.video;
+    await database.recordPlaybackHistory(section, privateEntry);
+    await database.recordPlaybackHistory(section, publicEntry);
+    await database.useServer(second);
+
+    final original = database
+        .getPlaybackHistoryVideo(section, restricted.videoId)!
+        .toVideo();
+    expect(original.canRoutePublicly, isFalse);
+    expect(original.watchSource?.resolve(database)?.accountId, 'one');
+    final publicReplay =
+        database.getPlaybackHistoryVideo(section, public.videoId)!.toVideo();
+    expect(publicReplay.canRoutePublicly, isTrue);
+    final export = await database.exportBackup();
+    for (final entry in export.sections['videoHistory']!) {
+      expect(entry, isNot(contains('watchSource')));
+      expect(entry, isNot(contains('publicRecording')));
+    }
   });
 
   test(

@@ -4,6 +4,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/utils/states/item_list.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/settings/models/db/server.dart';
 
 import '../models/db/history_video_cache.dart';
 import '../models/video.dart';
@@ -74,7 +75,9 @@ class HistoryCubit extends Cubit<void> {
 
 class HistoryItemCubit extends Cubit<HistoryItemState> {
   final HistorySource source;
-  HistoryItemCubit(super.initialState, {this.source = HistorySource.device}) {
+  final Server? historyAccount;
+  HistoryItemCubit(super.initialState,
+      {this.source = HistorySource.device, this.historyAccount}) {
     onReady();
   }
 
@@ -90,7 +93,9 @@ class HistoryItemCubit extends Cubit<HistoryItemState> {
     final origin = source.origin;
     final cachedVid = origin == null
         ? await HistoryVideoCache.fromVideoIdToVideo(state.videoId,
-            cacheFetched: false)
+            cacheFetched: false,
+            historyAccount:
+                source == HistorySource.server ? historyAccount : null)
         : db.getPlaybackHistoryVideo(origin, state.videoId);
 
     if (!isClosed) {

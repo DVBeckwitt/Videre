@@ -11,6 +11,7 @@ import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 
 import '../../../videos/views/components/compact_video.dart';
 import 'download_failure_label.dart';
@@ -62,140 +63,172 @@ class DownloadedVideoView extends StatelessWidget {
   void openVideoSheet(BuildContext context) {
     final cubit = context.read<DownloadManagerCubit>();
     final locals = AppLocalizations.of(context)!;
+    final formatSource =
+        video.needsFormatChoice ? cubit.formatChoiceSource(video) : null;
     showSafeModalBottomSheet<void>(
       enableDrag: true,
       showDragHandle: true,
+      isScrollControlled: true,
       context: context,
       builder: (ctx) => SafeArea(
-        child: Column(mainAxisSize: MainAxisSize.min, children: [
-          if (!video.downloadComplete &&
-              !video.downloadFailed &&
-              !video.authenticationRequired)
-            BlocBuilder<DownloadManagerCubit, DownloadManagerState>(
-                bloc: cubit,
-                builder: (context, state) {
-                  final paused = state.pausedVideoIds.contains(video.videoId);
-                  final pauseAction = DownloadRetryAvailability(
-                    retryAt: paused ? cubit.retryAtFor(video) : null,
-                    builder: (_, waitUntil) => ListTile(
-                      enabled: waitUntil == null,
-                      leading: Icon(paused ? Icons.play_arrow : Icons.pause),
-                      title: Text(paused
-                          ? locals.resumeDownload
-                          : locals.pauseDownload),
-                      subtitle: waitUntil == null
-                          ? null
-                          : Text(locals.downloadResumeAfter(waitUntil)),
-                      onTap: waitUntil == null
-                          ? () {
-                              Navigator.of(ctx).pop();
-                              if (paused) {
-                                cubit.retryDownload(video);
-                              } else {
-                                cubit.pauseDownload(video);
-                              }
-                            }
-                          : null,
-                    ),
-                  );
-                  if (!state.waitingForSpaceFor(video)) return pauseAction;
-                  return Column(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      DownloadRetryAvailability(
-                        retryAt: cubit.retryAtFor(video),
-                        builder: (_, waitUntil) => ListTile(
-                          enabled: waitUntil == null,
-                          leading: const Icon(Icons.refresh),
-                          title: Text(locals.downloadCheckSpace),
-                          subtitle: Text(waitUntil == null
-                              ? locals.downloadFreeSpaceToResume
-                              : locals.downloadRetryAfter(waitUntil)),
-                          onTap: waitUntil == null
-                              ? () {
-                                  Navigator.of(ctx).pop();
-                                  cubit.retryDownload(video);
-                                }
-                              : null,
-                        ),
-                      ),
-                      pauseAction,
-                    ],
-                  );
-                }),
-          if (video.downloadFailed || video.authenticationRequired)
-            ListTile(
-              leading: const Icon(Icons.refresh),
-              title: Text(locals.retry),
-              subtitle: Text(downloadFailureLabel(video, locals)),
-              onTap: () {
-                Navigator.of(ctx).pop();
-                cubit.retryDownload(video);
-              },
-            ),
-          if (video.canRetryWithoutSponsorBlock)
-            DownloadRetryAvailability(
-              retryAt: cubit.retryAtFor(video),
-              builder: (_, waitUntil) => ListTile(
-                enabled: waitUntil == null,
-                leading: const Icon(Icons.audio_file_outlined),
-                title: Text(locals.downloadRetryWithoutSponsorBlock),
-                subtitle: waitUntil == null
+        child: SingleChildScrollView(
+          child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (video.accountId case final accountId?)
+              ListTile(
+                leading: const Icon(Icons.dns_outlined),
+                title: Text(locals.downloadSourceName(
+                    cubit.sourceName(video, accountId) ??
+                        locals.downloadSourceUnavailable)),
+                subtitle: video.attemptedSourceIds.isEmpty ||
+                        (video.attemptedSourceIds.length == 1 &&
+                            !video.downloadFailed)
                     ? null
-                    : Text(locals.downloadRetryAfter(waitUntil)),
-                onTap: waitUntil == null
-                    ? () {
-                        Navigator.of(ctx).pop();
-                        cubit.retryWithoutSponsorBlock(video);
-                      }
-                    : null,
+                    : Text(locals.downloadSourcesTried(video.attemptedSourceIds
+                        .map((id) =>
+                            cubit.sourceName(video, id) ??
+                            locals.downloadSourceUnavailable)
+                        .join(', '))),
               ),
-            ),
-          if (_canExportMusic(video))
-            BlocProvider.value(
-              value: cubit,
-              child: MusicDownloadExportAction(video: video),
-            )
-          else if (video.downloadComplete && video.storageUri == null)
+            if (!video.downloadComplete &&
+                !video.downloadFailed &&
+                !video.authenticationRequired)
+              BlocBuilder<DownloadManagerCubit, DownloadManagerState>(
+                  bloc: cubit,
+                  builder: (context, state) {
+                    final paused = state.pausedVideoIds.contains(video.videoId);
+                    final pauseAction = DownloadRetryAvailability(
+                      retryAt: paused ? cubit.retryAtFor(video) : null,
+                      builder: (_, waitUntil) => ListTile(
+                        enabled: waitUntil == null,
+                        leading: Icon(paused ? Icons.play_arrow : Icons.pause),
+                        title: Text(paused
+                            ? locals.resumeDownload
+                            : locals.pauseDownload),
+                        subtitle: waitUntil == null
+                            ? null
+                            : Text(locals.downloadResumeAfter(waitUntil)),
+                        onTap: waitUntil == null
+                            ? () {
+                                Navigator.of(ctx).pop();
+                                if (paused) {
+                                  cubit.retryDownload(video);
+                                } else {
+                                  cubit.pauseDownload(video);
+                                }
+                              }
+                            : null,
+                      ),
+                    );
+                    if (!state.waitingForSpaceFor(video)) return pauseAction;
+                    return Column(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        DownloadRetryAvailability(
+                          retryAt: cubit.retryAtFor(video),
+                          builder: (_, waitUntil) => ListTile(
+                            enabled: waitUntil == null,
+                            leading: const Icon(Icons.refresh),
+                            title: Text(locals.downloadCheckSpace),
+                            subtitle: Text(waitUntil == null
+                                ? locals.downloadFreeSpaceToResume
+                                : locals.downloadRetryAfter(waitUntil)),
+                            onTap: waitUntil == null
+                                ? () {
+                                    Navigator.of(ctx).pop();
+                                    cubit.retryDownload(video);
+                                  }
+                                : null,
+                          ),
+                        ),
+                        pauseAction,
+                      ],
+                    );
+                  }),
+            if (video.downloadFailed || video.authenticationRequired)
+              ListTile(
+                leading: const Icon(Icons.refresh),
+                title: Text(locals.retry),
+                subtitle: Text(downloadFailureLabel(video, locals)),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  cubit.retryDownload(video);
+                },
+              ),
+            if (formatSource != null)
+              ListTile(
+                leading: const Icon(Icons.tune),
+                title: Text(locals.downloadChooseFormat),
+                onTap: () {
+                  Navigator.of(ctx).pop();
+                  DownloadModalSheet.showVideoModalSheet(context,
+                      Video(videoId: video.videoId, title: video.title),
+                      sourcePlan: formatSource, formatChange: video);
+                },
+              ),
+            if (video.canRetryWithoutSponsorBlock)
+              DownloadRetryAvailability(
+                retryAt: cubit.retryAtFor(video),
+                builder: (_, waitUntil) => ListTile(
+                  enabled: waitUntil == null,
+                  leading: const Icon(Icons.audio_file_outlined),
+                  title: Text(locals.downloadRetryWithoutSponsorBlock),
+                  subtitle: waitUntil == null
+                      ? null
+                      : Text(locals.downloadRetryAfter(waitUntil)),
+                  onTap: waitUntil == null
+                      ? () {
+                          Navigator.of(ctx).pop();
+                          cubit.retryWithoutSponsorBlock(video);
+                        }
+                      : null,
+                ),
+              ),
+            if (_canExportMusic(video))
+              BlocProvider.value(
+                value: cubit,
+                child: MusicDownloadExportAction(video: video),
+              )
+            else if (video.downloadComplete && video.storageUri == null)
+              ListTile(
+                leading: const Icon(Icons.copy),
+                title: Text(locals.copyToDownloadFolder),
+                onTap: () async {
+                  Navigator.of(ctx).pop();
+                  await cubit.copyToDownloadFolder(video);
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(locals.fileCopiedToDownloadFolder)));
+                  }
+                },
+              ),
             ListTile(
-              leading: const Icon(Icons.copy),
-              title: Text(locals.copyToDownloadFolder),
+              leading: const Icon(Icons.delete_outline),
+              title: Text(locals.delete),
               onTap: () async {
                 Navigator.of(ctx).pop();
-                await cubit.copyToDownloadFolder(video);
-                if (context.mounted) {
+                final bool removed;
+                try {
+                  removed = await cubit.deleteVideo(video);
+                } catch (_) {
+                  if (context.mounted) {
+                    ScaffoldMessenger.of(context).showSnackBar(
+                        SnackBar(content: Text(locals.downloadFolderError)));
+                  }
+                  return;
+                }
+                if (context.mounted && removed) {
+                  ScaffoldMessenger.of(context).showSnackBar(
+                      SnackBar(content: Text(locals.videoDeleted)));
+                } else if (context.mounted &&
+                    video.audioOnly &&
+                    cubit.isMusicDownloadRequiredByPlaylist(video.videoId)) {
                   ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                      content: Text(locals.fileCopiedToDownloadFolder)));
+                      content: Text(locals.musicDownloadHeldByPlaylist)));
                 }
               },
             ),
-          ListTile(
-            leading: const Icon(Icons.delete_outline),
-            title: Text(locals.delete),
-            onTap: () async {
-              Navigator.of(ctx).pop();
-              final bool removed;
-              try {
-                removed = await cubit.deleteVideo(video);
-              } catch (_) {
-                if (context.mounted) {
-                  ScaffoldMessenger.of(context).showSnackBar(
-                      SnackBar(content: Text(locals.downloadFolderError)));
-                }
-                return;
-              }
-              if (context.mounted && removed) {
-                ScaffoldMessenger.of(context)
-                    .showSnackBar(SnackBar(content: Text(locals.videoDeleted)));
-              } else if (context.mounted &&
-                  video.audioOnly &&
-                  cubit.isMusicDownloadRequiredByPlaylist(video.videoId)) {
-                ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                    content: Text(locals.musicDownloadHeldByPlaylist)));
-              }
-            },
-          ),
-        ]),
+          ]),
+        ),
       ),
     );
   }
