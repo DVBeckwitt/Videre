@@ -142,6 +142,7 @@ class _Decoder {
   bool playing = false;
   bool advanceNativePosition = true;
   int nativeProgressReads = 0;
+  Completer<void>? nextNativeProgressRead;
   int lastNativePositionMs = 0;
   int? fixedNativePositionMs;
   ProcessingStateMessage nativeState = ProcessingStateMessage.idle;
@@ -292,6 +293,9 @@ void main() {
           }
           if (method.method == 'getPlaybackProgress') {
             decoder.nativeProgressReads++;
+            final pending = decoder.nextNativeProgressRead;
+            decoder.nextNativeProgressRead = null;
+            if (pending != null) await pending.future;
             final duration = decoder.nativeDuration;
             final elapsed = decoder.playing && decoder.advanceNativePosition
                 ? decoder.playClock.elapsedMilliseconds
@@ -1574,6 +1578,46 @@ void main() {
     incoming.advanceNativePosition = true;
     await _until(() => incoming.volume > 0 && outgoing.volume < 1,
         'Confirmed native progress allows the crossfade to begin');
+  });
+
+  test('an audible crossfade survives a delayed Android progress reply',
+      () async {
+    final (outgoing, incoming) =
+        await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+    await outgoing.report(
+        ProcessingStateMessage.ready, const Duration(seconds: 115));
+    await _until(() => incoming.volume > 0 && outgoing.volume < 1,
+        'The next song becomes audible');
+
+    final seeksBefore = incoming.seeks.length;
+    final pending = Completer<void>();
+    incoming.nextNativeProgressRead = pending;
+    try {
+      await _until(() => incoming.nextNativeProgressRead == null,
+          'The scheduled native query is waiting on its reply');
+      final reads = incoming.nativeProgressReads;
+      await _until(
+          () => incoming.nativeProgressReads > reads || !incoming.playing,
+          'The withheld reply times out');
+      expect(incoming.playing, isTrue);
+      expect(incoming.volume, greaterThan(0));
+      expect(incoming.seeks.skip(seeksBefore), isEmpty);
+    } finally {
+      pending.complete();
+    }
+
+    await outgoing.report(
+        ProcessingStateMessage.completed, const Duration(minutes: 2));
+    await _until(
+        () => player.events.any((e) => e.state == MediaState.completed),
+        'The outgoing song reports EOF');
+    selectNext(automatic: true);
+    await _until(
+        () => outgoing.disposed && !audio.state.loading && incoming.volume == 1,
+        'The queue adopts the audible decoder');
+    expect(incoming.playedTracks, ['next']);
+    expect(incoming.loads, ['next']);
+    expect(incoming.seeks.skip(seeksBefore), isEmpty);
   });
 
   test('a buffering crossfade standby loses its audible handoff at EOF',

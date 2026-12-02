@@ -431,8 +431,12 @@ class _SongTransitionPlayback {
   Future<void> _observeIncoming(
       _StandbyAudio slot, Object token, Duration requestedAt) async {
     var sample = await _readProgress(slot);
-    if (sample != null &&
-        _progressClock.elapsed - requestedAt >= _sampleLimit &&
+    // A timed-out platform reply supplies no evidence that the decoder
+    // stopped. Recheck the same load once before discarding an active overlap.
+    final needsFreshSample = sample == null
+        ? _overlapSpanMs != null
+        : _progressClock.elapsed - requestedAt >= _sampleLimit;
+    if (needsFreshSample &&
         identical(_request, token) &&
         identical(incoming, slot)) {
       requestedAt = _progressClock.elapsed;
