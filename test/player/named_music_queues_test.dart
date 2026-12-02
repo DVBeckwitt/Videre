@@ -12,6 +12,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/named_music_queue.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_session.dart';
+import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/recommendations/music_playlist_recommendation_exclusions.dart';
@@ -80,8 +81,9 @@ void main() {
   late TestSettingsCubit settings;
   late List<TestPlayerCubit> players;
 
-  Future<TestPlayerCubit> createPlayer() async {
-    final player = TestPlayerCubit(PlayerState.init(null), settings);
+  Future<TestPlayerCubit> createPlayer({bool fromMusic = false}) async {
+    final player =
+        TestPlayerCubit(PlayerState.init(null), settings, fromMusic: fromMusic);
     players.add(player);
     player.audioSession = await AudioSession.instance;
     app_main.mediaHandler = MediaHandler(player);
@@ -218,6 +220,180 @@ void main() {
     final restored = await createPlayer();
     expect(restored.suspendedMusicSession, isNull);
     expect(await restored.resumeSuspendedMusic(), isFalse);
+  });
+
+  for (final remember in [true, false]) {
+    for (final operation in ['delete', 'clear', 'merge', 'replace']) {
+      test(
+          '$operation invalidates visible suspended Music (remember=$remember)',
+          () async {
+        final backup = await database.exportBackup();
+        await settings.setMusicRememberQueueAfterRestart(remember);
+        final player = await createPlayer();
+        await player.playVideo([_song('forgotten')], fromMusic: true);
+        await player.playVideo([watch], audio: false);
+        expect(player.suspendedMusicSession?.currentId, 'forgotten');
+
+        final visible = <String?>[];
+        void observe() => visible.add(player.suspendedMusicSession?.currentId);
+        player.suspendedMusicRevision.addListener(observe);
+        addTearDown(
+            () => player.suspendedMusicRevision.removeListener(observe));
+        await switch (operation) {
+          'delete' => database.deleteLocalHistory('forgotten'),
+          'clear' => database.clearLocalHistory(),
+          _ => database.restoreBackup(backup, replace: operation == 'replace'),
+        };
+        expect(visible, isNotEmpty);
+        expect(visible, everyElement(isNull));
+        expect(await player.resumeSuspendedMusic(), isFalse);
+        expect(player.state.currentQueueId, 'watch');
+
+        await settings.setMusicRememberQueueAfterRestart(true);
+        expect(player.suspendedMusicSession, isNull);
+        expect(database.getSettings(suspendedMusicSessionSetting)?.value,
+            anyOf(isNull, isEmpty));
+      });
+    }
+
+    test(
+        'TV route dismissal keeps the same download source (remember=$remember)',
+        () async {
+      app_main.isTv = true;
+      addTearDown(() => app_main.isTv = false);
+      await settings.setMusicRememberQueueAfterRestart(remember);
+      const original = DownloadedVideo(
+          videoId: 'route-download',
+          title: 'From downloaded history',
+          lengthSeconds: 120,
+          quality: 'original',
+          musicMetadata: _music,
+          audioOnly: true,
+          downloadComplete: true);
+      await database.upsertDownload(original);
+      final music = await createPlayer(fromMusic: true);
+      await music.playOfflineVideos([original], fromMusic: true);
+      const position = Duration(milliseconds: 15775);
+      music.seek(position);
+      await music.close();
+
+      final player = await createPlayer();
+      await player.playVideo([watch], audio: false);
+      final paused = player.suspendedMusicSession!;
+      expect(paused.currentId, original.videoId);
+      expect(paused.position, position);
+      expect(paused.offlineFingerprints, contains(original.videoId));
+      final stored = database.getSettings(suspendedMusicSessionSetting)?.value;
+      expect(stored?.isNotEmpty ?? false, remember);
+
+      await database.upsertDownload(original.copyWith(quality: 'replacement'));
+      expect(await player.resumeSuspendedMusic(), isFalse);
+      expect(player.state.currentQueueId, 'watch');
+      await database.upsertDownload(original);
+      expect(await player.resumeSuspendedMusic(), isTrue);
+      expect(player.state.startAt, position);
+    });
+  }
+
+  test('dismissing a departed TV queue prevents a dormant duplicate', () async {
+    app_main.isTv = true;
+    addTearDown(() => app_main.isTv = false);
+    final music = await createPlayer(fromMusic: true);
+    await music.playVideo([_song('dismissed-tv-song')], fromMusic: true);
+    await music.close();
+
+    final player = await createPlayer();
+    expect(player.suspendedMusicSession?.currentId, 'dismissed-tv-song');
+    await player.discardSuspendedMusic();
+    expect(player.savedSession, isNull);
+    await player.playVideo([watch], audio: false);
+    expect(player.suspendedMusicSession, isNull);
+  });
+
+  test('history deletion follows a pending checkpoint and blocks stale capture',
+      () async {
+    final player = await createPlayer();
+    await player.playVideo([_song('before-clear')], fromMusic: true);
+    final blocked = Completer<void>();
+    final release = Completer<void>();
+    unawaited(PlaybackSessionPersistence.enqueue(() {
+      blocked.complete();
+      return release.future;
+    }));
+    await blocked.future;
+
+    late Future<void> clearing;
+    try {
+      final watching = player.playVideo([watch], audio: false);
+      expect(player.suspendedMusicSession?.currentId, 'before-clear');
+      clearing = database.clearLocalHistory();
+      expect(player.suspendedMusicSession, isNull);
+      // The preview stays hidden while the already queued save waits to run.
+      expect(await player.resumeSuspendedMusic(), isFalse);
+      await watching;
+    } finally {
+      release.complete();
+    }
+    await clearing;
+    await PlaybackSessionPersistence.pendingWrites;
+    expect(database.getSettings(suspendedMusicSessionSetting)?.value, isNull);
+    expect(player.suspendedMusicSession, isNull);
+
+    await player.playVideo([_song('mounted-before-reset')], fromMusic: true);
+    await database.clearLocalHistory();
+    await player.playVideo([watch], audio: false);
+    expect(player.suspendedMusicSession, isNull);
+    await player.playVideo([_song('new-after-reset')], fromMusic: true);
+    await player.playVideo([watch], audio: false);
+    expect(player.suspendedMusicSession?.currentId, 'new-after-reset');
+  });
+
+  test('clearing a different profile preserves its neighbor Music checkpoint',
+      () async {
+    final other = await database.createProfile('Neighbor');
+    final player = await createPlayer();
+    await player.playVideo([_song('original-profile')], fromMusic: true);
+    await player.playVideo([watch], audio: false);
+    await database.forProfile(other.id).clearLocalHistory();
+    expect(player.suspendedMusicSession?.currentId, 'original-profile');
+  });
+
+  test('mixed Downloads autoplay preserves the intentionally parked queue',
+      () async {
+    final player = await createPlayer();
+    const video = DownloadedVideo(
+        videoId: 'downloaded-watch',
+        title: 'Downloaded video',
+        lengthSeconds: 120,
+        quality: 'video',
+        downloadComplete: true);
+    const audio = DownloadedVideo(
+        videoId: 'incidental-audio',
+        title: 'Incidental audio',
+        lengthSeconds: 120,
+        quality: 'audio',
+        musicMetadata: _music,
+        audioOnly: true,
+        downloadComplete: true);
+    await database.upsertDownload(video);
+    await database.upsertDownload(audio);
+    await player.playVideo([_song('intentional-queue')], fromMusic: true);
+    final position = const Duration(milliseconds: 12375);
+    player.seek(position);
+    await player.playOfflineVideos([video, audio]);
+    expect(player.state.currentQueueId, video.videoId);
+    expect(player.suspendedMusicSession?.currentId, 'intentional-queue');
+
+    final advanced = player.stream
+        .firstWhere((state) => state.currentQueueId == audio.videoId);
+    player.playNext(userInitiated: false);
+    await advanced.timeout(const Duration(seconds: 3));
+    expect(player.state.isAudio, isTrue);
+    expect(player.suspendedMusicSession?.currentId, 'intentional-queue');
+
+    await player.playVideo([watch], audio: false);
+    expect(player.suspendedMusicSession?.currentId, 'intentional-queue');
+    expect(player.suspendedMusicSession?.position, position);
   });
 
   test('replacing or dismissing suspended Music keeps Watch state coherent',

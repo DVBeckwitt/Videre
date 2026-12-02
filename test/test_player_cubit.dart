@@ -20,7 +20,7 @@ Future<SembastSqfDb> createPlayerTestDatabase() async {
 
 class TestPlayerCubit extends PlayerCubit {
   TestPlayerCubit(super.initialState, super.settings,
-      {super.learningTimeMicroseconds});
+      {super.learningTimeMicroseconds, super.fromMusic});
 
   @override
   Future<void> onReady() async {}
