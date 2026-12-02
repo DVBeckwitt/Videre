@@ -94,6 +94,16 @@ class VideoListItem extends StatelessWidget {
     }
   }
 
+  void _openMenu(BuildContext context, Video current) {
+    final callback = showVideoModalSheet;
+    if (callback != null) {
+      callback(context, current);
+    } else {
+      VideoModalSheet.showVideoModalSheet(context, current,
+          publicRecordingSource: publicRecordingSource);
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     ColorScheme colorScheme = Theme.of(context).colorScheme;
@@ -134,10 +144,7 @@ class VideoListItem extends StatelessWidget {
                           state.video == null ||
                           state.video!.filtered
                       ? null
-                      : () => showVideoModalSheet != null
-                          ? showVideoModalSheet!(context, video!)
-                          : VideoModalSheet.showVideoModalSheet(
-                              context, video!),
+                      : () => _openMenu(context, state.video!),
                   child: Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     mainAxisSize: MainAxisSize.min,
@@ -329,10 +336,8 @@ class VideoListItem extends StatelessWidget {
                           showChannel: showChannel,
                           showMetrics: showMetrics,
                           onMenu: allowModalSheet
-                              ? (menuContext) => showVideoModalSheet != null
-                                  ? showVideoModalSheet!(menuContext, video!)
-                                  : VideoModalSheet.showVideoModalSheet(
-                                      menuContext, video!)
+                              ? (menuContext) =>
+                                  _openMenu(menuContext, state.video!)
                               : null,
                         )
                       else ...[
@@ -404,10 +409,7 @@ class VideoListItem extends StatelessWidget {
                                 visualDensity: VisualDensity.standard,
                                 onPressed: (state.video?.filtered ?? true)
                                     ? null
-                                    : () => showVideoModalSheet != null
-                                        ? showVideoModalSheet!(context, video!)
-                                        : VideoModalSheet.showVideoModalSheet(
-                                            context, video!),
+                                    : () => _openMenu(context, state.video!),
                                 icon: const Icon(Icons.more_vert, size: 22),
                               )
                           ],
@@ -424,14 +426,7 @@ class VideoListItem extends StatelessWidget {
   Widget _compactCard(BuildContext context, Video current) {
     final showMenu =
         allowModalSheet && !current.filtered && current.isUpcoming != true;
-    void openMenu() {
-      final callback = showVideoModalSheet;
-      if (callback != null) {
-        callback(context, current);
-      } else {
-        VideoModalSheet.showVideoModalSheet(context, current);
-      }
-    }
+    void openMenu() => _openMenu(context, current);
 
     // Flow VideoCardRow.kt uses the same video action on both presentations.
     return CompactVideo(

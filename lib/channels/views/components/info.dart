@@ -198,8 +198,9 @@ class ChannelInfo extends StatelessWidget {
                     IconButton(
                       tooltip:
                           MaterialLocalizations.of(context).moreButtonTooltip,
-                      onPressed: () =>
-                          VideoModalSheet.showVideoModalSheet(context, item),
+                      onPressed: () => VideoModalSheet.showVideoModalSheet(
+                          context, item,
+                          publicRecordingSource: true),
                       icon: const Icon(Icons.more_vert),
                     ),
                 ],

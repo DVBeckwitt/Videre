@@ -1910,17 +1910,109 @@ class Service {
     String videoId,
     Caption caption, {
     Server? serverOverride,
+    bool Function()? isCurrent,
   }) async {
     final server = serverOverride ?? await db.getCurrentlySelectedServer();
+    _checkCaptionScope(isCurrent);
     if (server.profileId != db.profileId) {
       throw StateError('The transcript belongs to a different profile.');
     }
     try {
-      return await _getTranscript(videoId, caption, serverOverride: server);
+      return await _getTranscript(videoId, caption,
+          serverOverride: server, sharedPlaybackCurrent: isCurrent);
     } catch (error) {
       if (_captionAccessFailure(error)) rethrow;
-      return _getWatchCaptionTranscript(videoId, caption, server);
+      return _getWatchCaptionTranscript(videoId, caption, server,
+          sharedPlaybackCurrent: isCurrent);
     }
+  }
+
+  /// Load a list entry's transcript without entering the playback pipeline.
+  Future<VideoTranscript?> getVideoCardTranscript(
+    Video video,
+    WatchVideoSelection selection, {
+    required String lastSubtitleLabel,
+    required String languageCode,
+    required bool Function() isCurrent,
+  }) async {
+    final database = db;
+    final profile = database.profileId;
+    final revision = sessionRevision;
+    final proxyRevision = NetworkProxy.instance.revision;
+    final preferenceRevision = InstanceActivityPreferences.revision.value;
+    final playback = video.playbackConnection ?? video.backendPlayback;
+    final source = selection.source;
+    final account = source?.resolve(database);
+    final requiresSelectedAccount = account == null &&
+        (!selection.publicContent ||
+            InstanceActivityPreferences.preference(
+                        database, InstanceActivity.video)
+                    .primaryChoice ==
+                null);
+    if ((source != null && account == null) ||
+        (playback != null &&
+            (playback.server.profileId != profile ||
+                playback.preferredServer.profileId != profile ||
+                (account != null &&
+                    (playback.server.accountId != account.accountId ||
+                        playback.server.url != account.url))))) {
+      throw StateError('The original transcript account is unavailable.');
+    }
+
+    bool scopeCurrent() =>
+        isCurrent() &&
+        identical(db, database) &&
+        profile == database.profileId &&
+        revision == sessionRevision &&
+        !NetworkProxy.instance.isChanging &&
+        proxyRevision == NetworkProxy.instance.revision &&
+        (playback?.isAdmitted(database) ?? true) &&
+        (!selection.publicContent ||
+            preferenceRevision == InstanceActivityPreferences.revision.value);
+
+    _checkCaptionScope(scopeCurrent);
+    final origin = playback?.server ??
+        (await ActivityInstanceRoute.resolve(
+          database,
+          InstanceActivity.video,
+          publicContent: selection.publicContent,
+          originatingAccount: account,
+          allowSharedBackups: false,
+        ))
+            .primary;
+    _checkCaptionScope(scopeCurrent);
+    final server = await preparePlaybackServer(serverOverride: origin);
+    final connection = BackendPlayback(server);
+    bool current() {
+      if (!scopeCurrent() || server.profileId != profile) return false;
+      if (playback != null) return true;
+      final saved = database.getAccount(server.accountId);
+      return saved != null &&
+          saved.gatewayEnabled == server.gatewayEnabled &&
+          connection.matchesConnection(saved) &&
+          (!requiresSelectedAccount || saved.inUse);
+    }
+
+    void check() => _checkCaptionScope(current);
+    check();
+    // Only captions with known provenance may bypass metadata discovery.
+    final metadata = video.captions.isNotEmpty &&
+            (playback != null || video.watchSource != null)
+        ? video
+        : await _getScopedVideoMetadata(video.videoId, server, check);
+    check();
+    if (metadata.title == Video.privatePlaceholderTitle ||
+        (selection.publicContent && metadata.hasRestrictedDownloadVisibility)) {
+      throw StateError('The recording is unavailable on this instance.');
+    }
+    if (metadata.captions.isEmpty) return null;
+    final index = Caption.preferredIndex(metadata.captions,
+        lastLabel: lastSubtitleLabel, languageCode: languageCode);
+    final transcript = await getTranscript(
+        video.videoId, metadata.captions[index],
+        serverOverride: server, isCurrent: current);
+    check();
+    return transcript;
   }
 
   ///Loads the selected track through the same account and extraction backend

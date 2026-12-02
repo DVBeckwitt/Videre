@@ -43,7 +43,7 @@ class _TranscriptService extends Service {
 
   @override
   Future<VideoTranscript> getTranscript(String videoId, Caption caption,
-      {Server? serverOverride}) async {
+      {Server? serverOverride, bool Function()? isCurrent}) async {
     transcriptServers.add(serverOverride);
     if (pendingTranscript case final pending?) return pending.future;
     if (transcriptsByLanguage[caption.label] case final transcript?) {

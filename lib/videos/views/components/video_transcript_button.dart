@@ -10,6 +10,7 @@ import 'package:clipious/utils.dart';
 import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_transcript.dart';
+import 'package:clipious/videos/services/transcript_clipboard.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show ScrollDirection;
@@ -58,15 +59,8 @@ class VideoTranscriptButton extends StatelessWidget {
       if (!current()) return;
       final lastSubtitles = context.read<SettingsCubit>().state.lastSubtitles;
       final localeLanguage = Localizations.localeOf(context).languageCode;
-      var initialIndex = video.captions.indexWhere(
-        (caption) => caption.label == lastSubtitles,
-      );
-      if (initialIndex < 0) {
-        initialIndex = video.captions.indexWhere(
-          (caption) => caption.languageCode == localeLanguage,
-        );
-      }
-      if (initialIndex < 0) initialIndex = 0;
+      final initialIndex = Caption.preferredIndex(video.captions,
+          lastLabel: lastSubtitles, languageCode: localeLanguage);
 
       showSafeModalBottomSheet<void>(
         context: context,
@@ -134,8 +128,6 @@ class _VideoTranscriptSheet extends StatefulWidget {
 
 class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
   static const _center = ValueKey('video-transcript-center');
-  // Android's clipboard sends UTF-16 text through the shared Binder buffer.
-  static const _maxClipboardCodeUnits = 250000;
   static const _files = MethodChannel('videre/files');
 
   final _cache = <String, VideoTranscript>{};
@@ -310,19 +302,16 @@ class _VideoTranscriptSheetState extends State<_VideoTranscriptSheet> {
   Future<void> _copyTranscript({bool withTimestamps = false}) async {
     if (_loading || !_isCurrent) return;
     final text = _transcript?.toText(withTimestamps: withTimestamps) ?? '';
-    if (text.isEmpty) return;
-
     final locals = AppLocalizations.of(context)!;
-    if (_canSaveFile && text.length > _maxClipboardCodeUnits) {
-      _showExportMessage(locals.transcriptTooLongToCopy);
-      return;
-    }
-
-    try {
-      await Clipboard.setData(ClipboardData(text: text));
-      _showExportMessage(locals.transcriptCopied);
-    } on Exception {
-      _showExportMessage(locals.transcriptCopyFailed);
+    switch (await copyTranscriptText(text)) {
+      case TranscriptClipboardResult.copied:
+        _showExportMessage(locals.transcriptCopied);
+      case TranscriptClipboardResult.empty:
+        break;
+      case TranscriptClipboardResult.tooLong:
+        _showExportMessage(locals.transcriptTooLongToCopy);
+      case TranscriptClipboardResult.failed:
+        _showExportMessage(locals.transcriptCopyFailed);
     }
   }
 

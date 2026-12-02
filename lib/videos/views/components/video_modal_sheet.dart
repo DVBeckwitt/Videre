@@ -4,21 +4,30 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/videos/views/components/add_to_playlist_button.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 
 import '../../../main.dart';
 import 'add_to_queue_button.dart';
+import 'video_menu_transcript_action.dart';
 import 'watch_status_button.dart';
 
 class VideoModalSheet extends StatelessWidget {
   final Video video;
-
   const VideoModalSheet({super.key, required this.video});
 
   static void showVideoModalSheet(BuildContext context, Video video,
-      {WidgetBuilder? recommendationActions, bool inPlayer = false}) {
+      {WidgetBuilder? recommendationActions,
+      bool inPlayer = false,
+      bool publicRecordingSource = false,
+      Server? originatingAccount}) {
+    final transcriptAction = VideoMenuTranscriptAction.supportsVideo(video)
+        ? VideoMenuTranscriptAction.online(context, video,
+            publicRecordingSource: publicRecordingSource,
+            originatingAccount: originatingAccount)
+        : null;
     showSafeModalBottomSheet<void>(
         context: context,
         showDragHandle: true,
@@ -33,6 +42,7 @@ class VideoModalSheet extends StatelessWidget {
                     child: recommendationActions(context),
                   ),
                 VideoModalSheet(video: video),
+                if (transcriptAction != null) transcriptAction,
               ],
             ),
           );

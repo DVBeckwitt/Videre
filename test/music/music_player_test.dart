@@ -534,7 +534,7 @@ class _CaptionService extends Service {
 
   @override
   Future<VideoTranscript> getTranscript(String videoId, Caption caption,
-      {Server? serverOverride}) async {
+      {Server? serverOverride, bool Function()? isCurrent}) async {
     requests++;
     throw StateError('Unexpected transcript lookup');
   }

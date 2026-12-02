@@ -7,16 +7,22 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/components/video_metrics.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import '../../test_app_cubit.dart';
 import '../../test_player_cubit.dart';
@@ -97,6 +103,30 @@ void main() {
     publishedText: '2 days ago',
   );
 
+  List<String> recordClipboardWrites() {
+    final copied = <String>[];
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        copied.add((call.arguments as Map)['text'] as String);
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+    return copied;
+  }
+
+  void useHttp(MockClient client) {
+    final original = service;
+    service = Service(httpClient: client);
+    addTearDown(() {
+      service = original;
+      client.close();
+    });
+  }
+
   testWidgets('card overflow is an accessible separate action', (tester) async {
     var opened = 0;
     var menu = 0;
@@ -149,6 +179,136 @@ void main() {
       expect(route.args?.playNow, autoplay ? true : null);
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  testWidgets('long press copies the preferred transcript from the source',
+      (tester) async {
+    const selected = Server(url: 'https://selected.example');
+    const source = Server(url: 'https://source.example');
+    await tester.runAsync(() async {
+      await db.upsertServer(selected);
+      await db.upsertServer(source);
+    });
+    final requests = <Uri>[];
+    useHttp(MockClient((request) async {
+      requests.add(request.url);
+      if (request.url.path.startsWith('/api/v1/videos/')) {
+        return http.Response(
+          '{"videoId":"flow-card","captions":['
+          '{"label":"English","languageCode":"en","url":"/captions/en"},'
+          '{"label":"Spanish","languageCode":"es","url":"/captions/es"}]}',
+          200,
+        );
+      }
+      return http.Response(
+        '{"transcript":{"body":['
+        '{"startMs":1000,"endMs":2000,"line":"Una línea."},'
+        '{"startMs":2000,"endMs":3000,"line":"Otra línea."}]}}',
+        200,
+        headers: {'content-type': 'application/json; charset=utf-8'},
+      );
+    }));
+    final copied = recordClipboardWrites();
+    final cardSettings = TestSettingsCubit(
+      SettingsState.init().copyWith(settings: {
+        lastSubtitle: SettingsValue(lastSubtitle, 'Spanish'),
+      }),
+      app,
+    );
+    addTearDown(cardSettings.close);
+    final playing = player.state;
+    var opened = false;
+    await show(
+      tester,
+      VideoListItem(
+        video: WatchVideoSelection.bind(video, source),
+        openVideoOverride: (_, __) => opened = true,
+      ),
+      cardSettings: cardSettings,
+    );
+    await tester.longPress(find.text(video.title!));
+    await tester.pumpAndSettle();
+    expect(requests, isEmpty);
+    await tester.tap(find.text('Copy transcript'));
+    await tester.pumpAndSettle();
+    expect(
+        requests.map((uri) => uri.host), ['source.example', 'source.example']);
+    expect(requests.map((uri) => uri.path), [
+      '/api/v1/videos/flow-card',
+      '/api/v1/transcripts/flow-card',
+    ]);
+    expect(requests.last.queryParameters['label'], 'Spanish');
+    expect(copied, ['Una línea.\nOtra línea.']);
+    expect(find.text('Transcript copied'), findsOneWidget);
+    expect(opened, isFalse);
+    expect(player.state, playing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('video overflow reports missing captions without copying',
+      (tester) async {
+    const selected = Server(url: 'https://selected.example');
+    await tester.runAsync(() => db.upsertServer(selected));
+    final requests = <Uri>[];
+    useHttp(MockClient((request) async {
+      requests.add(request.url);
+      return http.Response('{"videoId":"flow-card","captions":[]}', 200);
+    }));
+    final copied = recordClipboardWrites();
+    await show(
+      tester,
+      const VideoListItem(video: video, layout: VideoCardLayout.flowRow),
+    );
+
+    await tester.tap(find.byIcon(Icons.more_vert));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy transcript'));
+    await tester.pumpAndSettle();
+    expect(find.text('No transcript text available'), findsOneWidget);
+    expect(requests.single.path, '/api/v1/videos/flow-card');
+    expect(copied, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an instance switch stops a pending transcript and its fallback',
+      (tester) async {
+    const selected = Server(url: 'https://selected.example');
+    const replacement = Server(url: 'https://replacement.example');
+    await tester.runAsync(() async {
+      await db.upsertServer(selected);
+      await db.upsertServer(replacement);
+    });
+    final transcriptResponse = Completer<http.Response>();
+    final requests = <Uri>[];
+    useHttp(MockClient((request) async {
+      requests.add(request.url);
+      if (request.url.path == '/api/v1/videos/flow-card') {
+        return http.Response(
+          '{"videoId":"flow-card","captions":['
+          '{"label":"English","languageCode":"en","url":"/captions/en"}]}',
+          200,
+        );
+      }
+      return transcriptResponse.future;
+    }));
+    final copied = recordClipboardWrites();
+    await show(tester, const VideoListItem(video: video));
+
+    await tester.longPress(find.text(video.title!));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Copy transcript'));
+    await tester.pump();
+    expect(find.text('Loading transcript…'), findsOneWidget);
+    expect(requests.last.path, '/api/v1/transcripts/flow-card');
+
+    await tester.runAsync(() => db.useServer(replacement));
+    service.clearSessionCaches();
+    transcriptResponse.complete(http.Response('Not available', 404));
+    await tester.pumpAndSettle();
+    expect(requests, hasLength(2));
+    expect(copied, isEmpty);
+    expect(find.text('Transcript copied'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('filtered cards keep menu disabled until explicitly revealed',

@@ -3671,6 +3671,8 @@
   "copyTranscriptWithTimestamps": "Copy with timestamps",
   "saveTranscriptAsText": "Save as text file",
   "transcriptTooLongToCopy": "This transcript is too long to copy. You can save it as a text file.",
+  "transcriptTooLongForClipboard": "This transcript is too long to copy.",
+  "loadingTranscript": "Loading transcript…",
   "transcriptCopyFailed": "Could not copy transcript.",
   "transcriptSaved": "Transcript saved",
   "transcriptSaveFailed": "Could not save transcript.",

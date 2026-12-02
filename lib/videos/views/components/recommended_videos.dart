@@ -153,6 +153,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
       context,
       item,
       inPlayer: inPlayer,
+      originatingAccount: widget.video.playbackConnection?.server,
       recommendationActions: _available && _reasons.containsKey(item.videoId)
           ? (context) =>
               _actions(context, item, revision, inPlayer: inPlayer) ??
