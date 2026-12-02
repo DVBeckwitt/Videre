@@ -1083,18 +1083,19 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       return;
     }
     log.fine('Player state event $state');
+    final buffering = state.processingState == ProcessingState.buffering;
+    if (_sourceAdmitted &&
+        state.processingState != ProcessingState.completed &&
+        (!state.playing || buffering)) {
+      // Suspending preparation below can retire the audible standby.
+      _transition.suspend(outgoingBuffering: state.playing && buffering);
+    }
     // EOF hands the prepared successor to the next foreground open. Dropping
     // its standby here would force a second network read on every transition.
     if (state.processingState != ProcessingState.completed) {
       player.setMusicOpeningPlaybackReady(_sourceAdmitted &&
           _loadingGeneration == null &&
           state.processingState == ProcessingState.ready);
-    }
-    if (_sourceAdmitted &&
-        state.processingState != ProcessingState.completed &&
-        (!state.playing ||
-            state.processingState == ProcessingState.buffering)) {
-      _transition.suspend();
     }
     if (!state.playing) {
       _stopStallWatch();

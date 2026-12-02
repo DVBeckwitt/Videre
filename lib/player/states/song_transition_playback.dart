@@ -177,8 +177,13 @@ class _SongTransitionPlayback {
     }
   }
 
-  void suspend() {
-    if (incoming != null || _primaryGain != 1 || _intro) stop();
+  void suspend({bool outgoingBuffering = false}) {
+    final slot = incoming;
+    if (slot != null && outgoingBuffering) {
+      _fallBackToHandoff(slot);
+    } else if (slot != null || _primaryGain != 1 || _intro) {
+      stop();
+    }
   }
 
   void _fallBackToHandoff(_StandbyAudio slot) {
@@ -278,7 +283,10 @@ class _SongTransitionPlayback {
         !owner.player.shouldStartPlayback ||
         !decoder.playing ||
         decoder.processingState != ProcessingState.ready) {
-      suspend();
+      suspend(
+          outgoingBuffering: decoder != null &&
+              decoder.playing &&
+              decoder.processingState == ProcessingState.buffering);
       return;
     }
     final duration = decoder.duration ?? owner.state.audioLength;
