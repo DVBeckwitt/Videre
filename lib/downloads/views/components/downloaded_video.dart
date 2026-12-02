@@ -12,6 +12,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
+import 'package:clipious/videos/views/components/video_menu_transcript_action.dart';
 
 import '../../../videos/views/components/compact_video.dart';
 import 'download_failure_label.dart';
@@ -93,6 +94,9 @@ class DownloadedVideoView extends StatelessWidget {
     final locals = AppLocalizations.of(context)!;
     final formatSource =
         video.needsFormatChoice ? cubit.formatChoiceSource(video) : null;
+    final transcriptAction = VideoMenuTranscriptAction.supportsDownload(video)
+        ? VideoMenuTranscriptAction.offline(context, video)
+        : null;
     showSafeModalBottomSheet<void>(
       enableDrag: true,
       showDragHandle: true,
@@ -101,6 +105,7 @@ class DownloadedVideoView extends StatelessWidget {
       builder: (ctx) => SafeArea(
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
+            if (transcriptAction != null) transcriptAction,
             if (video.accountId case final accountId?)
               _sourceTile(cubit, locals, accountId),
             if (!video.downloadComplete &&

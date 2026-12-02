@@ -7,6 +7,7 @@ import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/views/components/add_to_queue_button.dart';
+import 'package:clipious/videos/views/components/video_menu_transcript_action.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -335,6 +336,11 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
       !video.filtered &&
       !video.filterHide &&
       video.isUpcoming != true;
+  final transcriptAction =
+      canQueue && VideoMenuTranscriptAction.supportsVideo(video)
+          ? VideoMenuTranscriptAction.online(context, video,
+              prepare: () => playlist.prepareWatchEntry(video))
+          : null;
   await showSafeModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
@@ -366,6 +372,7 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
               if (entry != null && context.mounted) player.queueVideos([entry]);
             },
           ),
+          if (transcriptAction != null) transcriptAction,
           if (onRemove != null)
             ListTile(
               leading: const Icon(Icons.delete_outline),

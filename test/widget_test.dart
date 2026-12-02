@@ -117,6 +117,7 @@ class _TestService extends Service {
     String videoId,
     Caption caption, {
     Server? serverOverride,
+    bool Function()? isCurrent,
   }) async {
     transcriptRequests.add(caption.label);
     if (caption.label == 'Spanish') {
