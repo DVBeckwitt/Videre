@@ -2360,12 +2360,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         loading: true,
         error: null));
     player.setEvent(const MediaEvent(state: MediaState.loading));
+    final confirmedOverlap = await continueOverlap;
+    if (isClosed || generation != _playbackGeneration) return;
     final loaded = await _loadAudioSource(current, generation,
         offline: offline,
         startAt: startAt,
         standby: standby,
         selection: selection,
-        continueOverlap: continueOverlap);
+        continueOverlap: confirmedOverlap);
     if (loaded && !isClosed && generation == _playbackGeneration) {
       super.playVideo(offline);
     }

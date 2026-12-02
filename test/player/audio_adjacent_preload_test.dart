@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show sleep;
 
 import 'package:audio_session/audio_session.dart';
 import 'package:clipious/app/states/app.dart';
@@ -10,6 +11,7 @@ import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/replay_gain.dart';
 import 'package:clipious/music/models/song_transition.dart';
+import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
@@ -1429,6 +1431,131 @@ void main() {
     expect(incoming.seeks.skip(seeksBefore), isEmpty);
     expect(audio.audioPlayer!.position,
         greaterThanOrEqualTo(const Duration(milliseconds: 520)));
+  });
+
+  for (final rollsBack in [false, true]) {
+    test(
+        'cached crossfade rechecks the native position after a delayed EOF (rewound: $rollsBack)',
+        () async {
+      final queue = TestPlayerCubit(PlayerState.init(null), settings);
+      queue.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(queue);
+      final a = _song('overlap-a').copyWith(formatStreams: []);
+      final b = _song('overlap-b').copyWith(
+          adaptiveFormats: null,
+          playbackSourceId: null,
+          playbackConnection: null);
+      final digest = 'd' * 64;
+      const channel = MethodChannel('videre/proxy');
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        switch (call.method) {
+          case 'musicOpening':
+            return call.arguments['contentId'] == b.videoId
+                ? 'complete'
+                : 'missing';
+          case 'cachedMusicSongs':
+            return [
+              {
+                'videoId': b.videoId,
+                'title': b.title,
+                'artist': 'Artist',
+                'lengthSeconds': 120,
+                'rendition': digest
+              }
+            ];
+          case 'playbackCacheStatus':
+            return {'enabled': true, 'supported': true};
+          default:
+            throw MissingPluginException();
+        }
+      });
+      AudioPlayerCubit? mounted;
+      final commands =
+          queue.stream.map((s) => s.mediaCommand).distinct().listen((command) {
+        if (command != null) mounted?.handleCommand(command);
+      });
+      try {
+        await settings.setSongTransitionMode(SongTransitionMode.crossfade);
+        await settings.setSongTransitionSeconds(10);
+        await queue.playVideo([a, b], audio: true);
+        mounted = AudioPlayerCubit(
+            AudioPlayerState(video: queue.state.currentlyPlaying),
+            queue,
+            settings);
+        await _until(() => loaded(a.videoId).any((d) => d.playing),
+            'The current song starts');
+        await _until(() => loaded(digest).isNotEmpty,
+            'The complete cached successor is staged');
+        final outgoing = loaded(a.videoId).single;
+        final incoming = loaded(digest).last;
+        await outgoing.report(
+            ProcessingStateMessage.ready, const Duration(seconds: 112));
+        await _until(
+            () =>
+                incoming.playing && incoming.volume > 0 && outgoing.volume < 1,
+            'Both songs are audible');
+        await incoming.report(
+            ProcessingStateMessage.ready, const Duration(seconds: 6));
+        await _until(() => incoming.lastNativePositionMs >= 6000,
+            'Native progress confirms six seconds of the successor');
+        final previousSeeks = incoming.seeks.length;
+        // Dart's timers stop running, while native playback and its clock continue.
+        sleep(const Duration(milliseconds: 400));
+        if (rollsBack) {
+          await incoming.report(ProcessingStateMessage.ready, Duration.zero);
+        }
+        await outgoing.report(
+            ProcessingStateMessage.completed, const Duration(seconds: 120));
+        await _until(
+            () =>
+                queue.state.currentQueueId == playbackQueueId(b) &&
+                !mounted!.state.loading &&
+                incoming.playing &&
+                incoming.volume == 1,
+            'The queue selected the cached successor');
+        expect(CachedMusicPlayback.of(queue.state.currentlyPlaying), isNotNull);
+        if (rollsBack) {
+          expect(incoming.playedTracks, [digest, digest]);
+          expect(incoming.playPositions.last, Duration.zero);
+        } else {
+          expect(incoming.seeks.skip(previousSeeks), isEmpty);
+          expect(incoming.playedTracks, [digest]);
+        }
+        expect(loaded(digest).where((d) => d.playing), [incoming]);
+      } finally {
+        await commands.cancel();
+        await mounted?.close();
+        await queue.close();
+        messenger.setMockMethodCallHandler(channel, null);
+      }
+    });
+  }
+
+  test('a standby that only advanced while muted starts at zero at EOF',
+      () async {
+    final (outgoing, incoming) =
+        await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+    await outgoing.report(
+        ProcessingStateMessage.ready, const Duration(seconds: 115));
+    await _until(() => incoming.nativeProgressReads >= 2,
+        'Android reported progress from the muted standby');
+    expect(incoming.volume, 0);
+    sleep(const Duration(milliseconds: 400));
+    await outgoing.report(
+        ProcessingStateMessage.completed, const Duration(minutes: 2));
+    await _until(
+        () => player.events.any((e) => e.state == MediaState.completed),
+        'The outgoing song completed');
+    selectNext(automatic: true);
+    await _until(
+        () =>
+            !audio.state.loading &&
+            outgoing.disposed &&
+            incoming.playing &&
+            incoming.volume == 1,
+        'The foreground track starts');
+    expect(incoming.playVolumes, [0, 1]);
+    expect(incoming.playPositions.last, Duration.zero);
   });
 
   test('crossfade keeps the outgoing tail audible until native audio advances',
