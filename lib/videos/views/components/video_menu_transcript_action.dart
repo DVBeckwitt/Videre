@@ -31,6 +31,9 @@ class VideoMenuTranscriptAction extends StatefulWidget {
 
   static bool supportsDownload(DownloadedVideo video) =>
       video.downloadComplete &&
+      !video.downloadFailed &&
+      !video.storageFailed &&
+      !video.authenticationRequired &&
       !video.audioOnly &&
       video.captionLabel?.isNotEmpty == true;
 
@@ -74,10 +77,15 @@ class VideoMenuTranscriptAction extends StatefulWidget {
   factory VideoMenuTranscriptAction.offline(
       BuildContext origin, DownloadedVideo video) {
     final sessionCurrent = _captureSession(origin);
-    bool currentDownload() =>
-        sessionCurrent() &&
-        video.profileId == db.profileId &&
-        db.getDownloadByVideoId(video.videoId) == video;
+    bool currentDownload() {
+      if (!sessionCurrent() || video.profileId != db.profileId) return false;
+      final saved = db.getDownloadByVideoId(video.videoId);
+      // A fresh database read reconstructs the descriptive chapter objects.
+      return saved != null &&
+          supportsDownload(saved) &&
+          saved.hasSameChapterSource(video);
+    }
+
     return VideoMenuTranscriptAction._(origin, currentDownload,
         (current) async {
       final path = await video.subtitlePath;
