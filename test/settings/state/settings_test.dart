@@ -234,8 +234,32 @@ Future<void> main() async {
     expectDefaults(SettingsState.init());
   });
 
+  test('profiles without a saved palette default to Classic purple', () async {
+    final originalProfile = db.profileId;
+    final other = await db.createProfile('Other viewer');
+    expect(settingsCubit.state.themePalette, ThemePalette.classicPurple);
+    expect(settingsCubit.state.themeMode, ThemeMode.system);
+    expect(db.getSettings(themePaletteSettingName), isNull);
+
+    await settingsCubit.setThemePalette(ThemePalette.neutral);
+    await settingsCubit.setThemeMode(ThemeMode.dark);
+    await db.useProfile(other.id);
+    expect(SettingsState.init().themePalette, ThemePalette.classicPurple);
+    final defaultBackup = await db.exportBackup();
+
+    await db.useProfile(originalProfile);
+    expect(SettingsState.init().themePalette, ThemePalette.neutral);
+    expect(SettingsState.init().themeMode, ThemeMode.dark);
+    await db.restoreBackup(defaultBackup, replace: true);
+    expect(SettingsState.init().themePalette, ThemePalette.classicPurple);
+    expect(SettingsState.init().themeMode, ThemeMode.system);
+    await db.saveSetting(SettingsValue(themePaletteSettingName, 'unknown'));
+    expect(SettingsState.init().themePalette, ThemePalette.classicPurple);
+  });
+
   test('the palette preserves legacy dynamic colors and saves each choice',
       () async {
+    await settingsCubit.saveSetting(SettingsValue(dynamicTheme, 'false'));
     expect(settingsCubit.state.themePalette, ThemePalette.neutral);
     await settingsCubit.saveSetting(SettingsValue(dynamicTheme, 'true'));
     expect(settingsCubit.state.themePalette, ThemePalette.dynamicColors);
@@ -259,7 +283,7 @@ Future<void> main() async {
     }
   });
 
-  testWidgets('Appearance selects Classic purple and preserves brightness',
+  testWidgets('Appearance shows the default palette and preserves brightness',
       (tester) async {
     await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
       value: settingsCubit,
@@ -269,13 +293,16 @@ Future<void> main() async {
           home: AppearanceSettingsScreen()),
     ));
     await tester.pumpAndSettle();
+    expect(find.text('Classic purple'), findsOneWidget);
     await tester.tap(find.text('Color palette'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Classic purple'));
+    final selectedPalette = find.widgetWithText(ListTile, 'Classic purple');
+    expect(tester.widget<ListTile>(selectedPalette).selected, isTrue);
+    await tester.tap(find.text('Neutral'));
     await tester.pumpAndSettle();
-    expect(settingsCubit.state.themePalette, ThemePalette.classicPurple);
+    expect(settingsCubit.state.themePalette, ThemePalette.neutral);
     expect(settingsCubit.state.themeMode, ThemeMode.system);
-    expect(find.text('Classic purple'), findsOneWidget);
+    expect(find.text('Neutral'), findsOneWidget);
   });
 
   test('motion follows Android by default and persists each choice', () async {
