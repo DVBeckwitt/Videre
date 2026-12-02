@@ -21,6 +21,7 @@ class _SongTransitionPlayback {
   double _primaryGain = 1;
   double _secondaryGain = 0;
   double? _overlapSpanMs;
+  ({int sourceRevision, String successorId})? _failedAudibleOverlap;
   final _progressClock = Stopwatch();
   bool _samplingProgress = false;
   Duration? _lastSampleRequest;
@@ -180,7 +181,20 @@ class _SongTransitionPlayback {
     if (incoming != null || _primaryGain != 1 || _intro) stop();
   }
 
+  void _fallBackToHandoff(_StandbyAudio slot) {
+    if (_secondaryGain > 0) {
+      // stop() rewinds the standby. Starting it again in this tail would
+      // replay the audible opening before the ordinary handoff.
+      _failedAudibleOverlap = (
+        sourceRevision: owner._sourceLoadRevision,
+        successorId: playbackQueueId(slot.entry),
+      );
+    }
+    stop();
+  }
+
   bool switchTo(IdedVideo entry, _StandbyAudio? standby) {
+    _failedAudibleOverlap = null;
     final id = playbackQueueId(entry);
     final mode = owner.player.isAutomaticMusicHandoffTo(id)
         ? owner.player.musicTransitionModeTo(entry)
@@ -288,6 +302,7 @@ class _SongTransitionPlayback {
     }
     _intro = false;
     if (remainingMs > span) {
+      _failedAudibleOverlap = null;
       suspend();
       return;
     }
@@ -305,7 +320,12 @@ class _SongTransitionPlayback {
       _watch();
       return;
     }
-    final slot = owner._standbys[playbackQueueId(target)];
+    final successorId = playbackQueueId(target);
+    if (_failedAudibleOverlap ==
+        (sourceRevision: owner._sourceLoadRevision, successorId: successorId)) {
+      return;
+    }
+    final slot = owner._standbys[successorId];
     if (slot == null || slot.failed) {
       suspend();
       return;
@@ -326,12 +346,12 @@ class _SongTransitionPlayback {
     if (!_started) return;
     if (!slot.decoder.playing ||
         slot.decoder.processingState != ProcessingState.ready) {
-      stop();
+      _fallBackToHandoff(slot);
       return;
     }
     final overlap = _overlapSpanMs;
     if (overlap != null && !_canContinueOverlap(slot)) {
-      stop();
+      _fallBackToHandoff(slot);
       return;
     }
     _sampleIncomingIfDue(slot);
@@ -367,7 +387,7 @@ class _SongTransitionPlayback {
         !owner.player.shouldStartPlayback ||
         !slot.decoder.playing ||
         slot.decoder.processingState != ProcessingState.ready) {
-      stop();
+      _fallBackToHandoff(slot);
       return;
     }
     final previous = _incomingProgress;
@@ -383,7 +403,7 @@ class _SongTransitionPlayback {
             (sample.sourceRevision != previous.sourceRevision ||
                 sample.position < previous.position))) {
       if (_overlapSpanMs != null) {
-        stop();
+        _fallBackToHandoff(slot);
       } else {
         _incomingProgress = null;
         _incomingAdvancedAt = null;
@@ -492,7 +512,7 @@ class _SongTransitionPlayback {
       if (!_checkNativeProgress) _overlapSpanMs = remainingMs;
       _started = true;
       unawaited(decoder.play().catchError((Object _) {
-        if (identical(_request, token)) stop();
+        if (identical(_request, token)) _fallBackToHandoff(slot);
       }));
     } catch (_) {
       // The ordinary foreground selection owns retry and error reporting.
