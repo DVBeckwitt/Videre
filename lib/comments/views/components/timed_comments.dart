@@ -14,13 +14,19 @@ import 'comment.dart';
 import 'comments.dart';
 
 class TimedCommentsView extends StatelessWidget {
-  const TimedCommentsView({super.key});
+  final ScrollPhysics? scrollPhysics;
+
+  const TimedCommentsView({super.key, this.scrollPhysics});
 
   @override
   Widget build(BuildContext context) {
     final server = InvidiousLinkifier.of(context).server;
     return BlocBuilder<CommentsCubit, CommentsState>(
-      builder: (context, state) => _TimedComments(state: state, server: server),
+      builder: (context, state) => _TimedComments(
+        state: state,
+        server: server,
+        scrollPhysics: scrollPhysics,
+      ),
     );
   }
 }
@@ -28,8 +34,13 @@ class TimedCommentsView extends StatelessWidget {
 class _TimedComments extends StatefulWidget {
   final CommentsState state;
   final Server? server;
+  final ScrollPhysics? scrollPhysics;
 
-  const _TimedComments({required this.state, this.server});
+  const _TimedComments({
+    required this.state,
+    this.server,
+    this.scrollPhysics,
+  });
 
   @override
   State<_TimedComments> createState() => _TimedCommentsState();
@@ -163,6 +174,7 @@ class _TimedCommentsState extends State<_TimedComments> {
               child: SingleChildScrollView(
                 key: const ValueKey('timed-comments-list'),
                 controller: _scroll,
+                physics: widget.scrollPhysics,
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.stretch,
                   children: [

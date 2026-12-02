@@ -125,8 +125,26 @@ class FlowWatchBody extends StatelessWidget {
           )
         : comments;
 
-    _openPanel(context, AppLocalizations.of(context)!.comments, panel,
-        scrollable: false);
+    _openPanel(
+      context,
+      AppLocalizations.of(context)!.comments,
+      onOpenPanel != null
+          ? panel
+          : Builder(
+              builder: (context) {
+                final route = ModalRoute.of(context);
+                return CommentsPanelDismissal(
+                  onDismiss: () {
+                    if (route != null && route.isCurrent) {
+                      route.navigator?.pop();
+                    }
+                  },
+                  child: panel,
+                );
+              },
+            ),
+      scrollable: false,
+    );
   }
 
   void _openChapters(BuildContext context, List<VideoChapter> chapters) {

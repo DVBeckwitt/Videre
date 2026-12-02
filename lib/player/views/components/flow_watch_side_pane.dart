@@ -1,6 +1,7 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../comments/views/components/comments_container.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../settings/states/settings.dart';
 import '../../../videos/models/video.dart';
@@ -55,7 +56,10 @@ class FlowWatchSidePane extends StatelessWidget {
                       padding: const EdgeInsets.fromLTRB(12, 0, 12, 16),
                       child: current.child,
                     )
-                  : current.child,
+                  : CommentsPanelDismissal(
+                      onDismiss: onClose,
+                      child: current.child,
+                    ),
             ),
           ],
         ),
