@@ -1466,6 +1466,47 @@ void main() {
         isEmpty);
   });
 
+  test(
+      'a stalled audible crossfade waits for EOF before restarting the next song',
+      () async {
+    final (outgoing, incoming) =
+        await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+    await outgoing.report(
+        ProcessingStateMessage.ready, const Duration(seconds: 115));
+    await _until(() => incoming.volume > 0 && outgoing.volume < 1,
+        'The start of the next song becomes audible');
+
+    await incoming.report(
+        ProcessingStateMessage.ready, const Duration(milliseconds: 500));
+    incoming.fixedNativePositionMs = 500;
+    await _until(
+        () => !incoming.playing && incoming.seeks.lastOrNull == Duration.zero,
+        'The stalled decoder is muted and rewound for the ordinary handoff');
+    expect(outgoing.volume, 1);
+
+    incoming.fixedNativePositionMs = null;
+    await outgoing.report(
+        ProcessingStateMessage.ready, const Duration(seconds: 116));
+    // Leave time for the resumed standby to prove native progress and mix in
+    // again while the outgoing song is still inside its crossfade window.
+    await Future<void>.delayed(const Duration(milliseconds: 500));
+    expect(incoming.playedTracks, ['next']);
+    expect(incoming.volume, 0);
+    expect(outgoing.volume, 1);
+
+    await outgoing.report(
+        ProcessingStateMessage.completed, const Duration(minutes: 2));
+    await _until(
+        () => player.events.any((event) => event.state == MediaState.completed),
+        'The outgoing song completes');
+    selectNext(automatic: true);
+    await _until(() => outgoing.disposed && !audio.state.loading,
+        'The next song starts normally at the handoff');
+    expect(incoming.playedTracks, ['next', 'next']);
+    expect(incoming.playPositions.last, Duration.zero);
+    expect(incoming.volume, 1);
+  });
+
   test('a crossfade standby that stalls after EOF loses its deferred handoff',
       () async {
     final (outgoing, incoming) = await overlap();
