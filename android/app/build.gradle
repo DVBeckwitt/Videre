@@ -91,11 +91,12 @@ flutter {
     source '../..'
 }
 
-// This dependency declares a test fixture as an asset; no application code uses it.
-// Keep profile packaging aligned with release for representative size measurements.
+// Drop unused dependency assets from Android's profile and release APKs.
 tasks.withType(Copy).configureEach {
     if (name in ['copyFlutterAssetsRelease', 'copyFlutterAssetsProfile']) {
         exclude 'flutter_assets/packages/awesome_notifications/test/assets/images/test_image.png'
+        // The Android wakelock plugin uses native APIs. Only its web plugin loads this script.
+        exclude 'flutter_assets/packages/wakelock_plus/assets/no_sleep.js'
     }
 }
 
