@@ -46,6 +46,7 @@ class _CompanionCheck extends Service {
 
 void main() {
   late TestAppCubit app;
+  Directory? savedBackendDirectory;
   final selector = BackendSelector('COMPANION_ID', [
     for (var i = 0; i < 8; i++) BackendOption('$i', 'Backend ${i + 1}'),
   ]);
@@ -61,6 +62,7 @@ void main() {
       find.byKey(ValueKey('backend-${value ?? 'default'}'));
 
   setUp(() async {
+    savedBackendDirectory = null;
     db = await SembastSqfDb.createInMemory();
     app = TestAppCubit(AppState(0, null, HomeLayout()));
     app.intentDataStreamSubscription =
@@ -73,6 +75,7 @@ void main() {
   tearDown(() async {
     await app.close();
     await db.close();
+    await savedBackendDirectory?.delete(recursive: true);
   });
 
   Widget testApp(Widget home) => BlocProvider<AppCubit>.value(
@@ -268,7 +271,7 @@ void main() {
       );
       final directory = (await tester.runAsync(
           () => Directory.systemTemp.createTemp('videre-saved-backend-')))!;
-      addTearDown(() => directory.delete(recursive: true));
+      savedBackendDirectory = directory;
       final dbPath = '${directory.path}/settings.db';
       Future<void> openDatabase() async {
         db = SembastSqfDb(await databaseFactoryIo.openDatabase(dbPath));
@@ -365,9 +368,17 @@ void main() {
       await selectChoice(tester, '4');
       await toggleAutomatic(tester);
       expect(selector.selectedValue(db.getAccount(initial.accountId)!), '0');
-      await tester.tap(save);
-      await settle();
-      expect(find.byType(BackendPicker), findsNothing);
+      // The picker closes after the real disk write and account refresh finish.
+      await tester.runAsync(() => tester.tap(save));
+      final picker = find.byType(BackendPicker);
+      final deadline = Stopwatch()..start();
+      do {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 100));
+      } while (picker.evaluate().isNotEmpty &&
+          deadline.elapsed < const Duration(seconds: 5));
+      expect(picker, findsNothing);
       final saved = db.getAccount(initial.accountId)!;
       expect(selector.selectedValue(saved), '4');
       expect(saved.backendSelector!.automaticFallback, isFalse);
