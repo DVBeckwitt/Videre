@@ -1,5 +1,5 @@
 name: clipious
-version: 1.22.58+60979
+version: 1.22.59+60980
 publish_to: none
 description: Client for invidious.
 environment: 
