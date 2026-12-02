@@ -7,7 +7,7 @@ moved when the sound changed.
 
 ## Set up the fixture
 
-Use Python 3, NumPy, FFmpeg and scrcpy with Android audio capture. Start the
+Use Python 3, NumPy, FFmpeg (including ffprobe) and scrcpy with Android audio capture. Start the
 persistent test AVD with `tools/start_test_emulator.ps1` and use a separate
 Videre test profile. The scrcpy `output` source captures Android's mixed audio
 with the launcher's default host audio setting.
@@ -45,10 +45,34 @@ scrcpy -s emulator-5596 --no-window --no-control --no-video --no-playback `
 
 Use the observed source and destination times if a deliberate seek lands away
 from its target. Keep the original capture, the recorded action times and the
-corresponding server receipts. The checker requires a ten-minute span of
-identified fixture sound. It reports unexpected backwards or forwards jumps,
-long holds and gaps between markers. An advancing UI clock alone cannot pass
-this check.
+corresponding server receipts. Run the checker on the original container so its
+frame timestamps are available. The checker examines up to the first 660 seconds.
+The default ten-minute check requires markers spanning at least 600 seconds and
+at least 528 seconds of directly identified tones.
+
+- **Recorded frame timestamps.** The checker compares each frame's presentation
+  time with the time implied by all preceding decoded samples. A variation larger
+  than one tick of the container's audio clock fails the check, even if the drift
+  disappears by the end. A WAV exported from another recording has sample-based
+  timestamps and can only verify the samples retained in that export.
+- **Decoded samples.** The checker reads the samples in order and preserves their
+  pitch. It reports unexpected forward and backward marker jumps, markers held
+  across more than 1.6 seconds, and gaps of more than two seconds between
+  observations. Fragments of one marker count as one encounter. The hold check
+  excludes measured silence, and the coverage calculation counts only directly
+  identified fragments.
+- **Silent output.** During audible fixture playback, the checker flags any
+  interval of at least 15 ms within four counts of silence in the 16-bit mono
+  analysis signal. It reports the pause spanning a declared seek or A–B jump
+  separately. Nearby silent blocks and gaps over two seconds still count as
+  failures. Startup and trailing silence fall outside the observed fixture.
+
+An interrupted recording establishes a failure somewhere in the measured path.
+To locate it, compare the same fixture and recording method in an independent
+Android player and check Android's playback underrun counters. A flattened
+audio export or an advancing player clock cannot recover missing capture timing.
+Run `python tools/check_audio_loop_capture_test.py` to verify the checker against
+generated audio and timestamp controls.
 
 After the run, stop the fixture server and remove its reverse mapping with
 `adb -s emulator-5596 reverse --remove tcp:18864`. The procedure does not clear
