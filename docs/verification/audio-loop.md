@@ -65,7 +65,9 @@ at least 528 seconds of directly identified tones.
   interval of at least 15 ms within four counts of silence in the 16-bit mono
   analysis signal. It reports the pause spanning a declared seek or A–B jump
   separately. Nearby silent blocks and gaps over two seconds still count as
-  failures. Startup and trailing silence fall outside the observed fixture.
+  failures. The checker excludes a digital floor extending to either end of the
+  recording. It still checks for internal interruptions throughout the first
+  and last windows that contain an identified tone.
 
 An interrupted recording establishes a failure somewhere in the measured path.
 To locate it, compare the same fixture and recording method in an independent

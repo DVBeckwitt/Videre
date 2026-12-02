@@ -193,8 +193,12 @@ def check_passages(passages, duration, args, silences=()):
             context = f" across {action}" if action else ""
             failures.append(f"Missing fixture audio for {after.start - before.end:.1f}s{context} at {before.end:.1f}s.")
 
+    # A 200 ms analysis window can recognize a tone that starts or stops halfway
+    # through it. Exclude silence touching a recording boundary. Keep internal
+    # blocks throughout the full extent of the observed windows.
+    last_window_end = passages[-1].end + (WINDOW_SAMPLES - STEP_SAMPLES) / SAMPLE_RATE
     interruptions = [(start, end) for start, end in silences
-                     if end > passages[0].start + STEP_SECONDS and start < passages[-1].end]
+                     if start > 0 and end < duration and start >= passages[0].start and end <= last_window_end]
     # Attribute at most one pause to a declared jump. The midpoint between
     # marker observations is resolved only to the nearest analysis step.
     for lower, upper, action in deliberate:

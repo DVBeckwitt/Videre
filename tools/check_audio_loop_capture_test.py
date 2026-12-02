@@ -84,6 +84,28 @@ class AudioCaptureTest(unittest.TestCase):
     def test_continuous_markers(self):
         self.check(self.record(sequence(range(8))), succeeds=True)
 
+    def test_fixture_with_leading_and_trailing_silence(self):
+        # At these two offsets the classifier window overlaps a digital floor
+        # at its leading or trailing edge, respectively.
+        for prefix in (0.214375, 0.294):
+            with self.subTest(prefix=prefix):
+                samples = np.concatenate((np.zeros(round(prefix * RATE), dtype="<i2"),
+                                          sequence(range(8)), np.zeros(RATE // 3, dtype="<i2")))
+                self.check(self.record(samples), succeeds=True)
+
+    def test_silent_blocks_inside_first_and_last_fixture_windows(self):
+        samples = sequence(range(8))
+        samples[RATE // 20:RATE // 20 + 1024] = 0
+        samples[-RATE // 20 - 1024:-RATE // 20] = 0
+        report = self.check(self.record(samples), succeeds=False)
+        self.assertIn("silent output during playback: 2 intervals", report)
+
+    def test_silence_between_other_recorded_sound_and_fixture(self):
+        pause = np.zeros(round(0.8 * RATE), dtype="<i2")
+        samples = np.concatenate((unidentified(0.214375), pause, sequence(range(8)),
+                                  pause, unidentified(0.2)))
+        self.check(self.record(samples), succeeds=True)
+
     def test_too_short_for_requested_coverage(self):
         report = self.check(self.record(sequence(range(3))), succeeds=False)
         self.assertRegex(report, r"insufficient|too short|minimum")
