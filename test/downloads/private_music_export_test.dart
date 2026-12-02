@@ -3,6 +3,7 @@ import 'dart:io';
 import 'dart:ui' show PointerDeviceKind;
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
@@ -20,6 +21,7 @@ import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -219,50 +221,80 @@ void main() {
     return locals;
   }
 
-  testWidgets('download options copy the retained captions from disk',
-      (tester) async {
-    final video = _song.copyWith(
-      audioOnly: false,
-      musicMetadata: null,
-      quality: '720p',
-      captionLabel: 'English',
-    );
-    final documents = Directory.systemTemp.createTempSync('videre-transcript');
-    addTearDown(() => documents.deleteSync(recursive: true));
-    const paths = MethodChannel('plugins.flutter.io/path_provider');
-    final messenger =
-        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
-    messenger.setMockMethodCallHandler(paths, (_) async => documents.path);
-    final copied = Completer<String>();
-    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
-      if (call.method == 'Clipboard.setData') {
-        copied.complete((call.arguments as Map)['text'] as String);
-      }
-      return null;
-    });
-    addTearDown(() {
-      messenger.setMockMethodCallHandler(paths, null);
-      messenger.setMockMethodCallHandler(SystemChannels.platform, null);
-    });
-    await tester.runAsync(() async {
-      await db.upsertDownload(video);
-      await File(await video.subtitlePath).writeAsString(
-        'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nSaved caption.\n',
+  for (final replaceSource in [false, true]) {
+    testWidgets(
+        replaceSource
+            ? 'download transcript stops when a different source replaces it'
+            : 'download options copy the retained captions of a chaptered video',
+        (tester) async {
+      final video = _song.copyWith(
+        audioOnly: false,
+        musicMetadata: null,
+        accountId: 'original-account',
+        container: DownloadContainer.webm,
+        quality: '720p',
+        captionLabel: 'English',
+        chapters: const [
+          VideoChapter(title: 'Introduction', start: Duration.zero),
+          VideoChapter(title: 'Example', start: Duration(seconds: 20)),
+        ],
       );
+      final documents =
+          Directory.systemTemp.createTempSync('videre-transcript');
+      addTearDown(() => documents.deleteSync(recursive: true));
+      const paths = MethodChannel('plugins.flutter.io/path_provider');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      var replaceDuringLookup = false;
+      messenger.setMockMethodCallHandler(paths, (_) async {
+        if (replaceDuringLookup) {
+          replaceDuringLookup = false;
+          await db
+              .upsertDownload(video.copyWith(accountId: 'replacement-account'));
+        }
+        return documents.path;
+      });
+      final copied = <String>[];
+      messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+        if (call.method == 'Clipboard.setData') {
+          copied.add((call.arguments as Map)['text'] as String);
+        }
+        return null;
+      });
+      addTearDown(() {
+        messenger.setMockMethodCallHandler(paths, null);
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null);
+      });
+      await tester.runAsync(() async {
+        await db.upsertDownload(video);
+        await File(await video.subtitlePath).writeAsString(
+          'WEBVTT\n\n00:00:01.000 --> 00:00:02.000\nSaved caption.\n',
+        );
+      });
+      final stored = db.getDownloadByVideoId(video.videoId)!;
+      final reloaded = db.getDownloadByVideoId(video.videoId)!;
+      expect(reloaded.chapters!.map((chapter) => chapter.title),
+          ['Introduction', 'Example']);
+      expect(reloaded.chapters!.first, isNot(same(stored.chapters!.first)));
+      final locals = await openSheet(tester, stored);
+      final action = tester.widget<ListTile>(
+          find.widgetWithText(ListTile, locals.copyTranscript));
+      replaceDuringLookup = replaceSource;
+      await tester.runAsync(() async {
+        await (action.onTap as Future<void> Function())();
+      });
+      await tester.pumpAndSettle();
+      if (replaceSource) {
+        expect(db.getDownloadByVideoId(video.videoId)!.accountId,
+            'replacement-account');
+        expect(copied, isEmpty);
+        expect(find.text(locals.transcriptCopied), findsNothing);
+      } else {
+        expect(copied, ['Saved caption.']);
+        expect(find.text(locals.transcriptCopied), findsOneWidget);
+      }
     });
-    final stored = db.getDownloadByVideoId(video.videoId)!;
-    expect(stored.captionLabel, video.captionLabel);
-    final locals = await openSheet(tester, stored);
-    final action = tester
-        .widget<ListTile>(find.widgetWithText(ListTile, locals.copyTranscript));
-    await tester.runAsync(() async {
-      await (action.onTap as Future<void> Function())();
-    });
-    await tester.pumpAndSettle();
-    expect(copied.isCompleted, isTrue);
-    expect(await copied.future, 'Saved caption.');
-    expect(find.text(locals.transcriptCopied), findsOneWidget);
-  });
+  }
 
   testWidgets(
       'Downloads long press selects, Back exits and confirmation '
