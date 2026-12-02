@@ -58,6 +58,7 @@ import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_load_session.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/service.dart' show Service, VideoLoadObserver;
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -114,6 +115,23 @@ class _SavedPlaylistPages extends Service {
     final playlist = await reply(playlistId, page);
     onSourceVideos?.call(playlist.videos);
     return playlist;
+  }
+}
+
+class _ArtistSearchEndpoint extends Service {
+  final requests = <(String, SearchType, int, String)>[];
+
+  @override
+  Future<List<Object?>> searchMusicPage(
+    String query,
+    SearchType type,
+    int page, {
+    required Server server,
+    required Future<void> Function() beforeRequest,
+  }) async {
+    await beforeRequest();
+    requests.add((query, type, page, server.name));
+    return const [];
   }
 }
 
@@ -406,8 +424,8 @@ MusicCatalogSearchPage _page(List<MusicCatalogSearchHit> hits,
     MusicCatalogSearchPage(
         hits: hits, rawKeys: rawKeys ?? [for (final hit in hits) hit.key]);
 
-class _ArtistBiographyRouter extends AppRouter {
-  _ArtistBiographyRouter() : super(hasServer: true);
+class _MusicScreenRouter extends AppRouter {
+  _MusicScreenRouter() : super(hasServer: true);
 
   @override
   List<AutoRoute> get routes => [
@@ -1460,6 +1478,88 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.calls.single.videos.single.videoId, first.videoId);
     expect(player.calls.single.audio, isTrue);
+  });
+
+  testWidgets('a Music artist search route keeps its seeded query editable',
+      (tester) async {
+    const initial = 'Earth, Wind & Fire feat. J. Cole';
+    const edited = 'Earth, Wind & Fire';
+    const server = Server(url: 'https://instance.example', inUse: true);
+    await tester.runAsync(() => db.upsertServer(server));
+    app.setServer(server);
+    final router = appRouter = _MusicScreenRouter();
+    addTearDown(router.dispose);
+    await show(
+      tester,
+      appShell: MaterialApp.router(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        routerConfig: router.config(),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    unawaited(router.push<void>(MusicRoute(
+      initialQuery: initial,
+      initialSearchType: MusicCatalogSearchType.artists,
+    )));
+    await tester.pumpAndSettle();
+
+    final field = find.byKey(const ValueKey('music-search'));
+    final artists = find.widgetWithText(ChoiceChip, 'Artists');
+    expect(tester.widget<TextField>(field).controller!.text, initial);
+    expect(tester.widget<ChoiceChip>(artists).selected, isTrue);
+    expect(tester.testTextInput.isVisible, isFalse);
+    expect(find.widgetWithText(ListTile, artist.name), findsOneWidget);
+    expect(catalog.artistSearches, [initial]);
+    expect(catalog.artistRequests, isEmpty);
+    expect(catalog.searches, isEmpty);
+
+    await search(tester, edited);
+    await tester.pumpAndSettle();
+    expect(catalog.artistSearches, [initial, edited]);
+
+    await tester.tap(find.widgetWithText(ListTile, artist.name));
+    await tester.pumpAndSettle();
+    expect(catalog.artistRequests, [artist.id]);
+    expect(find.text('Artist description'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Artist description'), findsNothing);
+    expect(tester.widget<TextField>(field).controller!.text, edited);
+    expect(tester.widget<ChoiceChip>(artists).selected, isTrue);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(catalog.artistSearches, [initial, edited]);
+  });
+
+  testWidgets('a seeded artist query clears when its session changes',
+      (tester) async {
+    catalog.paginate = true;
+    const query = 'Private playback byline';
+    await show(tester,
+        screen: const MusicScreen(
+          initialQuery: query,
+          initialSearchType: MusicCatalogSearchType.artists,
+        ));
+    final request = catalog.pageRequests.single;
+    expect(request.query, query);
+    expect(request.type, MusicCatalogSearchType.artists);
+    expect(request.isCurrent!(), isTrue);
+
+    app.setServer(const Server(url: 'https://other.example'));
+    await tester.pump();
+    expect(request.isCurrent!(), isFalse);
+    request.response.complete(_page(const [MusicCatalogArtistHit(artist)]));
+    await tester.pumpAndSettle();
+
+    final field = find.byKey(const ValueKey('music-search'));
+    expect(tester.widget<TextField>(field).controller!.text, isEmpty);
+    expect(find.widgetWithText(ListTile, artist.name), findsNothing);
+    expect(catalog.pageRequests, hasLength(1));
   });
 
   testWidgets('a replacement genre drops late results from its predecessor',
@@ -4893,7 +4993,7 @@ void main() {
           );
         await tester.runAsync(() => db.upsertServer(server));
         app.setServer(server);
-        final router = appRouter = _ArtistBiographyRouter();
+        final router = appRouter = _MusicScreenRouter();
         addTearDown(router.dispose);
         await show(
           tester,
@@ -5070,6 +5170,24 @@ void main() {
     });
     app.setServer(selected);
   }
+
+  testWidgets('the seeded artist query uses the selected Music instance',
+      (tester) async {
+    await selectArtistMusicSource(tester);
+    final endpoint = _ArtistSearchEndpoint();
+    musicCatalogService = InvidiousMusicCatalogService(api: endpoint);
+    const query = 'Artist feat. Another Artist';
+
+    await show(tester,
+        screen: const MusicScreen(
+          initialQuery: query,
+          initialSearchType: MusicCatalogSearchType.artists,
+        ));
+    await tester.pumpAndSettle();
+
+    expect(endpoint.requests, [(query, SearchType.channel, 1, 'QA-B')]);
+    expect(find.widgetWithText(ChoiceChip, 'Artists'), findsOneWidget);
+  });
 
   testWidgets('changing the Music instance retires a pending Topic error',
       (tester) async {

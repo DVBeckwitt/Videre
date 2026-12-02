@@ -11,6 +11,7 @@ import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/models/device_playlist_track.dart';
 import 'package:clipious/music/models/local_music_artist.dart';
 import 'package:clipious/music/models/local_music_track.dart';
+import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_content_advisory.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
@@ -1222,7 +1223,9 @@ class _MusicPlayerState extends State<MusicPlayer>
     final titleDirection = Directionality.of(context);
     final textScaler = MediaQuery.textScalerOf(context);
     final artistStyle = Theme.of(context).textTheme.titleMedium;
-    final linked = deviceArtist != null ||
+    final hasArtistButton = deviceArtist != null ||
+        !onDevice && music.artistNavigationCredits.isNotEmpty;
+    final priorArtistButton = deviceArtist != null ||
         !onDevice && music.artistCredits.any((credit) => credit.id != null);
     final artist = deviceArtist ??
         (onDevice && displayArtist.isEmpty
@@ -1233,7 +1236,8 @@ class _MusicPlayerState extends State<MusicPlayer>
       displayTitle,
       artist,
       deviceArtist != null,
-      linked,
+      hasArtistButton,
+      priorArtistButton,
       hasBookmark,
       additionalActions,
       onDevice,
@@ -1271,8 +1275,9 @@ class _MusicPlayerState extends State<MusicPlayer>
         math.max(1.0, inlineWidth - 52.0 * additionalActions);
     final title = measure(displayTitle, titleStyle, width);
     final byline = measure(artist, artistStyle, width);
-    final textHeight =
-        title.height + 2 + math.max(byline.height, linked ? 48.0 : 0.0);
+    final textHeight = title.height +
+        2 +
+        math.max(byline.height, hasArtistButton ? 48.0 : 0.0);
     final wrapsActions =
         math.max(title.width, byline.width + (deviceArtist == null ? 0 : 26)) >
             availableTextWidth;
@@ -1288,7 +1293,7 @@ class _MusicPlayerState extends State<MusicPlayer>
         48.0,
         priorTitle.height +
             2 +
-            math.max(priorByline.height, linked ? 48.0 : 0.0));
+            math.max(priorByline.height, priorArtistButton ? 48.0 : 0.0));
     final extra = math.max(0.0, fit - prior);
     _portraitReserve = (measurement, extra);
     return extra;
@@ -1373,67 +1378,78 @@ class _MusicPlayerState extends State<MusicPlayer>
     final theme = Theme.of(context);
     final style = theme.textTheme.titleMedium
         ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-    if (!music.artistCredits.any((credit) => credit.id != null)) {
-      return Text(music.artist, style: style);
-    }
-    void openArtist(String id) {
+    final credits = music.artistNavigationCredits;
+    if (credits.isEmpty) return Text(music.artist, style: style);
+
+    void openArtist(MusicArtistCredit selected) {
       if (!context.mounted || !mounted || !TickerMode.of(context)) return;
       final app = context.read<AppCubit>();
       final player = context.read<PlayerCubit>();
       if (app.isClosed || player.isClosed) return;
       final session = app.state;
       final state = player.state;
-      final entry = player.openingMusicEntry ??
+      final currentEntry = player.openingMusicEntry ??
           state.currentlyPlaying ??
           state.offlineCurrentlyPlaying;
       if (session.globalLoading ||
           session.sessionRecoveryRequired ||
           session.profileId != db.profileId ||
+          !state.isAudio ||
           state.isHidden ||
           state.isMini ||
           state.isClosing ||
-          entry == null ||
+          currentEntry == null ||
+          isLocalMusicPlaybackId(currentEntry.videoId) ||
           occurrence !=
               (
                 session.profileId,
                 session.sessionRevision,
                 player.playlistGeneration,
-                playbackQueueId(entry)
+                playbackQueueId(currentEntry)
               )) {
         return;
       }
-      final current = switch (entry) {
-        Video() => entry.musicMetadata,
-        DownloadedVideo() => entry.musicMetadata,
+      final current = switch (currentEntry) {
+        Video() => currentEntry.musicMetadata,
+        DownloadedVideo() => currentEntry.musicMetadata,
         _ => null,
       };
-      final credit =
-          current?.artistCredits.where((credit) => credit.id == id).firstOrNull;
-      if (credit != null) {
+      if (current?.artistNavigationCredits.any((credit) =>
+              credit.id == selected.id && credit.name == selected.name) !=
+          true) {
+        return;
+      }
+      if (selected.id case final id?) {
         MusicScreen.openPlayingArtist(context, id,
-            television: widget.television, artistName: credit.name);
+            television: widget.television, artistName: selected.name);
+      } else {
+        MusicScreen.openPlayingArtistSearch(context, selected.name,
+            television: widget.television);
       }
     }
 
+    final buttonStyle = TextButton.styleFrom(
+        padding: const EdgeInsets.symmetric(horizontal: 2),
+        alignment: AlignmentDirectional.centerStart);
     return Wrap(
       spacing: 6,
       crossAxisAlignment: WrapCrossAlignment.center,
       children: [
-        for (final (index, credit) in music.artistCredits.indexed)
-          if (credit.id case final id?)
-            TextButton(
-                key: ValueKey(('music-player-artist', id, index)),
-                style: TextButton.styleFrom(
-                    padding: const EdgeInsets.symmetric(horizontal: 2),
-                    alignment: AlignmentDirectional.centerStart),
-                onPressed: () => openArtist(id),
-                child: Text(
-                    labels.artistName(
-                        entry, MusicArtistIdentity.catalog(id), credit.name),
-                    style:
-                        style?.copyWith(decoration: TextDecoration.underline)))
-          else
-            Text(credit.name, style: style),
+        for (final (index, credit) in credits.indexed)
+          TextButton(
+            key: ValueKey(
+                ('music-player-artist', credit.id ?? credit.name, index)),
+            style: buttonStyle,
+            onPressed: () => openArtist(credit),
+            child: Text(
+              switch (credit.id) {
+                final id? => labels.artistName(
+                    entry, MusicArtistIdentity.catalog(id), credit.name),
+                null => credit.name,
+              },
+              style: style?.copyWith(decoration: TextDecoration.underline),
+            ),
+          ),
       ],
     );
   }

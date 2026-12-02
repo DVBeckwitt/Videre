@@ -115,11 +115,25 @@ import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
 
 class _ArtistCatalog extends MusicCatalogService {
+  final searches = <String>[];
+  final opened = <String>[];
+
   @override
-  Future<MusicArtistPage> getArtist(String id) async => MusicArtistPage(
-      artist: MusicArtist(name: 'Featured artist', id: id),
-      description: 'Channel $id',
-      songs: const [MusicTrack(videoId: 'next', title: 'Artist track')]);
+  Future<List<MusicArtist>> searchArtists(String query) async {
+    searches.add(query);
+    return const [
+      MusicArtist(name: 'Matching artist', id: 'UC0123456789012345678901'),
+    ];
+  }
+
+  @override
+  Future<MusicArtistPage> getArtist(String id) async {
+    opened.add(id);
+    return MusicArtistPage(
+        artist: MusicArtist(name: 'Featured artist', id: id),
+        description: 'Channel $id',
+        songs: const [MusicTrack(videoId: 'next', title: 'Artist track')]);
+  }
 }
 
 class _ReleaseCatalog extends MusicCatalogService {
@@ -2384,34 +2398,8 @@ void main() {
     });
   }
 
-  for (final (tv, useSongActions) in [
-    (false, false),
-    (true, false),
-    (false, true),
-  ]) {
-    testWidgets(
-        'fullscreen artist opens the selected Music channel (TV: $tv, menu: $useSongActions)',
-        (tester) async {
-      const id = 'UC0123456789012345678901';
-      final catalog = musicCatalogService;
-      final previousTv = app_main.isTv;
-      musicCatalogService = _ArtistCatalog();
-      app_main.isTv = tv;
-      addTearDown(() {
-        musicCatalogService = catalog;
-        app_main.isTv = previousTv;
-      });
-      final linked = const MusicTrack(videoId: 'song', title: 'Song', artists: [
-        'First artist',
-        'Featured artist',
-        'Guest'
-      ], artistLinks: [
-        MusicArtist(id: 'UCabcdefghijklmnopqrstuv', name: 'First artist'),
-        MusicArtist(id: id, name: 'Featured artist'),
-      ]).toVideo();
-      await player.seed(player.state
-          .copyWith(videos: [linked, next], currentlyPlaying: linked));
-      final router = RootStackRouter.build(routes: [
+  RootStackRouter playingArtistRouter(bool tv) =>
+      RootStackRouter.build(routes: [
         if (tv)
           NamedRouteDef(
               name: 'PlayingRoute',
@@ -2436,16 +2424,46 @@ void main() {
                       const MusicPlayer(),
                   ]))),
       ]);
+
+  for (final (tv, useSongActions) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
+    testWidgets(
+        'fullscreen artist opens the selected Music channel (TV: $tv, menu: $useSongActions)',
+        (tester) async {
+      const id = 'UC0123456789012345678901';
+      final catalog = musicCatalogService;
+      final previousTv = app_main.isTv;
+      final requests = _ArtistCatalog();
+      musicCatalogService = requests;
+      app_main.isTv = tv;
+      addTearDown(() {
+        musicCatalogService = catalog;
+        app_main.isTv = previousTv;
+      });
+      final linked = const MusicTrack(videoId: 'song', title: 'Song', artists: [
+        'First artist',
+        'Featured artist',
+        'Guest'
+      ], artistLinks: [
+        MusicArtist(id: 'UCabcdefghijklmnopqrstuv', name: 'First artist'),
+        MusicArtist(id: id, name: 'Featured artist'),
+      ]).toVideo();
+      await player.seed(player.state
+          .copyWith(videos: [linked, next], currentlyPlaying: linked));
+      final router = playingArtistRouter(tv);
       addTearDown(router.dispose);
       await pump(tester, child: Router.withConfig(config: router.config()));
       await tester.pumpAndSettle();
       expect(find.widgetWithText(TextButton, 'First artist'), findsOneWidget);
-      expect(find.widgetWithText(TextButton, 'Guest'), findsNothing);
+      expect(find.widgetWithText(TextButton, 'Guest'), findsOneWidget);
       expect(find.text('Guest'), findsOneWidget);
       if (useSongActions) {
         await openSongActions(tester);
         expect(find.text('Open artist: First artist'), findsOneWidget);
-        expect(find.text('Open artist: Guest'), findsNothing);
+        expect(find.text('Search artist: Guest'), findsOneWidget);
       }
       final link = useSongActions
           ? find.text('Open artist: Featured artist')
@@ -2458,6 +2476,8 @@ void main() {
         await tester.pumpAndSettle();
       }
       expect(find.text('Channel $id'), findsOneWidget);
+      expect(requests.opened, [id]);
+      expect(requests.searches, isEmpty);
       expect(player.state.currentlyPlaying?.videoId, 'song');
       expect(player.state.playQueue, ['next']);
       expect(player.state.position, const Duration(seconds: 30));
@@ -2477,6 +2497,97 @@ void main() {
         await tester.pumpAndSettle();
         expect(find.text('Previous page'), findsOneWidget);
       }
+    });
+  }
+
+  for (final (tv, useSongActions) in [
+    (false, false),
+    (true, false),
+    (false, true),
+  ]) {
+    testWidgets(
+        'fullscreen name-only credits open editable Artists (TV: $tv, menu: $useSongActions)',
+        (tester) async {
+      const flatName =
+          'A very long ensemble name, featuring guests & The Strings';
+      const secondArtist = 'Guest collaborators';
+      final catalog = musicCatalogService;
+      final previousTv = app_main.isTv;
+      final requests = _ArtistCatalog();
+      musicCatalogService = requests;
+      app_main.isTv = tv;
+      addTearDown(() {
+        musicCatalogService = catalog;
+        app_main.isTv = previousTv;
+      });
+      final structured = tv || useSongActions;
+      final recording = structured
+          ? const MusicTrack(videoId: 'song', title: 'Song', artists: [
+              'First artist',
+              secondArtist,
+            ]).toVideo()
+          : song.copyWith(
+              musicMetadata:
+                  const MusicMetadata(title: 'Song', artist: flatName));
+      final expectedQuery = structured ? secondArtist : flatName;
+      await player.seed(player.state
+          .copyWith(videos: [recording, next], currentlyPlaying: recording));
+      final router = playingArtistRouter(tv);
+      addTearDown(router.dispose);
+      BackButtonInterceptor.add(player.handleBackButton,
+          name: 'miniPlayer', zIndex: 2, ifNotYetIntercepted: true);
+      await pump(tester,
+          size: tv
+              ? const Size(960, 640)
+              : useSongActions
+                  ? const Size(390, 844)
+                  : const Size(320, 568),
+          scale: structured ? 1 : 2.5,
+          child: Router.withConfig(config: router.config()));
+      await tester.pumpAndSettle();
+      if (structured) {
+        expect(find.widgetWithText(TextButton, 'First artist'), findsOneWidget);
+      }
+      final button = find.widgetWithText(TextButton, expectedQuery);
+      await tester.ensureVisible(button);
+      await tester.pumpAndSettle();
+      expect(button.hitTestable(), findsOneWidget);
+      final focus = Focus.of(tester.element(find.text(expectedQuery)));
+      if (tv) {
+        focus.requestFocus();
+        await tester.pump();
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      } else if (useSongActions) {
+        await openSongActions(tester);
+        await tapSongAction(tester, find.text('Search artist: $expectedQuery'));
+      } else {
+        await tester.tap(button);
+      }
+      await tester.pumpAndSettle();
+
+      final input = find.byKey(const ValueKey('music-search'));
+      expect(tester.widget<TextField>(input).controller!.text, expectedQuery);
+      expect(find.text('Matching artist'), findsOneWidget);
+      expect(requests.searches, [expectedQuery]);
+      expect(requests.opened, isEmpty);
+      expect(player.state.currentlyPlaying, recording);
+      expect(player.state.playQueue, ['next']);
+      expect(player.state.position, const Duration(seconds: 30));
+      expect(player.state.isMini, !tv);
+      expect(player.musicPlayRequests, isEmpty);
+
+      if (tv) {
+        await pressAndroidBack(tester);
+        expect(button, findsOneWidget);
+        expect(focus.hasFocus, isTrue);
+        expect(player.state.isMini, isFalse);
+      } else {
+        final pages = router.innerRouterOf<StackRouter>(MainRoute.name)!;
+        await pages.maybePop();
+        await tester.pumpAndSettle();
+        expect(find.text('Previous page'), findsOneWidget);
+      }
+      expect(tester.takeException(), isNull);
     });
   }
 

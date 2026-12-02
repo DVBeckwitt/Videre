@@ -1,7 +1,10 @@
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'support/legacy_music_catalog.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -250,6 +253,28 @@ void main() {
     final album = await catalog.getAlbum('MPREb_K8qWMWVqXGi');
     expect(album.artistLinks.single.id, _artistId);
     expect(album.tracks.first.artistLinks.single.id, _artistId);
+  });
+
+  test('catalog artist names survive playback and saving without links', () {
+    const track = MusicTrack(
+      videoId: 'duet0000001',
+      title: 'Duet',
+      artists: ['Band, Inc.', 'Guest Artist'],
+    );
+
+    final playback = const Video(
+      videoId: 'duet0000001',
+      title: 'Uploaded recording',
+      author: 'Uploader',
+      authorId: _artistId,
+    ).preservingMusicMetadataFrom(track.toVideo());
+    final restored =
+        MusicLibraryEntry.tryParse(MusicLibraryEntry.song(playback).toJson());
+    final credits = restored!.toVideo().musicMetadata!.artistCredits;
+
+    expect(
+        credits.map((credit) => credit.name), ['Band, Inc.', 'Guest Artist']);
+    expect(credits.map((credit) => credit.id), [null, null]);
   });
 
   test('a track uploader is not replaced by the collection artist link',

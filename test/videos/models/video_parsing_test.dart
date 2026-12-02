@@ -1,5 +1,6 @@
 import 'dart:convert';
 
+import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -47,6 +48,32 @@ void main() {
             .preservingMusicMetadataFrom(video)
             .musicMetadata,
         isNull);
+  });
+
+  test('artist navigation preserves legacy labels and usable catalog credits',
+      () {
+    final legacy = MusicMetadata.fromJson({
+      'title': 'Song',
+      'artist': 'Band, Inc. & Guest',
+    });
+    expect(legacy.artistNavigationCredits.single.name, legacy.artist);
+    expect(legacy.artistNavigationCredits.single.id, isNull);
+
+    const unknown = MusicMetadata(title: 'Song', artist: ' ');
+    expect(unknown.artistNavigationCredits, isEmpty);
+
+    const catalog = MusicMetadata(
+      title: 'Song',
+      artist: 'Flat fallback',
+      artistCredits: [
+        MusicArtistCredit(name: ' '),
+        MusicArtistCredit(name: 'Band, Inc.'),
+        MusicArtistCredit(name: 'Guest', id: 'UC1234567890123456789012'),
+      ],
+    );
+    expect(catalog.artistNavigationCredits.map((credit) => credit.name),
+        ['Band, Inc.', 'Guest']);
+    expect(catalog.artistNavigationCredits.last.id, 'UC1234567890123456789012');
   });
 
   test('playback fills a saved song ID and missing artist with upload details',

@@ -7,6 +7,7 @@ import 'package:clipious/channels/views/screens/info_tab.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_card_origin.dart';
+import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/screens/video_queue.dart';
