@@ -7496,6 +7496,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         }
         _clearMetadataRetry();
         currentlyPlaying = v;
+        if (admittedMusicDownload(v) case final mounted?
+            when v.chapters.isEmpty && mounted.canBackfillChapters) {
+          final saved = _profileDatabase.getDownloadByVideoId(v.videoId);
+          final chapters = saved?.chapters;
+          if (saved != null &&
+              chapters != null &&
+              mounted.hasSameChapterSource(saved)) {
+            currentlyPlaying = v.copyWith(chapters: chapters);
+          }
+        }
         final timelineId = _musicTimelineId(v);
         if (timelineId != sponsorId) {
           sponsorId = timelineId;
@@ -7510,7 +7520,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           startAt = state.position;
         }
         mediaCommand = MediaCommand(MediaCommandType.switchVideo,
-            value: SwitchVideoValue(video: v, startAt: startAt));
+            value: SwitchVideoValue(video: currentlyPlaying, startAt: startAt));
       } else {
         offlineCurrentlyPlaying =
             preparedMusic?.entry as DownloadedVideo? ?? video;
@@ -11479,6 +11489,37 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     return true;
   }
 
+  /// Add late Details metadata to the matching saved file and active player.
+  Future<void> rememberWatchDownloadChapters(
+      Video metadata, DownloadedVideo expected) async {
+    final library = _profileDatabase;
+    try {
+      await backfillLegacyDownloadChapters(library, metadata,
+          expected: expected);
+      final current = state.currentlyPlaying;
+      if (state.isAudio ||
+          current == null ||
+          current.chapters.isNotEmpty ||
+          !identical(library, _profileDatabase) ||
+          !_currentPlaybackSource(current)) {
+        return;
+      }
+      final mounted = admittedMusicDownload(current);
+      if (mounted == null || !expected.hasSameChapterSource(mounted)) return;
+      final saved = library.getDownloadByVideoId(expected.videoId);
+      final chapters = saved?.chapters;
+      if (saved != null &&
+          chapters != null &&
+          chapters.isNotEmpty &&
+          expected.hasSameChapterSource(saved)) {
+        emit(state.copyWith(
+            currentlyPlaying: current.copyWith(chapters: chapters)));
+      }
+    } catch (error) {
+      log.fine('Could not save download chapters (${error.runtimeType})');
+    }
+  }
+
   List<VideoChapter> get watchChapters {
     if (state.isAudio) return const [];
     final offline = state.offlineCurrentlyPlaying;
@@ -11490,7 +11531,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return const [];
     }
     if (video.downloadPlaybackOnly) {
-      return admittedMusicDownload(video)?.chapters ?? const [];
+      final saved = admittedMusicDownload(video);
+      return saved == null ? const [] : saved.chapters ?? video.chapters;
     }
     return video.chaptersFor(Duration(seconds: video.lengthSeconds ?? 0));
   }

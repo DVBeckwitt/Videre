@@ -8,6 +8,7 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/services/download_playback_source.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -163,6 +164,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   final playRequests = <List<Video>>[];
   final startPositions = <Duration?>[];
   final selectedWatchIds = <String>[];
+  Future<void>? chapterBackfill;
   Duration? sought;
 
   @override
@@ -177,6 +179,12 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   @override
   Future<List<SponsorSegment>> prepareSponsorSegments(String videoId) async =>
       [];
+
+  @override
+  Future<void> rememberWatchDownloadChapters(
+          Video metadata, DownloadedVideo expected) =>
+      chapterBackfill =
+          backfillLegacyDownloadChapters(db, metadata, expected: expected);
 
   @override
   Future<void> playVideo(List<Video> videos,
@@ -380,17 +388,26 @@ void main() {
       expect(cubit.state.loadingVideo, isFalse);
       expect(cubit.state.error, isEmpty);
       if (!unavailable) {
-        metadata.response.complete(_details);
+        final account = await tester.runAsync(db.getCurrentlySelectedServer);
+        final chapters = _details.copyWith(
+            isListed: true,
+            description: '0:00 Introduction\n0:30 Chapter two',
+            playbackConnection: BackendPlayback(account!));
+        metadata.response.complete(chapters);
         for (var i = 0; i < 5; i++) {
           await tester.runAsync(() => Future<void>.delayed(Duration.zero));
           await tester.pump(const Duration(milliseconds: 100));
         }
         await tester.pumpAndSettle();
-        expect(cubit.state.video, _details);
+        expect(cubit.state.video, chapters);
         expect(find.text(_details.title!), findsOneWidget);
         expect(player.playRequests, hasLength(1),
             reason: 'Detail enrichment must not replace the playing source');
         expect(player.state.currentlyPlaying, same(selected));
+        expect(player.chapterBackfill, isNotNull);
+        await tester.runAsync(() => player.chapterBackfill!);
+        expect(db.getDownloadByVideoId(saved.videoId)?.chapters?.last.title,
+            'Chapter two');
       } else {
         expect(cubit.state.video, same(selected));
       }

@@ -476,6 +476,51 @@ void main() {
         settings);
   }
 
+  for (final lateMetadata in [false, true]) {
+    test(
+        'Watch retains legacy download chapters from ${lateMetadata ? 'late Details' : 'known'} metadata',
+        () async {
+      final saved =
+          await savedVideo(metadataFree: lateMetadata, document: true);
+      final download = db.getDownloadByVideoId(saved.remote.videoId)!;
+      expect(download.chapters, isNull);
+      final online = saved.remote
+          .copyWith(description: '0:00 Introduction\n0:30 Chapter two');
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      await player
+          .playVideo([lateMetadata ? saved.current : online], audio: false);
+      final mounted = player.state.currentlyPlaying!;
+      final command = player.state.mediaCommand;
+      expect(mounted.downloadPlaybackOnly, isTrue);
+      if (lateMetadata) {
+        expect(player.watchChapters, isEmpty);
+        await player.rememberWatchDownloadChapters(
+            online.copyWith(lengthSeconds: 59), download);
+        expect(db.getDownloadByVideoId(download.videoId)?.chapters, isNull);
+        expect(player.watchChapters, isEmpty);
+        await player.rememberWatchDownloadChapters(online, download);
+        expect(player.state.currentlyPlaying!.playbackSourceId,
+            same(mounted.playbackSourceId));
+        expect(player.state.mediaCommand, same(command));
+      }
+      expect(player.watchChapters.map((chapter) => chapter.title),
+          ['Introduction', 'Chapter two']);
+      await _flush();
+      expect(db.getDownloadByVideoId(download.videoId)?.chapters?.last.start,
+          const Duration(seconds: 30));
+
+      final video = savedCubit(player.state.currentlyPlaying!);
+      try {
+        await video.playVideo(false);
+        await _flush();
+        expect(sources.single['uri'], saved.uri);
+      } finally {
+        await video.close();
+      }
+    });
+  }
+
   Video onlineQualities(Video remote) => remote.copyWith(
         dashUrl: 'https://instance.example/manifest.mpd',
         formatStreams: [

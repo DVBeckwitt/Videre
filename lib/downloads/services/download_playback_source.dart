@@ -10,29 +10,46 @@ import '../../network/gateway_context.dart';
 import '../../settings/models/db/server.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
+import '../../videos/models/video_chapter.dart';
 import '../models/download_formats.dart';
 import '../models/downloaded_video.dart';
 
-/// Retain chapters from an admitted online source for a matching legacy file.
-Future<void> backfillLegacyDownloadChapters(
-    IDbClient library, Video video) async {
-  if (video.downloadPlaybackOnly ||
+/// Retain verified chapters for a matching legacy file without touching media.
+Future<void> backfillLegacyDownloadChapters(IDbClient library, Video video,
+    {DownloadedVideo? expected}) async {
+  final saved = expected ??
+      (video.downloadPlaybackOnly
+          ? admittedMusicDownload(video)
+          : library.getDownloadByVideoId(video.videoId));
+  if (saved == null) return;
+  final chapters = _legacyDownloadChapters(library, video, saved);
+  if (chapters.isNotEmpty) {
+    await library.backfillDownloadChapters(saved, chapters);
+  }
+}
+
+List<VideoChapter> _legacyDownloadChapters(
+    IDbClient library, Video video, DownloadedVideo saved) {
+  if (!saved.canBackfillChapters ||
+      saved.videoId != video.videoId ||
       video.liveNow == true ||
-      video.isUpcoming == true) {
-    return;
+      video.isUpcoming == true ||
+      video.title == Video.privatePlaceholderTitle ||
+      saved.lengthSeconds != video.lengthSeconds) {
+    return const [];
   }
   final connection = video.playbackConnection ?? video.backendPlayback;
-  if (connection == null || !connection.isAdmitted(library)) return;
+  if (connection == null || !connection.isAdmitted(library)) return const [];
   final server = connection.server;
-  final saved = library.getDownloadByVideoId(video.videoId);
-  if (saved == null ||
-      !saved.canBackfillChapters ||
-      saved.profileId != server.profileId ||
-      saved.lengthSeconds != video.lengthSeconds ||
+  final binding = video.watchSource;
+  final bound = binding?.resolve(library);
+  if (saved.profileId != server.profileId ||
+      (binding != null &&
+          (bound?.accountId != server.accountId || bound?.url != server.url)) ||
       (saved.accountId == null
           ? !video.canRoutePublicly
           : saved.accountId != server.accountId)) {
-    return;
+    return const [];
   }
   final proof = saved.playbackProvenance;
   if (proof != null &&
@@ -40,12 +57,16 @@ Future<void> backfillLegacyDownloadChapters(
           proof.profileId != server.profileId ||
           proof.accountId != server.accountId ||
           proof.origin != Uri.parse(server.url).origin)) {
-    return;
+    return const [];
   }
-  final chapters = video.chaptersFor(Duration(seconds: saved.lengthSeconds));
-  if (chapters.isNotEmpty) {
-    await library.backfillDownloadChapters(saved, chapters);
+  if (video.downloadPlaybackOnly) {
+    final admitted = admittedMusicDownload(video);
+    // The local candidate contains only chapters validated at preparation.
+    return admitted != null && saved.hasSameChapterSource(admitted)
+        ? video.chapters
+        : const [];
   }
+  return video.chaptersFor(Duration(seconds: saved.lengthSeconds));
 }
 
 /// A complete local rendition, never a byte-range alias for a remote stream.
@@ -145,7 +166,9 @@ Future<Video?> prepareDownloadedPlaybackVideo({
     // Playback can reuse its saved optional metadata without another lookup or
     // serializing source/credential state into the Video model.
     onPrepared?.call(local);
-    return candidate.copyWith(playbackSourceId: local);
+    final chapters = local.download.chapters ??
+        _legacyDownloadChapters(database, video, local.download);
+    return candidate.copyWith(playbackSourceId: local, chapters: chapters);
   } catch (_) {
     return null;
   }
@@ -255,6 +278,7 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
     final saved = requireSelectedAccount
         ? await database.getCurrentlySelectedServer()
         : library.getAccount(server.accountId);
+    final current = library.getDownloadByVideoId(video.videoId);
     if (!isCurrent() ||
         database.profileId != server.profileId ||
         saved == null ||
@@ -263,12 +287,14 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
                 saved.accountId != server.accountId ||
                 Uri.parse(saved.url).origin != Uri.parse(server.url).origin
             : !BackendPlayback(server).matchesConnection(saved)) ||
-        jsonEncode(library.getDownloadByVideoId(video.videoId)?.toJson()) !=
+        current == null ||
+        // Chapter enrichment can complete while the same file is opening.
+        jsonEncode(current.copyWith(chapters: download.chapters).toJson()) !=
             jsonEncode(download.toJson())) {
       return null;
     }
     final uri = download.storageUri == null ? Uri.file(path).toString() : path;
-    return DownloadPlaybackSource(uri, videoQuality, download, {
+    return DownloadPlaybackSource(uri, videoQuality, current, {
       ...cache,
       'download': {
         'uri': uri,

@@ -624,6 +624,21 @@ void main() {
     expect(await prepare(), isNotNull);
   });
 
+  test('adding chapters while opening a file keeps the same local source',
+      () async {
+    final saved = database.download = _saved(audioOnly: false);
+    pathStarted = Completer<void>();
+    pathGate = Completer<void>();
+    final pending = resolve(audioOnly: false, quality: 1080);
+    await pathStarted!.future;
+    const chapters = [VideoChapter(title: 'Opening', start: Duration.zero)];
+    database.download = saved.copyWith(chapters: chapters);
+    pathGate!.complete();
+    final local = await pending;
+    expect(local?.download.chapters, chapters);
+    expect(local?.download.playbackProvenance, saved.playbackProvenance);
+  });
+
   test('deletion or replacement while obtaining the path revokes the candidate',
       () async {
     for (final replacement in <DownloadedVideo?>[

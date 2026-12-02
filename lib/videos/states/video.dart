@@ -368,6 +368,10 @@ class VideoCubit extends Cubit<VideoState> {
           retryingVideo: false,
           video: video,
           isLoggedIn: isLoggedIn));
+      final saved = admittedMusicDownload(local);
+      if (saved != null && saved.canBackfillChapters) {
+        unawaited(player.rememberWatchDownloadChapters(video, saved));
+      }
 
       getDownloadStatus();
       if (settings.state.useReturnYoutubeDislike) {
