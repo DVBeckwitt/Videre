@@ -962,7 +962,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   ValueListenable<Map<String, MusicPreparationStatus>>
       get musicQueuePreparationStatuses => _adjacentMusic.rolling.statuses;
 
-  void prepareUpcomingMusic() => unawaited(_adjacentMusic.rolling.refresh());
+  void prepareUpcomingMusic() =>
+      unawaited(_adjacentMusic.rolling.refresh(retry: true));
   void retryMusicPreparation(String occurrenceId) =>
       unawaited(_adjacentMusic.rolling.retry(occurrenceId));
 
