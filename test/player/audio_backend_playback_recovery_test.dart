@@ -1154,6 +1154,39 @@ void main() {
     expect(native.nativePlaying, isTrue);
   });
 
+  test('a refused backup stream identifies the instance that served it',
+      () async {
+    final source = _video('song', preferred).copyWith(
+        backendPlayback: null,
+        playbackConnection: BackendPlayback(preferred),
+        playbackSourceId: Object(),
+        queueEntryId: 'song-occurrence',
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final target = await enableBackup(source);
+    final refused = PlayerException(2004, 'Response code: 403', 0);
+    final native = _NativeAudio()..errors.addAll([_retryable(), refused]);
+    final queue = [source, _video('next', preferred)];
+    player.emit(player.state.copyWith(isHidden: false, videos: queue));
+    final audio = create(native, video: source);
+
+    await audio.playVideo(false, startAt: const Duration(seconds: 25));
+
+    expect(
+        native.sources
+            .cast<UriAudioSource>()
+            .map((source) => source.uri.origin),
+        [preferred.url, target.url]);
+    expect(native.sourcePositions.last, const Duration(seconds: 25));
+    expect(native.playCalls, 0);
+    expect(retryService.instanceFallbackCalls, 1);
+    expect(player.state.currentlyPlaying, same(source));
+    expect(player.state.videos, queue);
+    final failure = player.recordingPlaybackFailure!;
+    expect(failure.error, same(refused));
+    expect(failure.instance?.accountId, target.accountId);
+    expect(failure.stage, RecordingFailureStage.audio);
+  });
+
   for (final pending in [true, false]) {
     test(
         'revoking profile sharing retires only the backup audio, pending=$pending',

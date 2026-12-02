@@ -1340,6 +1340,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   void _failPlayback(Object error,
       {Duration? position,
       String? unavailableOccurrence,
+      Video? failedBackup,
       bool temporaryStreamFailure = false,
       PlaybackFailureReason? musicUploadFailure}) {
     if (isClosed || _terminalErrorSent) return;
@@ -1389,23 +1390,23 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     pause();
     // Native and metadata exceptions may contain signed URLs or request data.
     log.warning('Audio playback failed (${error.runtimeType})');
+    final source = failedBackup ?? state.video;
     var reason = musicUploadFailure;
     if (!_playbackOffline &&
         (error is _NoAdmittedAudioOrigin ||
             (error is PlayerException && error.mediaOriginBlocked))) {
       reason = PlaybackFailureReason.separateMediaHost;
-    } else if (state.video?.playbackSourceId is MusicAlternateUpload) {
+    } else if (source?.playbackSourceId is MusicAlternateUpload) {
       reason =
           musicUploadFailureReasonFor(classifyMusicAlternateFailure(error));
     } else if (!_playbackOffline &&
-        state.video?.musicMetadata != null &&
+        source?.musicMetadata != null &&
         classifyMusicAlternateFailure(error) ==
             MusicAlternateUploadStatus.rateLimited) {
       reason = PlaybackFailureReason.rateLimited;
     } else if (reason == null && temporaryStreamFailure) {
       reason = PlaybackFailureReason.temporaryStreamFailure;
     }
-    final source = state.video;
     final route = source?.playbackConnection ?? source?.backendPlayback;
     final details = !_playbackOffline &&
             route != null &&
@@ -1630,6 +1631,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final queueId = player.state.currentQueueId;
     final database = db;
     Video? instanceFallback;
+    Video? failedBackup;
     BackendPlayback? originFallbackRoute =
         remainingAfterError == null ? null : _remainingFormatRoute;
     bool active() =>
@@ -2156,6 +2158,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         } catch (error) {
           if (!active()) return false;
           if (requestedWatchTrack != null) return false;
+          // Keep the attempted route even if recovery subsequently exhausts
+          // the remaining backups without committing a replacement.
+          failedBackup = instanceFallback;
           if (instanceFallback != null &&
               (instanceFallback.playbackConnection?.activityRoute?.hasBackups !=
                       true ||
@@ -2189,6 +2194,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           musicFailure = player.musicUploadFailureReason;
         }
         _failPlayback(error,
+            failedBackup: failedBackup,
             position: reconnectDisabled ? _pendingSeek ?? startAt : null,
             musicUploadFailure: musicFailure,
             unavailableOccurrence: !offline &&
