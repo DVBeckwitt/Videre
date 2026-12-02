@@ -1549,8 +1549,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final server = binding == null
           ? settings.appCubit.state.server
           : binding.resolve(_profileDatabase);
-      if (server == null || cached.owner != cachedMusicOwner(server))
+      if (server == null || cached.owner != cachedMusicOwner(server)) {
         return null;
+      }
     }
     return saved;
   }
