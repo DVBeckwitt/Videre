@@ -26,6 +26,7 @@ class MinimizeDragScope extends InheritedWidget {
 class MinimizeOnSwipeDown extends StatefulWidget {
   final bool enabled;
   final bool scrollable;
+  final bool _scrollablePanel;
   final bool allowShortSwipe;
   final EdgeInsetsGeometry? scrollPadding;
   final VoidCallback onSwipeDown;
@@ -39,7 +40,18 @@ class MinimizeOnSwipeDown extends StatefulWidget {
     this.scrollPadding,
     required this.onSwipeDown,
     required this.child,
-  });
+  }) : _scrollablePanel = false;
+
+  /// Dismisses a panel from its existing scroll view without moving the player.
+  const MinimizeOnSwipeDown.scrollablePanel({
+    super.key,
+    required this.onSwipeDown,
+    required this.child,
+  })  : enabled = true,
+        scrollable = false,
+        _scrollablePanel = true,
+        allowShortSwipe = true,
+        scrollPadding = null;
 
   @override
   State<MinimizeOnSwipeDown> createState() => _MinimizeOnSwipeDownState();
@@ -86,6 +98,9 @@ class _MinimizeOnSwipeDownState extends State<MinimizeOnSwipeDown> {
   }
 
   void _pointerDown(PointerDownEvent event) {
+    if (widget._scrollablePanel && event.kind != PointerDeviceKind.touch) {
+      return;
+    }
     _activePointers.add(event.pointer);
     if (_activePointers.length > 1) {
       _endPreview(false);
@@ -103,13 +118,15 @@ class _MinimizeOnSwipeDownState extends State<MinimizeOnSwipeDown> {
         _velocityTracker = VelocityTracker.withKind(event.kind)
           ..addPosition(event.timeStamp, event.position);
       }
-      _gestureIdentity = MinimizeDragScope.maybeOf(context)?.identity;
+      _gestureIdentity = _dragScope?.identity;
     }
   }
 
+  MinimizeDragScope? get _dragScope =>
+      widget._scrollablePanel ? null : MinimizeDragScope.maybeOf(context);
+
   bool get _current =>
-      widget.enabled &&
-      _gestureIdentity == MinimizeDragScope.maybeOf(context)?.identity;
+      widget.enabled && _gestureIdentity == _dragScope?.identity;
 
   bool get _ownsVerticalDrag =>
       _verticalDragStarted || (!widget.scrollable && !widget.allowShortSwipe);
@@ -153,7 +170,7 @@ class _MinimizeOnSwipeDownState extends State<MinimizeOnSwipeDown> {
   void _updatePreview(Offset distance) {
     if (_previewScope != null ||
         (distance.dy > kTouchSlop && distance.dy > distance.dx.abs())) {
-      final motion = MinimizeDragScope.maybeOf(context);
+      final motion = _dragScope;
       if (motion != null) {
         _previewScope = motion;
         // Muzza BottomSheet.kt dispatches raw deltas while held, then settles
@@ -173,7 +190,10 @@ class _MinimizeOnSwipeDownState extends State<MinimizeOnSwipeDown> {
   bool _scrollStart(ScrollStartNotification notification) {
     if (_pointer != null &&
         notification.depth == 0 &&
-        notification.dragDetails != null) {
+        notification.dragDetails != null &&
+        (!widget._scrollablePanel ||
+            (notification.metrics.axisDirection == AxisDirection.down &&
+                notification.metrics.extentBefore == 0))) {
       // Only the outer scroll view may minimize; text selection owns its drag.
       _verticalDragStarted = true;
     }
@@ -218,15 +238,17 @@ class _MinimizeOnSwipeDownState extends State<MinimizeOnSwipeDown> {
   Widget build(BuildContext context) {
     var child = widget.child;
     if (widget.scrollable) {
+      child = SingleChildScrollView(
+        controller: _scrollController,
+        padding: widget.scrollPadding,
+        physics: widget.enabled ? const AlwaysScrollableScrollPhysics() : null,
+        child: child,
+      );
+    }
+    if (widget.scrollable || widget._scrollablePanel) {
       child = NotificationListener<ScrollStartNotification>(
         onNotification: _scrollStart,
-        child: SingleChildScrollView(
-          controller: _scrollController,
-          padding: widget.scrollPadding,
-          physics:
-              widget.enabled ? const AlwaysScrollableScrollPhysics() : null,
-          child: child,
-        ),
+        child: child,
       );
     } else if (widget.allowShortSwipe && widget.enabled) {
       // The artwork's horizontal recognizer can win a diagonal gesture even

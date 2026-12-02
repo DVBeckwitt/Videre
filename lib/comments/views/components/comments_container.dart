@@ -5,9 +5,29 @@ import 'package:clipious/comments/states/comments.dart';
 import 'package:clipious/comments/states/comments_container.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/comments/models/video_comments.dart';
+import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
 
 import 'comments.dart';
 import 'timed_comments.dart';
+
+/// Supplies the dismissal action of the enclosing Watch sheet or side pane.
+class CommentsPanelDismissal extends InheritedWidget {
+  final VoidCallback onDismiss;
+
+  const CommentsPanelDismissal({
+    super.key,
+    required this.onDismiss,
+    required super.child,
+  });
+
+  static VoidCallback? maybeOf(BuildContext context) => context
+      .dependOnInheritedWidgetOfExactType<CommentsPanelDismissal>()
+      ?.onDismiss;
+
+  @override
+  bool updateShouldNotify(CommentsPanelDismissal oldWidget) =>
+      onDismiss != oldWidget.onDismiss;
+}
 
 class CommentsContainer extends StatelessWidget {
   final Video video;
@@ -33,6 +53,22 @@ class CommentsContainer extends StatelessWidget {
           final cubit = context.read<CommentsContainerCubit>();
           final theme = Theme.of(context);
           if (watchStyle) {
+            final dismiss = CommentsPanelDismissal.maybeOf(context);
+            final physics =
+                dismiss != null ? const AlwaysScrollableScrollPhysics() : null;
+            final list = state.sortBy == 'timed'
+                ? TimedCommentsView(scrollPhysics: physics)
+                : SingleChildScrollView(
+                    key: ValueKey(state.sortBy),
+                    physics: physics,
+                    child: state.sortBy == 'top'
+                        ? const CommentsList()
+                        : CommentsView(
+                            video: video,
+                            source: state.source,
+                            sortBy: state.sortBy,
+                          ),
+                  );
             return BlocProvider(
               key: ValueKey(state.source),
               create: (_) => CommentsCubit.forVideo(
@@ -67,17 +103,12 @@ class CommentsContainer extends StatelessWidget {
                       ],
                     ),
                     Expanded(
-                      child: state.sortBy == 'timed'
-                          ? const TimedCommentsView()
-                          : SingleChildScrollView(
+                      child: dismiss == null
+                          ? list
+                          : MinimizeOnSwipeDown.scrollablePanel(
                               key: ValueKey(state.sortBy),
-                              child: state.sortBy == 'top'
-                                  ? const CommentsList()
-                                  : CommentsView(
-                                      video: video,
-                                      source: state.source,
-                                      sortBy: state.sortBy,
-                                    ),
+                              onSwipeDown: dismiss,
+                              child: list,
                             ),
                     ),
                   ],

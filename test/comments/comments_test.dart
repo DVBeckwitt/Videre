@@ -14,10 +14,14 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/flow_watch_side_pane.dart';
+import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
+import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/views/components/flow_watch_body.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -29,6 +33,10 @@ import '../test_settings_cubit.dart';
 class _CommentsService extends Service {
   final requests = <({String? continuation, String? sortBy, String? source})>[];
   final responses = <Completer<VideoComments>>[];
+
+  @override
+  Future<List<Playlist>> getUserPlaylists({bool postProcessing = true}) async =>
+      [];
 
   @override
   Future<VideoComments> getComments(String videoId,
@@ -93,15 +101,20 @@ Future<_CommentsPlayer> _pumpComments(
   final settings = TestSettingsCubit(SettingsState.init(), app);
   final player = _CommentsPlayer(PlayerState.init(null), settings);
   if (playingVideo != null) {
-    player.showVideo(playingVideo, const Duration(seconds: 6));
+    await tester.runAsync(
+      () async => player.showVideo(playingVideo, const Duration(seconds: 6)),
+    );
   }
   addTearDown(() async {
     await player.close();
     await settings.close();
     await app.close();
   });
-  await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
-    value: player,
+  await tester.pumpWidget(MultiBlocProvider(
+    providers: [
+      BlocProvider<PlayerCubit>.value(value: player),
+      BlocProvider<SettingsCubit>.value(value: settings),
+    ],
     child: MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
@@ -223,6 +236,169 @@ void main() {
       expect(fakeService.requests, hasLength(1));
     });
   }
+
+  final openComments = find.byKey(const ValueKey('watch-open-comments'));
+  final commentsPanel = find.byType(CommentsContainer);
+  final commentsList = find
+      .descendant(
+        of: commentsPanel,
+        matching: find.byType(Scrollable),
+      )
+      .first;
+  Offset commentsDragStart(WidgetTester tester) =>
+      tester.getTopLeft(commentsList) + const Offset(12, 64);
+
+  testWidgets(
+      'a downward flick at the top of Watch comments closes only the sheet',
+      (tester) async {
+    tester.view.physicalSize = const Size(390, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final player = await _pumpComments(
+      tester,
+      const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+      playingVideo: _video,
+    );
+    fakeService.responses.single.complete(VideoComments(
+      14,
+      _video.videoId,
+      null,
+      [
+        _comment('Parent', replies: CommentReplies(1, 'replies')),
+        for (var i = 1; i < 14; i++) _comment('Comment $i'),
+      ],
+    ));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(openComments);
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    expect(commentsPanel, findsOneWidget);
+
+    await tester.tap(find.text('1 reply'));
+    await tester.pump();
+    fakeService.responses.last.complete(
+      VideoComments(1, _video.videoId, null, [_comment('Nested reply')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Nested reply'), findsOneWidget);
+
+    final start = commentsDragStart(tester);
+    final position = tester.state<ScrollableState>(commentsList).position;
+    await tester.dragFrom(start, const Offset(0, -110));
+    await tester.pumpAndSettle();
+    expect(position.pixels, greaterThan(0));
+    await tester.flingFrom(start, const Offset(0, 190), 1150);
+    await tester.pumpAndSettle();
+    expect(position.pixels, position.minScrollExtent);
+    expect(commentsPanel, findsOneWidget);
+    expect(find.text('Nested reply'), findsOneWidget);
+
+    await tester.flingFrom(start, const Offset(48, 12), 1150);
+    await tester.pumpAndSettle();
+    expect(commentsPanel, findsOneWidget);
+
+    await tester.fling(
+      find.descendant(of: commentsPanel, matching: find.text('Parent')),
+      const Offset(0, 62),
+      1150,
+    );
+    await tester.pumpAndSettle();
+    expect(commentsPanel, findsNothing);
+    expect(openComments, findsOneWidget);
+    expect(player.state.currentlyPlaying, _video);
+    expect(player.state.isMini, isFalse);
+    expect(player.state.position, const Duration(seconds: 6));
+
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    final handle = find.descendant(
+      of: find.byType(BottomSheet),
+      matching: find.bySemanticsLabel('Dismiss'),
+    );
+    await tester.fling(handle, const Offset(0, 62), 1150);
+    await tester.pumpAndSettle();
+    expect(commentsPanel, findsNothing);
+  });
+
+  testWidgets('Watch side panel can flick a short timed comments list',
+      (tester) async {
+    tester.view.physicalSize = const Size(1080, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    FlowWatchPanel? panel;
+    await _pumpComments(
+      tester,
+      StatefulBuilder(
+        builder: (context, setState) {
+          void open(String title, Widget child, bool scrollable) => setState(
+                () => panel = (
+                  queueId: null,
+                  title: title,
+                  child: child,
+                  scrollable: scrollable,
+                ),
+              );
+          return Row(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Expanded(
+                child: SingleChildScrollView(
+                  child: FlowWatchBody(
+                    video: _video,
+                    inPlayer: true,
+                    showRelated: false,
+                    onOpenPanel: open,
+                  ),
+                ),
+              ),
+              SizedBox(
+                width: 360,
+                child: MinimizeDragScope(
+                  identity: _video.videoId,
+                  onUpdate: (_) => fail('Comments moved the player'),
+                  onEnd: (_) => fail('Comments ended a player drag'),
+                  child: FlowWatchSidePane(
+                    video: _video,
+                    panel: panel,
+                    onOpen: open,
+                    onClose: () => setState(() => panel = null),
+                  ),
+                ),
+              ),
+            ],
+          );
+        },
+      ),
+      scrollable: false,
+      playingVideo: _video,
+    );
+    fakeService.responses.single.complete(VideoComments(
+      1,
+      _video.videoId,
+      null,
+      [_comment('0:15 First comment')],
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    expect(find.byTooltip('Close'), findsOneWidget);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Timed'));
+    await tester.pumpAndSettle();
+
+    await tester.flingFrom(
+        commentsDragStart(tester), const Offset(0, 62), 1150);
+    await tester.pumpAndSettle();
+    expect(commentsPanel, findsNothing);
+    expect(openComments, findsOneWidget);
+
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Close'));
+    await tester.pumpAndSettle();
+    expect(commentsPanel, findsNothing);
+  });
 
   testWidgets('comments keep prior content and offer a full-size retry button',
       (tester) async {
