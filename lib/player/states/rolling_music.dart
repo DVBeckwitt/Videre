@@ -104,9 +104,12 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     final account = WatchVideoAccount.fromServer(server);
     if (cached?.owner != pin.owner ||
         cached?.rendition != pin.rendition ||
-        source is! Video ||
-        source.watchSource != account) {
-      song.source = entry.copyWith(playbackSourceId: pin, watchSource: account);
+        cached?.account != account) {
+      // The cache account controls byte access. Keep the catalog origin for
+      // saved songs and any later uncached playback.
+      song.source = entry.copyWith(
+          playbackSourceId:
+              CachedMusicPlayback(pin.owner, pin.rendition, account: account));
     }
     song.stage = true;
     _publish();

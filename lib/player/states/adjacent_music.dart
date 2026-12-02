@@ -170,11 +170,11 @@ class _AdjacentMusicPreparation {
           !fresh.requiresScopedPlayback);
 
   Future<ActivityInstanceRoute?> _activityFor(Video entry, IDbClient database) {
-    final source = entry.watchSource;
+    final source = CachedMusicPlayback.of(entry)?.account ?? entry.watchSource;
     final origin = source?.resolve(database);
     if (source != null && origin == null) return Future.value(null);
     return ActivityInstanceRoute.resolve(database, InstanceActivity.music,
-        publicContent: entry.canRoutePublicly,
+        publicContent: source == null && entry.canRoutePublicly,
         originatingAccount: origin,
         recentlyFailed: service.backendHealth.hasRecentInstanceStartupFailure);
   }

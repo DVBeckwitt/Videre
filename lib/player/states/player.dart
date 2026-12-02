@@ -1545,7 +1545,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     for (final video in saved.videos) {
       final cached = CachedMusicPlayback.of(video);
       if (cached == null) continue;
-      final binding = video.watchSource;
+      final binding = cached.account ?? video.watchSource;
       final server = binding == null
           ? settings.appCubit.state.server
           : binding.resolve(_profileDatabase);
@@ -7011,7 +7011,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     if (CachedMusicPlayback.of(video) case final cached?) {
       if (!active()) return null;
-      final binding = video.watchSource;
+      final binding = cached.account ?? video.watchSource;
       final server = binding == null
           ? await db.getCurrentlySelectedServer()
           : binding.resolve(db);

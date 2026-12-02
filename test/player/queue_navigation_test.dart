@@ -26,6 +26,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/manual_music_preparation.dart';
 import 'package:clipious/player/models/media_command.dart';
@@ -163,6 +164,14 @@ class _AdjacentService extends Service {
 
   @override
   Future<bool> isLoggedIn() async => false;
+}
+
+class _ScopedAdjacentService extends _AdjacentService {
+  @override
+  Future<Video> getActivityVideo(String videoId, ActivityInstanceRoute route,
+          {void Function(BackendPlayback)? onBackendRequest,
+          VideoLoadObserver? loadObserver}) =>
+      getMusicVideo(videoId, serverOverride: route.primary);
 }
 
 class _RateLimitedPreparationService extends _AdjacentService {
@@ -2462,7 +2471,14 @@ void main() {
           await verifyDecoder(staged);
           player.setEvent(const MediaEvent(state: MediaState.completed));
           await until(() => player.state.currentQueueId == 'b');
-          await verifyDecoder(player.state.currentlyPlaying!);
+          final playing = player.state.currentlyPlaying!;
+          await verifyDecoder(playing);
+          final liked = MusicLibraryEntry.tryParseLikedSong(
+                  MusicLibraryEntry.song(catalogMusicVideoForPlayback(playing)!)
+                      .toJson())!
+              .toVideo();
+          expect(liked.canRoutePublicly, isTrue);
+          expect(liked.watchSource, isNull);
           expect((await db.getCurrentlySelectedServer()).accountId,
               current.accountId);
           expect(catalog.requests.where((id) => id == 'b'), isEmpty);
@@ -2473,9 +2489,12 @@ void main() {
               audio: true);
           await db.saveSetting(
               SettingsValue(playbackSessionSetting, saved.encode()));
-          expect(player.savedSession?.seconds, 7);
+          final restored = player.savedSession;
+          expect(restored?.seconds, 7);
+          await verifyDecoder(restored!.videos.single);
           if (separateMusicAccount) {
-            await db.upsertServer(music.copyWith(url: '${music.url}/replaced'));
+            final replaced = music.copyWith(url: '${music.url}/replaced');
+            await db.upsertServer(replaced);
             expect(player.savedSession, isNull);
             await expectLater(
                 resolveAudioPlaybackSources(
@@ -2484,6 +2503,23 @@ void main() {
                     sessionId: 'replaced',
                     isCurrent: () => true),
                 throwsStateError);
+
+            await db.deleteServer(replaced);
+            await InstanceActivityPreferences.save(
+                db,
+                InstanceActivity.music,
+                InstanceActivityPreference(
+                    primaryChoice:
+                        InstanceActivityPreferences.choiceId(current)));
+            final replay = _ScopedAdjacentService();
+            service = replay;
+            await player.playVideo([liked], audio: true);
+            expect(replay.requests, ['b']);
+            final reopened = player.state.currentlyPlaying!;
+            expect(reopened.videoId, 'b');
+            expect(reopened.playbackConnection?.server.accountId,
+                current.accountId);
+            expect(CachedMusicPlayback.of(reopened), isNull);
           }
         } finally {
           player.setMusicOpeningPlaybackReady(false);

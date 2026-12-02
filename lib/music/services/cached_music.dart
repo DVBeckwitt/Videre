@@ -125,8 +125,9 @@ Future<CachedMusicRemoval> removeCachedMusicSong(
 class CachedMusicPlayback {
   final String owner;
   final String rendition;
+  final WatchVideoAccount? account;
 
-  const CachedMusicPlayback(this.owner, this.rendition);
+  const CachedMusicPlayback(this.owner, this.rendition, {this.account});
 
   static CachedMusicPlayback? of(Video? video) =>
       switch (video?.playbackSourceId) {
@@ -135,6 +136,9 @@ class CachedMusicPlayback {
       };
 
   static CachedMusicPlayback? tryParse(Object? value) {
+    if (value is! Map) return null;
+    final account = WatchVideoAccount.tryParse(value['account']);
+    if (value.containsKey('account') && account == null) return null;
     if (value
         case {
           'owner': final String owner,
@@ -142,18 +146,23 @@ class CachedMusicPlayback {
         }
         when _digest.stringMatch(owner) == owner &&
             _digest.stringMatch(rendition) == rendition) {
-      return CachedMusicPlayback(owner, rendition);
+      return CachedMusicPlayback(owner, rendition, account: account);
     }
     return null;
   }
 
-  Map<String, String> toJson() => {'owner': owner, 'rendition': rendition};
+  Map<String, Object> toJson() => {
+        'owner': owner,
+        'rendition': rendition,
+        if (account case final binding?) 'account': binding.toJson(),
+      };
 
   Uri get uri =>
       Uri(scheme: 'videre-cache', host: 'music', path: '/$rendition');
 
   Map<String, Object?>? source(Server server, String videoId) {
     if (!PlaybackCache.supported ||
+        (account != null && account != WatchVideoAccount.fromServer(server)) ||
         cachedMusicOwner(server) != owner ||
         _contentId.stringMatch(videoId) != videoId ||
         _digest.stringMatch(rendition) != rendition) {

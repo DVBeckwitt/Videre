@@ -138,13 +138,14 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   final fingerprint = explicitAudioDownloadFingerprint(entry);
   if (CachedMusicPlayback.of(video) case final cached?) {
     final database = db;
-    final binding = video!.watchSource;
+    final entry = video!;
+    final binding = cached.account ?? entry.watchSource;
     final server = binding == null
         ? await database.getCurrentlySelectedServer()
         : binding.resolve(database);
     if (!isCurrent() || !identical(database, db)) return null;
     final identity =
-        server == null ? null : cached.source(server, video.videoId);
+        server == null ? null : cached.source(server, entry.videoId);
     if (identity == null) throw StateError('Cached song is unavailable');
     sources.add(ProgressiveAudioSource(cached.uri, playbackCache: identity));
   } else if (entry != null &&
