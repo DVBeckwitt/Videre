@@ -89,3 +89,13 @@ the short upload and official TOTO video. The upstream player marked the Toto
 and Daft Punk Topic controls unavailable at this deployment. Isolated routing
 comparisons did not improve those results. Public access still requires
 authentication.
+
+A follow-up checked the original media URLs issued by GigaDrive's companion.
+For the short upload and official TOTO video, the provider returned HTTP 403
+with an empty body on a request for the first 512 bytes. The same request for
+the Rick Astley control returned HTTP 206 with valid WebM bytes. The failed
+URLs still had more than five hours before expiry, and the frontend preserved
+the signed query fields. For the two unavailable Topic recordings, the
+companion reported `UNPLAYABLE` and offered no stream. The provider supplied
+no further reason. These checks reached the provider from the server. They
+establish where those requests failed independently of the Android player.
