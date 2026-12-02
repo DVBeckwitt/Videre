@@ -318,6 +318,20 @@ class MusicScreen extends StatefulWidget {
   static Widget tvAudio({Video? video, DownloadedVideo? offlineVideo}) =>
       _MusicTvAudio(video: video, offlineVideo: offlineVideo);
 
+  static Future<void> resumeSuspendedOnTv(
+      BuildContext context, PlayerCubit source) async {
+    if (source.suspendedMusicSession == null) return;
+    final revision = source.suspendedMusicRevision.value;
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) => _MusicTvPlayer(
+              videos: const [],
+              resumeSuspended: (player) async =>
+                  !source.isClosed &&
+                  source.suspendedMusicRevision.value == revision &&
+                  await player.resumeSuspendedMusic(),
+            )));
+  }
+
   static Future<void> openSongFromRow(BuildContext context,
       {required List<Video> queue,
       required String queueTitle,
@@ -4970,6 +4984,7 @@ class _MusicTvPlayer extends StatelessWidget {
   final bool Function()? onDeviceMusicIsCurrent;
   final bool retainOnDeviceQueueOrder;
   final bool resumeSession;
+  final Future<bool> Function(PlayerCubit)? resumeSuspended;
   final PlaylistReference? reference;
   final PlaylistReference? recommendationSource;
   final MusicCardOrigin? cardOrigin;
@@ -4991,6 +5006,7 @@ class _MusicTvPlayer extends StatelessWidget {
       this.onDeviceMusicIsCurrent,
       this.retainOnDeviceQueueOrder = false,
       this.resumeSession = false,
+      this.resumeSuspended,
       this.reference,
       this.cardOrigin,
       this.recommendationSource,
@@ -5016,6 +5032,14 @@ class _MusicTvPlayer extends StatelessWidget {
             cardOrigin: cardOrigin,
             startAt: startAt,
             isCurrent: resultSongIsCurrent);
+    final suspended = resumeSuspended;
+    Future<void> playSuspended(PlayerCubit player) async {
+      player.setEvent(const MediaEvent(state: MediaState.loading));
+      if (!await suspended!(player) && !player.isClosed) {
+        player.setEvent(const MediaEvent(state: MediaState.error));
+      }
+    }
+
     // Startup and retry must assign a tapped occurrence from the same source.
     final initial = PlayerState.init(resumeSession || songTap ? null : videos);
     return BlocProvider(
@@ -5038,7 +5062,12 @@ class _MusicTvPlayer extends StatelessWidget {
           initialQueueTitle: queueTitle,
           initialMusicCollection: collectionQueue,
           initialMusicMix: startMix,
-          initialMusicResult: resultSong ? playResult : null,
+          initialMusicResult: suspended != null
+              // The restore waits for the TV player to finish initializing.
+              ? (player) async => unawaited(playSuspended(player))
+              : resultSong
+                  ? playResult
+                  : null,
           playlistReference: reference,
           initialRecommendationSource: recommendationSource,
           initialMusicCardOrigin: cardOrigin,
@@ -5056,6 +5085,13 @@ class _MusicTvPlayer extends StatelessWidget {
             child: BlocBuilder<PlayerCubit, PlayerState>(
               builder: (context, state) {
                 final player = context.read<PlayerCubit>();
+                if (suspended != null && !state.hasVideo) {
+                  if (state.mediaEvent.state == MediaState.error) {
+                    return _MusicPlaybackFailure(
+                        onRetry: () => playSuspended(player));
+                  }
+                  return const Center(child: CircularProgressIndicator());
+                }
                 final mix = startMix;
                 if (mix != null && state.currentlyPlaying == null) {
                   if (state.mediaEvent.state == MediaState.error) {

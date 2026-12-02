@@ -11,6 +11,7 @@ import 'package:clipious/home/models/content_mode.dart';
 import 'package:clipious/home/views/components/flow_video_home.dart';
 import 'package:clipious/music/models/music_layout.dart';
 import 'package:clipious/music/views/components/music_screen_privacy.dart';
+import 'package:clipious/music/views/components/suspended_music_controls.dart';
 import 'package:clipious/music/views/screens/music_discovery.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
@@ -180,28 +181,36 @@ class _TvHomeContentState extends State<_TvHomeContent> {
     );
   }
 
-  Widget _musicContent() => IndexedStack(
-        index: _musicPage.index,
+  Widget _musicContent({required bool visible}) => Column(
         children: [
-          for (final destination in MusicDestination.values)
-            ExcludeFocus(
-              excluding: destination != _musicPage,
-              child: TickerMode(
-                enabled: destination == _musicPage,
-                child: _visitedMusicPages.contains(destination)
-                    ? switch (destination) {
-                        MusicDestination.home => MusicHomePage(
-                            onSearch: () =>
-                                _openMusicPage(MusicDestination.search),
-                            onLibrary: () =>
-                                _openMusicPage(MusicDestination.library)),
-                        MusicDestination.search =>
-                          const MusicScreen(embedded: true),
-                        MusicDestination.library => const MusicLibraryPage(),
-                      }
-                    : const SizedBox.shrink(),
-              ),
+          if (visible) const SuspendedMusicControls(),
+          Expanded(
+            child: IndexedStack(
+              index: _musicPage.index,
+              children: [
+                for (final destination in MusicDestination.values)
+                  ExcludeFocus(
+                    excluding: destination != _musicPage,
+                    child: TickerMode(
+                      enabled: destination == _musicPage,
+                      child: _visitedMusicPages.contains(destination)
+                          ? switch (destination) {
+                              MusicDestination.home => MusicHomePage(
+                                  onSearch: () =>
+                                      _openMusicPage(MusicDestination.search),
+                                  onLibrary: () =>
+                                      _openMusicPage(MusicDestination.library)),
+                              MusicDestination.search =>
+                                const MusicScreen(embedded: true),
+                              MusicDestination.library =>
+                                const MusicLibraryPage(),
+                            }
+                          : const SizedBox.shrink(),
+                    ),
+                  ),
+              ],
             ),
+          ),
         ],
       );
 
@@ -723,7 +732,8 @@ class _TvHomeContentState extends State<_TvHomeContent> {
                                                 right: TvOverscan.horizontal,
                                                 bottom: TvOverscan.vertical),
                                             child: MusicScreenPrivacySurface(
-                                                child: _musicContent()),
+                                                child: _musicContent(
+                                                    visible: music)),
                                           ),
                                         ),
                                       ),

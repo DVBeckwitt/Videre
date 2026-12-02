@@ -349,15 +349,15 @@ class _MusicRequests {
     return jsonEncode(json);
   }
 
-  void restore(PlaybackSession? activeSession) {
+  void restore(PlaybackSession? activeSession, {String? suspended}) {
     final database = player._profileDatabase;
-    if (identical(_loadedProfile, database)) return;
+    if (suspended == null && identical(_loadedProfile, database)) return;
     _loadedProfile = database;
     _transition = null;
     _collection = null;
     _activeId = null;
     _pending.clear();
-    if (!player._rememberMusicQueue) {
+    if (suspended == null && !player._rememberMusicQueue) {
       revision.value++;
       return;
     }
@@ -371,7 +371,8 @@ class _MusicRequests {
     }
 
     try {
-      final raw = database.getSettings(playbackSessionSetting)?.value;
+      final raw =
+          suspended ?? database.getSettings(playbackSessionSetting)?.value;
       final session =
           raw == null ? null : jsonDecode(raw) as Map<String, dynamic>;
       final json = session?[_musicRequestsPayload] as Map<String, dynamic>?;

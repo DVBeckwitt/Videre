@@ -14,6 +14,7 @@ import 'playback_queue.dart';
 import 'local_music_playback.dart';
 
 const playbackSessionSetting = 'playback-session';
+const suspendedMusicSessionSetting = 'suspended-music-session';
 
 String? normalizedQueueTitle(Object? value) {
   if (value is! String || value.length > 512) return null;

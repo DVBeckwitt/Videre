@@ -44,6 +44,7 @@ import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -415,6 +416,41 @@ class _WatchSelectionPlayer extends TestPlayerCubit {
       bool songTap = false,
       bool collectionDetail = false}) async {
     selection.add((videos.single.videoId, audio));
+  }
+}
+
+class _SuspendedMusicPlayer extends TestPlayerCubit {
+  _SuspendedMusicPlayer(super.initialState, super.settings);
+
+  @override
+  final ValueNotifier<int> suspendedMusicRevision = ValueNotifier(0);
+  int resumeCalls = 0;
+
+  @override
+  PlaybackSession? suspendedMusicSession;
+
+  @override
+  Video? get suspendedMusicEntry => suspendedMusicSession?.videos.first;
+
+  void setMusic(PlaybackSession? value) {
+    suspendedMusicSession = value;
+    suspendedMusicRevision.value++;
+  }
+
+  @override
+  Future<bool> resumeSuspendedMusic({bool expandPlayer = true}) async {
+    resumeCalls++;
+    setMusic(null);
+    return true;
+  }
+
+  @override
+  Future<void> discardSuspendedMusic() async => setMusic(null);
+
+  @override
+  Future<void> close() async {
+    suspendedMusicRevision.dispose();
+    await super.close();
   }
 }
 
@@ -2423,6 +2459,51 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('opening Music shows the paused queue and leaves Watch playing',
+      (tester) async {
+    final watch = (globals.service as _TestService).videos.first;
+    final watching = PlayerState.init([watch])
+        .copyWith(currentlyPlaying: watch, isHidden: false, isPlaying: true);
+    const saved = PlaybackSession(
+        videos: [_navigationSong],
+        currentId: 'musicnav001',
+        seconds: 64,
+        queueTitle: 'Road trip',
+        audio: true);
+    late _SuspendedMusicPlayer player;
+    await _pumpHomepage(tester, const Size(390, 844), createPlayer: (settings) {
+      return player = _SuspendedMusicPlayer(watching, settings)
+        ..setMusic(saved);
+    });
+    final row = find.byKey(const ValueKey('suspended-music'));
+    final play = find.byKey(const ValueKey('suspended-music-play'));
+    final dismiss = find.byKey(const ValueKey('suspended-music-dismiss'));
+    final before = player.state;
+    expect(row, findsNothing);
+    await _selectPhoneTab(tester, PhoneNavigationItem.music);
+    expect(row, findsOneWidget);
+    expect(find.text('Preview song'), findsOneWidget);
+    expect(find.text('Artist · Road trip · 01:04'), findsOneWidget);
+    expect(player.state, same(before));
+    expect(player.resumeCalls, 0);
+    await _selectMusicSection(tester, MusicDestination.search);
+    expect(play.hitTestable(), findsOneWidget);
+    await tester.tap(dismiss);
+    await tester.pumpAndSettle();
+    expect(row, findsNothing);
+    expect(player.state, same(before));
+    expect(player.resumeCalls, 0);
+
+    player.setMusic(saved);
+    await tester.pumpAndSettle();
+    await tester.tap(play);
+    await tester.pumpAndSettle();
+    expect(player.resumeCalls, 1);
+    expect(row, findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('download folders can be selected and reset independently',
       (tester) async {

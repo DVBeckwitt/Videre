@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 
 import 'package:audio_session/audio_session.dart';
@@ -41,6 +42,19 @@ Video _song(String id) => Video(
     );
 
 class _MusicService extends Service {
+  Future<Video> Function()? heldSong;
+
+  @override
+  Future<Video> getVideo(String videoId,
+          {Server? serverOverride,
+          void Function(BackendPlayback request)? onBackendRequest,
+          VideoLoadObserver? loadObserver}) async =>
+      Video(
+          videoId: videoId,
+          lengthSeconds: 180,
+          formatStreams: const [],
+          adaptiveFormats: const []);
+
   @override
   Future<bool> isLoggedIn() async => false;
 
@@ -51,10 +65,12 @@ class _MusicService extends Service {
 
   @override
   Future<Video> getMusicVideo(String videoId,
-          {Server? serverOverride,
-          void Function(BackendPlayback request)? onBackendRequest,
-          VideoLoadObserver? loadObserver}) async =>
-      _song(videoId);
+      {Server? serverOverride,
+      void Function(BackendPlayback request)? onBackendRequest,
+      VideoLoadObserver? loadObserver}) async {
+    if (videoId == 'held' && heldSong != null) return heldSong!();
+    return _song(videoId);
+  }
 }
 
 void main() {
@@ -89,6 +105,211 @@ void main() {
     await settings.close();
     await app.close();
     await database.close();
+  });
+
+  const watch = Video(
+      videoId: 'watch',
+      title: 'Watch video',
+      lengthSeconds: 180,
+      formatStreams: [],
+      adaptiveFormats: []);
+
+  test('Watch leaves the exact Music queue dormant through restart', () async {
+    var player = await createPlayer();
+    const playlist = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        playlistId: 'PLpaused',
+        profileId: 'default',
+        displayTitle: 'Paused playlist');
+    await player.playPlaylist(
+        [_song('repeat'), _song('repeat'), _song('upcoming'), _song('next')],
+        reference: playlist, startIndex: 1, fromMusic: true);
+    final ids = player.state.videos.map(playbackQueueId).toList();
+    player.moveQueueOccurrence(ids[3], beforeId: ids[2]);
+    const position = Duration(milliseconds: 23875);
+    player.seek(position);
+    expect(player.addMusicRequest(_song('requested')), isTrue);
+    await player.playVideo([watch], audio: false, playing: true);
+    expect(player.state.currentQueueId, 'watch');
+    expect(player.state.isAudio, isFalse);
+    expect(player.requestedPlaying, isTrue);
+    final watchCommand = player.state.mediaCommand;
+    final preview = player.suspendedMusicSession!;
+    expect(preview.currentId, ids[1]);
+    expect(preview.position, position);
+    expect(preview.played, [ids[0]]);
+    expect(preview.next, [ids[3], ids[2]]);
+    expect(preview.playlistReference, playlist);
+    expect(playbackQueueId(player.suspendedMusicEntry!), ids[1]);
+    expect(player.state.mediaCommand, same(watchCommand));
+
+    await player.close();
+    expect(
+        PlaybackSession.decode(
+                database.getSettings(playbackSessionSetting)?.value)
+            ?.currentId,
+        'watch');
+    expect(
+        PlaybackSession.decode(
+                database.getSettings(suspendedMusicSessionSetting)?.value)
+            ?.currentId,
+        ids[1]);
+    player = await createPlayer();
+    await player.reloadForProfile();
+    expect(player.state.isHidden, isTrue);
+    expect(player.state.hasVideo, isFalse);
+    expect(player.suspendedMusicSession?.currentId, ids[1]);
+
+    await player.resumeSession();
+    expect(player.state.currentQueueId, 'watch');
+    expect(await player.resumeSuspendedMusic(), isTrue);
+    expect(player.state.currentQueueId, ids[1]);
+    expect(player.state.startAt, position);
+    expect(player.state.playedVideos, [ids[0]]);
+    expect(player.state.playQueue, [ids[3], ids[2]]);
+    expect(player.playlistReference, playlist);
+    expect(player.musicRequests.single.videoId, 'requested');
+    expect(player.suspendedMusicSession, isNull);
+  });
+
+  test('a separate Watch route preserves the Music route checkpoint', () async {
+    final music = await createPlayer();
+    await music.playVideo([_song('album-song'), _song('album-next')],
+        queueTitle: 'Album', fromMusic: true);
+    const position = Duration(milliseconds: 4100);
+    music.seek(position);
+    await music.close();
+
+    final player = await createPlayer();
+    await player.playVideo([watch], audio: false);
+
+    expect(player.state.currentQueueId, 'watch');
+    expect(player.suspendedMusicSession?.queueTitle, 'Album');
+    expect(player.suspendedMusicSession?.position, position);
+    expect(await player.resumeSuspendedMusic(), isTrue);
+    expect(player.state.currentQueueId, 'album-song');
+    expect(player.state.playQueue, ['album-next']);
+  });
+
+  test('a departing Music route can still suspend its current position',
+      () async {
+    final music = await createPlayer();
+    final player = await createPlayer();
+    await music.playVideo([_song('route-song')], fromMusic: true);
+    const position = Duration(milliseconds: 4775);
+    music.seek(position);
+
+    final closing = music.close();
+    await player.playVideo([watch], audio: false);
+    await closing;
+
+    expect(player.state.currentQueueId, 'watch');
+    expect(player.suspendedMusicSession?.currentId, 'route-song');
+    expect(player.suspendedMusicSession?.position, position);
+  });
+
+  test('clearing local history clears the durable Music preview', () async {
+    final player = await createPlayer();
+    await player.playVideo([_song('heard')], fromMusic: true);
+    await player.playVideo([watch], audio: false);
+    await player.close();
+
+    await database.clearLocalHistory();
+    final restored = await createPlayer();
+    expect(restored.suspendedMusicSession, isNull);
+    expect(await restored.resumeSuspendedMusic(), isFalse);
+  });
+
+  test('replacing or dismissing suspended Music keeps Watch state coherent',
+      () async {
+    final player = await createPlayer();
+    await player.playVideo([_song('first')], fromMusic: true);
+    await player.playVideo([watch], audio: false);
+    expect(player.suspendedMusicSession?.currentId, 'first');
+    final watchCommand = player.state.mediaCommand;
+    await player.discardSuspendedMusic();
+    expect(player.suspendedMusicSession, isNull);
+    expect(await player.resumeSuspendedMusic(), isFalse);
+    expect(player.state.mediaCommand, same(watchCommand));
+
+    await player.playVideo([_song('second')], fromMusic: true);
+    await player.playVideo([watch], audio: false);
+    expect(player.suspendedMusicSession?.currentId, 'second');
+    await player.playVideo([_song('replacement')], fromMusic: true);
+    expect(player.suspendedMusicSession, isNull);
+    expect(player.state.currentQueueId, 'replacement');
+  });
+
+  test('dismissing while Play resolves cannot interrupt Watch', () async {
+    final player = await createPlayer();
+    await player.playVideo([_song('held')], fromMusic: true);
+    await player.playVideo([watch], audio: false, playing: true);
+    final watchCommand = player.state.mediaCommand;
+    final loading = Completer<void>();
+    final response = Completer<Video>();
+    (service as _MusicService).heldSong = () {
+      loading.complete();
+      return response.future;
+    };
+
+    final resuming = player.resumeSuspendedMusic();
+    await loading.future;
+    await player.discardSuspendedMusic();
+    response.complete(_song('held'));
+
+    expect(await resuming, isFalse);
+    expect(player.suspendedMusicSession, isNull);
+    expect(player.state.currentQueueId, 'watch');
+    expect(player.state.mediaCommand, same(watchCommand));
+    expect(player.requestedPlaying, isTrue);
+  });
+
+  test('the held Music session follows its profile and restart preference',
+      () async {
+    final player = await createPlayer();
+    final other = await database.createProfile('Second listener');
+    await player.playVideo([_song('original')], fromMusic: true);
+    await player.playVideo([watch], audio: false);
+    await player.prepareForProfileSwitch();
+    await database.useProfile(other.id);
+    await player.reloadForProfile();
+    expect(player.suspendedMusicSession, isNull);
+    expect(await player.resumeSuspendedMusic(), isFalse);
+
+    await player.prepareForProfileSwitch();
+    await database.useProfile('default');
+    await player.reloadForProfile();
+    expect(player.suspendedMusicSession?.currentId, 'original');
+    await settings.setMusicRememberQueueAfterRestart(false);
+    expect(database.getSettings(suspendedMusicSessionSetting)?.value, '');
+    expect(player.suspendedMusicSession?.currentId, 'original');
+    await player.discardSuspendedMusic();
+    expect(player.suspendedMusicSession, isNull);
+  });
+
+  test('an unavailable suspended download cannot replace a Watch video',
+      () async {
+    final player = await createPlayer();
+    const download = DownloadedVideo(
+        videoId: 'suspended-download',
+        title: 'Downloaded song',
+        lengthSeconds: 120,
+        quality: 'audio',
+        musicMetadata: _music,
+        audioOnly: true,
+        downloadComplete: true);
+    await database.upsertDownload(download);
+    await player.playOfflineVideos([download], fromMusic: true);
+    player.seek(const Duration(seconds: 13));
+    await player.playVideo([watch], audio: false, playing: true);
+    expect(player.suspendedMusicEntry?.videoId, download.videoId);
+    final watchCommand = player.state.mediaCommand;
+    await database.upsertDownload(download.copyWith(quality: 'replacement'));
+
+    expect(await player.resumeSuspendedMusic(), isFalse);
+    expect(player.state.currentQueueId, 'watch');
+    expect(player.state.mediaCommand, same(watchCommand));
+    expect(player.requestedPlaying, isTrue);
   });
 
   test('switch and restart keep the duplicate, playhead, order and source',

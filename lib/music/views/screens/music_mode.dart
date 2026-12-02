@@ -16,6 +16,7 @@ import '../../models/music_layout.dart';
 import '../components/music_screen_privacy.dart';
 import '../../services/local_music_library.dart';
 import '../components/local_music_locations.dart';
+import '../components/suspended_music_controls.dart';
 import 'music.dart';
 import 'music_discovery.dart';
 import 'music_library.dart';
@@ -333,6 +334,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                     ]),
                   ),
                 ),
+              const SuspendedMusicControls(),
               Expanded(
                 child: _musicBody(
                     dock: dock,
