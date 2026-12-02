@@ -8989,8 +8989,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (saved == null ||
         saved.gatewayEnabled != origin.gatewayEnabled ||
         !BackendPlayback(origin).matches(saved)) return false;
-    if (request?.activityRoute == null) return saved.inUse;
-    return request!.preferredServer.accountId == origin.accountId &&
+    if (request == null) return saved.inUse;
+    return request.preferredServer.accountId == origin.accountId &&
         request.preferredServer.url == origin.url &&
         request.isAdmitted(owner);
   }

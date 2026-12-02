@@ -539,7 +539,8 @@ void main() {
     };
     final music = InvidiousMusicCatalogService(api: api);
     final overview = await music.getArtistOverview(topicId);
-    final uploads = overview.topicRecentUploads!.map((track) => track.toVideo());
+    final uploads =
+        overview.topicRecentUploads!.map((track) => track.toVideo());
     expect(uploads.map((video) => video.isListed), [true, false]);
     expect(uploads.first.watchSource, isNull);
     expect(uploads.last.watchSource?.resolve(db)?.accountId, instance);
