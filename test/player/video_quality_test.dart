@@ -211,7 +211,6 @@ void main() {
               .copyWith(
                   isListed: true,
                   queueEntryId: 'entry-1',
-                  isListed: true,
                   playbackConnection: BackendPlayback(selected));
       final alternate =
           _video(original.videoId, heights: [360], serverUrl: backup.url);
@@ -313,7 +312,6 @@ void main() {
       final original = _video('watch_video', heights: [360]).copyWith(
           isListed: true,
           queueEntryId: 'shared-watch-entry',
-          isListed: true,
           playbackConnection: BackendPlayback(selected));
       final alternate =
           _video(original.videoId, heights: [360], serverUrl: backup.url)

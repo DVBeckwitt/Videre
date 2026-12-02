@@ -20,6 +20,7 @@ final class ActivityInstanceRoute {
   final bool _allowSharedBackups;
   int _usedAttempts = 0;
   int _backupIndex = 0;
+  final _namedBackupIndexes = <int>{};
   bool _recoveringInstances = false;
 
   // One budget across initial metadata, backend retries, and alternate
@@ -106,7 +107,10 @@ final class ActivityInstanceRoute {
       final live = owner.getAccount(primary.accountId);
       return live != null && _sameAccount(primary, live) ? live : null;
     }
-    if (!backups.any((candidate) => _sameAccount(candidate, admitted))) {
+    final index =
+        backups.indexWhere((candidate) => _sameAccount(candidate, admitted));
+    if (index < 0 ||
+        (_namedBackupIndexes.contains(index) && !_hasCurrentPreference)) {
       return null;
     }
     return InstanceActivityPreferences.revalidateBackup(
@@ -158,14 +162,16 @@ final class ActivityInstanceRoute {
 
   void releaseInstanceRecovery() => _recoveringInstances = false;
 
+  bool get _hasCurrentPreference {
+    final current = InstanceActivityPreferences.preference(owner, activity);
+    return current.primaryChoice == _preference.primaryChoice &&
+        listEquals(current.backups, _preference.backups);
+  }
+
   ({int index, Server account})? _nextEligibleBackup(
       bool Function(Server)? eligible) {
     if (!hasAttempt || _source.profileId != owner.profileId) return null;
-    final current = InstanceActivityPreferences.preference(owner, activity);
-    if (current.primaryChoice != _preference.primaryChoice ||
-        !listEquals(current.backups, _preference.backups)) {
-      return null;
-    }
+    if (!_hasCurrentPreference) return null;
     for (var index = _backupIndex; index < backups.length; index++) {
       final account = liveAccount(backups[index]);
       if (account != null && (eligible == null || eligible(account))) {
@@ -189,6 +195,8 @@ final class ActivityInstanceRoute {
         !reserveAttempt()) {
       return null;
     }
+    // A named action retains its live grant through metadata and player handoff.
+    _namedBackupIndexes.add(next.index);
     _backupIndex = next.index + 1;
     return next.account;
   }

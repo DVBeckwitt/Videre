@@ -4,6 +4,7 @@ import 'dart:io';
 import 'dart:typed_data';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/content_link.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
@@ -18,9 +19,11 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/db/progress.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_transcript.dart';
 import 'package:clipious/videos/services/watch_history.dart';
@@ -1880,6 +1883,62 @@ void main() {
       expect(
           (await db.getCurrentlySelectedServer()).accountId, primary.accountId);
     });
+
+    for (final scoped in [false, true]) {
+      test('named backup rejects metadata for another recording ($scoped)',
+          () async {
+        const id = 'topicSong01';
+        const differentId = 'topicSong02';
+        const backup = Server(id: 'backup', url: 'https://backup.example');
+        final primary = await db.getCurrentlySelectedServer();
+        await db.upsertServer(backup);
+        final ActivityInstanceRoute? plan;
+        if (scoped) {
+          await InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.music,
+              InstanceActivityPreference(
+                  backups: [InstanceActivityPreferences.choiceId(backup)]));
+          plan = await ActivityInstanceRoute.resolve(db, InstanceActivity.music,
+              publicContent: true);
+        } else {
+          await PlaybackInstanceFallback.save(db, backup.accountId);
+          plan = null;
+        }
+        final request = BackendPlayback(primary, activityRoute: plan);
+        final requests = <Uri>[];
+        final client = MockClient((request) async {
+          requests.add(request.url);
+          return http.Response(
+              '{"videoId":"$differentId","isListed":true,'
+              '"hlsUrl":"https://backup.example/other.m3u8"}',
+              200,
+              request: request);
+        });
+        addTearDown(client.close);
+        final api = Service(httpClient: client);
+        final target = await api.savedRecordingBackupFor(request,
+            activity: InstanceActivity.music, videoId: id);
+        expect(target?.accountId, backup.accountId);
+
+        await expectLater(
+            api.fetchRecordingOnSavedBackup(
+                Video(
+                    videoId: id,
+                    isListed: true,
+                    musicMetadata: const MusicMetadata(
+                        title: 'Original recording', artist: 'Artist'),
+                    playbackConnection: request),
+                primary: primary,
+                target: target!,
+                isCurrent: () => true),
+            throwsA(isA<FormatException>()));
+        expect(requests.map((uri) => (uri.host, uri.path)),
+            [('backup.example', '/api/v1/videos/$id')]);
+        expect((await db.getCurrentlySelectedServer()).accountId,
+            primary.accountId);
+      });
+    }
 
     test('simultaneous video requests share HTTP work but not decoded models',
         () async {

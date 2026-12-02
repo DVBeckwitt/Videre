@@ -98,6 +98,28 @@ void main() {
   });
 
   test(
+      'revoking a named backup during handoff preserves ordinary route snapshots',
+      () async {
+    final order = [_Preferences.choiceId(_b), _Preferences.choiceId(_c)];
+    await _Preferences.save(
+        database, _video, InstanceActivityPreference(backups: order));
+    final named = await ActivityInstanceRoute.resolve(database, _video,
+        publicContent: true);
+    final automatic = await ActivityInstanceRoute.resolve(database, _video,
+        publicContent: true);
+    final chosen = named.takeNamedBackup(named.peekNextBackup()!)!;
+    final ordinary = automatic.takeNextBackup()!;
+    expect(chosen.accountId, _b.accountId);
+    expect(ordinary.accountId, _b.accountId);
+    expect(named.accountIsCurrent(chosen), isTrue);
+    await _Preferences.save(database, _video,
+        InstanceActivityPreference(backups: [_Preferences.choiceId(_c)]));
+    expect(named.accountIsCurrent(chosen), isFalse);
+    expect(automatic.accountIsCurrent(ordinary), isTrue);
+    expect(automatic.takeNextBackup()?.accountId, _c.accountId);
+  });
+
+  test(
       'missing and explicit Off legacy preferences follow the current instance',
       () async {
     for (final off in [null, '']) {

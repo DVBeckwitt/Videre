@@ -81,7 +81,6 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/theme_palette.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
-import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/motion.dart';
