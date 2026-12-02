@@ -60,6 +60,34 @@ class DownloadedVideoView extends StatelessWidget {
     );
   }
 
+  Widget _sourceTile(DownloadManagerCubit cubit, AppLocalizations locals,
+      String fileAccountId) {
+    String label(String id) =>
+        cubit.sourceName(video, id) ?? locals.downloadSourceUnavailable;
+    final attempts = video.attemptedSourceIds;
+    final lastAttempt = attempts.lastOrNull;
+    final failedElsewhere =
+        (video.downloadFailed || video.authenticationRequired) &&
+            lastAttempt != null &&
+            lastAttempt != fileAccountId;
+    final details = [
+      if (failedElsewhere)
+        Text(locals.downloadSavedDataSource(label(fileAccountId))),
+      if (attempts.length > 1 || attempts.isNotEmpty && video.downloadFailed)
+        Text(locals.downloadSourcesTried(attempts.map(label).join(', '))),
+    ];
+    return ListTile(
+      leading: const Icon(Icons.dns_outlined),
+      title: Text(failedElsewhere
+          ? locals.downloadLastAttempt(label(lastAttempt))
+          : locals.downloadSourceName(label(fileAccountId))),
+      subtitle: details.isEmpty
+          ? null
+          : Column(
+              crossAxisAlignment: CrossAxisAlignment.start, children: details),
+    );
+  }
+
   void openVideoSheet(BuildContext context) {
     final cubit = context.read<DownloadManagerCubit>();
     final locals = AppLocalizations.of(context)!;
@@ -74,21 +102,7 @@ class DownloadedVideoView extends StatelessWidget {
         child: SingleChildScrollView(
           child: Column(mainAxisSize: MainAxisSize.min, children: [
             if (video.accountId case final accountId?)
-              ListTile(
-                leading: const Icon(Icons.dns_outlined),
-                title: Text(locals.downloadSourceName(
-                    cubit.sourceName(video, accountId) ??
-                        locals.downloadSourceUnavailable)),
-                subtitle: video.attemptedSourceIds.isEmpty ||
-                        (video.attemptedSourceIds.length == 1 &&
-                            !video.downloadFailed)
-                    ? null
-                    : Text(locals.downloadSourcesTried(video.attemptedSourceIds
-                        .map((id) =>
-                            cubit.sourceName(video, id) ??
-                            locals.downloadSourceUnavailable)
-                        .join(', '))),
-              ),
+              _sourceTile(cubit, locals, accountId),
             if (!video.downloadComplete &&
                 !video.downloadFailed &&
                 !video.authenticationRequired)

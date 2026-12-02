@@ -81,6 +81,7 @@ class _Downloads extends Cubit<DownloadManagerState>
     implements DownloadManagerCubit {
   _Downloads() : super(const DownloadManagerState());
 
+  final sourceNames = <String, String>{};
   final requests = <DownloadedVideo>[];
   final editedRequests = <DownloadedVideo>[];
   late final editedResult = Completer<bool>();
@@ -89,6 +90,10 @@ class _Downloads extends Cubit<DownloadManagerState>
   DateTime? retryAt;
   final actions = <String>[];
   final approvedRemovals = <List<DownloadedVideo>>[];
+
+  @override
+  String? sourceName(DownloadedVideo video, String accountId) =>
+      sourceNames[accountId];
 
   @override
   bool canPlayAll() => false;
@@ -412,6 +417,28 @@ void main() {
       expect(find.text(locals.retry), findsOneWidget);
     });
   }
+
+  testWidgets('failed backup identifies the last attempt and saved data source',
+      (tester) async {
+    downloads.sourceNames.addAll({'a': 'Primary', 'b': 'Backup'});
+    final failed = _song.copyWith(
+        downloadComplete: false,
+        downloadFailed: true,
+        downloadFailureReason: DownloadFailureReason.metadata,
+        accountId: 'a',
+        attemptedSourceIds: ['a', 'b']);
+    await openSheet(tester, failed, mountRow: false);
+    expect(find.text('Last attempt: Backup'), findsOneWidget);
+    expect(find.text('Source for saved data: Primary'), findsOneWidget);
+    expect(find.text('Instances tried: Primary, Backup'), findsOneWidget);
+
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    await openSheet(tester, failed.copyWith(attemptedSourceIds: ['a']),
+        mountRow: false);
+    expect(find.text('Source: Primary'), findsOneWidget);
+    expect(find.textContaining('Last attempt:'), findsNothing);
+  });
 
   testWidgets(
       'Watch offers a separate full-audio retry after a SponsorBlock failure',
