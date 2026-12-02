@@ -22,6 +22,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
+import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/models/device_playlist_track.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist.dart';
@@ -47,6 +48,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_lyrics_preferences.dart';
 import 'package:clipious/music/services/music_passage_bookmarks.dart';
 import 'package:clipious/music/services/music_offline_lyrics.dart';
+import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_lyrics_reader_preferences.dart';
 import 'package:clipious/music/services/music_waveform.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
@@ -151,6 +153,56 @@ class _ReleasePlaybackService extends Service {
           lengthSeconds: lengthSeconds,
           formatStreams: [],
           adaptiveFormats: []);
+
+  @override
+  Future<List<SponsorSegment>> getSponsorSegments(
+          String videoId, List<SponsorSegmentType> categories) async =>
+      const [];
+}
+
+class _QueuePreparationService extends Service {
+  final speculative = <String>[];
+  final foreground = <String>[];
+  bool openingAvailable = false;
+
+  Video _resolvedSong(String id, Server server) => Video(
+        videoId: id,
+        title: id,
+        playbackConnection: BackendPlayback(server),
+        formatStreams: const [],
+        adaptiveFormats: [
+          AdaptiveFormat.fromJson({
+            'url': '${server.url}/videoplayback?id=$id',
+            'itag': '140',
+            'type': 'audio/mp4',
+            'clen': '3000000',
+            'lmt': '1',
+            'projectionType': 'RECTANGULAR',
+          }),
+        ],
+      );
+
+  @override
+  Future<Video> getCatalogSongVideo(
+      String id,
+      Server server,
+      VideoLoadObserver? observer,
+      Future<void> Function() beforeRequest) async {
+    await beforeRequest();
+    speculative.add(id);
+    if (!openingAvailable) throw StateError('Opening request failed');
+    return _resolvedSong(id, server);
+  }
+
+  @override
+  Future<Video> getMusicVideo(String videoId,
+      {Server? serverOverride,
+      void Function(BackendPlayback request)? onBackendRequest,
+      VideoLoadObserver? loadObserver}) async {
+    foreground.add(videoId);
+    return _resolvedSong(
+        videoId, serverOverride ?? await db.getCurrentlySelectedServer());
+  }
 
   @override
   Future<List<SponsorSegment>> getSponsorSegments(
@@ -526,6 +578,7 @@ void main() {
       double scale = 1,
       bool disableAnimations = false,
       String? fontFamily,
+      PlayerCubit? queuePlayer,
       Widget child = const MusicPlayer()}) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = size;
@@ -535,7 +588,7 @@ void main() {
         providers: [
           BlocProvider<AppCubit>.value(value: app),
           BlocProvider<SettingsCubit>.value(value: settings),
-          BlocProvider<PlayerCubit>.value(value: player),
+          BlocProvider<PlayerCubit>.value(value: queuePlayer ?? player),
         ],
         child: MaterialApp(
           theme: fontFamily == null ? null : ThemeData(fontFamily: fontFamily),
@@ -5498,6 +5551,138 @@ void main() {
       );
     },
   );
+
+  for (final control in ['inline', 'queue options', 'manual Next']) {
+    testWidgets('$control handles an initially failed queue opening',
+        (tester) async {
+      final catalog = _QueuePreparationService();
+      final previousService = service;
+      service = catalog;
+      const proxy = MethodChannel('videre/proxy');
+      final messenger = tester.binding.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(proxy, (call) async {
+        if (call.method == 'musicOpening' ||
+            call.method == 'warmMusicOpening') {
+          return 'missing';
+        }
+        throw MissingPluginException();
+      });
+      addTearDown(() {
+        service = previousService;
+        messenger.setMockMethodCallHandler(proxy, null);
+      });
+
+      final policy = MusicPrefetchNetworkPolicy.instance;
+      final previousAdmission = policy.value;
+      policy.value = MusicPrefetchAdmission.allowed;
+      addTearDown(() => policy.value = previousAdmission);
+      void standbyChanged(List<IdedVideo> _) {}
+
+      Future<void> until(bool Function() condition) async {
+        await Future.doWhile(() async {
+          if (condition()) return false;
+          await Future<void>.delayed(const Duration(milliseconds: 2));
+          return true;
+        }).timeout(const Duration(seconds: 3));
+      }
+
+      final queuePlayer = (await tester.runAsync(() async {
+        const server = Server(url: 'https://inv.example', inUse: true);
+        await db.upsertServer(server);
+        await app.initState();
+        await settings.setMusicQueuePrefetchCount(1);
+        final queuePlayer = TestPlayerCubit(PlayerState.init(null), settings);
+        queuePlayer.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = MediaHandler(queuePlayer);
+        var buffered = false;
+        queuePlayer.awaitMusicStandby = (_) async => buffered = true;
+        queuePlayer.isMusicStandbyBuffered = (_) => buffered;
+        queuePlayer.addAdjacentMusicListener(standbyChanged);
+        await queuePlayer.playVideo([
+          song.copyWith(
+            playbackConnection: BackendPlayback(server),
+            adaptiveFormats: const [],
+            formatStreams: const [],
+          ),
+          next,
+          next.copyWith(videoId: 'distant'),
+        ], audio: true);
+        queuePlayer.setEvent(const MediaEvent(
+            state: MediaState.playing, type: MediaEventType.play));
+        queuePlayer.setMusicOpeningPlaybackReady(true);
+        return queuePlayer;
+      }))!;
+      addTearDown(queuePlayer.close);
+
+      final statuses = queuePlayer.musicQueuePreparationStatuses;
+      MusicPreparationStatus? status() => statuses.value[next.videoId];
+      await tester.runAsync(
+          () => until(() => status() == MusicPreparationStatus.failed));
+      expect(catalog.speculative, [next.videoId]);
+      expect(catalog.foreground, isEmpty);
+      expect(queuePlayer.state.currentQueueId, song.videoId);
+      expect(queuePlayer.state.playQueue, [next.videoId, 'distant']);
+      if (control == 'manual Next') {
+        await tester.runAsync(() async {
+          queuePlayer.playNext();
+          await until(() => queuePlayer.state.currentQueueId == next.videoId);
+        });
+        expect(catalog.foreground, [next.videoId]);
+        return;
+      }
+
+      final compact = control == 'queue options';
+      await pump(tester,
+          child: const MusicQueue(),
+          size: Size(compact ? 330 : 390, 844),
+          queuePlayer: queuePlayer);
+      final prepare = find.byKey(const ValueKey('music-queue-prepare'));
+      Future<void> pressPrepare() async {
+        if (compact) {
+          expect(prepare, findsNothing);
+          await tester.tap(find.byKey(const ValueKey('music-queue-options')));
+          await tester.pumpAndSettle();
+          expect(tester.widget<ListTile>(prepare).enabled, isTrue);
+        } else {
+          expect(tester.widget<TextButton>(prepare).onPressed, isNotNull);
+        }
+        await tester.runAsync(() async {
+          final finished = Completer<void>();
+          var preparing = false;
+          void check() {
+            if (status() == MusicPreparationStatus.preparing) {
+              preparing = true;
+            } else if (preparing && !finished.isCompleted) {
+              finished.complete();
+            }
+          }
+
+          statuses.addListener(check);
+          try {
+            await tester.tap(prepare);
+            await finished.future.timeout(const Duration(seconds: 3));
+          } finally {
+            statuses.removeListener(check);
+          }
+        });
+        await tester.pumpAndSettle();
+      }
+
+      await pressPrepare();
+      expect(catalog.speculative, [next.videoId, next.videoId]);
+      expect(status(), MusicPreparationStatus.failed);
+      catalog.openingAvailable = true;
+      await pressPrepare();
+      expect(status(), MusicPreparationStatus.buffered);
+      await pressPrepare();
+      expect(status(), MusicPreparationStatus.buffered);
+      expect(catalog.speculative, List.filled(3, next.videoId));
+      expect(catalog.foreground, isEmpty);
+      expect(statuses.value.keys, [next.videoId]);
+      expect(queuePlayer.state.currentQueueId, song.videoId);
+      expect(queuePlayer.state.playQueue, [next.videoId, 'distant']);
+    });
+  }
 
   testWidgets('changing the queue source clears selected occurrences', (
     tester,
