@@ -35,6 +35,14 @@ class MusicMetadata {
     this.isArtTrack = false,
   }) : _albumPlaylistId = albumPlaylistId;
 
+  /// Preserve an older flat byline as a single editable artist search.
+  List<MusicArtistCredit> get artistNavigationCredits {
+    final credits =
+        artistCredits.where((credit) => credit.name.trim().isNotEmpty).toList();
+    if (credits.isNotEmpty) return credits;
+    return artist.trim().isEmpty ? const [] : [MusicArtistCredit(name: artist)];
+  }
+
   factory MusicMetadata.fromJson(Map<String, dynamic> json) => MusicMetadata(
         title: json['title'] as String,
         artist: json['artist'] as String,

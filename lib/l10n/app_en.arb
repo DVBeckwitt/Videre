@@ -2295,6 +2295,14 @@
       "playlist": { "type": "String" }
     }
   },
+  "musicSearchNamedArtist": "Search artist: {artist}",
+  "@musicSearchNamedArtist": {
+    "placeholders": {
+      "artist": {
+        "type": "String"
+      }
+    }
+  },
   "musicOpenArtist": "Open artist",
   "musicOpenNamedArtist": "Open artist: {artist}",
   "@musicOpenNamedArtist": {

@@ -292,6 +292,7 @@ class MusicScreen extends StatefulWidget {
   final String? artistId;
   final String? artistName;
   final String? initialQuery;
+  final MusicCatalogSearchType initialSearchType;
   final bool initialMusicOnly;
   final bool embedded;
   final Duration startAt;
@@ -309,6 +310,7 @@ class MusicScreen extends StatefulWidget {
       this.artistId,
       this.artistName,
       this.initialQuery,
+      this.initialSearchType = MusicCatalogSearchType.songs,
       this.initialMusicOnly = false,
       this.startAt = Duration.zero,
       this.embedded = false});
@@ -368,24 +370,56 @@ class MusicScreen extends StatefulWidget {
 
   static void openPlayingArtist(BuildContext context, String id,
       {required bool television, String? artistName}) {
-    final player = context.read<PlayerCubit>();
+    _openPlayingArtistDestination(context,
+        television: television, artistId: id, artistName: artistName);
+  }
+
+  static void openPlayingArtistSearch(BuildContext context, String name,
+      {required bool television}) {
+    _openPlayingArtistDestination(context,
+        television: television, artistName: name);
+  }
+
+  static void _openPlayingArtistDestination(BuildContext context,
+      {required bool television, String? artistId, String? artistName}) {
+    final searching = artistId == null;
+    final query = searching ? artistName : null;
+    final initialSearchType = searching
+        ? MusicCatalogSearchType.artists
+        : MusicCatalogSearchType.songs;
     if (television) {
-      unawaited(openPlayingSource(
-          context, MusicScreen(artistId: id, artistName: artistName),
-          television: true));
+      unawaited(_openPlayingSource(
+          context,
+          MusicScreen(
+            artistId: artistId,
+            artistName: artistName,
+            initialQuery: query,
+            initialSearchType: initialSearchType,
+          ),
+          television: true,
+          restoreFocus: true));
     } else {
       // The phone player overlays Main's nested pages as their sibling.
       final router = context.router;
       final pages =
           router.root.innerRouterOf<StackRouter>(MainRoute.name) ?? router;
-      player.showMiniPlayer();
-      pages.push(MusicRoute(artistId: id, artistName: artistName));
+      context.read<PlayerCubit>().showMiniPlayer();
+      unawaited(pages.push<void>(MusicRoute(
+        artistId: artistId,
+        artistName: artistName,
+        initialQuery: query,
+        initialSearchType: initialSearchType,
+      )));
     }
   }
 
   /// Cover the player with a browsable route while keeping its decoder mounted.
   static Future<void> openPlayingSource(BuildContext context, Widget page,
-      {required bool television}) async {
+          {required bool television}) =>
+      _openPlayingSource(context, page, television: television);
+
+  static Future<void> _openPlayingSource(BuildContext context, Widget page,
+      {required bool television, bool restoreFocus = false}) async {
     final app = context.read<AppCubit>();
     final session = app.state;
     if (session.globalLoading ||
@@ -394,8 +428,24 @@ class MusicScreen extends StatefulWidget {
       return;
     }
     final player = context.read<PlayerCubit>();
+    final focus = restoreFocus ? FocusManager.instance.primaryFocus : null;
+    final source = ModalRoute.of(context);
+    final destination = _PlayingMusicSourceRoute(page, player, app, session);
     await Navigator.of(context, rootNavigator: !television)
-        .push<void>(_PlayingMusicSourceRoute(page, player, app, session));
+        .push<void>(destination);
+    if (focus == null || focus is FocusScopeNode) return;
+
+    // Wait until the closing route has released focus.
+    await destination.completed;
+    await WidgetsBinding.instance.endOfFrame;
+    if (context.mounted &&
+        source?.isCurrent != false &&
+        focus.context?.mounted == true &&
+        focus.canRequestFocus &&
+        !app.isClosed &&
+        _samePlayingSourceSession(app.state, session)) {
+      focus.requestFocus();
+    }
   }
 
   static Future<void> openDeviceCollection(BuildContext context, Widget page) =>
@@ -972,7 +1022,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   int _onlineResultRevision = 0;
   int _libraryResultRevision = 0;
   VoidCallback? _shortcutBack;
-  MusicCatalogSearchType _type = MusicCatalogSearchType.songs;
+  late MusicCatalogSearchType _type = widget.initialSearchType;
   bool _musicOnlySearch = false;
   bool _libraryLyricsMode = false;
   _OnlineSearchListing? _onlineListing;
@@ -1480,6 +1530,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         oldWidget.artistId != widget.artistId ||
         oldWidget.startAt != widget.startAt ||
         oldWidget.initialMusicOnly != widget.initialMusicOnly ||
+        oldWidget.initialSearchType != widget.initialSearchType ||
         oldWidget.initialQuery != widget.initialQuery) {
       // Clearing every route argument has no replacement request to invalidate
       // the old one. Revoke it before opening the new destination either way.
@@ -1547,7 +1598,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     _generation++;
     _searchIntentRevision++;
     _searchSessionRevision++;
-    if (_onlineVoiceDraftPending || _canSwitchSearchSource) {
+    if (_onlineVoiceDraftPending ||
+        _canSwitchSearchSource ||
+        (widget.initialSearchType == MusicCatalogSearchType.artists &&
+            widget.initialQuery != null)) {
       _onlineSearch.clear();
     }
     _onlineVoiceDraftPending = false;
@@ -1611,7 +1665,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _searchSource = _MusicSearchSource.online;
       _onlineVoiceDraftPending = false;
       _fillOnlineQuery(widget.initialQuery!.trim());
-      _type = MusicCatalogSearchType.songs;
+      _type = widget.initialSearchType;
       await _submit();
     }
   }
@@ -4801,7 +4855,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                       _searchFilters(
                         [
                           MusicCatalogSearchType.songs,
-                          if (_canSwitchSearchSource)
+                          if (_canSwitchSearchSource ||
+                              widget.initialSearchType ==
+                                  MusicCatalogSearchType.all)
                             MusicCatalogSearchType.all,
                           MusicCatalogSearchType.albums,
                           MusicCatalogSearchType.artists,
@@ -4863,6 +4919,14 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   }
 }
 
+bool _samePlayingSourceSession(AppState current, AppState original) =>
+    !current.globalLoading &&
+    !current.sessionRecoveryRequired &&
+    current.profileId == db.profileId &&
+    current.profileId == original.profileId &&
+    current.sessionRevision == original.sessionRevision &&
+    current.server == original.server;
+
 /// The source route shares the player that opened it, including on TV.
 class _PlayingMusicSourceRoute extends MaterialPageRoute<void> {
   _PlayingMusicSourceRoute(
@@ -4874,12 +4938,7 @@ class _PlayingMusicSourceRoute extends MaterialPageRoute<void> {
               BlocProvider.value(value: app),
             ],
             child: BlocBuilder<AppCubit, AppState>(builder: (context, state) {
-              final sameSession = !state.globalLoading &&
-                  !state.sessionRecoveryRequired &&
-                  state.profileId == db.profileId &&
-                  state.profileId == session.profileId &&
-                  state.sessionRevision == session.sessionRevision &&
-                  state.server == session.server;
+              final sameSession = _samePlayingSourceSession(state, session);
               return PlayerModalBackHandler(
                 priority: 5,
                 onBack: () => unawaited(Navigator.of(context).maybePop()),

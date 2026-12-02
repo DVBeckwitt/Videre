@@ -485,7 +485,7 @@ enum _PlayingSongAction {
 }
 
 class _OpenPlayingArtist {
-  final String id;
+  final String? id;
   final String name;
 
   const _OpenPlayingArtist(this.id, this.name);
@@ -1631,11 +1631,14 @@ class MusicLibraryActions extends StatefulWidget {
     final title = playlist?.playlistId == localWatchLaterId
         ? locals.watchLater
         : normalizedQueueTitle(playlist?.title);
-    final artists = <String, String>{
-      if (!onDevice)
-        for (final credit in music.artistCredits)
-          if (normalizeChannelId(credit.id) case final id?) id: credit.name,
-    };
+    final artists = <(String?, String?), _OpenPlayingArtist>{};
+    if (!onDevice) {
+      for (final credit in music.artistNavigationCredits) {
+        final id = normalizeChannelId(credit.id);
+        artists[(id, id == null ? credit.name : null)] =
+            _OpenPlayingArtist(id, credit.name);
+      }
+    }
     ModalRoute<dynamic>? route;
     void dismissStaleMenu() {
       if (!current() && route?.isActive == true) {
@@ -1717,14 +1720,19 @@ class MusicLibraryActions extends StatefulWidget {
             key: const ValueKey('music-player-remove-from-playlist'),
             value: _LibraryAction.removeFromPlaylist,
             child: Text(locals.musicRemoveFromNamedPlaylist(title))),
-      for (final artist in artists.entries)
+      for (final artist in artists.values)
         PopupMenuItem(
-            key: ValueKey(('music-player-open-artist', artist.key)),
-            value: _OpenPlayingArtist(artist.key, artist.value),
-            child: Text(artists.length == 1
-                ? locals.musicOpenArtist
-                : locals.musicOpenNamedArtist(session.library.artistDisplayName(
-                    MusicArtistIdentity.catalog(artist.key), artist.value)))),
+            key: ValueKey(artist.id == null
+                ? ('music-player-search-artist', artist.name)
+                : ('music-player-open-artist', artist.id)),
+            value: artist,
+            child: Text(switch (artist.id) {
+              String() when artists.length == 1 => locals.musicOpenArtist,
+              final id? => locals.musicOpenNamedArtist(session.library
+                  .artistDisplayName(
+                      MusicArtistIdentity.catalog(id), artist.name)),
+              null => locals.musicSearchNamedArtist(artist.name),
+            })),
     ];
     final profileChanges = app.stream.listen((_) => dismissStaleMenu());
     final playbackChanges = player.stream.listen((_) => dismissStaleMenu());
@@ -1743,8 +1751,13 @@ class MusicLibraryActions extends StatefulWidget {
       );
       if (!context.mounted || !current() || action == null) return;
       if (action is _OpenPlayingArtist) {
-        MusicScreen.openPlayingArtist(context, action.id,
-            television: television, artistName: action.name);
+        if (action.id case final id?) {
+          MusicScreen.openPlayingArtist(context, id,
+              television: television, artistName: action.name);
+        } else {
+          MusicScreen.openPlayingArtistSearch(context, action.name,
+              television: television);
+        }
       } else if (action == _PlayingSongAction.saveDevice && track != null) {
         await saveDeviceTrack(context, LocalMusicLibrary.instance, track,
             inPlayer: true, isCurrent: current);

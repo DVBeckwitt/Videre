@@ -24,7 +24,6 @@ class MusicArtistCredit {
   /// A link belongs to a single occurrence, even when names are repeated.
   static List<MusicArtistCredit> fromCatalog(
       List<String> names, List<MusicArtist> links) {
-    if (links.isEmpty) return const [];
     if (names.isEmpty) {
       return [
         for (final artist in links)

@@ -625,6 +625,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
     String? artistId,
     String? artistName,
     String? initialQuery,
+    MusicCatalogSearchType initialSearchType = MusicCatalogSearchType.songs,
     bool initialMusicOnly = false,
     Duration startAt = Duration.zero,
     bool embedded = false,
@@ -644,6 +645,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
             artistId: artistId,
             artistName: artistName,
             initialQuery: initialQuery,
+            initialSearchType: initialSearchType,
             initialMusicOnly: initialMusicOnly,
             startAt: startAt,
             embedded: embedded,
@@ -673,6 +675,7 @@ class MusicRoute extends PageRouteInfo<MusicRouteArgs> {
         artistId: args.artistId,
         artistName: args.artistName,
         initialQuery: args.initialQuery,
+        initialSearchType: args.initialSearchType,
         initialMusicOnly: args.initialMusicOnly,
         startAt: args.startAt,
         embedded: args.embedded,
@@ -695,6 +698,7 @@ class MusicRouteArgs {
     this.artistId,
     this.artistName,
     this.initialQuery,
+    this.initialSearchType = MusicCatalogSearchType.songs,
     this.initialMusicOnly = false,
     this.startAt = Duration.zero,
     this.embedded = false,
@@ -724,6 +728,8 @@ class MusicRouteArgs {
 
   final String? initialQuery;
 
+  final MusicCatalogSearchType initialSearchType;
+
   final bool initialMusicOnly;
 
   final Duration startAt;
@@ -732,7 +738,7 @@ class MusicRouteArgs {
 
   @override
   String toString() {
-    return 'MusicRouteArgs{key: $key, videoId: $videoId, artistCredits: $artistCredits, queue: $queue, queueTitle: $queueTitle, cardOrigin: $cardOrigin, songLaunch: $songLaunch, startIndex: $startIndex, playlistId: $playlistId, artistId: $artistId, artistName: $artistName, initialQuery: $initialQuery, initialMusicOnly: $initialMusicOnly, startAt: $startAt, embedded: $embedded}';
+    return 'MusicRouteArgs{key: $key, videoId: $videoId, artistCredits: $artistCredits, queue: $queue, queueTitle: $queueTitle, cardOrigin: $cardOrigin, songLaunch: $songLaunch, startIndex: $startIndex, playlistId: $playlistId, artistId: $artistId, artistName: $artistName, initialQuery: $initialQuery, initialSearchType: $initialSearchType, initialMusicOnly: $initialMusicOnly, startAt: $startAt, embedded: $embedded}';
   }
 }
 
