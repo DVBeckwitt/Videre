@@ -295,20 +295,42 @@ void main() {
     });
   }
 
-  test('dismissing a departed TV queue prevents a dormant duplicate', () async {
-    app_main.isTv = true;
-    addTearDown(() => app_main.isTv = false);
-    final music = await createPlayer(fromMusic: true);
-    await music.playVideo([_song('dismissed-tv-song')], fromMusic: true);
-    await music.close();
+  for (final downloaded in [false, true]) {
+    test('dismissing a departed TV queue clears its duplicate ($downloaded)',
+        () async {
+      app_main.isTv = true;
+      addTearDown(() => app_main.isTv = false);
+      final music = await createPlayer(fromMusic: true);
+      const id = 'dismissed-tv-song';
+      if (downloaded) {
+        const track = DownloadedVideo(
+            videoId: id,
+            title: 'Downloaded song',
+            lengthSeconds: 120,
+            quality: 'audio',
+            musicMetadata: _music,
+            audioOnly: true,
+            downloadComplete: true);
+        await database.upsertDownload(track);
+        await music.playOfflineVideos([track]);
+      } else {
+        await music.playVideo([_song(id)], fromMusic: true);
+      }
+      await music.close();
 
-    final player = await createPlayer();
-    expect(player.suspendedMusicSession?.currentId, 'dismissed-tv-song');
-    await player.discardSuspendedMusic();
-    expect(player.savedSession, isNull);
-    await player.playVideo([watch], audio: false);
-    expect(player.suspendedMusicSession, isNull);
-  });
+      final player = await createPlayer();
+      expect(player.suspendedMusicSession?.currentId, id);
+      expect(player.savedSession?.currentId, id);
+      if (downloaded) {
+        expect(player.suspendedMusicSession?.offlineFingerprints, contains(id));
+        expect(player.savedSession?.offlineFingerprints, isEmpty);
+      }
+      await player.discardSuspendedMusic();
+      expect(player.savedSession, isNull);
+      await player.playVideo([watch], audio: false);
+      expect(player.suspendedMusicSession, isNull);
+    });
+  }
 
   test('history deletion follows a pending checkpoint and blocks stale capture',
       () async {
@@ -394,6 +416,43 @@ void main() {
     await player.playVideo([watch], audio: false);
     expect(player.suspendedMusicSession?.currentId, 'intentional-queue');
     expect(player.suspendedMusicSession?.position, position);
+  });
+
+  test(
+      'dismissing a paused queue preserves the current checkpoint for the same song',
+      () async {
+    final player = await createPlayer();
+    const video = DownloadedVideo(
+        videoId: 'downloaded-watch',
+        title: 'Downloaded video',
+        lengthSeconds: 120,
+        quality: 'video',
+        downloadComplete: true);
+    const audio = DownloadedVideo(
+        videoId: 'shared-song',
+        title: 'Downloaded song',
+        lengthSeconds: 120,
+        quality: 'audio',
+        musicMetadata: _music,
+        audioOnly: true,
+        downloadComplete: true);
+    await database.upsertDownload(video);
+    await database.upsertDownload(audio);
+    await player.playVideo([_song(audio.videoId), _song('old-queue-tail')],
+        fromMusic: true);
+    await player.playOfflineVideos([video, audio]);
+    await player.skipToVideo(1);
+    expect(player.state.currentQueueId, audio.videoId);
+    await Future<void>.delayed(Duration.zero);
+    await PlaybackSessionPersistence.pendingWrites;
+    expect(player.suspendedMusicSession?.currentId, audio.videoId);
+    expect(player.savedSession?.currentId, audio.videoId);
+    expect(player.savedSession?.offlineIds, [video.videoId, audio.videoId]);
+
+    await player.discardSuspendedMusic();
+
+    expect(player.suspendedMusicSession, isNull);
+    expect(player.savedSession?.offlineIds, [video.videoId, audio.videoId]);
   });
 
   test('replacing or dismissing suspended Music keeps Watch state coherent',

@@ -77,6 +77,46 @@ extension on PlayerCubit {
     }
   }
 
+  bool _sameSuspendedQueue(
+      PlaybackSession active, PlaybackSession paused, IDbClient database) {
+    Object onlineSource(Video video) {
+      final cached = CachedMusicPlayback.of(video);
+      return (
+        occurrence: playbackQueueId(video),
+        videoId: video.videoId,
+        account: video.watchSource,
+        download: video.explicitMusicDownload,
+        cache: cached == null
+            ? null
+            : (cached.owner, cached.rendition, cached.account),
+      );
+    }
+
+    return active.ownerProfileId == paused.ownerProfileId &&
+        active.currentId == paused.currentId &&
+        active.namedQueueId == paused.namedQueueId &&
+        active.playlistReference == paused.playlistReference &&
+        active.localSelectionId == paused.localSelectionId &&
+        listEquals(active.played, paused.played) &&
+        listEquals(active.next, paused.next) &&
+        listEquals(active.offlineIds, paused.offlineIds) &&
+        listEquals(active.videos.map(onlineSource).toList(),
+            paused.videos.map(onlineSource).toList()) &&
+        active.offlineIds.every((id) {
+          final stored = active.offlineFingerprints[id];
+          final parked = paused.offlineFingerprints[id];
+          if (stored == parked) return true;
+          // Suspending can pin a download that the regular session left
+          // unpinned. Check that both still refer to the same saved file.
+          final sourceId = savedDownloadSourceId(id);
+          return stored == null &&
+              parked != null &&
+              sourceId != null &&
+              readyAudioDownload(database, sourceId, fingerprint: parked) !=
+                  null;
+        });
+  }
+
   Future<void> _writeSuspendedMusic(String value,
       {PlaybackSession? dismissed}) {
     final database = _profileDatabase;
@@ -94,9 +134,8 @@ extension on PlayerCubit {
         // A TV Music route can be dismissed before any Watch route replaces
         // its ordinary playback checkpoint. Remove that matching duplicate.
         final clearDuplicate = active != null &&
-            active.ownerProfileId == dismissed!.ownerProfileId &&
-            active.currentId == dismissed.currentId &&
-            PlayerCubit._isMusicSession(active, database);
+            PlayerCubit._isMusicSession(active, database) &&
+            _sameSuspendedQueue(active, dismissed!, database);
         await database.saveSettings([
           SettingsValue(suspendedMusicSessionSetting, value),
           if (clearDuplicate) SettingsValue(playbackSessionSetting, ''),
