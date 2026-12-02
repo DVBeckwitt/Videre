@@ -1140,6 +1140,7 @@ class SembastSqfDb extends IDbClient {
       }
       // Remove the deleted video from any saved playback session as well.
       await settingsStore.record('playback-session').delete(txn);
+      await settingsStore.record('suspended-music-session').delete(txn);
       await _resetPlaylistProgress(txn, videoId: videoId);
     });
   }
@@ -1162,6 +1163,7 @@ class SembastSqfDb extends IDbClient {
         await stringMapStoreFactory.store('$name:$profileId').delete(txn);
       }
       await settingsStore.record('playback-session').delete(txn);
+      await settingsStore.record('suspended-music-session').delete(txn);
       await _resetPlaylistProgress(txn);
     });
   }
@@ -1395,6 +1397,7 @@ class SembastSqfDb extends IDbClient {
         await settingsStore.record(playlistLibrarySettingName).put(txn,
             SettingsValue(playlistLibrarySettingName, bookmarkValue).toJson());
         await settingsStore.record('playback-session').delete(txn);
+        await settingsStore.record('suspended-music-session').delete(txn);
         if (replace) await _resetPlaylistProgress(txn);
       }
     });

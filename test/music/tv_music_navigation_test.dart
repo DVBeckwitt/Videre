@@ -28,6 +28,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/tv/screens/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -130,10 +131,26 @@ class _Player extends Cubit<PlayerState>
   _Player() : super(PlayerState.init(null));
 
   @override
+  final ValueNotifier<int> suspendedMusicRevision = ValueNotifier(0);
+
+  @override
+  PlaybackSession? suspendedMusicSession;
+
+  @override
+  Video? get suspendedMusicEntry => suspendedMusicSession?.videos.first;
+
+  @override
+  Future<void> discardSuspendedMusic() async {
+    suspendedMusicSession = null;
+    suspendedMusicRevision.value++;
+  }
+
+  @override
   final podcasts = FakePodcastPlayer();
 
   @override
   Future<void> close() async {
+    suspendedMusicRevision.dispose();
     podcasts.dispose();
     await super.close();
   }
@@ -299,6 +316,30 @@ void main() {
   Finder musicSearchIcon() => find.descendant(
       of: find.byKey(const ValueKey('tv-music-search')),
       matching: find.byIcon(Icons.search));
+
+  testWidgets('TV Music shows a saved occurrence and supports remote dismiss',
+      (tester) async {
+    const song = Video(
+        videoId: 'musicnav001',
+        title: 'Parked TV song',
+        musicMetadata:
+            MusicMetadata(title: 'Parked TV song', artist: 'Artist'));
+    player.suspendedMusicSession = const PlaybackSession(
+        videos: [song], currentId: 'musicnav001', seconds: 91, audio: true);
+    await mount(tester);
+    final row = find.byKey(const ValueKey('suspended-music'));
+    expect(row, findsNothing);
+    await select(tester, modeIcon(HomeContentMode.music));
+    expect(find.text('Parked TV song'), findsOneWidget);
+    expect(find.byKey(const ValueKey('suspended-music-play')).hitTestable(),
+        findsOneWidget);
+    final dismiss = find.descendant(
+        of: find.byKey(const ValueKey('suspended-music-dismiss')),
+        matching: find.byIcon(Icons.close));
+    await select(tester, dismiss);
+    expect(row, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('TV sidebar Music and Videos destinations respond to the remote',
       (tester) async {

@@ -105,16 +105,23 @@ class WatchRepository {
   bool acceptsPlayback(String videoId, int revision) =>
       status(videoId).revision == revision;
 
-  Future<void> saveSessionIfCurrent(
-          String videoId, int revision, SettingsValue session) =>
+  Future<bool> saveSessionIfCurrent(
+          String videoId, int revision, SettingsValue session,
+          {SettingsValue? alsoSave}) =>
       database.db.transaction((txn) async {
         await database.ensureProfileExists(txn);
         final current =
             WatchStatus.fromJson(await states.record(videoId).get(txn));
-        if (current.revision != revision) return;
+        if (current.revision != revision) return false;
         await database.settingsStore
             .record(session.name)
             .put(txn, session.toJson());
+        if (alsoSave != null) {
+          await database.settingsStore
+              .record(alsoSave.name)
+              .put(txn, alsoSave.toJson());
+        }
+        return true;
       });
 
   Future<int> beginPlayback(String videoId) async {
