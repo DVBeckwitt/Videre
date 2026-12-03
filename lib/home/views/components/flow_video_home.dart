@@ -361,7 +361,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final previousInterest = _selectedInterest;
     setState(() {
       _catalogKnown = true;
-      _discoverySeed = _engine.eligibleVideos(candidates).firstOrNull;
+      _discoverySeed = _nextRelatedSeed(candidates);
       _discoveryQueries = result.discoveryQueries;
       _interests = result.interests;
       final enabled = _layout.orderedIds(_availableTabIds);
@@ -998,7 +998,11 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           : found ?? _interestVideos;
 
   Video? _nextRelatedSeed(List<Video> local) {
-    final eligible = _engine.eligibleVideos(local);
+    final eligible = _engine
+        .eligibleVideos(local)
+        .where((video) => RecommendationCandidates.canUseRelatedVideoSeed(
+            video, _app.state.server))
+        .toList();
     if (eligible.isEmpty) return null;
     final previous =
         eligible.indexWhere((video) => video.videoId == _lastRelatedSeedId);
@@ -1109,7 +1113,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         _available = result.available;
         _catalogKnown = true;
         if (selected == null) {
-          _discoverySeed = _engine.eligibleVideos(local).firstOrNull;
+          _discoverySeed = _nextRelatedSeed(local);
         }
         _interests = result.interests;
         _discoveryQueries = result.discoveryQueries;

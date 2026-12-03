@@ -19,6 +19,7 @@ import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/video_post_processing.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 
 /// Discovery was replaced by a profile, connection, or shelf change.
 class RecommendationCandidatesCancelled implements Exception {
@@ -100,6 +101,13 @@ class RecommendationCandidates {
   static const maximumVideoDiscoveryQueries = 3;
   static const maximumMusicDiscoveryCandidates = 6;
   static final _videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
+
+  static bool canUseRelatedVideoSeed(Video video, Server? server) {
+    if (video.title == Video.privatePlaceholderTitle) return false;
+    final source = WatchVideoSelection.fromVideo(video).source;
+    if (source == null) return !video.hasRestrictedDownloadVisibility;
+    return server != null && source == WatchVideoAccount.fromServer(server);
+  }
 
   bool get _current {
     try {
@@ -312,11 +320,13 @@ class RecommendationCandidates {
           pending[cacheKey] = (previous: previous, page: updatedPage);
         }
       } else if (selectedSeed != null &&
-          _videoId.hasMatch(selectedSeed.videoId)) {
+          _videoId.hasMatch(selectedSeed.videoId) &&
+          canUseRelatedVideoSeed(selectedSeed, server)) {
         final metadata = await api.getDiscoveryVideoMetadata(
           selectedSeed.videoId,
           serverOverride: server,
           isCurrent: () => _current && isCurrent?.call() != false,
+          beforeRequest: check,
         );
         if (metadata.videoId != selectedSeed.videoId) {
           throw const FormatException('Unexpected discovery recording.');

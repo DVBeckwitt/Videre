@@ -20,6 +20,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -447,6 +448,45 @@ void main() {
     expect(videos.single.hlsUrl, isNull);
     expect(videos.single.likeCount, 12);
     expect(videos.single.publishedText, '2 days ago');
+  });
+
+  test('related discovery sends an unlisted history seed only to its account',
+      () async {
+    final owner = await db.getCurrentlySelectedServer();
+    final other = owner.copyWith(id: 'other-account');
+    await db.upsertServer(other);
+    await db.useServer(other);
+    final seed = Video(
+        videoId: _id(1),
+        title: 'Unlisted',
+        isListed: false,
+        watchSource: WatchVideoAccount.fromServer(owner));
+    await db.recordPlaybackHistory(
+        PlaybackHistoryOrigin.video,
+        HistoryVideoCache(seed.videoId, seed.title!, 'Uploader', '')
+          ..rememberPlaybackSource(seed, profileId: db.profileId));
+    final candidates = RecommendationCandidates(db, api: api);
+    final saved = candidates.localVideos().single;
+    expect(saved.watchSource, seed.watchSource);
+    expect(await candidates.discoverVideos(seed: saved), isEmpty);
+    expect(await candidates.discoverVideos(), isEmpty);
+    expect(
+        await candidates.discoverVideos(
+            seed: Video(videoId: _id(3), title: Video.privatePlaceholderTitle)),
+        isEmpty);
+    expect(requests, isEmpty);
+
+    await db.useServer(owner);
+    respond = (request) async => http.Response(
+        jsonEncode({
+          ..._video(1),
+          'recommendedVideos': [_video(2)],
+        }),
+        200,
+        request: request);
+    expect(
+        (await candidates.discoverVideos(seed: saved)).single.videoId, _id(2));
+    expect(requests.single.url.path, '/api/v1/videos/${seed.videoId}');
   });
 
   test('cached discovery searches use the current content filters', () async {
