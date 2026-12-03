@@ -103,7 +103,7 @@ In the final APK recording, the incoming song reached marker 65 before
 the pause. At the handoff, the same Android audio track produced marker 66
 and advanced through 86. The sampled opening did not repeat.
 
-## Build and checks
+## Initial build and checks
 
 The pinned Flutter validator passed formatting, configured static analysis,
 and the offline suite (6,680 passed, six skipped). The three Android JVM test
@@ -113,3 +113,53 @@ The installed x86_64 profile APK's SHA-256 matched
 Live Invidious integration under Nix and physical-device audio were outside
 these checks. The emulator network measurements used controlled fixture
 servers.
+
+## 1.22.61 Beta 1 regression pass
+
+Request-level tests reproduced an account change when reopening a bookmark
+whose playlist had no visibility flag. The bookmark now keeps the original
+account. Removing that account produces an error before any request goes to
+a different instance.
+
+Player regressions covered local video clips with positive and negative
+offsets, a crossfade muted before a pause, and an unavailable upload with no
+matching alternate. Retrying that upload requests fresh metadata. A chooser
+test kept its Back prompt open during a refresh and saved the draft after
+discovery finished.
+
+The pinned validator passed formatting, configured analysis and the offline
+suite (6,686 passed, six skipped). The three Android JVM suites passed 464
+tests. All four Media3 range tests passed on the persistent Android 16
+emulator, including resuming inside a valid short final slice. The profile
+APKs for ARMv7, ARM64 and x86_64 contained the corresponding native libraries
+and reported version `1.22.61-beta.1`, Android build `60983`.
+
+The installed x86_64 beta profile APK had SHA-256
+`4cc2ffa7da594fd4e9bb718235e13eee7427967f9fcabd04f308b3ec7a9f138c`.
+With profile default A and Music first choice B, B served the chart, song
+metadata and audio. A Back gesture retained an edited draft, Discard restored
+the saved value, and toolbar Back followed by Save persisted across relaunch.
+A separate per-account check held the backend-list request for over five
+seconds. The open confirmation enabled Save as soon as discovery completed.
+Choosing Discard preserved the prior backend.
+A deliberately expired media URL continued to return HTTP 404. After Retry,
+the server received a fresh metadata request and the app buffered the new URL.
+Android reported both songs in sequence while asleep. The recording contained
+the second song's advancing audio markers before the display woke.
+
+In the interrupted crossfade, the incoming song reached about 7.19 seconds
+before pause and continued at about 7.31 seconds after handoff. The recording
+showed no repeated opening. The interval between those two measurements did
+not establish sample-perfect continuity.
+
+The 30 fps paired-video fixture held frame 7.567 seconds while paused.
+Resumed audio matched the source at 7.568–7.573 seconds. Median picture lag
+was 27 ms before seeking and 84 ms afterward. The largest measured lag after
+seeking was 0.83 seconds and fell below 0.10 seconds in about five seconds.
+These measurements used the emulator's virtual audio output.
+
+The release notes disclose the post-seek delay. After that documentation
+change the x86_64 profile APK had SHA-256
+`9b6933fed468a82834cb4fb08c8243b5dc1e0dcbce49f26a70d1baaf5ea13e2d`.
+All three rebuilt profile APKs contained the final release notes and the
+native application library for their target architecture.
