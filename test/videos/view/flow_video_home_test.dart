@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -15,6 +16,7 @@ import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/search/models/db/search_history_item.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/subscription_management/models/subscription.dart';
@@ -34,6 +36,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
+import '../../music/support/community_filter_fixture.dart';
 import '../../test_app_cubit.dart';
 import '../../test_player_cubit.dart';
 import '../../test_settings_cubit.dart';
@@ -905,6 +908,180 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('For You restores a video after removing its filter in Settings',
+      (tester) async {
+    final filter = VideoFilter(value: 'Hidden title');
+    await tester.runAsync(() async {
+      await remember('listed00001', 'Hidden title', 0);
+      await remember('other000001', 'Another title', 0);
+      await db.saveFilter(filter);
+    });
+    await show(tester);
+    expect(find.text('Hidden title'), findsNothing);
+    expect(find.text('Another title'), findsOneWidget);
+
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(navigator
+        .push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => db.deleteFilter(filter));
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Hidden title'), findsOneWidget);
+    expect(find.text('Another title'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final leaveDuringRank in [false, true]) {
+    testWidgets(
+        'For You appends an allowed remote result (interrupted: $leaveDuringRank)',
+        (tester) async {
+      const remote = Video(
+          videoId: 'found000001',
+          title: 'Remote result',
+          authorId: youtubeWarnedUploader);
+      await tester.runAsync(() async {
+        await installCommunityMusicFilters();
+        await connect();
+        await remember('local000001', 'First local', 0);
+        await remember('local000002', 'Second local', 0);
+        await settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [
+          HomeTabsLayout.discover,
+          HomeTabsLayout.forYou,
+          HomeTabsLayout.yourFeeds,
+        ]));
+      });
+      discoveryQueries = ['discovery'];
+      api.discoveryResults = (_) => [remote];
+      await show(tester, configuredFeed: const Text('Configured feed'));
+      tester.view.physicalSize = const Size(320, 1200);
+      await tester.pumpAndSettle();
+      List<String> ids() => tester
+          .widgetList<VideoListItem>(find.byType(VideoListItem))
+          .map((card) => card.video!.videoId)
+          .toList();
+      expect(ids(), contains(remote.videoId));
+
+      Future<void> selectTab(String key) async {
+        final chip = find.byKey(ValueKey(key));
+        await tester.ensureVisible(chip);
+        await tester.tap(chip);
+        await tester.pumpAndSettle();
+      }
+
+      await tester.runAsync(() => communityFilters.setAction(
+          CommunityRule.youtubeWarn, CommunityAction.hide));
+      await selectTab('video-home-for-you');
+      final local = ids();
+      expect(local, unorderedEquals(['local000001', 'local000002']));
+
+      final finishRank = Completer<void>();
+      var remoteRanks = 0;
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        final candidates =
+            ((call.arguments as Map)['candidates'] as List).whereType<Map>();
+        if (candidates.any((row) => row['id'] == remote.videoId)) {
+          remoteRanks++;
+          await finishRank.future;
+        }
+        return {
+          'state': <String, Object?>{},
+          'ranked': [
+            for (final candidate in candidates)
+              {'id': candidate['id'], 'score': 1.0, 'reason': 'Local'}
+          ],
+        };
+      });
+      await tester.runAsync(() => communityFilters.setAction(
+          CommunityRule.youtubeWarn, CommunityAction.label));
+      await tester.pump();
+      expect(remoteRanks, 1);
+      expect(ids(), local);
+      if (leaveDuringRank) await selectTab('video-home-your-feeds');
+      finishRank.complete();
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      if (leaveDuringRank) await selectTab('video-home-for-you');
+      expect(remoteRanks, leaveDuringRank ? 2 : 1);
+      expect(ids(), [...local, remote.videoId]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  for (final allowWhileAway in [false, true]) {
+    testWidgets('For You restores an allowed uploader (away: $allowWhileAway)',
+        (tester) async {
+      await tester.runAsync(() async {
+        await installCommunityMusicFilters();
+        await remember('listed00001', 'Listed creator', 0,
+            authorId: youtubeWarnedUploader);
+        await remember('other000001', 'Other creator', 0);
+      });
+      await show(tester, configuredFeed: const Text('Configured feed'));
+      expect(find.text('Listed creator'), findsOneWidget);
+      await tester.runAsync(() => communityFilters.setAction(
+          CommunityRule.youtubeWarn, CommunityAction.hide));
+      await tester.pumpAndSettle();
+      expect(find.text('Listed creator'), findsNothing);
+      expect(find.text('Other creator'), findsOneWidget);
+
+      if (allowWhileAway) {
+        final feeds = find.byKey(const ValueKey('video-home-your-feeds'));
+        await tester.ensureVisible(feeds);
+        await tester.tap(feeds);
+        await tester.pumpAndSettle();
+      }
+      await tester.runAsync(() => communityFilters.setAction(
+          CommunityRule.youtubeWarn, CommunityAction.label));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      if (allowWhileAway) {
+        final forYou = find.byKey(const ValueKey('video-home-for-you'));
+        await tester.ensureVisible(forYou);
+        await tester.tap(forYou);
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('Other creator'), findsOneWidget);
+      expect(find.text('Listed creator'), findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets(
+      'Discover stops advertising a previously opened batch hidden by filters',
+      (tester) async {
+    await tester.runAsync(connect);
+    discoveryQueries = ['example query'];
+    api.discoveryResults = (_) => const [
+          Video(videoId: 'found000001', title: 'Filtered discovery'),
+        ];
+    await show(tester);
+    final discover = find.byKey(const ValueKey('video-home-discover'));
+    await tester.ensureVisible(discover);
+    await tester.tap(discover);
+    await tester.pumpAndSettle();
+    expect(find.text('Filtered discovery'), findsOneWidget);
+
+    final forYou = find.byKey(const ValueKey('video-home-for-you'));
+    await tester.ensureVisible(forYou);
+    await tester.tap(forYou);
+    await tester.pumpAndSettle();
+    final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+    unawaited(navigator
+        .push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
+    await tester.pumpAndSettle();
+    await tester.runAsync(
+        () => db.saveFilter(VideoFilter(value: 'Filtered discovery')));
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Filtered discovery'), findsNothing);
+    expect(discover, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets(
       'returning to For You drops cards removed while viewing Your feeds',
       (tester) async {
@@ -1058,6 +1235,48 @@ void main() {
     await tester.pump();
     expect(find.text('Ready topic'), findsOneWidget);
     expect(api.requests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'feedback on Your feeds invalidates the prepared Discover batch once',
+      (tester) async {
+    await tester.runAsync(() async {
+      await connect();
+      await settings.setHomeTabsLayout(HomeTabsLayout(
+          enabledOrder: [HomeTabsLayout.yourFeeds, HomeTabsLayout.discover]));
+    });
+    discoveryQueries = ['discover query'];
+    api.discoveryResults = (_) => const [
+          Video(videoId: 'found000001', title: 'Discovery result'),
+        ];
+    await show(tester, configuredFeed: const Text('Configured feed'));
+    expect(find.text('Configured feed'), findsOneWidget);
+    // Catalog ranking only has local input. The remote video identifies a
+    // separate native rank of the prepared Discover batch.
+    int discoveryRanks() => calls.where((call) {
+          final candidates = (call.arguments as Map)['candidates'] as List;
+          return candidates
+              .whereType<Map>()
+              .any((v) => v['id'] == 'found000001');
+        }).length;
+    expect(discoveryRanks(), 1);
+
+    await tester.runAsync(() =>
+        RecommendationService.forProfile(db, db.profileId).feedback(
+            const Video(videoId: 'other000001', title: 'Dismissed video'),
+            RecommendationDomain.video,
+            RecommendationFeedback.notInterested));
+    await tester.pump();
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pumpAndSettle();
+    expect(discoveryRanks(), 2);
+    for (var i = 0; i < 2; i++) {
+      playbackHistoryRevision.value++;
+      await tester.pumpAndSettle();
+    }
+    expect(discoveryRanks(), 2);
+    expect(api.queries, ['discover query']);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1453,6 +1672,52 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'manual Discover retries the entered query and keeps it after tab return',
+      (tester) async {
+    await tester.runAsync(connect);
+    api.discoveryResults = (query) {
+      if (api.requests == 1) throw StateError('Temporarily unavailable');
+      return query == 'manual search'
+          ? const [Video(videoId: 'manual00001', title: 'Manual result')]
+          : const [Video(videoId: 'other000001', title: 'Automatic result')];
+    };
+    await show(tester);
+    final discover = find.byKey(const ValueKey('video-home-discover'));
+    await tester.ensureVisible(discover);
+    await tester.tap(discover);
+    await tester.pumpAndSettle();
+    final input = find.byKey(const ValueKey('video-discovery-query'));
+    await tester.enterText(input, 'manual search');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await tester.pumpAndSettle();
+    expect(api.queries, ['manual search']);
+    await tester.tap(find.text('Could not fetch videos. Tap to try again.'));
+    await tester.pumpAndSettle();
+    expect(find.text('Manual result'), findsOneWidget);
+
+    discoveryQueries = ['automatic suggestion'];
+    final forYou = find.byKey(const ValueKey('video-home-for-you'));
+    await tester.ensureVisible(forYou);
+    await tester.tap(forYou);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(discover);
+    await tester.tap(discover);
+    await tester.pumpAndSettle();
+    expect(input, findsNothing);
+    expect(find.text('Manual result'), findsOneWidget);
+
+    final refresh =
+        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final refreshed = refresh.onRefresh();
+    await tester.pumpAndSettle();
+    await refreshed;
+    expect(api.queries, ['manual search', 'manual search']);
+    expect(find.text('Manual result'), findsOneWidget);
+    expect(find.text('Automatic result'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1886,6 +2151,48 @@ void main() {
     await tester.drag(find.byType(CustomScrollView), const Offset(0, -500));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Home chips restore each feed to its own reading position',
+      (tester) async {
+    await tester.runAsync(() async {
+      await connect();
+      for (var i = 0; i < 8; i++) {
+        await remember('local00000$i', 'Local $i', 0);
+      }
+    });
+    discoveryQueries = ['discover videos'];
+    api.discoveryResults = (_) => [
+          for (var i = 0; i < 8; i++)
+            Video(videoId: 'found00000$i', title: 'Found $i'),
+        ];
+    await show(tester, disableAnimations: true);
+    final feed = find.byKey(const PageStorageKey('flow-video-home'));
+    final controller = tester.widget<CustomScrollView>(feed).controller!;
+    Future<void> select(String key) async {
+      final chip = find.byKey(ValueKey(key));
+      await tester.ensureVisible(chip);
+      await tester.tap(chip);
+      await tester.pumpAndSettle();
+    }
+
+    await tester.drag(feed, const Offset(0, -600));
+    await tester.pumpAndSettle();
+    final forYouOffset = controller.offset;
+    expect(forYouOffset, greaterThan(0));
+    await select('video-home-discover');
+    expect(controller.offset, 0);
+
+    await tester.drag(feed, const Offset(0, -340));
+    await tester.pumpAndSettle();
+    final discoverOffset = controller.offset;
+    expect(discoverOffset, greaterThan(0));
+    expect(discoverOffset, isNot(forYouOffset));
+    await select('video-home-for-you');
+    expect(controller.offset, forYouOffset);
+    await select('video-home-discover');
+    expect(controller.offset, discoverOffset);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
