@@ -162,6 +162,25 @@ void main() {
         isNull);
   });
 
+  test('video ranking passes the upload category and explicit Art Track flag',
+      () async {
+    final artTrack = const MusicTrack(
+            videoId: 'arttrack001', title: 'Track 7', isArtTrack: true)
+        .toVideo();
+    final catalogResult =
+        const MusicTrack(videoId: 'catalog0001', title: 'Remix explained')
+            .toVideo()
+            .copyWith(genre: 'Education');
+    await service.rankVideos([artTrack, catalogResult, sample]);
+
+    final candidates = (calls.single['candidates'] as List).cast<Map>();
+    expect(candidates[0]['isMusic'], isTrue);
+    expect(candidates[1]['isMusic'], isFalse);
+    expect(candidates[1]['category'], 'Education');
+    expect(candidates[2]['isMusic'], isFalse);
+    expect(candidates[2]['category'], isEmpty);
+  });
+
   test('known local subscriptions reach the native scoring input', () async {
     await database.addOfflineSubscription(OfflineSubscription(
         channelId: sample.authorId!, channelName: sample.author!));

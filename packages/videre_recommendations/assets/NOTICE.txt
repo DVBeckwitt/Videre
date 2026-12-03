@@ -1,7 +1,8 @@
 Flow Android Client
 Copyright (C) 2025-2026 Flow | A-EDev
 https://github.com/Flow-Tube/Flow
-Pinned revision: 565d1f7a3da4ca8e54463b029f151ef87415858a
+Original revision: 565d1f7a3da4ca8e54463b029f151ef87415858a
+Video rewatch classification: 6865339bb42f08c79cfdcfbb27245ce655d1ad38
 
 The Flow-derived video and music recommendation source is licensed under GPL version 3.
 Videre adapts the algorithms to local profile state and Invidious-only candidates.

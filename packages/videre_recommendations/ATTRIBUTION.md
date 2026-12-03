@@ -1,10 +1,32 @@
 # Flow recommendation extraction
 
 This package contains code from **Flow Android Client**, copyright 2025–2026
-Flow / A-EDev, at revision
+Flow / A-EDev, originally imported at revision
 [`565d1f7a3da4ca8e54463b029f151ef87415858a`](https://github.com/Flow-Tube/Flow/tree/565d1f7a3da4ca8e54463b029f151ef87415858a).
 Flow's GPL v3 text is retained in `LICENSE`; original source notices remain in
 the derived Kotlin files. Videre's adapters do not imply endorsement by Flow.
+
+## Upstream recommendation changes through December 2, 2026
+
+The comparison with Flow `main` at `bcddece4` covers the video scorer,
+MusicBrain learning, ranking and mix code, and their bundled language data.
+The original import remains the source for the files listed below. [Upstream comparison](https://github.com/Flow-Tube/Flow/compare/565d1f7a3da4ca8e54463b029f151ef87415858a...bcddece44b836b995f85df02d3c530603d68cbd1)
+
+- `NeuroScoring.isMusicTrack` now follows Flow's typed music classification
+  for the video rewatch penalty. After the duration check it honors an explicit
+  Art Track flag, then the Invidious upload category. With neither available it
+  falls back to the original title and channel keywords. Videre's stock Music
+  search also returns ordinary uploads, so catalog labels alone carry no type
+  information. [Flow change and fixtures](https://github.com/Flow-Tube/Flow/commit/6865339bb42f08c79cfdcfbb27245ce655d1ad38)
+- Flow's MusicBrain learning, ranking and mix code and the bundled Snowball
+  and language resources were unchanged over this interval. Flow also limited
+  database reads for its history bootstrap. Videre learns from its own
+  profile-scoped playback events. [Flow history change](https://github.com/Flow-Tube/Flow/commit/b94a1a4702ac052c101b79cc262139486c926e0e)
+- Flow filters related playlists and a watched Shorts shelf on its watch page.
+  Videre receives a single list of related videos from Invidious and applies
+  its existing video filters there. [Flow related-content change](https://github.com/Flow-Tube/Flow/commit/41c45ca449ccacb4c45cc4e4b5f4c2dd5125cff9)
+
+## Source mapping
 
 The destination source prefix below is
 `android/src/main/kotlin/com/github/dvbeckwitt/videre/recommendations/`.

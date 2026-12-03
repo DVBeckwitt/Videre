@@ -16,6 +16,20 @@ class NeuroScoringParityTest {
         listOf("guitar", "metal", "rock", "comedy", "recipe", "pixel", "review", "drift", "phonk", "chess", "anime", "linux")
     private val domains = listOf("", ":music", ":craft", ":nature")
 
+    @Test
+    fun `rewatch scoring prefers supplied music metadata and falls back to wording`() {
+        val watched = WatchEntry(percentWatched = 1f, timestamp = 0L)
+        val video = Video(id = "video", title = "Track 7", duration = 480)
+        fun penalty(item: Video) = NeuroScoring.calculateWatchedPenalty(item, watched)
+
+        assertEquals(1.0, penalty(video.copy(isMusic = true)), 0.0)
+        assertEquals(1.0, penalty(video.copy(category = "music")), 0.0)
+        val interview = video.copy(title = "Lofi remix explained")
+        assertEquals(NeuroScoring.WATCHED_PENALTY_FULL, penalty(interview.copy(category = "Education")), 0.0)
+        assertEquals(1.0, penalty(interview.copy(category = " ")), 0.0)
+        assertEquals(NeuroScoring.WATCHED_PENALTY_FULL, penalty(video.copy(isMusic = true, duration = 481)), 0.0)
+    }
+
     private fun vector(
         random: Random,
         size: Int,
