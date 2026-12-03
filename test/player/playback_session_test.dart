@@ -116,6 +116,14 @@ class _MediaRadioCatalog extends MusicCatalogService {
   static const related = [
     MusicTrack(
         videoId: 'radio-match', title: 'Related song', artists: ['Artist']),
+    MusicTrack(
+        videoId: 'radio-next2',
+        title: 'Second related song',
+        artists: ['Artist']),
+    MusicTrack(
+        videoId: 'radio-next3',
+        title: 'Third related song',
+        artists: ['Artist']),
   ];
 
   @override
@@ -1952,27 +1960,37 @@ void main() {
 
       final held = Completer<List<MusicTrack>>();
       catalog.held = held.future;
-      final inFlight = handler.customAction(firstRadio);
+      await handler
+          .customAction(firstRadio)
+          .timeout(const Duration(seconds: 2));
       await catalog.called.future.timeout(const Duration(seconds: 2));
       expect(catalog.requests, [first.videoId]);
+      expect(radioPlayer.state.videos.map((entry) => entry.videoId),
+          [first.videoId]);
+      expect(radioPlayer.state.playQueue, isEmpty);
 
-      await radioPlayer.skipToVideo(1);
+      await radioPlayer.playVideo([second], fromMusic: true, audio: true);
       radioPlayer.reportDecoderPlay();
       final secondRadio = _mediaAction(handler, 'Start related radio');
       expect(secondRadio, isNot(firstRadio));
       await handler.customAction(firstRadio);
       expect(catalog.requests, [first.videoId]);
       held.complete(_MediaRadioCatalog.related);
-      await inFlight;
+      await Future<void>.delayed(Duration.zero);
       expect(radioPlayer.state.videos.map((entry) => entry.videoId),
-          [first.videoId, second.videoId]);
+          [second.videoId]);
 
       catalog.held = null;
+      final relatedIds =
+          _MediaRadioCatalog.related.map((track) => track.videoId);
+      final received = radioPlayer.stream
+          .firstWhere((state) => state.playQueue.contains(relatedIds.last));
       await handler.customAction(secondRadio);
+      await received.timeout(const Duration(seconds: 2));
       expect(catalog.requests, [first.videoId, second.videoId]);
       expect(radioPlayer.state.currentlyPlaying?.videoId, second.videoId);
       expect(radioPlayer.state.videos.map((entry) => entry.videoId),
-          [second.videoId, 'radio-match']);
+          [second.videoId, ...relatedIds]);
       expect(radioPlayer.musicQueueTitle, 'Radio · Second song');
     });
 
