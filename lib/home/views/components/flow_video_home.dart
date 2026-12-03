@@ -186,6 +186,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     Map<String, String> reasons,
     bool available
   })? _lastForYou;
+  ({_PreparedTab batch, String? query})? _lastDiscover;
   Map<String, String> _followedChannels = const {};
   List<Video> _followedVideos = const [];
   Map<String, String> _reasons = {};
@@ -440,7 +441,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   void _selectHomeTab(String id, {RecommendationInterest? interest}) {
     if (_selectedTab == id) return;
     final request = _tabRequests()[id];
-    final prepared = request == null ? null : _readyTab(request);
+    final lastDiscover =
+        id == HomeTabsLayout.discover && _sessionCurrent ? _lastDiscover : null;
+    final prepared =
+        lastDiscover?.batch ?? (request == null ? null : _readyTab(request));
     final lastForYou =
         id == HomeTabsLayout.forYou && _sessionCurrent ? _lastForYou : null;
     final needsCatalog = !_catalogKnown || _loading;
@@ -460,6 +464,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         _reasons = prepared.reasons;
         _available = prepared.available;
         _discoveryPrepared = true;
+        if (id == HomeTabsLayout.discover) {
+          _enteredQuery = lastDiscover?.query;
+          _lastDiscover = (batch: prepared, query: _enteredQuery);
+        }
       } else if (lastForYou != null) {
         _videos = _stillInFeed(lastForYou.videos);
         _reasons = lastForYou.reasons;
@@ -566,6 +574,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final next = requests.values
         .where((request) =>
             request.tab != _selectedTab &&
+            (request.tab != HomeTabsLayout.discover || _lastDiscover == null) &&
             !_preparedTabs.containsKey(_requestKey(request)))
         .firstOrNull;
     if (next == null) return;
@@ -744,6 +753,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   void _retireSubscriptions() {
     _lastForYou = null;
+    _lastDiscover = null;
     _subscriptionRevision++;
     _subscriptionRankWaiting = false;
     _subscriptionOrderPending = false;
@@ -896,6 +906,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final feedbackChanged = _feedbackRevision != _engine.videoFeedbackRevision;
     if (feedbackChanged) {
       _lastForYou = null;
+      _lastDiscover = null;
       _preparedTabs.clear();
       _preparation = null;
       _rebuildForYouOrder = true;
@@ -1078,12 +1089,6 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       }
       setState(() {
         _feedbackRevision = feedbackRevision;
-        if (preparedKey != null) {
-          final found = discover ? _discovered : _interestVideos;
-          _preparedTabs[preparedKey] = found.isEmpty
-              ? null
-              : _snapshot(List.of(found), candidates, result);
-        }
         _available = result.available;
         _catalogKnown = true;
         if (selected == null) {
@@ -1119,6 +1124,20 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           _rebuildForYouOrder = false;
           _lastForYou =
               (videos: _videos, reasons: _reasons, available: _available);
+        } else if (_discoveryPrepared) {
+          final batch = (
+            found: List.of(discover ? _discovered : _interestVideos),
+            ranked: _videos,
+            reasons: _reasons,
+            available: _available,
+          );
+          if (preparedKey != null) {
+            _preparedTabs[preparedKey] = batch.found.isEmpty ? null : batch;
+          }
+          if (discover) {
+            _lastDiscover =
+                _videos.isEmpty ? null : (batch: batch, query: _enteredQuery);
+          }
         }
         _loading = false;
         _discovering = false;
@@ -1141,8 +1160,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   Future<void> _discover() async {
     final manualSearch =
         _catalogKnown && _discoveryQueries.isEmpty && _discoverySeed == null;
+    final returning =
+        _selectedTab != HomeTabsLayout.discover && _lastDiscover != null;
     _selectHomeTab(HomeTabsLayout.discover);
-    if (!_current || _loading) return;
+    if (!_current || _loading || returning) return;
     final generation = _engine.generation(RecommendationDomain.video);
     if (!manualSearch) {
       if (!_discoveryPrepared) await _load();
@@ -1518,9 +1539,11 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         if (_readyTab(request) != null) request.tab,
     };
     final pinned = _layout.enabledOrder ?? const <String>[];
-    final discoverReady = ready.contains(HomeTabsLayout.discover);
-    final manualSearch =
-        _catalogKnown && !requests.containsKey(HomeTabsLayout.discover);
+    final discoverReady =
+        _lastDiscover != null || ready.contains(HomeTabsLayout.discover);
+    final manualSearch = _catalogKnown &&
+        !requests.containsKey(HomeTabsLayout.discover) &&
+        (_selectedTab == HomeTabsLayout.discover || _lastDiscover == null);
     final onDiscover = _selectedTab == HomeTabsLayout.discover ||
         discoverReady ||
         manualSearch;

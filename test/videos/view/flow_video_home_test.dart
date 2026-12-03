@@ -862,6 +862,50 @@ void main() {
   });
 
   testWidgets(
+      'returning to Discover preserves its videos when For You learns a new query',
+      (tester) async {
+    await tester.runAsync(() async {
+      await connect();
+      await settings.setHomeTabsLayout(HomeTabsLayout(
+          enabledOrder: [HomeTabsLayout.discover, HomeTabsLayout.forYou]));
+    });
+    discoveryQueries = ['first query'];
+    api.discoveryResults = (query) => [
+          for (var i = 0; i < 2; i++)
+            Video(
+                videoId: '${query == 'first query' ? 'first' : 'other'}00000$i',
+                title: 'Result $i for $query'),
+        ];
+    await show(tester);
+    List<String> ids() => tester
+        .widgetList<VideoListItem>(find.byType(VideoListItem))
+        .map((card) => card.video!.videoId)
+        .toList();
+    final initial = ids();
+    expect(initial, unorderedEquals(['first000000', 'first000001']));
+
+    discoveryQueries = ['second query'];
+    final forYou = find.byKey(const ValueKey('video-home-for-you'));
+    await tester.ensureVisible(forYou);
+    await tester.tap(forYou);
+    await tester.pumpAndSettle();
+    final discover = find.byKey(const ValueKey('video-home-discover'));
+    await tester.ensureVisible(discover);
+    await tester.tap(discover);
+    await tester.pumpAndSettle();
+    expect(ids(), initial);
+
+    final refresh =
+        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final refreshed = refresh.onRefresh();
+    await tester.pumpAndSettle();
+    await refreshed;
+    expect(api.queries, containsAllInOrder(['first query', 'second query']));
+    expect(ids(), unorderedEquals(['other000000', 'other000001']));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
       'returning to For You drops cards removed while viewing Your feeds',
       (tester) async {
     await tester.runAsync(() async {
