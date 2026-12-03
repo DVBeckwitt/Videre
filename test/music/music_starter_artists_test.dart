@@ -7,17 +7,24 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
+import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/views/components/music_starter_artists.dart';
+import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/testing.dart';
 import 'package:sembast/sembast_memory.dart';
 
 const _server = Server(url: 'https://instance.example');
@@ -55,6 +62,124 @@ class _PreviewCatalog extends MusicCatalogService {
 }
 
 void main() {
+  test(
+      'library suggestions use local music credits and preserve catalog identity',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    addTearDown(database.close);
+    final original = service;
+    service = Service(httpClient: MockClient((request) async {
+      fail('Reading saved artists must not make a catalog request');
+    }));
+    addTearDown(() => service = original);
+    final library =
+        MusicLibraryService.forProfile(database, database.profileId);
+    final starter = MusicStarterArtists(database, database.profileId);
+    const liked = MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: 'recording01',
+        title: 'Liked',
+        artistCredits: [
+          MusicArtistCredit(name: '  Echo '),
+          MusicArtistCredit(name: 'Liked collaborator'),
+          MusicArtistCredit(name: 'Playlist artist'),
+          MusicArtistCredit(name: '<unknown>'),
+        ]);
+    await library.setSongLiked(liked, liked: true);
+    await library.save(MusicLibraryEntry.artist(
+        const MusicArtist(name: 'Écho', id: _firstId)));
+    await library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: 'recording02',
+        title: 'Bookmarked',
+        artistCredits: [
+          MusicArtistCredit(name: 'Echo', id: _secondId),
+        ]));
+    await library.markLocalPlaylist('local:music');
+    await database.saveSetting(SettingsValue(
+        localPlaylistsSetting,
+        jsonEncode([
+          const Playlist(
+              playlistId: 'local:mixed',
+              videoCount: 2,
+              title: 'Mixed',
+              author: '',
+              videos: [
+                Video(
+                    videoId: 'recording03',
+                    title: 'Playlist song',
+                    authorId: _firstId,
+                    musicMetadata: MusicMetadata(
+                        title: 'Playlist song',
+                        artist: 'Byline',
+                        artistCredits: [
+                          MusicArtistCredit(
+                              name: 'Playlist artist', id: _thirdId),
+                          MusicArtistCredit(name: 'Liked collaborator'),
+                        ])),
+                Video(
+                    videoId: 'recording04',
+                    title: 'Video',
+                    author: 'Video uploader'),
+              ]).toJson(),
+          const Playlist(
+              playlistId: 'local:music',
+              videoCount: 2,
+              title: 'Music',
+              author: '',
+              videos: [
+                Video(
+                    videoId: 'recording05',
+                    title: 'Legacy song',
+                    author: 'Legacy artist',
+                    authorUrl: '/channel/UCdddddddddddddddddddddd'),
+                Video(
+                    videoId: 'recording06',
+                    title: 'Legacy song 2',
+                    author: 'Name only'),
+              ]).toJson(),
+        ])));
+
+    final suggestions = starter.librarySuggestions();
+    expect(suggestions.map((pick) => (pick.name, pick.catalogId)), [
+      ('Liked collaborator', null),
+      ('Playlist artist', _thirdId),
+      ('Écho', _firstId),
+      ('Echo', _secondId),
+      ('Legacy artist', 'UCdddddddddddddddddddddd'),
+      ('Name only', null),
+    ]);
+    expect(starter.picks, isNull);
+    final other = await database.createProfile('Other listener');
+    await database.useProfile(other.id);
+    expect(starter.librarySuggestions(), isEmpty);
+    expect(
+        MusicStarterArtists(database, other.id).librarySuggestions(), isEmpty);
+  });
+
+  test('suggestions stay bounded and survive unreadable saved playlists',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    addTearDown(database.close);
+    final library =
+        MusicLibraryService.forProfile(database, database.profileId);
+    await library.setSongLiked(
+        MusicLibraryEntry(
+            kind: MusicLibraryKind.song,
+            id: 'recording01',
+            title: 'Liked',
+            artistCredits: [
+              for (var i = 0; i < 12; i++) MusicArtistCredit(name: 'Artist $i'),
+            ]),
+        liked: true);
+    for (final legacy in ['{', '{}']) {
+      await database.saveSetting(SettingsValue(localPlaylistsSetting, legacy));
+      final starter = MusicStarterArtists(database, database.profileId);
+      expect(starter.librarySuggestions().map((pick) => pick.name),
+          [for (var i = 0; i < 8; i++) 'Artist $i']);
+    }
+  });
+
   testWidgets('starter artists show early results and keep them on failure',
       (tester) async {
     db = (await tester.runAsync(SembastSqfDb.createInMemory))!;

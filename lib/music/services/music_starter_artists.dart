@@ -3,14 +3,18 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 
 import '../../content_filter/community_models.dart';
+import '../../globals.dart' show service;
+import '../../playlists/models/playlist.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/db/settings.dart';
 import '../../utils/interfaces/db.dart';
 import '../../utils/invidious_image.dart';
 import '../../utils/models/image_object.dart';
 import '../models/music_artist.dart';
+import '../models/music_library_entry.dart';
 import '../models/music_search_text.dart';
 import '../models/music_track.dart';
+import 'music_library_service.dart';
 
 const musicStarterArtistsSettingName = 'music-starter-artists-v1';
 
@@ -112,6 +116,9 @@ class MusicStarterArtistPick {
 /// Explicit discovery preferences stored in the active person's settings.
 class MusicStarterArtists {
   static const maxPicks = 3;
+  static const _maxSuggestions = 8;
+  static const _rowsPerSource = 100;
+  static const _maxPlaylistTracks = 250;
   static const maxNameLength = 100;
   static final _owners = Expando<Map<String, ValueNotifier<int>>>();
   static final _whitespace = RegExp(r'\s+');
@@ -130,6 +137,86 @@ class MusicStarterArtists {
             .putIfAbsent(profileId, () => ValueNotifier(0));
 
   Listenable get changes => _changes;
+
+  List<MusicStarterArtistPick> librarySuggestions() {
+    if (_root.profileId != _profileId) return const [];
+    final library = MusicLibraryService.forProfile(_root, _profileId);
+    final picks = <String, MusicStarterArtistPick>{};
+    final exactKeysByName = <String, Set<String>>{};
+    for (final credit in _libraryCredits(library)) {
+      final name = cleanName(credit.name);
+      if (name == null || name.toLowerCase() == '<unknown>') continue;
+      final id = normalizeChannelId(credit.id);
+      final pick = MusicStarterArtistPick._(name, catalogId: id);
+      picks.putIfAbsent(pick.key, () => pick);
+      if (id != null) {
+        (exactKeysByName[artistKey(name)] ??= {}).add(pick.key);
+      }
+    }
+
+    // A unique later credit can fill an earlier byline's slot. When several
+    // catalog artists share that name, show each through its own credit.
+    final suggestions = <String, MusicStarterArtistPick>{};
+    for (final pick in picks.values) {
+      final exact =
+          pick.catalogId == null ? exactKeysByName[artistKey(pick.name)] : null;
+      if (exact != null && exact.length > 1) continue;
+      final artist = exact == null ? pick : picks[exact.single]!;
+      suggestions[artist.key] = artist;
+      if (suggestions.length == _maxSuggestions) break;
+    }
+    return List.unmodifiable(suggestions.values);
+  }
+
+  Iterable<MusicArtistCredit> _libraryCredits(
+      MusicLibraryService library) sync* {
+    final entries = library.entries;
+    for (final song in library.likedSongs.take(_rowsPerSource)) {
+      yield* _songCredits(song);
+    }
+    for (final artist in entries
+        .where((e) => e.kind == MusicLibraryKind.artist)
+        .take(_rowsPerSource)) {
+      yield MusicArtistCredit(name: artist.title, id: artist.id);
+    }
+    for (final song in entries
+        .where((e) => e.kind == MusicLibraryKind.song)
+        .take(_rowsPerSource)) {
+      yield* _songCredits(song);
+    }
+    try {
+      final marked = library.localPlaylistIds;
+      final playlists = service.getLocalPlaylists(database: _database);
+      var examined = 0;
+      for (final playlist
+          in playlists.where((p) => p.isLocal).take(_rowsPerSource)) {
+        for (final video in playlist.videos.take(_rowsPerSource)) {
+          if (++examined > _maxPlaylistTracks) return;
+          final metadata = video.musicMetadata;
+          if (metadata != null) {
+            yield* metadata.artistNavigationCredits;
+          } else if (marked.contains(playlist.playlistId) &&
+              video.author != null) {
+            yield MusicArtistCredit.forAuthor(
+                    video.author, video.authorId, video.authorUrl) ??
+                MusicArtistCredit(name: video.author!);
+          }
+        }
+      }
+    } on FormatException {
+      return;
+    } on TypeError {
+      // Preserve the other suggestions when an old local playlist is malformed.
+      return;
+    } on UnsupportedError {
+      return;
+    }
+  }
+
+  static Iterable<MusicArtistCredit> _songCredits(MusicLibraryEntry song) =>
+      song.artistCredits.isEmpty
+          ? [MusicArtistCredit(name: song.subtitle)]
+          : song.artistCredits;
 
   /// Null means undecided. An empty list records an explicit skip or clear.
   List<MusicStarterArtistPick>? get picks {

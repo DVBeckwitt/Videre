@@ -88,27 +88,31 @@ class _ProfileStarterArtists extends StatefulWidget {
 class _ProfileStarterArtistsState extends State<_ProfileStarterArtists> {
   late final _artists =
       MusicStarterArtists(widget.database, widget.session.profileId);
-  bool _editing = false;
+  bool _updating = false;
 
-  Future<void> _edit() async {
+  Future<void> _updatePicks({bool dismiss = false}) async {
     final app = widget.app;
     final database = widget.database;
     final session = widget.session;
     bool current() => _sameSession(app, database, session);
-    if (_editing || !current()) return;
-    setState(() => _editing = true);
+    if (_updating || !current() || (dismiss && _artists.picks != null)) {
+      return;
+    }
+    setState(() => _updating = true);
     try {
-      final picks = await showDialog<List<MusicStarterArtistPick>>(
-        context: context,
-        useRootNavigator: false,
-        animationStyle: AppMotion.dialogStyle(context),
-        builder: (_) => _StarterArtistDialog(
-          app: app,
-          database: database,
-          session: session,
-          initial: _artists.picks,
-        ),
-      );
+      final picks = dismiss
+          ? const <MusicStarterArtistPick>[]
+          : await showDialog<List<MusicStarterArtistPick>>(
+              context: context,
+              useRootNavigator: false,
+              animationStyle: AppMotion.dialogStyle(context),
+              builder: (_) => _StarterArtistDialog(
+                app: app,
+                database: database,
+                session: session,
+                initial: _artists.picks,
+              ),
+            );
       if (mounted && current() && picks != null) await _artists.save(picks);
     } catch (_) {
       if (mounted && current()) {
@@ -117,7 +121,7 @@ class _ProfileStarterArtistsState extends State<_ProfileStarterArtists> {
         ));
       }
     } finally {
-      if (mounted) setState(() => _editing = false);
+      if (mounted) setState(() => _updating = false);
     }
   }
 
@@ -148,7 +152,7 @@ class _ProfileStarterArtistsState extends State<_ProfileStarterArtists> {
           leading: const Icon(Icons.person_add_alt_1_outlined),
           title: Text(locals.musicStarterArtists),
           subtitle: Text(locals.musicStarterArtistsHint),
-          onTap: _editing ? null : _edit,
+          onTap: _updating ? null : _updatePicks,
         ),
       );
     }
@@ -156,49 +160,66 @@ class _ProfileStarterArtistsState extends State<_ProfileStarterArtists> {
       listenable: _artists.changes,
       builder: (context, _) {
         final picks = _artists.picks;
+        if (picks?.isEmpty == true) return const SizedBox.shrink();
         final canSearch = widget.session.server != null;
         return Column(
           key: const ValueKey('music-starter-artists'),
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
             if (picks == null) ...[
-              Text(locals.musicStarterArtists,
-                  style: Theme.of(context).textTheme.titleLarge),
+              Row(
+                children: [
+                  Expanded(
+                    child: Text(locals.musicStarterArtists,
+                        style: Theme.of(context).textTheme.titleLarge),
+                  ),
+                  Shortcuts(
+                    shortcuts: {
+                      for (final key in selectKeys)
+                        SingleActivator(key): const ActivateIntent(),
+                    },
+                    child: IconButton(
+                      key: const ValueKey('music-starter-artists-dismiss'),
+                      tooltip:
+                          MaterialLocalizations.of(context).closeButtonTooltip,
+                      icon: const Icon(Icons.close),
+                      onPressed: () => _updatePicks(dismiss: true),
+                    ),
+                  ),
+                ],
+              ),
               Text(locals.musicStarterArtistsHint),
               FilledButton.tonal(
                 key: const ValueKey('music-starter-artists-edit'),
-                onPressed: _editing ? null : _edit,
+                onPressed: _updating ? null : _updatePicks,
                 child: Text(locals.musicStarterArtistsChoose),
               ),
             ] else ...[
-              if (picks.isNotEmpty) ...[
-                Text(locals.musicStarterArtists,
-                    style: Theme.of(context).textTheme.titleLarge),
-                if (canSearch &&
-                    picks.any((artist) => artist.catalogId == null))
-                  Text(locals.musicStarterArtistsSearch),
-                Wrap(spacing: 8, runSpacing: 4, children: [
-                  for (final artist in picks)
-                    if (canSearch)
-                      ActionChip(
-                        key: ValueKey(artist.key),
-                        label: Text(artist.name),
-                        avatar: artist.catalogId == null
-                            ? const Icon(Icons.search_rounded)
-                            : _avatar(artist, 24),
-                        onPressed: () => _openArtist(artist),
-                      )
-                    else
-                      Chip(
-                        key: ValueKey(artist.key),
-                        label: Text(artist.name),
-                        avatar: _avatar(artist, 24),
-                      ),
-                ]),
-              ],
+              Text(locals.musicStarterArtists,
+                  style: Theme.of(context).textTheme.titleLarge),
+              if (canSearch && picks.any((artist) => artist.catalogId == null))
+                Text(locals.musicStarterArtistsSearch),
+              Wrap(spacing: 8, runSpacing: 4, children: [
+                for (final artist in picks)
+                  if (canSearch)
+                    ActionChip(
+                      key: ValueKey(artist.key),
+                      label: Text(artist.name),
+                      avatar: artist.catalogId == null
+                          ? const Icon(Icons.search_rounded)
+                          : _avatar(artist, 24),
+                      onPressed: () => _openArtist(artist),
+                    )
+                  else
+                    Chip(
+                      key: ValueKey(artist.key),
+                      label: Text(artist.name),
+                      avatar: _avatar(artist, 24),
+                    ),
+              ]),
               TextButton.icon(
                 key: const ValueKey('music-starter-artists-edit'),
-                onPressed: _editing ? null : _edit,
+                onPressed: _updating ? null : _updatePicks,
                 icon: const Icon(Icons.edit_outlined),
                 label: Text(locals.musicStarterArtistsEdit),
               ),
@@ -236,6 +257,9 @@ class _StarterArtistDialogState extends State<_StarterArtistDialog> {
   final _catalog = musicCatalogService;
   final _name = TextEditingController();
   late final _picks = [...?widget.initial];
+  late final _librarySuggestions =
+      MusicStarterArtists(widget.database, widget.session.profileId)
+          .librarySuggestions();
   List<MusicStarterArtistPick> _results = const [];
   _SearchStatus _status = _SearchStatus.idle;
   Timer? _debounce;
@@ -248,6 +272,8 @@ class _StarterArtistDialogState extends State<_StarterArtistDialog> {
       _sameSession(widget.app, widget.database, widget.session);
 
   bool get _hasSpace => _picks.length < MusicStarterArtists.maxPicks;
+
+  bool get _suggestFromLibrary => _hasSpace && _name.text.trim().isEmpty;
 
   void _cancelSearch() {
     _debounce?.cancel();
@@ -297,16 +323,16 @@ class _StarterArtistDialogState extends State<_StarterArtistDialog> {
     });
   }
 
-  bool _selected(MusicStarterArtistPick result) =>
-      _picks.any((pick) => pick.key == result.key);
+  bool _selected(MusicStarterArtistPick result) => _picks.any((pick) =>
+      pick.key == result.key ||
+      (result.catalogId == null &&
+          MusicStarterArtists.artistKey(pick.name) ==
+              MusicStarterArtists.artistKey(result.name)));
 
   void _select(MusicStarterArtistPick result) {
-    if (!_current ||
-        !_hasSpace ||
-        !_results.contains(result) ||
-        _selected(result)) {
-      return;
-    }
+    if (!_current || !_hasSpace || _selected(result)) return;
+    final visible = _suggestFromLibrary ? _librarySuggestions : _results;
+    if (!visible.contains(result)) return;
     final nameKey = MusicStarterArtists.artistKey(result.name);
     final legacy = _picks.indexWhere((pick) =>
         pick.catalogId == null &&
@@ -348,6 +374,10 @@ class _StarterArtistDialogState extends State<_StarterArtistDialog> {
     final canSearch = active && widget.session.server != null;
     final canSave =
         active && (_picks.isNotEmpty || (widget.initial?.isNotEmpty ?? false));
+    final suggestions = active && _suggestFromLibrary
+        ? _librarySuggestions.where((artist) => !_selected(artist)).toList()
+        : const <MusicStarterArtistPick>[];
+    final showingSuggestions = suggestions.isNotEmpty;
     return BlocListener<AppCubit, AppState>(
       bloc: widget.app,
       listener: (context, state) {
@@ -411,10 +441,18 @@ class _StarterArtistDialogState extends State<_StarterArtistDialog> {
                   Text(locals.musicCatalogError),
                 if (_status == _SearchStatus.success && _results.isEmpty)
                   Text(locals.musicNoResults),
-                for (final result in _results)
+                if (showingSuggestions)
+                  Padding(
+                    padding: const EdgeInsets.only(top: 12),
+                    child: Text(locals.musicLibrary,
+                        style: Theme.of(context).textTheme.titleSmall),
+                  ),
+                for (final result
+                    in showingSuggestions ? suggestions : _results)
                   ListTile(
-                    key: ValueKey(
-                        'music-starter-artist-result-${result.catalogId}'),
+                    key: ValueKey(showingSuggestions
+                        ? 'music-starter-artist-suggestion-${result.key}'
+                        : 'music-starter-artist-result-${result.catalogId}'),
                     contentPadding: EdgeInsets.zero,
                     leading: _avatar(result, 40),
                     title: Text(result.name),

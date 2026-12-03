@@ -30,6 +30,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
+import 'package:clipious/music/views/components/music_recommendation_shelves.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/screens/music_discovery.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -645,7 +646,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(MusicStarterArtists(db, db.profileId).picks, isEmpty);
     expect(pick, findsNothing);
-    expect(find.text('Edit starter artists'), findsOneWidget);
+    expect(find.text('Edit starter artists'), findsNothing);
   });
 
   testWidgets('Starter artist searches debounce and ignore outdated results',
@@ -655,11 +656,16 @@ void main() {
     const old = MusicArtist(id: 'UCabcdefghijklmnopqrstuv', name: 'Old row');
     const current =
         MusicArtist(id: 'UCABCDEFGHIJKLMNOPQRSTUV', name: 'Current row');
+    await tester.runAsync(() => library.save(_saved));
     await show(tester);
     await openStarterArtists(tester);
+    final suggestion =
+        starterControl('music-starter-artist-suggestion-legacy:saved artist');
+    expect(suggestion, findsOneWidget);
 
     await tester.enterText(starterInput, 'O');
     await tester.pump(const Duration(milliseconds: 150));
+    expect(suggestion, findsNothing);
     await tester.enterText(starterInput, 'Old');
     await tester.pump(const Duration(milliseconds: 150));
     expect(catalog.artistQueries, isEmpty);
@@ -685,6 +691,11 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byType(InputChip), findsNothing);
     expect(MusicStarterArtists(db, db.profileId).picks, isNull);
+
+    await typeStarterQuery(tester, '');
+    await tester.pumpAndSettle();
+    expect(suggestion, findsOneWidget);
+    expect(catalog.artistQueries, ['Old', 'Current', 'No match']);
   });
 
   for (final switchProfile in [false, true]) {
@@ -741,7 +752,8 @@ void main() {
     await tester.tap(starterControl('music-starter-artists-skip'));
     await tester.pumpAndSettle();
     expect(find.text('Choose artists'), findsNothing);
-    expect(find.text('Edit starter artists'), findsOneWidget);
+    expect(find.text('Edit starter artists'), findsNothing);
+    expect(starterControl('music-starter-artists'), findsNothing);
     expect(find.text('Discarded artist'), findsNothing);
     expect(catalog.artistQueries, isEmpty);
 
@@ -774,13 +786,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(otherPick, findsNothing);
     expect(find.text('Choose artists'), findsNothing);
-    expect(find.text('Edit starter artists'), findsOneWidget);
+    expect(find.text('Edit starter artists'), findsNothing);
   });
 
-  testWidgets('Music Settings opens the same editor and keeps legacy picks',
-      (tester) async {
-    await tester.runAsync(() => db.saveSetting(
-        SettingsValue(musicStarterArtistsSettingName, '["Legacy"]')));
+  Future<void> showMusicLibrarySettings(WidgetTester tester) async {
     final settings = TestSettingsCubit(SettingsState.init(), app);
     addTearDown(settings.close);
     await tester.pumpWidget(MultiBlocProvider(
@@ -801,6 +810,62 @@ void main() {
     await tester.ensureVisible(library);
     await tester.tap(library);
     await tester.pumpAndSettle();
+  }
+
+  testWidgets(
+      'Dismissing Starter artists removes its Home space until picks are saved in Settings',
+      (tester) async {
+    final original = db.profileId;
+    final server = app.state.server!;
+    await show(tester);
+    final section = starterControl('music-starter-artists');
+    final dismiss = starterControl('music-starter-artists-dismiss');
+    expect(dismiss, findsOneWidget);
+    expect(find.descendant(of: section, matching: find.byTooltip('Close')),
+        findsOneWidget);
+    final nextShelf = find.byType(MusicRecommendationShelves);
+    final sectionTop = tester.getTopLeft(section).dy;
+    expect(tester.getTopLeft(nextShelf).dy, greaterThan(sectionTop));
+    await tester.tap(dismiss);
+    await tester.pumpAndSettle();
+    expect(MusicStarterArtists(db, original).picks, isEmpty);
+    expect(section, findsNothing);
+    expect(find.text('Edit starter artists'), findsNothing);
+    expect(starterControl('music-starter-artists-dialog'), findsNothing);
+    expect(tester.getTopLeft(nextShelf).dy, closeTo(sectionTop, 0.01));
+
+    await switchDiscoveryProfile(tester);
+    await tester.pumpAndSettle();
+    expect(section, findsOneWidget);
+    expect(MusicStarterArtists(db, db.profileId).picks, isNull);
+    await tester.runAsync(() => db.useProfile(original));
+    await app.change(
+        tester, app.state.copyWith(profileId: original, server: server));
+    await tester.pumpAndSettle();
+    expect(section, findsNothing);
+
+    await showMusicLibrarySettings(tester);
+    await openStarterArtists(tester, entry: 'music-starter-artists-setting');
+    const artist =
+        MusicArtist(id: 'UCABCDEFGHIJKLMNOPQRSTUV', name: 'Nina Simone');
+    catalog.artistResults['Nina'] = [artist];
+    await typeStarterQuery(tester, 'Nina');
+    await tester.pumpAndSettle();
+    await tester.tap(artistResult(artist.id));
+    await tester.pumpAndSettle();
+    await tester.tap(starterSave);
+    await tester.pumpAndSettle();
+
+    await show(tester);
+    expect(find.widgetWithText(ActionChip, artist.name), findsOneWidget);
+    expect(find.text('Edit starter artists'), findsOneWidget);
+  });
+
+  testWidgets('Music Settings opens the same editor and keeps legacy picks',
+      (tester) async {
+    await tester.runAsync(() => db.saveSetting(
+        SettingsValue(musicStarterArtistsSettingName, '["Legacy"]')));
+    await showMusicLibrarySettings(tester);
     const artist =
         MusicArtist(id: 'UCABCDEFGHIJKLMNOPQRSTUV', name: 'Nina Simone');
     catalog.artistResults['Nina'] = [artist];
@@ -820,6 +885,64 @@ void main() {
     await openStarterArtists(tester, entry: 'music-starter-artists-setting');
     expect(find.widgetWithText(InputChip, 'Legacy'), findsOneWidget);
     expect(find.widgetWithText(InputChip, artist.name), findsOneWidget);
+  });
+
+  testWidgets('Liked song credits are optional Starter artists offline',
+      (tester) async {
+    const id = 'UCABCDEFGHIJKLMNOPQRSTUV';
+    const song = MusicLibraryEntry(
+      kind: MusicLibraryKind.song,
+      id: 'likedDuet01',
+      title: 'Duet',
+      artistCredits: [
+        MusicArtistCredit(name: 'Ella Fitzgerald', id: id),
+        MusicArtistCredit(name: 'Louis Armstrong'),
+      ],
+    );
+    await tester.runAsync(() => library.setSongLiked(song, liked: true));
+    await app.change(tester, app.state.copyWith(server: null));
+    await showMusicLibrarySettings(tester);
+    await openStarterArtists(tester, entry: 'music-starter-artists-setting');
+
+    final ella = starterControl('music-starter-artist-suggestion-catalog:$id');
+    final louis = starterControl(
+        'music-starter-artist-suggestion-legacy:louis armstrong');
+    final dialog = starterControl('music-starter-artists-dialog');
+    expect(find.descendant(of: dialog, matching: find.text('Library')),
+        findsOneWidget);
+    expect(ella, findsOneWidget);
+    expect(louis, findsOneWidget);
+    expect(find.byType(InputChip), findsNothing);
+    expect(tester.widget<FilledButton>(starterSave).onPressed, isNull);
+    expect(starterInput, findsNothing);
+
+    for (final choice in [ella, louis]) {
+      await tester.ensureVisible(choice);
+      await tester.tap(choice);
+      await tester.pumpAndSettle();
+    }
+    expect(find.widgetWithText(InputChip, 'Ella Fitzgerald'), findsOneWidget);
+    expect(find.widgetWithText(InputChip, 'Louis Armstrong'), findsOneWidget);
+    expect(MusicStarterArtists(db, db.profileId).picks, isNull);
+    await tester.tap(starterSave);
+    await tester.pumpAndSettle();
+    final saved = MusicStarterArtists(db, db.profileId).picks!;
+    expect(saved.map((pick) => (pick.name, pick.catalogId)), [
+      ('Ella Fitzgerald', id),
+      ('Louis Armstrong', null),
+    ]);
+    expect(catalog.artistQueries, isEmpty);
+    expect(catalog.searchCalls, 0);
+
+    await show(tester);
+    expect(find.widgetWithText(Chip, 'Ella Fitzgerald'), findsOneWidget);
+    expect(find.widgetWithText(Chip, 'Louis Armstrong'), findsOneWidget);
+    await switchDiscoveryProfile(tester);
+    await tester.pumpAndSettle();
+    await openStarterArtists(tester);
+    expect(ella, findsNothing);
+    expect(louis, findsNothing);
+    expect(catalog.artistQueries, isEmpty);
   });
 
   testWidgets('Starter artists use local songs and reorder generic discovery',
@@ -1972,8 +2095,10 @@ void main() {
     await tester.tap(find.text('Select song'));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
-    await tester.ensureVisible(find.byTooltip('Close'));
-    await tester.tap(find.byTooltip('Close'));
+    final closeSelection =
+        find.descendant(of: bar, matching: find.byTooltip('Close'));
+    await tester.ensureVisible(closeSelection);
+    await tester.tap(closeSelection);
     await tester.pumpAndSettle();
     expect(bar, findsNothing);
     await tester.ensureVisible(first);
