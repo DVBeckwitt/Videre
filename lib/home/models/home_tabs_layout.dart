@@ -5,8 +5,7 @@ import 'dart:convert';
 class HomeTabsLayout {
   static const forYou = 'forYou';
   static const yourFeeds = 'yourFeeds';
-  static const discover = 'discover';
-  static const fixedIds = [forYou, yourFeeds, discover];
+  static const fixedIds = [forYou, yourFeeds];
 
   static String topicId(String id) => 'topic:$id';
 
@@ -17,11 +16,16 @@ class HomeTabsLayout {
       {Iterable<String>? enabledOrder, this.continueWatching = false})
       : enabledOrder = enabledOrder == null
             ? null
-            : List.unmodifiable(enabledOrder.where(_validId).toSet());
+            : List.unmodifiable(
+                enabledOrder.map(_currentId).where(_validId).toSet());
 
   const HomeTabsLayout.defaults()
       : enabledOrder = null,
         continueWatching = false;
+
+  // Version 1 stored Discover as a separate tab. Keep the first enabled slot
+  // when both tabs were present, and preserve an order that hid both.
+  static String _currentId(String id) => id == 'discover' ? forYou : id;
 
   static bool _validId(String id) =>
       fixedIds.contains(id) ||
@@ -41,7 +45,8 @@ class HomeTabsLayout {
       if (order != null &&
           (order is! List ||
               order.length > 100 ||
-              order.any((item) => item is! String || !_validId(item)))) {
+              order.any(
+                  (item) => item is! String || !_validId(_currentId(item))))) {
         return null;
       }
       if (value['continueWatching'] is! bool) return null;

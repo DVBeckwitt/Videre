@@ -25,6 +25,16 @@ class RecommendationCandidatesCancelled implements Exception {
   const RecommendationCandidatesCancelled();
 }
 
+typedef _SearchKey = ({String query, String region});
+typedef _SearchPage = ({
+  BackendPlayback route,
+  Object proxy,
+  DateTime expires,
+  int nextPage,
+  bool complete,
+  List<Video> videos
+});
+
 /// Small candidate pools from Videre's existing catalog and local library.
 ///
 /// Ranking never grants authority to resolve a stream. Returned objects contain
@@ -51,13 +61,7 @@ class RecommendationCandidates {
   final Service? _api;
   final MusicCatalogService? _musicCatalog;
   final bool Function()? _isCurrent;
-  final _videoSearches = <({String query, String region}),
-      ({
-    BackendPlayback route,
-    Object proxy,
-    DateTime expires,
-    List<Video> videos
-  })>{};
+  final _videoSearches = <_SearchKey, _SearchPage>{};
   final _onlineSubscriptionCreators = <String>{};
   int? _subscriptionRevision;
 
@@ -232,6 +236,7 @@ class RecommendationCandidates {
       List<String> queries = const [],
       Video? seed,
       bool includeSubscriptions = false,
+      bool forceRefresh = false,
       bool Function()? isCurrent}) async {
     _check();
     final cleanQueries = [if (query != null) query else ...queries]
@@ -247,7 +252,8 @@ class RecommendationCandidates {
         (selectedSeed == null || !_videoId.hasMatch(selectedSeed.videoId))) {
       return const [];
     }
-    return _inSession((api, server, check) async {
+    final pending = <_SearchKey, ({_SearchPage? previous, _SearchPage page})>{};
+    final discovered = await _inSession((api, server, check) async {
       final candidates = <Video>[];
       final reserveSubscription = includeSubscriptions && query == null;
       final remaining =
@@ -262,33 +268,48 @@ class RecommendationCandidates {
         for (final cleanQuery in searches) {
           await check();
           final cacheKey = (query: cleanQuery, region: region);
-          final cached = _videoSearches[cacheKey];
-          final now = DateTime.now();
-          if (cached != null &&
-              cached.expires.isAfter(now) &&
-              identical(cached.proxy, proxy) &&
-              cached.route.matchesConnection(server)) {
-            candidates.addAll(_videos(cached.videos, limit: perSearch));
+          final previous = _videoSearches[cacheKey];
+          final cached = previous != null &&
+                  previous.expires.isAfter(DateTime.now()) &&
+                  identical(previous.proxy, proxy) &&
+                  previous.route.matchesConnection(server)
+              ? previous
+              : null;
+          final saved = cached?.videos;
+          if (!forceRefresh && cached?.complete == true && saved != null) {
+            candidates.addAll(_videos(saved, limit: perSearch));
             continue;
           }
+          final page = forceRefresh ? cached?.nextPage ?? 1 : 1;
           final results = await api.getVideoRecommendationCandidates(
-              query: cleanQuery, server: server, beforeRequest: check);
+              query: cleanQuery,
+              page: page,
+              server: server,
+              beforeRequest: check);
           await check();
-          candidates.addAll(_videos(results, limit: perSearch));
-          _videoSearches.remove(cacheKey);
-          // Keep bounded display metadata so repeated searches apply the
-          // current content filters, including rules that were removed.
-          if (results.length <= maximumVideoDiscoveryCandidates) {
-            _videoSearches[cacheKey] = (
-              route: BackendPlayback(server),
-              proxy: proxy,
-              expires: now.add(const Duration(minutes: 5)),
-              videos: results.map(_displayVideo).toList(growable: false),
-            );
-            if (_videoSearches.length > 12) {
-              _videoSearches.remove(_videoSearches.keys.first);
-            }
-          }
+          // At the end of the search, keep the last usable page. The next
+          // explicit refresh starts over. Never fetch a second page on one pull.
+          final exhausted = page > 1 && results.isEmpty;
+          final batch = exhausted && saved != null ? saved : results;
+          candidates.addAll(_videos(batch, limit: perSearch));
+          final complete = exhausted && cached != null
+              ? cached.complete
+              : results.length <= maximumVideoDiscoveryCandidates;
+          final updatedPage = (
+            route: BackendPlayback(server),
+            proxy: proxy,
+            expires: DateTime.now().add(const Duration(minutes: 5)),
+            nextPage: forceRefresh
+                ? (results.isNotEmpty ? page + 1 : 1)
+                : (cached?.nextPage ?? 1),
+            complete: complete,
+            // Reapply filters to complete cached metadata. For oversized pages
+            // retain only a bounded fallback and refetch on the next lookup.
+            videos: complete
+                ? batch.map(_displayVideo).toList(growable: false)
+                : _videos(batch, limit: maximumVideoDiscoveryCandidates),
+          );
+          pending[cacheKey] = (previous: previous, page: updatedPage);
         }
       } else if (selectedSeed != null &&
           _videoId.hasMatch(selectedSeed.videoId)) {
@@ -356,6 +377,19 @@ class RecommendationCandidates {
           limit: maximumVideoDiscoveryCandidates,
           excludedId: cleanQueries.isEmpty ? selectedSeed?.videoId : null);
     }, isCurrent: isCurrent);
+    // Advance together only after every search and the final route check.
+    // Background preparation must not overwrite a later explicit refresh.
+    for (final entry in pending.entries) {
+      if (!forceRefresh && entry.value.previous != _videoSearches[entry.key]) {
+        continue;
+      }
+      _videoSearches.remove(entry.key);
+      _videoSearches[entry.key] = entry.value.page;
+      if (_videoSearches.length > 12) {
+        _videoSearches.remove(_videoSearches.keys.first);
+      }
+    }
+    return discovered;
   }
 
   /// Reuses the production catalog's eight-inspection/six-result music budget,

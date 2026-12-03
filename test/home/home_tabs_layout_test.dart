@@ -7,7 +7,6 @@ void main() {
   const available = [
     HomeTabsLayout.forYou,
     HomeTabsLayout.yourFeeds,
-    HomeTabsLayout.discover,
     'topic:music',
   ];
 
@@ -32,17 +31,40 @@ void main() {
       () {
     final saved = HomeTabsLayout(enabledOrder: [
       'topic:missing',
-      HomeTabsLayout.discover,
+      HomeTabsLayout.yourFeeds,
       HomeTabsLayout.forYou,
-      HomeTabsLayout.discover,
+      HomeTabsLayout.yourFeeds,
     ], continueWatching: true);
     final restored = HomeTabsLayout.decode(saved.encode());
     expect(restored.continueWatching, isTrue);
     expect(restored.orderedIds(available),
-        [HomeTabsLayout.discover, HomeTabsLayout.forYou]);
+        [HomeTabsLayout.yourFeeds, HomeTabsLayout.forYou]);
     expect(restored.orderedIds(['topic:missing', ...available]),
-        ['topic:missing', HomeTabsLayout.discover, HomeTabsLayout.forYou]);
+        ['topic:missing', HomeTabsLayout.yourFeeds, HomeTabsLayout.forYou]);
     expect(restored.enabledOrder, hasLength(3));
+  });
+
+  test('legacy tabs merge at the first enabled position', () {
+    const feeds = HomeTabsLayout.yourFeeds;
+    const forYou = HomeTabsLayout.forYou;
+    const topic = 'topic:unavailable';
+    for (final (old, expected) in <(List<String>, List<String>)>[
+      (['discover'], [forYou]),
+      ([feeds, 'discover', topic, forYou], [feeds, forYou, topic]),
+      ([topic, forYou, feeds, 'discover'], [topic, forYou, feeds]),
+      ([topic, feeds], [topic, feeds]),
+      ([], []),
+    ]) {
+      final layout = HomeTabsLayout.tryDecode(jsonEncode({
+        'version': 1,
+        'enabledOrder': old,
+        'continueWatching': true,
+      }))!;
+      expect(layout.enabledOrder, expected);
+      expect(layout.continueWatching, isTrue);
+      expect(jsonDecode(layout.encode())['enabledOrder'], expected);
+    }
+    expect(HomeTabsLayout.fixedIds, [forYou, feeds]);
   });
 
   test('invalid imported settings are distinguishable from a valid empty order',

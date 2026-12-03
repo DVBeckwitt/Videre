@@ -2825,6 +2825,7 @@ class Service {
     required Future<void> Function() beforeRequest,
     String? query,
     String? channelId,
+    int page = 1,
   }) async {
     assert(query == null || channelId == null);
     var expired = false;
@@ -2838,7 +2839,7 @@ class Service {
           ? await buildRequest(urlSearch, serverOverride: server, query: {
               'q': query,
               'type': SearchType.video.name,
-              'page': '1',
+              'page': page.toString(),
               'region': db.getSettings(browsingCountry)?.value ?? 'US',
             })
           : channelId != null

@@ -149,6 +149,11 @@ class UserBackup {
               if (!validSetting(setting)) {
                 throw FormatException('Unsupported setting: ${setting.name}');
               }
+              if (setting.name == homeTabsLayoutSettingName) {
+                return SettingsValue(setting.name,
+                        HomeTabsLayout.tryDecode(setting.value)!.encode())
+                    .toJson();
+              }
               if (RecommendationDomain.values.any((domain) =>
                   setting.name == recommendationSettingName(domain))) {
                 final snapshot =

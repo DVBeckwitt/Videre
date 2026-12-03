@@ -45,7 +45,8 @@ class _Api extends Service {
       {required Server server,
       required Future<void> Function() beforeRequest,
       String? query,
-      String? channelId}) async {
+      String? channelId,
+      int page = 1}) async {
     await beforeRequest();
     fetched.add(channelId);
     uploadAccounts.add(server.accountId);

@@ -474,6 +474,60 @@ void main() {
     expect(requests, hasLength(1));
   });
 
+  test('explicit refresh gets fresh pages and retains the last nonempty page',
+      () async {
+    respond = (request) async {
+      final page = int.parse(request.url.queryParameters['page']!);
+      return http.Response(jsonEncode([if (page <= 2) _video(page)]), 200,
+          request: request);
+    };
+    final source = RecommendationCandidates(db, api: api);
+    Future<List<String>> ids({bool refresh = false}) async {
+      final videos = await source.discoverVideos(
+          query: 'animation', forceRefresh: refresh);
+      return videos.map((v) => v.videoId).toList();
+    }
+
+    expect(await ids(), [_id(1)]); // Background topic preparation.
+    expect(await ids(refresh: true), [_id(1)]);
+    expect(await ids(refresh: true), [_id(2)]);
+    expect(await ids(), [_id(2)]);
+    expect(await ids(refresh: true), [_id(2)]);
+    expect(await ids(refresh: true), [_id(1)]);
+    expect(requests.map((r) => r.url.queryParameters['page']),
+        ['1', '1', '2', '3', '1']);
+  });
+
+  test('late topic preparation cannot rewind a refreshed search', () async {
+    final started = Completer<void>();
+    final slowPage = Completer<void>();
+    var count = 0;
+    respond = (request) async {
+      final index = ++count;
+      if (index == 1) {
+        started.complete();
+        await slowPage.future;
+      }
+      return http.Response(jsonEncode([_video(index)]), 200, request: request);
+    };
+    final source = RecommendationCandidates(db, api: api);
+    final preparing = source.discoverVideos(query: 'animation');
+    await started.future;
+    final fresh =
+        await source.discoverVideos(query: 'animation', forceRefresh: true);
+    slowPage.complete();
+    await preparing;
+    expect(fresh.single.videoId, _id(2));
+    expect((await source.discoverVideos(query: 'animation')).single.videoId,
+        _id(2));
+    expect(
+        (await source.discoverVideos(query: 'animation', forceRefresh: true))
+            .single
+            .videoId,
+        _id(3));
+    expect(requests.map((r) => r.url.queryParameters['page']), ['1', '1', '2']);
+  });
+
   test('Flow queries and selected subscription feed share three requests',
       () async {
     const account = Server(

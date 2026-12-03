@@ -926,7 +926,7 @@ void main() {
       () async {
     for (final layout in [
       HomeTabsLayout(enabledOrder: [
-        HomeTabsLayout.discover,
+        HomeTabsLayout.forYou,
         HomeTabsLayout.topicId('saved-topic'),
         HomeTabsLayout.yourFeeds,
       ], continueWatching: true),
@@ -944,6 +944,23 @@ void main() {
       expect(target.getSettings(homeTabsLayoutSettingName)?.value,
           layout.encode());
     }
+    // Older backups can contain Discover as the only personalized tab.
+    final legacy = SettingsValue(
+        homeTabsLayoutSettingName,
+        jsonEncode({
+          'version': 1,
+          'enabledOrder': ['yourFeeds', 'discover', 'topic:saved'],
+          'continueWatching': true,
+        }));
+    final payload = jsonDecode((await source.exportBackup()).encode()) as Map;
+    payload['settings'] = [legacy.toJson()];
+    await target.restoreBackup(UserBackup.parse(jsonEncode(payload)),
+        replace: true);
+    final restored = HomeTabsLayout(
+        enabledOrder: ['yourFeeds', 'forYou', 'topic:saved'],
+        continueWatching: true);
+    expect(target.getSettings(homeTabsLayoutSettingName)?.value,
+        restored.encode());
     for (final invalid in [
       '{}',
       '{"version":1,"enabledOrder":["unknown"],"continueWatching":false}',

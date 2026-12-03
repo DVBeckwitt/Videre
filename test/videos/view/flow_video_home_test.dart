@@ -45,6 +45,9 @@ class _FeedService extends Service {
   int requests = 0;
   int historyDeletes = 0;
   final queries = <String?>[];
+  final pages = <int>[];
+  final metadataSeeds = <String>[];
+  final relatedBySeed = <String, List<Video>>{};
   FutureOr<List<Video>> Function(String?)? discoveryResults;
   List<Subscription> follows = [];
 
@@ -68,11 +71,24 @@ class _FeedService extends Service {
     required Future<void> Function() beforeRequest,
     String? query,
     String? channelId,
+    int page = 1,
   }) async {
     await beforeRequest();
     requests++;
     queries.add(query);
+    pages.add(page);
     return discoveryResults?.call(query) ?? const <Video>[];
+  }
+
+  @override
+  Future<Video> getDiscoveryVideoMetadata(String videoId,
+      {required Server serverOverride,
+      bool Function()? isCurrent,
+      Future<void> Function()? beforeRequest}) async {
+    await beforeRequest?.call();
+    metadataSeeds.add(videoId);
+    return Video(
+        videoId: videoId, recommendedVideos: relatedBySeed[videoId] ?? []);
   }
 
   @override
@@ -355,6 +371,14 @@ void main() {
       ),
     ));
     if (settle) await tester.pumpAndSettle();
+  }
+
+  Future<void> refreshHome(WidgetTester tester) async {
+    final refresh =
+        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final refreshed = refresh.onRefresh();
+    await tester.pumpAndSettle();
+    await refreshed;
   }
 
   testWidgets('offline Home offers only readable completed video downloads',
@@ -664,7 +688,7 @@ void main() {
     expect(find.text('Local video'), findsNothing);
     expect(find.text('Configured feed'), findsNothing);
     expect(find.byType(ChoiceChip), findsNothing);
-    expect(find.byKey(const ValueKey('video-home-discover')), findsNothing);
+    expect(find.byKey(const ValueKey('video-home-search-topic')), findsNothing);
     expect(calls, isEmpty);
     expect(api.requests, 0);
     await tester.tap(find.byKey(const ValueKey('home-tabs-edit')));
@@ -699,22 +723,16 @@ void main() {
     await tester.runAsync(
         () => settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [
               HomeTabsLayout.yourFeeds,
-              HomeTabsLayout.discover,
               HomeTabsLayout.forYou,
             ])));
     await tester.runAsync(() => remember('video000001', 'Local video', 0));
     await show(tester, configuredFeed: const Text('Configured feed'));
     final yourFeeds = find.byKey(const ValueKey('video-home-your-feeds'));
-    final discover = find.byKey(const ValueKey('video-home-discover'));
     final forYou = find.byKey(const ValueKey('video-home-for-you'));
     expect(find.text('Configured feed'), findsOneWidget);
-    expect((calls.single.arguments as Map)['candidates'],
-        contains(predicate((dynamic value) => value['id'] == 'video000001')));
     expect(api.requests, 0);
     expect(tester.getTopLeft(yourFeeds).dx,
-        lessThan(tester.getTopLeft(discover).dx));
-    expect(
-        tester.getTopLeft(discover).dx, lessThan(tester.getTopLeft(forYou).dx));
+        lessThan(tester.getTopLeft(forYou).dx));
     await tester.ensureVisible(forYou);
     await tester.tap(forYou);
     await tester.pumpAndSettle();
@@ -732,8 +750,7 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets(
-      'For you publishes ready discoveries and learned topics before taps',
+  testWidgets('For You prepares only learned topics before they are opened',
       (tester) async {
     await tester.runAsync(connect);
     discoveryQueries = ['discover query'];
@@ -749,9 +766,6 @@ void main() {
     api.discoveryResults = (query) async {
       await gate.future;
       return switch (query) {
-        'discover query' => const [
-            Video(videoId: 'discover001', title: 'Ready discovery')
-          ],
         'science query' => const [
             Video(videoId: 'science0001', title: 'Ready science')
           ],
@@ -764,147 +778,137 @@ void main() {
     await show(tester, settle: false);
     await tester.pump();
     await tester.pump();
-    expect(api.queries, isNotEmpty);
-    final discover = find.byKey(const ValueKey('video-home-discover'));
     final science = find.byKey(const ValueKey('flow-interest-science'));
-    expect(discover, findsNothing);
+    expect(api.queries, isNotEmpty);
     expect(science, findsNothing);
     gate.complete();
     await tester.pumpAndSettle();
     expect(
         api.queries,
-        unorderedEquals([
-          'discover query',
-          'science query',
-          'nature query',
-          'books query',
-          'space query'
-        ]));
+        unorderedEquals(
+            ['science query', 'nature query', 'books query', 'space query']));
     expect(find.byKey(const ValueKey('flow-interest-nature')), findsNothing);
     expect(find.byKey(const ValueKey('flow-interest-books')), findsNothing);
     expect(find.byKey(const ValueKey('flow-interest-space')), findsOneWidget);
     expect(find.byKey(const ValueKey('flow-interest-art')), findsNothing);
-    expect(discover, findsOneWidget);
-    expect(science, findsOneWidget);
-    expect(find.text('Ready discovery'), findsNothing);
+    expect(find.byKey(const ValueKey('video-home-discover')), findsNothing);
     expect(find.text('Ready science'), findsNothing);
 
     final preparedRanks = calls.length;
     await tester.ensureVisible(science);
     await tester.tap(science);
-    await tester.pump();
+    await tester.pumpAndSettle();
     expect(find.text('Ready science'), findsOneWidget);
     expect(find.byType(LinearProgressIndicator), findsNothing);
-    await tester.ensureVisible(discover);
-    await tester.tap(discover);
-    await tester.pump();
-    expect(find.text('Ready discovery'), findsOneWidget);
-    expect(find.byType(LinearProgressIndicator), findsNothing);
     expect(calls, hasLength(preparedRanks));
-    expect(find.byKey(const ValueKey('video-discovery-query')), findsNothing);
-    expect(api.requests, 5,
-        reason: 'Opening ready suggestions only changes the view');
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
-
-  testWidgets('returning from Discover keeps For You cards until refresh',
-      (tester) async {
-    await tester.runAsync(() async {
-      await connect();
-      await remember('video000001', 'Local video', 0);
-      await settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [
-        HomeTabsLayout.forYou,
-        HomeTabsLayout.yourFeeds,
-        HomeTabsLayout.discover,
-      ]));
-    });
-    discoveryQueries = ['new videos'];
-    api.discoveryResults = (_) => const [
-          Video(videoId: 'found000001', title: 'Discovered video'),
-        ];
-    await show(tester, configuredFeed: const Text('Configured feed'));
-    expect(find.text('Local video'), findsOneWidget);
-    expect(find.text('Discovered video'), findsNothing);
-    final before = calls.length;
-    await tester.tap(find.byKey(const ValueKey('video-home-your-feeds')));
-    await tester.pumpAndSettle();
-    expect(find.text('Configured feed'), findsOneWidget);
-    expect(calls, hasLength(before));
-    final discover = find.byKey(const ValueKey('video-home-discover'));
-    await tester.ensureVisible(discover);
-    await tester.tap(discover);
-    await tester.pumpAndSettle();
-    expect(find.text('Discovered video'), findsOneWidget);
-
-    final pending = Completer<Map<String, Object?>>();
-    var ranking = false;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (_) async {
-      ranking = true;
-      return pending.future;
-    });
-    final forYou = find.byKey(const ValueKey('video-home-for-you'));
-    await tester.ensureVisible(forYou);
-    await tester.tap(forYou);
-    await tester.pumpAndSettle();
-    expect(ranking, isFalse);
-    expect(find.text('Local video'), findsOneWidget);
-    expect(find.text('Discovered video'), findsNothing);
-
-    final refresh =
-        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
-    final refreshed = refresh.onRefresh();
-    await tester.pump();
-    expect(ranking, isTrue);
-    expect(find.text('Local video'), findsOneWidget);
-    pending.complete({'state': <String, Object?>{}, 'ranked': <Object?>[]});
-    await tester.pumpAndSettle();
-    await refreshed;
-    expect(find.text('Local video'), findsNothing);
+    expect(api.requests, 4);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(
-      'returning to Discover preserves its videos when For You learns a new query',
+      'For You blends fresh results once per ID and keeps them on return',
       (tester) async {
     await tester.runAsync(() async {
       await connect();
-      await settings.setHomeTabsLayout(HomeTabsLayout(
-          enabledOrder: [HomeTabsLayout.discover, HomeTabsLayout.forYou]));
+      await remember('local000001', 'Local video', 0);
     });
-    discoveryQueries = ['first query'];
-    api.discoveryResults = (query) => [
-          for (var i = 0; i < 2; i++)
-            Video(
-                videoId: '${query == 'first query' ? 'first' : 'other'}00000$i',
-                title: 'Result $i for $query'),
+    discoveryQueries = ['new videos'];
+    api.discoveryResults = (_) => [
+          const Video(
+              videoId: 'local000001', title: 'Remote copy of local video'),
+          Video(
+              videoId: 'found00000${api.pages.last}', title: 'Suggested video'),
         ];
-    await show(tester);
+    await show(tester, configuredFeed: const Text('Configured feed'));
     List<String> ids() => tester
         .widgetList<VideoListItem>(find.byType(VideoListItem))
         .map((card) => card.video!.videoId)
         .toList();
-    final initial = ids();
-    expect(initial, unorderedEquals(['first000000', 'first000001']));
+    expect(ids(), ['local000001']);
+    expect(api.queries, isEmpty);
 
-    discoveryQueries = ['second query'];
+    await refreshHome(tester);
+    final initial = ids();
+    expect(initial, unorderedEquals(['local000001', 'found000001']));
+    final ranks = calls.length;
+    final feeds = find.byKey(const ValueKey('video-home-your-feeds'));
+    await tester.ensureVisible(feeds);
+    await tester.tap(feeds);
+    await tester.pumpAndSettle();
+    expect(find.text('Configured feed'), findsOneWidget);
     final forYou = find.byKey(const ValueKey('video-home-for-you'));
     await tester.ensureVisible(forYou);
     await tester.tap(forYou);
     await tester.pumpAndSettle();
-    final discover = find.byKey(const ValueKey('video-home-discover'));
-    await tester.ensureVisible(discover);
-    await tester.tap(discover);
-    await tester.pumpAndSettle();
     expect(ids(), initial);
+    expect(calls, hasLength(ranks));
+    expect(api.pages, [1]);
 
+    await refreshHome(tester);
+    expect(api.queries, ['new videos', 'new videos']);
+    expect(api.pages, [1, 2]);
+    expect(ids(), unorderedEquals(['local000001', 'found000002']));
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('For You rotates related-video seeds on successive refreshes',
+      (tester) async {
+    const first = 'local000001';
+    const second = 'local000002';
+    await tester.runAsync(() async {
+      await connect();
+      await remember(first, 'First local video', 0);
+      await remember(second, 'Second local video', 0);
+    });
+    api.relatedBySeed.addAll({
+      first: const [Video(videoId: 'found000001', title: 'First suggestion')],
+      second: const [Video(videoId: 'found000002', title: 'Second suggestion')],
+    });
+    await show(tester);
+    expect(api.metadataSeeds, isEmpty);
+    await refreshHome(tester);
+    expect(api.metadataSeeds, hasLength(1));
+    await refreshHome(tester);
+    expect(api.metadataSeeds, unorderedEquals([first, second]));
+    final source = api.relatedBySeed[api.metadataSeeds.last]!.single.videoId;
+    final rank = (calls.last.arguments as Map)['candidates'] as List;
+    expect(rank.whereType<Map>().map((row) => row['id']),
+        unorderedEquals([source, first, second]));
+    expect(api.queries, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('changing instance discards a pending For You discovery',
+      (tester) async {
+    await tester.runAsync(() async {
+      await connect();
+      await remember('local000001', 'Local video', 0);
+    });
+    discoveryQueries = ['discovery'];
+    final pending = Completer<List<Video>>();
+    api.discoveryResults = (_) => pending.future;
+    await show(tester);
     final refresh =
         tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
     final refreshed = refresh.onRefresh();
+    await tester.pump();
+    expect(api.queries, ['discovery']);
+    expect(find.text('Local video'), findsOneWidget);
+
+    await tester.runAsync(() async {
+      const replacement = Server(url: 'https://second-instance.example');
+      await db.upsertServer(replacement);
+      await db.useServer(replacement);
+      app.setServer(replacement);
+    });
+    await tester.pumpAndSettle();
+    pending.complete(
+        const [Video(videoId: 'stale000001', title: 'Old instance result')]);
     await tester.pumpAndSettle();
     await refreshed;
-    expect(api.queries, containsAllInOrder(['first query', 'second query']));
-    expect(ids(), unorderedEquals(['other000000', 'other000001']));
+    expect(find.text('Old instance result'), findsNothing);
+    expect(find.text('Local video'), findsOneWidget);
+    expect(api.queries, ['discovery']);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -946,7 +950,6 @@ void main() {
         await remember('local000001', 'First local', 0);
         await remember('local000002', 'Second local', 0);
         await settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [
-          HomeTabsLayout.discover,
           HomeTabsLayout.forYou,
           HomeTabsLayout.yourFeeds,
         ]));
@@ -956,6 +959,7 @@ void main() {
       await show(tester, configuredFeed: const Text('Configured feed'));
       tester.view.physicalSize = const Size(320, 1200);
       await tester.pumpAndSettle();
+      await refreshHome(tester);
       List<String> ids() => tester
           .widgetList<VideoListItem>(find.byType(VideoListItem))
           .map((card) => card.video!.videoId)
@@ -971,7 +975,15 @@ void main() {
 
       await tester.runAsync(() => communityFilters.setAction(
           CommunityRule.youtubeWarn, CommunityAction.hide));
-      await selectTab('video-home-for-you');
+      // Publish a native rank while the cached remote result is ineligible.
+      await tester.runAsync(() =>
+          RecommendationService.forProfile(db, db.profileId).feedback(
+              const Video(videoId: 'local000001', title: 'First local'),
+              RecommendationDomain.video,
+              RecommendationFeedback.like));
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
       final local = ids();
       expect(local, unorderedEquals(['local000001', 'local000002']));
 
@@ -1050,8 +1062,7 @@ void main() {
     });
   }
 
-  testWidgets(
-      'Discover stops advertising a previously opened batch hidden by filters',
+  testWidgets('For You drops refreshed remote cards hidden by a new filter',
       (tester) async {
     await tester.runAsync(connect);
     discoveryQueries = ['example query'];
@@ -1059,16 +1070,9 @@ void main() {
           Video(videoId: 'found000001', title: 'Filtered discovery'),
         ];
     await show(tester);
-    final discover = find.byKey(const ValueKey('video-home-discover'));
-    await tester.ensureVisible(discover);
-    await tester.tap(discover);
-    await tester.pumpAndSettle();
+    await refreshHome(tester);
     expect(find.text('Filtered discovery'), findsOneWidget);
 
-    final forYou = find.byKey(const ValueKey('video-home-for-you'));
-    await tester.ensureVisible(forYou);
-    await tester.tap(forYou);
-    await tester.pumpAndSettle();
     final navigator = tester.state<NavigatorState>(find.byType(Navigator));
     unawaited(navigator
         .push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
@@ -1078,7 +1082,7 @@ void main() {
     navigator.pop();
     await tester.pumpAndSettle();
     expect(find.text('Filtered discovery'), findsNothing);
-    expect(discover, findsNothing);
+    expect(api.queries, ['example query']);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1112,7 +1116,7 @@ void main() {
 
   testWidgets('For you prepares only enabled suggestions while Home is visible',
       (tester) async {
-    discoveryQueries = ['disabled discover'];
+    discoveryQueries = ['manual refresh query'];
     interestChips = [
       for (final id in ['enabled', 'disabled'])
         {
@@ -1136,7 +1140,6 @@ void main() {
     expect(api.queries, ['enabled topic']);
     expect(find.byKey(const ValueKey('flow-interest-enabled')), findsOneWidget);
     expect(find.byKey(const ValueKey('flow-interest-disabled')), findsNothing);
-    expect(find.byKey(const ValueKey('video-home-discover')), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1156,9 +1159,11 @@ void main() {
         statusCode: 429, retryAfter: const Duration(minutes: 2));
     await show(tester);
     expect(api.requests, 1);
-    expect(find.byKey(const ValueKey('video-home-discover')), findsNothing);
     expect(find.byKey(const ValueKey('flow-interest-science')), findsNothing);
     expect(find.byKey(const ValueKey('flow-interest-nature')), findsNothing);
+    await refreshHome(tester);
+    expect(api.queries, ['science videos'],
+        reason: 'A For You refresh also observes the instance cooldown.');
     playbackHistoryRevision.value++;
     await tester.pumpAndSettle();
     await show(tester, active: false);
@@ -1190,7 +1195,6 @@ void main() {
     expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
     expect(find.byKey(const ValueKey('video-home-for-you')), findsNothing);
     expect(find.text('No videos'), findsOneWidget);
-    expect(find.text('Discover videos'), findsNothing);
     expect(api.requests, 1);
     playbackHistoryRevision.value++;
     await tester.pumpAndSettle();
@@ -1238,29 +1242,36 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets(
-      'feedback on Your feeds invalidates the prepared Discover batch once',
+  testWidgets('feedback on Your feeds invalidates a prepared topic only once',
       (tester) async {
     await tester.runAsync(() async {
       await connect();
-      await settings.setHomeTabsLayout(HomeTabsLayout(
-          enabledOrder: [HomeTabsLayout.yourFeeds, HomeTabsLayout.discover]));
+      await settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [
+        HomeTabsLayout.yourFeeds,
+        HomeTabsLayout.topicId('science'),
+      ]));
     });
-    discoveryQueries = ['discover query'];
+    interestChips = [
+      {
+        'id': 'science',
+        'label': 'Science',
+        'queries': ['science query'],
+      },
+    ];
     api.discoveryResults = (_) => const [
-          Video(videoId: 'found000001', title: 'Discovery result'),
+          Video(videoId: 'found000001', title: 'Science result'),
         ];
     await show(tester, configuredFeed: const Text('Configured feed'));
     expect(find.text('Configured feed'), findsOneWidget);
     // Catalog ranking only has local input. The remote video identifies a
-    // separate native rank of the prepared Discover batch.
-    int discoveryRanks() => calls.where((call) {
+    // separate native rank of the prepared topic batch.
+    int topicRanks() => calls.where((call) {
           final candidates = (call.arguments as Map)['candidates'] as List;
           return candidates
               .whereType<Map>()
               .any((v) => v['id'] == 'found000001');
         }).length;
-    expect(discoveryRanks(), 1);
+    expect(topicRanks(), 1);
 
     await tester.runAsync(() =>
         RecommendationService.forProfile(db, db.profileId).feedback(
@@ -1270,13 +1281,13 @@ void main() {
     await tester.pump();
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pumpAndSettle();
-    expect(discoveryRanks(), 2);
+    expect(topicRanks(), 2);
     for (var i = 0; i < 2; i++) {
       playbackHistoryRevision.value++;
       await tester.pumpAndSettle();
     }
-    expect(discoveryRanks(), 2);
-    expect(api.queries, ['discover query']);
+    expect(topicRanks(), 2);
+    expect(api.queries, ['science query']);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1310,53 +1321,80 @@ void main() {
     expect(tester.widget<ChoiceChip>(chip).selected, isTrue);
     expect(find.text('Unfiltered local item'), findsNothing);
     expect(find.text('Restored science result'), findsOneWidget);
-    expect(find.text('Discover videos'), findsNothing);
     expect(api.requests, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(
-      'restored Discover loads once with a seed and retries a failed request',
+      'For You keeps the published feed after a partial refresh and retries',
       (tester) async {
-    discoveryQueries = ['interesting stories'];
+    discoveryQueries = ['science', 'news'];
     await tester.runAsync(() async {
       await connect();
-      await settings.setHomeTabsLayout(
-          HomeTabsLayout(enabledOrder: [HomeTabsLayout.discover]));
+      await remember('local000001', 'Local video', 0);
     });
-    api.discoveryResults = (_) => throw StateError('temporarily unavailable');
-    await show(tester, active: false);
-    expect(api.requests, 0);
+    api.discoveryResults = (query) => query == 'science'
+        ? const [Video(videoId: 'stories0001', title: 'Published story')]
+        : [];
     await show(tester);
-    expect(api.requests, 1);
+    expect(api.requests, 0);
+    await refreshHome(tester);
+    expect(api.queries, ['science', 'news']);
+    expect(find.text('Published story'), findsOneWidget);
+
+    var failing = true;
+    api.discoveryResults = (query) {
+      if (query == 'news' && failing) throw StateError('news unavailable');
+      return query == 'science'
+          ? const [Video(videoId: 'stories0002', title: 'Updated story')]
+          : [];
+    };
+    await refreshHome(tester);
+    expect(api.queries, ['science', 'news', 'science', 'news']);
+    expect(find.text('Local video'), findsOneWidget);
+    expect(find.text('Published story'), findsOneWidget);
+    expect(find.text('Updated story'), findsNothing);
     final retry = find.text('Could not fetch videos. Tap to try again.');
     expect(retry, findsOneWidget);
     expect(find.byKey(const ValueKey('video-discovery-query')), findsNothing);
     playbackHistoryRevision.value++;
     await tester.pumpAndSettle();
-    expect(api.requests, 1);
-    api.discoveryResults = (query) => query == 'interesting stories'
-        ? const [Video(videoId: 'stories0001', title: 'A discovered story')]
-        : [];
+    expect(api.requests, 4);
+    failing = false;
+    await tester.ensureVisible(retry);
     await tester.tap(retry);
     await tester.pumpAndSettle();
-    expect(api.requests, 2);
-    expect(find.text('A discovered story'), findsOneWidget);
+    expect(
+        api.queries, ['science', 'news', 'science', 'news', 'science', 'news']);
+    expect(api.pages, [1, 1, 2, 1, 2, 1],
+        reason: 'The failed refresh must not advance either query.');
+    expect(retry, findsNothing);
+    expect(find.text('Published story'), findsNothing);
+    expect(find.text('Updated story'), findsOneWidget);
     await show(tester, active: false);
     await show(tester);
-    expect(api.requests, 2);
-    expect(find.text('A discovered story'), findsOneWidget);
+    expect(api.requests, 6);
+    expect(find.text('Updated story'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets(
-      'covered or background Home waits to prepare Discover until visible',
+      'covered or background Home only prepares its topic after becoming visible',
       (tester) async {
     discoveryQueries = ['interesting stories'];
+    interestChips = [
+      {
+        'id': 'science',
+        'label': 'Science',
+        'queries': ['science videos'],
+      },
+    ];
     await tester.runAsync(() async {
       await connect();
-      await settings.setHomeTabsLayout(
-          HomeTabsLayout(enabledOrder: [HomeTabsLayout.discover]));
+      await settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [
+        HomeTabsLayout.forYou,
+        HomeTabsLayout.topicId('science'),
+      ]));
     });
     await tester.runAsync(player.close);
     player = _HomePlayerCubit(
@@ -1377,7 +1415,7 @@ void main() {
     expect(api.requests, 0);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(api.requests, 1);
+    expect(api.queries, ['science videos']);
     player.showBigPlayer();
     await tester.pumpAndSettle();
     player.showMiniPlayer();
@@ -1386,42 +1424,41 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets(
-      'pausing during seed ranking defers the network lookup until resume',
+  testWidgets('backgrounding Home discards an in-flight For You discovery',
       (tester) async {
+    discoveryQueries = ['signed in suggestion'];
     await tester.runAsync(() async {
       await connect();
-      await settings.setHomeTabsLayout(
-          HomeTabsLayout(enabledOrder: [HomeTabsLayout.discover]));
+      await remember('local000001', 'Local video', 0);
     });
-    final pending = Completer<Map<String, Object?>>();
-    final ranked = {
-      'state': <String, Object?>{},
-      'summary': {
-        'discoveryQueries': ['saved interest']
-      },
-      'ranked': <Object?>[],
-    };
-    var rankings = 0;
-    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
-        .setMockMethodCallHandler(channel, (_) async {
-      rankings++;
-      return rankings == 1 ? await pending.future : ranked;
-    });
+    final pending = Completer<List<Video>>();
+    api.discoveryResults = (_) => pending.future;
     final lifecycle = tester.binding.lifecycleState;
     addTearDown(() => tester.binding.handleAppLifecycleStateChanged(
         lifecycle ?? AppLifecycleState.detached));
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
-    await show(tester, settle: false);
+    await show(tester);
+    final refresh =
+        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final abandoned = refresh.onRefresh();
     await tester.pump();
-    expect(rankings, 1);
+    expect(api.queries, ['signed in suggestion']);
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
-    pending.complete(ranked);
-    await tester.idle();
-    expect(api.requests, 0);
+    await tester.pump();
+    pending
+        .complete(const [Video(videoId: 'stale000001', title: 'Stale result')]);
+    await tester.pump();
+    await abandoned;
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
-    expect(api.requests, 1);
+    expect(api.queries, ['signed in suggestion']);
+    expect(find.text('Local video'), findsOneWidget);
+    expect(find.text('Stale result'), findsNothing);
+    api.discoveryResults =
+        (_) => const [Video(videoId: 'fresh000001', title: 'Fresh result')];
+    await refreshHome(tester);
+    expect(api.queries, ['signed in suggestion', 'signed in suggestion']);
+    expect(find.text('Fresh result'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1519,6 +1556,7 @@ void main() {
   testWidgets('For you alone ranks local metadata without loading remote feeds',
       (tester) async {
     await tester.runAsync(() async {
+      await connect();
       await remember('video000001', 'Local video', 0);
       await settings.setHomeTabsLayout(
           HomeTabsLayout(enabledOrder: [HomeTabsLayout.forYou]));
@@ -1527,7 +1565,7 @@ void main() {
     expect(api.requests, 0);
     expect(calls, isNotEmpty);
     expect(find.text('Local video'), findsOneWidget);
-    expect(find.text('Discover videos'), findsNothing);
+    expect(api.metadataSeeds, isEmpty);
     final card = find.byKey(const ValueKey('flow-video-video000001'));
     final overflow = find.descendant(
       of: card,
@@ -1652,14 +1690,15 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('empty local history gives an explicit discovery action',
+  testWidgets('empty For You offers Search a topic without making a request',
       (tester) async {
+    await tester.runAsync(connect);
     await show(tester);
     expect(api.requests, 0);
     expect(
         find.text('Watch or save videos to shape your local recommendations.'),
         findsOneWidget);
-    final manualSearch = find.byKey(const ValueKey('video-home-discover'));
+    final manualSearch = find.byKey(const ValueKey('video-home-search-topic'));
     expect(
         find.descendant(
             of: manualSearch, matching: find.text('Search a topic')),
@@ -1676,48 +1715,103 @@ void main() {
   });
 
   testWidgets(
-      'manual Discover retries the entered query and keeps it after tab return',
+      'For You retains a manual search through tab return and a failed refresh',
       (tester) async {
     await tester.runAsync(connect);
+    final pendingRefresh = Completer<List<Video>>();
     api.discoveryResults = (query) {
-      if (api.requests == 1) throw StateError('Temporarily unavailable');
-      return query == 'manual search'
-          ? const [Video(videoId: 'manual00001', title: 'Manual result')]
-          : const [Video(videoId: 'other000001', title: 'Automatic result')];
+      if (query == 'automatic suggestion') {
+        return const [Video(videoId: 'learned0001', title: 'Learned result')];
+      }
+      if (api.requests == 1) throw StateError('Initial search unavailable');
+      if (api.requests == 2) {
+        return const [Video(videoId: 'manual00001', title: 'Manual result')];
+      }
+      if (api.requests == 3) return pendingRefresh.future;
+      return const [Video(videoId: 'manual00002', title: 'New result')];
     };
-    await show(tester);
-    final discover = find.byKey(const ValueKey('video-home-discover'));
-    await tester.ensureVisible(discover);
-    await tester.tap(discover);
+    await show(tester, configuredFeed: const Text('Configured feed'));
+    final search = find.byKey(const ValueKey('video-home-search-topic'));
+    await tester.ensureVisible(search);
+    await tester.tap(search);
     await tester.pumpAndSettle();
     final input = find.byKey(const ValueKey('video-discovery-query'));
     await tester.enterText(input, 'manual search');
     await tester.testTextInput.receiveAction(TextInputAction.search);
     await tester.pumpAndSettle();
     expect(api.queries, ['manual search']);
-    await tester.tap(find.text('Could not fetch videos. Tap to try again.'));
+    final retry = find.text('Could not fetch videos. Tap to try again.');
+    expect(retry, findsOneWidget);
+    playbackHistoryRevision.value++;
+    await tester.pumpAndSettle();
+    expect(api.requests, 1);
+    expect(retry, findsOneWidget);
+    await tester.tap(retry);
     await tester.pumpAndSettle();
     expect(find.text('Manual result'), findsOneWidget);
 
-    discoveryQueries = ['automatic suggestion'];
+    final feeds = find.byKey(const ValueKey('video-home-your-feeds'));
+    await tester.ensureVisible(feeds);
+    await tester.tap(feeds);
+    await tester.pumpAndSettle();
+    expect(find.text('Configured feed'), findsOneWidget);
     final forYou = find.byKey(const ValueKey('video-home-for-you'));
     await tester.ensureVisible(forYou);
     await tester.tap(forYou);
     await tester.pumpAndSettle();
-    await tester.ensureVisible(discover);
-    await tester.tap(discover);
-    await tester.pumpAndSettle();
     expect(input, findsNothing);
     expect(find.text('Manual result'), findsOneWidget);
+    expect(api.requests, 2);
 
     final refresh =
         tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
     final refreshed = refresh.onRefresh();
+    await tester.pump();
+    expect(api.requests, 3);
+    expect(find.text('Manual result'), findsOneWidget);
+    pendingRefresh.completeError(StateError('Temporarily unavailable'));
     await tester.pumpAndSettle();
     await refreshed;
-    expect(api.queries, ['manual search', 'manual search']);
     expect(find.text('Manual result'), findsOneWidget);
-    expect(find.text('Automatic result'), findsNothing);
+    discoveryQueries = ['automatic suggestion'];
+    await tester.tap(retry);
+    await tester.pumpAndSettle();
+    expect(api.queries, List.filled(4, 'manual search'));
+    expect(api.pages, [1, 1, 2, 2]);
+    expect(find.text('New result'), findsOneWidget);
+    expect(find.text('Manual result'), findsNothing);
+    await refreshHome(tester);
+    expect(api.queries.last, 'automatic suggestion');
+    expect(find.text('Learned result'), findsOneWidget);
+    expect(find.text('New result'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'an empty new manual search removes results from the previous search',
+      (tester) async {
+    await tester.runAsync(connect);
+    api.discoveryResults = (query) => query == 'first topic'
+        ? const [Video(videoId: 'manual00001', title: 'First search result')]
+        : const [];
+    await show(tester);
+    Future<void> searchFor(String query) async {
+      final search = find.byKey(const ValueKey('video-home-search-topic'));
+      await tester.ensureVisible(search);
+      await tester.tap(search);
+      await tester.pumpAndSettle();
+      await tester.enterText(
+          find.byKey(const ValueKey('video-discovery-query')), query);
+      await tester.testTextInput.receiveAction(TextInputAction.search);
+      await tester.pumpAndSettle();
+    }
+
+    await searchFor('first topic');
+    expect(find.text('First search result'), findsOneWidget);
+    await searchFor('second topic');
+    expect(api.queries, ['first topic', 'second topic']);
+    expect(api.pages, [1, 1]);
+    expect(find.text('First search result'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1902,7 +1996,8 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('prepared discovery admits subscribed videos with a full history',
+  testWidgets(
+      'For You refresh admits subscriptions and discoveries with a full history',
       (tester) async {
     const account =
         Server(url: 'https://invidious.example', authToken: 'test-only');
@@ -1929,7 +2024,8 @@ void main() {
       }
       final prefix = query == discoveryQueries.first ? 'first' : 'other';
       return [
-        for (var i = 0; i < 20; i++)
+        const Video(videoId: 'local000000', title: 'Also in local history'),
+        for (var i = 0; i < 19; i++)
           Video(
               videoId: '$prefix${i.toString().padLeft(6, '0')}',
               title: 'Discovery result $i'),
@@ -1939,14 +2035,14 @@ void main() {
     final rankedPools =
         calls.map((call) => (call.arguments as Map)['candidates'] as List);
     expect(rankedPools.any((pool) => pool.length == 81), isTrue);
-    expect(api.requests, 3);
-    await tester
-        .ensureVisible(find.byKey(const ValueKey('video-home-discover')));
-    await tester.tap(find.byKey(const ValueKey('video-home-discover')));
-    await tester.pumpAndSettle();
-    expect(api.requests, 3);
+    expect(api.queries, [null]);
+    await refreshHome(tester);
+    expect(api.queries.whereType<String>(), discoveryQueries);
     final ranked = (calls.last.arguments as Map)['candidates'] as List;
     expect(ranked, hasLength(100));
+    final ids = ranked.whereType<Map>().map((row) => row['id']).toSet();
+    expect(ids, hasLength(ranked.length));
+    expect(ids, containsAll(['first000000', 'other000000', 'followed001']));
     expect(
         ranked
             .whereType<Map>()
@@ -2000,17 +2096,15 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  for (final (tab, openResult) in [
-    (HomeTabsLayout.forYou, false),
-    (HomeTabsLayout.discover, false),
-    (HomeTabsLayout.discover, true),
-  ]) {
+  for (final openResult in [false, true]) {
     final when =
         openResult ? 'after visiting a result' : 'as playback advances';
-    testWidgets('$tab keeps its cards in place $when', (tester) async {
+    testWidgets('merged For You keeps its cards in place $when',
+        (tester) async {
       await tester.runAsync(() async {
         await connect();
-        await settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [tab]));
+        await settings.setHomeTabsLayout(
+            HomeTabsLayout(enabledOrder: [HomeTabsLayout.forYou]));
         await remember('local000001', 'First local video', 0);
         await remember('local000002', 'Second local video', 0);
       });
@@ -2019,7 +2113,9 @@ void main() {
             Video(videoId: 'found000001', title: 'Discovered video'),
           ];
       await show(tester, disableAnimations: true);
-      expect(api.queries, tab == HomeTabsLayout.discover ? ['new videos'] : []);
+      expect(api.queries, isEmpty);
+      await refreshHome(tester);
+      expect(api.queries, ['new videos']);
 
       List<Video> cards() => tester
           .widgetList<VideoListItem>(find.byType(VideoListItem))
@@ -2063,6 +2159,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(cards().map((video) => video.videoId),
           before.map((video) => video.videoId));
+      expect(api.queries, ['new videos']);
 
       final refresh =
           tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
@@ -2075,7 +2172,8 @@ void main() {
     });
   }
 
-  testWidgets('For You and Discover keep their card delegate during scroll',
+  testWidgets(
+      'For You and a learned topic keep their card delegate during scroll',
       (tester) async {
     await tester.runAsync(() async {
       await connect();
@@ -2083,7 +2181,13 @@ void main() {
         await remember('local00000$i', 'Local $i', 0);
       }
     });
-    discoveryQueries = ['discover music'];
+    interestChips = [
+      {
+        'id': 'music',
+        'label': 'Music',
+        'queries': ['music videos']
+      }
+    ];
     api.discoveryResults = (_) => [
           for (var i = 0; i < 6; i++)
             Video(videoId: 'found00000$i', title: 'Found $i'),
@@ -2104,13 +2208,13 @@ void main() {
     }
 
     await verifyScroll();
-    final discover = find.byKey(const ValueKey('video-home-discover'));
-    await tester.ensureVisible(discover);
-    await tester.tap(discover);
+    final topic = find.byKey(const ValueKey('flow-interest-music'));
+    await tester.ensureVisible(topic);
+    await tester.tap(topic);
     await tester.pumpAndSettle();
     final forYou = find.byKey(const ValueKey('video-home-for-you'));
     expect(tester.widget<ChoiceChip>(forYou).selected, isFalse);
-    expect(api.queries, contains('discover music'));
+    expect(api.queries, ['music videos']);
     await verifyScroll();
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -2162,7 +2266,13 @@ void main() {
         await remember('local00000$i', 'Local $i', 0);
       }
     });
-    discoveryQueries = ['discover videos'];
+    interestChips = [
+      {
+        'id': 'science',
+        'label': 'Science',
+        'queries': ['science videos']
+      }
+    ];
     api.discoveryResults = (_) => [
           for (var i = 0; i < 8; i++)
             Video(videoId: 'found00000$i', title: 'Found $i'),
@@ -2181,18 +2291,43 @@ void main() {
     await tester.pumpAndSettle();
     final forYouOffset = controller.offset;
     expect(forYouOffset, greaterThan(0));
-    await select('video-home-discover');
+    await select('flow-interest-science');
     expect(controller.offset, 0);
 
     await tester.drag(feed, const Offset(0, -340));
     await tester.pumpAndSettle();
-    final discoverOffset = controller.offset;
-    expect(discoverOffset, greaterThan(0));
-    expect(discoverOffset, isNot(forYouOffset));
+    final topicOffset = controller.offset;
+    expect(topicOffset, greaterThan(0));
+    expect(topicOffset, isNot(forYouOffset));
     await select('video-home-for-you');
     expect(controller.offset, forYouOffset);
-    await select('video-home-discover');
-    expect(controller.offset, discoverOffset);
+    await select('flow-interest-science');
+    expect(controller.offset, topicOffset);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV remote activates the For You refresh control',
+      (tester) async {
+    await tester.runAsync(() async {
+      await connect();
+      await remember('local000001', 'Local video', 0);
+    });
+    discoveryQueries = ['space videos'];
+    api.discoveryResults = (_) => const [
+          Video(videoId: 'found000001', title: 'Discovered video'),
+        ];
+    await show(tester, television: true);
+    expect(api.queries, isEmpty);
+    final refresh = find.byKey(const ValueKey('video-home-refresh'));
+    final icon = find.descendant(of: refresh, matching: find.byType(Icon));
+    Focus.of(tester.element(icon)).requestFocus();
+    await tester.pumpAndSettle();
+    expect(_hasPrimaryFocus(tester, refresh), isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(api.queries, ['space videos']);
+    expect(find.text('Local video'), findsOneWidget);
+    expect(find.text('Discovered video'), findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -51,8 +51,10 @@ and `daily_discover`. Its summary exposes actual local `onRepeat`, `rediscover`,
 `timeOfDay` track IDs and `dailyMixes` seeds; a ranker cannot invent candidates.
 Video summary includes learned topics and bounded discovery-query proposals.
 It also exposes Flow's stable interest chips and each chip's search queries.
-The Dart application sends queries through Invidious only when the viewer
-opens a chip or requests discovery. Video watch, like and save events may
+Refreshing For you uses those queries or a seed video to fetch more candidates
+through the selected Invidious instance. A viewer can enter a topic when no
+seed is available. Enabled topic chips can prepare their own results while
+Video Home is visible. Video watch, like and save events may
 carry up to ten existing `relatedChannels` IDs. Flow's strong-signal gate
 and pair confirmation govern whether those relationships affect ranking.
 Co-watch and channel category indexes are private to the local profile.

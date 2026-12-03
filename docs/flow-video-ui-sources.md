@@ -24,17 +24,16 @@ TV exposes For you through
 remote navigation. Keyed cards preserve the correct playback target after
 re-ranking, and menu controls retain their focus when switching modes.
 
-Opening For you ranks local metadata and existing follows. With learning enabled,
-an active Home can read a bounded followed-channel candidate pool through the
-selected Invidious instance. Continue Watching uses cached history and excludes
-completed, watched, music and excluded entries. Active Video Home prepares
-recommendations for enabled learned topics and seeded Discover. Topic suggestions
-appear as results become available. Selecting one shows the prepared videos.
-A profile without a topic or video to start from can enter a search. The
-native bridge uses the pinned
-`HomeChipPolicies.interestQueries` and `NeuroDiscovery.generateQueries`.
-Discover sends Flow's topic queries. The separately bounded subscription warm
-start supplies followed-channel candidates. These views add no direct YouTube connection,
+For you opens with previously displayed cards from the current session or
+ranks local history, saved videos and available followed-channel candidates.
+Refreshing For you asks the selected Invidious instance for suggestions using
+learned topic queries or a seed video. A profile without either can enter a
+topic to search. The results appear in the same feed. The native bridge uses
+the pinned `HomeChipPolicies.interestQueries` and `NeuroDiscovery.generateQueries`.
+With learning enabled, Home can also read a bounded followed-channel candidate
+pool. Enabled topic chips can prepare their own results while Video Home is
+visible. Continue Watching uses cached history and excludes completed, watched,
+music and excluded entries. These views add no direct YouTube connection,
 extractor, media resolver or upstream artwork loader. Share/playback actions
 continue through Videre's existing services. A missing native ranker displays
 eligible unranked items with an explicit status; it does not invent scores or

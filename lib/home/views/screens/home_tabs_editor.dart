@@ -116,7 +116,6 @@ class _HomeTabsEditorScreenState extends State<HomeTabsEditorScreen> {
       HomeTabsLayout.forYou: locals.flowForYou,
       if (widget.includeYourFeeds)
         HomeTabsLayout.yourFeeds: locals.flowYourFeeds,
-      HomeTabsLayout.discover: locals.flowDiscoverVideos,
       for (final interest in _interests)
         HomeTabsLayout.topicId(interest.id): interest.label,
     };

@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -96,6 +98,7 @@ void main() {
   testWidgets('Continue watching is opt-in and every Home tab can stay hidden',
       (tester) async {
     await mount(tester);
+    expect(find.text('Discover videos'), findsNothing);
     final resume = find.byKey(const ValueKey('home-continue-watching-toggle'));
     expect(tester.widget<SwitchListTile>(resume).value, isFalse);
     await tester.tap(resume);
@@ -145,19 +148,27 @@ void main() {
   });
 
   testWidgets(
-      'topic and fixed tabs reorder together without losing missing topics',
+      'legacy Discover and learned topics remain editable after the tabs merge',
       (tester) async {
     final missing = HomeTabsLayout.topicId('temporarily-unavailable');
-    await tester.runAsync(
-        () => settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [
-              HomeTabsLayout.forYou,
-              missing,
-              HomeTabsLayout.yourFeeds,
-              HomeTabsLayout.discover,
-              topic,
-            ])));
+    await tester.runAsync(() => db.saveSetting(SettingsValue(
+        homeTabsLayoutSettingName,
+        jsonEncode({
+          'version': 1,
+          'enabledOrder': [
+            'discover',
+            missing,
+            HomeTabsLayout.yourFeeds,
+            topic
+          ],
+          'continueWatching': false,
+        }))));
+    await settings.close();
+    settings = _Settings(app);
     await mount(tester);
-    for (var i = 0; i < 3; i++) {
+    expect(find.byKey(const ValueKey('home-tab-row-forYou')), findsOneWidget);
+    expect(find.text('Discover videos'), findsNothing);
+    for (var i = 0; i < HomeTabsLayout.fixedIds.length; i++) {
       final menu = find.byKey(ValueKey('home-tabs-move-$topic'));
       await tester.ensureVisible(menu);
       await tester.tap(menu);
