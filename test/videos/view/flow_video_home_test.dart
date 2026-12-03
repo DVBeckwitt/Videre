@@ -2306,30 +2306,57 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('TV remote activates the For You refresh control',
-      (tester) async {
-    await tester.runAsync(() async {
-      await connect();
-      await remember('local000001', 'Local video', 0);
+  for (final reconnect in [false, true]) {
+    testWidgets(
+        'TV refresh keeps focus through a pending request (reconnect: $reconnect)',
+        (tester) async {
+      final platform = _OfflinePlatform(online: true);
+      await tester.runAsync(() async {
+        await connect();
+        await remember('local000001', 'Local video', 0);
+      });
+      discoveryQueries = ['space videos'];
+      final pending = Completer<List<Video>>();
+      api.discoveryResults = (_) => pending.future;
+      await show(tester, television: true);
+      if (reconnect) {
+        await platform.changeConnection(false);
+        await tester.pumpAndSettle();
+        await platform.changeConnection(true);
+        await tester.pumpAndSettle();
+        final locals =
+            AppLocalizations.of(tester.element(find.byType(FlowVideoHome)))!;
+        expect(find.byTooltip(locals.flowHomeOnlineRefresh), findsOneWidget);
+      }
+      expect(api.queries, isEmpty);
+      final refresh = find.widgetWithIcon(IconButton, Icons.refresh);
+      final icon = find.descendant(of: refresh, matching: find.byType(Icon));
+      Focus.of(tester.element(icon)).requestFocus();
+      await tester.pumpAndSettle();
+      expect(_hasPrimaryFocus(tester, refresh), isTrue);
+
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 100));
+      expect(api.queries, ['space videos']);
+      expect(_hasPrimaryFocus(tester, refresh), isTrue,
+          reason: 'A pending request must keep the remote on Refresh');
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pump();
+      expect(api.queries, ['space videos']);
+      expect(find.text('Local video'), findsOneWidget);
+      expect(find.text('Discovered video'), findsNothing);
+
+      pending.complete(const [
+        Video(videoId: 'found000001', title: 'Discovered video'),
+      ]);
+      await tester.pumpAndSettle();
+      expect(api.queries, ['space videos']);
+      expect(find.text('Discovered video'), findsOneWidget);
+      expect(_hasPrimaryFocus(tester, refresh), isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
     });
-    discoveryQueries = ['space videos'];
-    api.discoveryResults = (_) => const [
-          Video(videoId: 'found000001', title: 'Discovered video'),
-        ];
-    await show(tester, television: true);
-    expect(api.queries, isEmpty);
-    final refresh = find.byKey(const ValueKey('video-home-refresh'));
-    final icon = find.descendant(of: refresh, matching: find.byType(Icon));
-    Focus.of(tester.element(icon)).requestFocus();
-    await tester.pumpAndSettle();
-    expect(_hasPrimaryFocus(tester, refresh), isTrue);
-    await tester.sendKeyEvent(LogicalKeyboardKey.select);
-    await tester.pumpAndSettle();
-    expect(api.queries, ['space videos']);
-    expect(find.text('Local video'), findsOneWidget);
-    expect(find.text('Discovered video'), findsOneWidget);
-    await tester.pumpWidget(const SizedBox.shrink());
-  });
+  }
 
   testWidgets('TV reranking keeps D-pad targets matched to displayed cards',
       (tester) async {

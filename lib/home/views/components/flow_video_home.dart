@@ -1602,14 +1602,19 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           editAction,
           if (_current && (_refreshOnReconnect || widget.television))
             IconButton(
-              key: ValueKey(_refreshOnReconnect
-                  ? 'video-home-refresh-online'
-                  : 'video-home-refresh'),
+              key: ValueKey(widget.television
+                  ? 'video-home-refresh'
+                  : 'video-home-refresh-online'),
               tooltip: _refreshOnReconnect
                   ? locals.flowHomeOnlineRefresh
                   : locals.refresh,
               icon: const Icon(Icons.refresh),
-              onPressed: _loading || _online == false ? null : _refreshFeed,
+              // Disabling a focused TV button sends D-pad focus to a neighbor.
+              onPressed: _online == false || (_loading && !widget.television)
+                  ? null
+                  : () {
+                      if (!_loading) unawaited(_refreshFeed());
+                    },
             ),
         ]),
         chips: [
