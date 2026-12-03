@@ -14,6 +14,7 @@ import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_content_advisory.dart';
+import 'package:clipious/music/models/music_cover_corners.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_lyrics.dart';
 import 'package:clipious/music/models/music_mix.dart';
@@ -226,38 +227,220 @@ class _MusicPlayerSurface extends StatelessWidget {
 }
 
 class MusicPlayerOpening extends StatelessWidget {
-  final Widget child;
+  final Widget? child;
   final VoidCallback? onBack;
   final FocusNode? backFocus;
+  final IdedVideo? entry;
+  final String? title;
+  final String? artist;
+  final bool showHeader;
+  final bool showSelectionNotice;
 
   const MusicPlayerOpening(
-      {super.key, required this.child, this.onBack, this.backFocus});
+      {super.key,
+      required Widget this.child,
+      this.onBack,
+      this.backFocus,
+      this.showSelectionNotice = true})
+      : entry = null,
+        title = null,
+        artist = null,
+        showHeader = true;
+
+  const MusicPlayerOpening.loading({
+    super.key,
+    this.entry,
+    this.title,
+    this.artist,
+    this.onBack,
+    this.backFocus,
+    this.showHeader = true,
+  })  : child = null,
+        showSelectionNotice = false;
 
   @override
   Widget build(BuildContext context) {
     return _MusicPlayerSurface(
-      child: SafeArea(
-        child: Column(children: [
-          AppBar(
-              automaticallyImplyLeading: false,
-              leading: onBack == null
-                  ? null
-                  : IconButton(
-                      focusNode: backFocus,
-                      onPressed: onBack,
-                      tooltip:
-                          MaterialLocalizations.of(context).backButtonTooltip,
-                      icon: const BackButtonIcon()),
-              title: Text(AppLocalizations.of(context)!.musicNowPlaying),
-              centerTitle: true,
-              backgroundColor: Colors.transparent),
-          Expanded(
-              child: Center(
-                  child: Padding(
-                      padding: const EdgeInsets.all(24),
-                      child: MusicSelectionNotice(fallback: child)))),
-        ]),
-      ),
+      child: Builder(builder: (context) {
+        final header = showHeader
+            ? AppBar(
+                automaticallyImplyLeading: false,
+                leading: onBack == null
+                    ? null
+                    : IconButton(
+                        focusNode: backFocus,
+                        onPressed: onBack,
+                        tooltip:
+                            MaterialLocalizations.of(context).backButtonTooltip,
+                        icon: const BackButtonIcon()),
+                title: Text(AppLocalizations.of(context)!.musicNowPlaying),
+                centerTitle: true,
+                backgroundColor: Colors.transparent)
+            : null;
+        if (child != null) {
+          return SafeArea(
+              child: Column(children: [
+            if (header != null) header,
+            Expanded(
+                child: Center(
+                    child: Padding(
+              padding: const EdgeInsets.all(24),
+              child: showSelectionNotice
+                  ? MusicSelectionNotice(fallback: child)
+                  : child,
+            ))),
+          ]));
+        }
+        final video = entry is Video ? entry as Video : null;
+        final offline =
+            entry is DownloadedVideo ? entry as DownloadedVideo : null;
+        final music = video?.musicMetadata ?? offline?.musicMetadata;
+        return ListenableBuilder(
+          listenable: Listenable.merge(
+              [MusicPlayerAppearance.revision, MusicCoverCorners.revision]),
+          builder: (_, __) => MusicPlaybackTitles(builder: (context, labels) {
+            final displayTitle = labels.savedTitle(entry) ??
+                music?.title ??
+                title ??
+                video?.title ??
+                offline?.title;
+            final displayArtist = labels.artistByline(
+                entry,
+                music?.artist ??
+                    artist ??
+                    video?.author ??
+                    offline?.author ??
+                    '');
+            final background = MusicPlayerBackground.forDatabase(db);
+            return Stack(fit: StackFit.expand, children: [
+              if (entry != null && background != MusicPlayerBackground.solid)
+                _musicBackground(background, music, video, offline,
+                    visible: true),
+              SafeArea(
+                  child: Column(children: [
+                if (header != null) header,
+                Expanded(
+                    child: MusicSelectionNotice(
+                  failuresOnly: true,
+                  fallback: LayoutBuilder(builder: (context, constraints) {
+                    final landscape = constraints.maxWidth >= 480 &&
+                        constraints.maxWidth > constraints.maxHeight;
+                    final coverStyle = MusicNowPlayingStyle.forDatabase(db);
+                    final size = math.min(
+                            landscape
+                                ? constraints.maxWidth * .4
+                                : constraints.maxWidth - 36,
+                            math.min(
+                                480.0,
+                                constraints.maxHeight *
+                                    (landscape ? .8 : .52))) *
+                        (coverStyle == MusicNowPlayingStyle.compact
+                            ? .68
+                            : 1.0);
+                    final artwork = ExcludeSemantics(
+                        child: SizedBox.square(
+                      dimension: math.max(0, size),
+                      child: ClipRRect(
+                        key: const ValueKey('music-player-opening-artwork'),
+                        borderRadius: MusicCoverCorners.forDatabase(db) ==
+                                MusicCoverCorners.rounded
+                            ? BorderRadius.circular(math.max(0, size) * .2)
+                            : BorderRadius.zero,
+                        child: MusicPlaybackArtwork(
+                            music: music, video: video, offline: offline),
+                      ),
+                    ));
+                    final theme = Theme.of(context);
+                    final colors = theme.colorScheme;
+                    final details =
+                        Column(mainAxisSize: MainAxisSize.min, children: [
+                      if (displayTitle != null && displayTitle.isNotEmpty)
+                        Semantics(
+                            header: true,
+                            child: Text(displayTitle,
+                                textAlign: TextAlign.center,
+                                style: theme.textTheme.titleLarge
+                                    ?.copyWith(fontWeight: FontWeight.w700))),
+                      if (displayArtist.isNotEmpty)
+                        Text(displayArtist,
+                            textAlign: TextAlign.center,
+                            style: theme.textTheme.titleMedium
+                                ?.copyWith(color: colors.onSurfaceVariant)),
+                      const SizedBox(height: 20),
+                      DecoratedBox(
+                          decoration: BoxDecoration(
+                              shape: BoxShape.circle,
+                              color: colors.primaryContainer),
+                          child: Padding(
+                              padding: const EdgeInsets.all(18),
+                              child: _MusicLoadingRing(title: displayTitle))),
+                    ]);
+                    return Center(
+                        child: SingleChildScrollView(
+                      padding: const EdgeInsets.symmetric(
+                          horizontal: 18, vertical: 12),
+                      child: landscape
+                          ? Row(
+                              mainAxisAlignment: MainAxisAlignment.center,
+                              children: [
+                                  artwork,
+                                  const SizedBox(width: 24),
+                                  Flexible(child: details)
+                                ])
+                          : Column(mainAxisSize: MainAxisSize.min, children: [
+                              artwork,
+                              const SizedBox(height: 20),
+                              details
+                            ]),
+                    ));
+                  }),
+                )),
+              ])),
+            ]);
+          }),
+        );
+      }),
+    );
+  }
+}
+
+Widget _musicBackground(MusicPlayerBackground style, MusicMetadata? music,
+        Video? video, DownloadedVideo? offline,
+        {required bool visible}) =>
+    MusicPlayerBackgroundView(
+      key: const ValueKey('music-player-artwork-background'),
+      style: style,
+      visible: visible,
+      artwork: (imageBuilder) => MusicPlaybackArtwork(
+          music: music,
+          video: video,
+          offline: offline,
+          showPlaceholder: false,
+          artworkImageBuilder: imageBuilder),
+    );
+
+class _MusicLoadingRing extends StatelessWidget {
+  const _MusicLoadingRing({required this.title});
+  final String? title;
+
+  @override
+  Widget build(BuildContext context) {
+    final locals = AppLocalizations.of(context)!;
+    return Semantics(
+      liveRegion: true,
+      label: locals.musicSelectionLoading(
+          title?.isNotEmpty == true ? title! : locals.music),
+      excludeSemantics: true,
+      child: SizedBox.square(
+          dimension: 36,
+          child: CircularProgressIndicator(
+            key: const ValueKey('music-player-loading-ring'),
+            // A fixed arc makes work visible without movement or a guessed percentage.
+            value: AppMotion.allowsMovement(context) ? null : .75,
+            color: Theme.of(context).colorScheme.onPrimaryContainer,
+            strokeWidth: 3,
+            strokeCap: StrokeCap.round,
+          )),
     );
   }
 }
@@ -512,6 +695,9 @@ class _MusicPlayerState extends State<MusicPlayer>
                               (textScale - 20).clamp(0.0, 45.0);
                           final failed = pending == null &&
                               player.playbackStatus == MediaState.error;
+                          final loading = pending != null ||
+                              player.playbackStatus == MediaState.loading ||
+                              player.playbackStatus == MediaState.buffering;
                           final noticeBudget = failed || recovery != null
                               ? 112 + metadataHeight
                               : 0.0;
@@ -723,12 +909,6 @@ class _MusicPlayerState extends State<MusicPlayer>
                                         : portraitPhone
                                             ? 6
                                             : 16),
-                                if (pending != null ||
-                                    player.playbackStatus ==
-                                        MediaState.loading ||
-                                    player.playbackStatus ==
-                                        MediaState.buffering)
-                                  const LinearProgressIndicator(),
                                 if (recovery != null)
                                   BackendRecoveryNotice(recovery: recovery),
                                 if (!failed && !onDevice && pending == null)
@@ -817,37 +997,67 @@ class _MusicPlayerState extends State<MusicPlayer>
                                                 'music-player-shuffle')),
                                         _trackTransport(context, player, state,
                                             previous: true, seekStep: seekStep),
-                                        IconButton.filledTonal(
-                                            key: const ValueKey(
-                                                'music-player-play'),
-                                            autofocus: widget.television,
-                                            iconSize: 36,
-                                            style: IconButton.styleFrom(
-                                                fixedSize: Size.square(
-                                                    shortLandscape ? 64 : 72),
-                                                backgroundColor:
-                                                    colors.primaryContainer,
-                                                foregroundColor:
-                                                    colors.onPrimaryContainer,
-                                                shape: portraitPhone
-                                                    ? const CircleBorder()
-                                                    : RoundedRectangleBorder(
-                                                        borderRadius:
-                                                            BorderRadius
-                                                                .circular(25))),
-                                            tooltip: state.isPlaying
-                                                ? locals.musicPause
-                                                : locals.musicPlay,
-                                            onPressed: pending == null
-                                                ? player.togglePlaying
-                                                : null,
-                                            icon: Icon(state.isPlaying
-                                                ? Icons.pause_rounded
-                                                : player.playbackStatus ==
-                                                        MediaState.completed
-                                                    ? Icons.replay_rounded
-                                                    : Icons
-                                                        .play_arrow_rounded)),
+                                        Stack(
+                                            alignment: Alignment.center,
+                                            children: [
+                                              IconButton.filledTonal(
+                                                  key: const ValueKey(
+                                                      'music-player-play'),
+                                                  autofocus: widget.television,
+                                                  iconSize: 36,
+                                                  style: IconButton.styleFrom(
+                                                      fixedSize: Size.square(
+                                                          shortLandscape
+                                                              ? 64
+                                                              : 72),
+                                                      backgroundColor: colors
+                                                          .primaryContainer,
+                                                      foregroundColor: colors
+                                                          .onPrimaryContainer,
+                                                      shape: portraitPhone
+                                                          ? const CircleBorder()
+                                                          : RoundedRectangleBorder(
+                                                              borderRadius: BorderRadius.circular(
+                                                                  25))),
+                                                  tooltip: state.isPlaying
+                                                      ? locals.musicPause
+                                                      : locals.musicPlay,
+                                                  onPressed: pending == null
+                                                      ? player.togglePlaying
+                                                      : null,
+                                                  icon: Icon(state.isPlaying
+                                                      ? Icons.pause_rounded
+                                                      : player.playbackStatus ==
+                                                              MediaState.completed
+                                                          ? Icons.replay_rounded
+                                                          : Icons.play_arrow_rounded)),
+                                              ValueListenableBuilder(
+                                                valueListenable: player
+                                                    .musicSelectionFeedback,
+                                                builder: (_, selection, __) {
+                                                  final requestedTitle =
+                                                      selection != null &&
+                                                              !selection.failed
+                                                          ? selection
+                                                              .occurrence.title
+                                                          : null;
+                                                  if (!loading &&
+                                                      requestedTitle == null) {
+                                                    return const SizedBox
+                                                        .shrink();
+                                                  }
+                                                  return IgnorePointer(
+                                                      child: SizedBox.square(
+                                                    dimension: shortLandscape
+                                                        ? 52
+                                                        : 60,
+                                                    child: _MusicLoadingRing(
+                                                        title: requestedTitle ??
+                                                            displayTitle),
+                                                  ));
+                                                },
+                                              ),
+                                            ]),
                                         _trackTransport(context, player, state,
                                             previous: false,
                                             seekStep: seekStep),
@@ -1205,25 +1415,15 @@ class _MusicPlayerState extends State<MusicPlayer>
       fit: StackFit.expand,
       children: [
         if (background != MusicPlayerBackground.solid)
-          MusicPlayerBackgroundView(
-            key: const ValueKey('music-player-artwork-background'),
-            style: background,
-            visible: state.isAudio &&
-                !state.isMini &&
-                !state.isHidden &&
-                !state.isClosing,
-            artwork: (imageBuilder) => MusicPlaybackArtwork(
-              music: music,
-              video: video,
-              offline: offline,
-              showPlaceholder: false,
-              artworkImageBuilder: imageBuilder,
-            ),
-          ),
+          _musicBackground(background, music, video, offline,
+              visible: state.isAudio &&
+                  !state.isMini &&
+                  !state.isHidden &&
+                  !state.isClosing),
         Column(
           key: const ValueKey('music-player-content'),
           children: [
-            const MusicSelectionNotice(),
+            const MusicSelectionNotice(failuresOnly: true),
             if (!onDevice && pending == null) const SponsorSkipNoticeView(),
             Expanded(child: view),
           ],

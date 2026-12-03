@@ -446,7 +446,8 @@ class MusicScreen extends StatefulWidget {
     final player = context.read<PlayerCubit>();
     final focus = restoreFocus ? FocusManager.instance.primaryFocus : null;
     final source = ModalRoute.of(context);
-    final destination = _PlayingMusicSourceRoute(page, player, app, session);
+    final destination = _PlayingMusicSourceRoute(
+        page, player, app, session, context.read<SettingsCubit?>());
     await Navigator.of(context, rootNavigator: !television)
         .push<void>(destination);
     if (focus == null || focus is FocusScopeNode) return;
@@ -3010,6 +3011,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       source: (_searchScrollScope, generation, intent),
       id: selectionId,
       title: track.title,
+      entry: video,
     );
     void select() {
       _queryFocus.unfocus();
@@ -4612,17 +4614,20 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     final locals = AppLocalizations.of(context)!;
     final song = _resolvedSong;
     final retry = _retry;
+    final routeCanPop = ModalRoute.of(context)?.canPop == true;
+    void back() => Navigator.of(context).maybePop();
     final Widget body;
     if (_loading) {
       final requested = widget.startIndex >= 0
           ? widget.queue.elementAtOrNull(widget.startIndex)
           : null;
-      body = _retryingSong
-          ? const VideoRetryNotice()
-          : _SongOpeningProgress(
-              title: song?.title ??
-                  requested?.musicMetadata?.title ??
-                  requested?.title);
+      if (!_retryingSong) {
+        return MusicPlayerOpening.loading(
+          entry: song ?? requested,
+          onBack: routeCanPop ? back : null,
+        );
+      }
+      body = const VideoRetryNotice();
     } else if (_failure != null && retry != null) {
       body = _MusicPlaybackFailure(
           onRetry: retry,
@@ -4661,9 +4666,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       body = Text(locals.musicPlaybackError, textAlign: TextAlign.center);
     }
     return MusicPlayerOpening(
-      onBack: ModalRoute.of(context)?.canPop == true
-          ? () => Navigator.of(context).maybePop()
-          : null,
+      onBack: routeCanPop ? back : null,
       child: !isTv && widget.songLaunch == null && song != null
           ? ValueListenableBuilder(
               valueListenable:
@@ -4988,27 +4991,59 @@ bool _samePlayingSourceSession(AppState current, AppState original) =>
     current.server == original.server;
 
 /// The source route shares the player that opened it, including on TV.
-class _PlayingMusicSourceRoute extends MaterialPageRoute<void> {
-  _PlayingMusicSourceRoute(
-      Widget page, PlayerCubit player, AppCubit app, AppState session)
+class _PlayingMusicSourceRoute extends MaterialPageRoute<void>
+    implements MusicSelectionPlayerRoute {
+  _PlayingMusicSourceRoute(Widget page, PlayerCubit player, AppCubit app,
+      AppState session, SettingsCubit? settings)
       : super(builder: (_) {
           return MultiBlocProvider(
             providers: [
               BlocProvider.value(value: player),
               BlocProvider.value(value: app),
+              if (settings != null) BlocProvider.value(value: settings),
             ],
             child: BlocBuilder<AppCubit, AppState>(builder: (context, state) {
               final sameSession = _samePlayingSourceSession(state, session);
-              return PlayerModalBackHandler(
-                priority: 5,
-                onBack: () => unawaited(Navigator.of(context).maybePop()),
-                child: sameSession
-                    ? page
-                    : Scaffold(
-                        appBar: AppBar(),
-                        body: Center(
-                            child: Text(AppLocalizations.of(context)!
-                                .musicSourceUnavailable))),
+              return ValueListenableBuilder(
+                valueListenable: player.musicSelectionFeedback,
+                builder: (context, selection, _) {
+                  final opening = sameSession &&
+                          identical(
+                              selection?.openingRoute, ModalRoute.of(context))
+                      ? selection
+                      : null;
+                  final entry = opening == null
+                      ? null
+                      : context.select((PlayerCubit player) =>
+                          player.selectedMusicOpeningEntry);
+                  return PlayerModalBackHandler(
+                    priority: 5,
+                    onBack: opening != null
+                        ? player.cancelPendingMusicSelection
+                        : () => unawaited(Navigator.of(context).maybePop()),
+                    child: Stack(fit: StackFit.expand, children: [
+                      Offstage(
+                        offstage: opening != null,
+                        child: ExcludeFocus(
+                          excluding: opening != null,
+                          child: sameSession
+                              ? page
+                              : Scaffold(
+                                  appBar: AppBar(),
+                                  body: Center(
+                                      child: Text(AppLocalizations.of(context)!
+                                          .musicSourceUnavailable))),
+                        ),
+                      ),
+                      if (opening != null)
+                        MusicPlayerOpening.loading(
+                          entry: entry ?? opening.occurrence.entry,
+                          title: opening.occurrence.title,
+                          onBack: player.cancelPendingMusicSelection,
+                        ),
+                    ]),
+                  );
+                },
               );
             }),
           );
@@ -5120,7 +5155,7 @@ class _MusicTvPlayer extends StatelessWidget {
           startIndex: startIndex,
           playlistShuffleOnce: shuffleOnce,
           playlistAudio: true),
-      child: MusicSelectionFeedback(
+      child: _TvMusicSelectionScope(
           child: Shortcuts(
         shortcuts: {
           LogicalKeySet(LogicalKeyboardKey.select): const ActivateIntent(),
@@ -5148,15 +5183,16 @@ class _MusicTvPlayer extends StatelessWidget {
                 }
                 final tracks = localTracks;
                 final onDevice = onDeviceTracks;
+                final requested =
+                    startIndex >= 0 ? videos.elementAtOrNull(startIndex) : null;
                 final requestedTitle = songTap && startIndex >= 0
                     ? tracks?.elementAtOrNull(startIndex)?.title ??
                         onDevice?.elementAtOrNull(startIndex)?.title ??
-                        videos
-                            .elementAtOrNull(startIndex)
-                            ?.musicMetadata
-                            ?.title ??
-                        videos.elementAtOrNull(startIndex)?.title
+                        requested?.musicMetadata?.title ??
+                        requested?.title
                     : null;
+                final loading = MusicPlayerOpening.loading(
+                    entry: requested, title: requestedTitle, showHeader: false);
                 final saved = player.savedSession;
                 final pinned = saved != null &&
                     saved.offlineFingerprints.containsKey(saved.currentId);
@@ -5167,15 +5203,19 @@ class _MusicTvPlayer extends StatelessWidget {
                         state.mediaEvent.state == MediaState.error ||
                         (onDevice == null && state.videos.isEmpty))) {
                   return MusicSelectionNotice(
-                      fallback: _MusicPlaybackFailure(
-                          reason: player.playbackFailureReason,
-                          failure: player.recordingPlaybackFailure,
-                          showBackup: player.playbackFailureReason ==
-                                  PlaybackFailureReason
-                                      .temporaryStreamFailure &&
-                              PlayerCubit.supportsPlaybackBackup(
-                                  videos.firstOrNull),
-                          onRetry: () => playResult(player)));
+                      failuresOnly: true,
+                      fallback: state.isClosing ||
+                              state.mediaEvent.state == MediaState.error
+                          ? _MusicPlaybackFailure(
+                              reason: player.playbackFailureReason,
+                              failure: player.recordingPlaybackFailure,
+                              showBackup: player.playbackFailureReason ==
+                                      PlaybackFailureReason
+                                          .temporaryStreamFailure &&
+                                  PlayerCubit.supportsPlaybackBackup(
+                                      videos.firstOrNull),
+                              onRetry: () => playResult(player))
+                          : loading);
                 }
                 if (collectionQueue case final collection?) {
                   context.watch<AppCubit>();
@@ -5227,8 +5267,7 @@ class _MusicTvPlayer extends StatelessWidget {
                                     songTap: songTap,
                                     collectionDetail: collectionDetail));
                   }
-                  return Center(
-                      child: _SongOpeningProgress(title: requestedTitle));
+                  return loading;
                 }
                 if (state.isClosing ||
                     (state.videos.isEmpty && state.offlineVideos.isEmpty)) {
@@ -5274,12 +5313,11 @@ class _MusicTvPlayer extends StatelessWidget {
                 }
                 if (state.currentlyPlaying == null &&
                     state.offlineCurrentlyPlaying == null) {
-                  return Center(
-                    child: MusicSelectionNotice(
-                      fallback: PlayerRetryIndicator.visibleFor(state)
-                          ? const PlayerRetryIndicator()
-                          : _SongOpeningProgress(title: requestedTitle),
-                    ),
+                  return MusicSelectionNotice(
+                    failuresOnly: true,
+                    fallback: PlayerRetryIndicator.visibleFor(state)
+                        ? const Center(child: PlayerRetryIndicator())
+                        : loading,
                   );
                 }
                 return Stack(
@@ -5300,22 +5338,21 @@ class _MusicTvPlayer extends StatelessWidget {
   }
 }
 
-class _SongOpeningProgress extends StatelessWidget {
-  const _SongOpeningProgress({this.title});
+class _TvMusicSelectionScope extends StatelessWidget {
+  const _TvMusicSelectionScope({required this.child});
 
-  final String? title;
+  final Widget child;
 
   @override
   Widget build(BuildContext context) {
-    if (title == null) return const CircularProgressIndicator();
-    final label = AppLocalizations.of(context)!.musicSelectionLoading(title!);
-    return Semantics(
-      liveRegion: true,
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        const ExcludeSemantics(child: CircularProgressIndicator()),
-        const SizedBox(height: 12),
-        Text(label, textAlign: TextAlign.center),
-      ]),
+    final player = context.read<PlayerCubit>();
+    return MusicSelectionFeedback(
+      child: PopScope<void>(
+        onPopInvokedWithResult: (didPop, _) {
+          if (didPop) player.cancelPendingMusicSelection();
+        },
+        child: child,
+      ),
     );
   }
 }

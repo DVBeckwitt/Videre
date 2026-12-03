@@ -19,11 +19,13 @@ class _MusicTap {
   int? openingGeneration;
   bool committed = false;
   final _MusicRecordingBackup? backupAttempt;
+  final bool showOpeningPlayer;
+  final Route<dynamic>? openingRoute;
   _MusicRecordingBackup? offeredBackup;
   RecordingPlaybackFailure? failure;
 
   _MusicTap(this.owner, this.occurrence, this.play, this.isCurrent, this.scope,
-      this.backupAttempt);
+      this.backupAttempt, this.showOpeningPlayer, this.openingRoute);
 
   bool get current =>
       identical(this, owner._musicTap) &&
@@ -78,7 +80,11 @@ extension on PlayerCubit {
     tap.openingGeneration = null;
     if (_preparingSelectedSong) _abandonMusicSelection();
     musicSelectionFeedback.value = MusicSelectionStatus(tap.occurrence,
-        failed: true, failure: tap.failure, backup: tap.offeredBackup?.target);
+        failed: true,
+        showOpeningPlayer: tap.showOpeningPlayer,
+        openingRoute: tap.openingRoute,
+        failure: tap.failure,
+        backup: tap.offeredBackup?.target);
   }
 
   void _completeMusicTap(_MusicTap tap) {

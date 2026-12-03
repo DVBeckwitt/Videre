@@ -42,6 +42,9 @@ void retireMusicSelectionOnRouteDeparture(Route<dynamic>? route) {
   if (route != null) _routeDepartures[route]?.call();
 }
 
+/// A source route layered above the active player can present its own opening.
+abstract interface class MusicSelectionPlayerRoute {}
+
 Future<void> selectMusicRow(
   BuildContext context,
   MusicSelectionOccurrence occurrence,
@@ -50,15 +53,20 @@ Future<void> selectMusicRow(
   bool opensRoute = false,
 }) async {
   final route = ModalRoute.of(context);
+  final openingRoute =
+      !opensRoute && route is MusicSelectionPlayerRoute ? route : null;
   bool current() =>
       context.mounted &&
-      (opensRoute || isTv ? route?.isActive : route?.isCurrent) != false &&
+      (opensRoute || (isTv && openingRoute == null)
+              ? route?.isActive
+              : route?.isCurrent) !=
+          false &&
       isCurrent?.call() != false;
   if (!current()) return;
   final player = context.read<PlayerCubit?>();
   if (player != null) {
     return player.selectMusicOccurrence(occurrence, (ownsRequest) {
-      if (!opensRoute && !isTv && route != null) {
+      if (!opensRoute && (!isTv || openingRoute != null) && route != null) {
         final feedback = player.musicSelectionFeedback;
         void release() {
           if (identical(feedback.value?.occurrence, occurrence)) return;
@@ -70,7 +78,10 @@ Future<void> selectMusicRow(
         feedback.addListener(release);
       }
       return play(ownsRequest);
-    }, isCurrent: current);
+    },
+        isCurrent: current,
+        showOpeningPlayer: !opensRoute && !isTv && openingRoute == null,
+        openingRoute: openingRoute);
   }
   if (route == null) return play(current);
   final selection = _selectionFor(route);

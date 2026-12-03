@@ -11,6 +11,7 @@ import 'package:clipious/music/views/components/music_selection_feedback.dart';
 import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/player/models/flow_mini_geometry.dart';
 import 'package:clipious/player/models/flow_watch_layout.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/audio_player.dart';
 import 'package:clipious/player/views/components/expanded_player.dart';
@@ -119,6 +120,14 @@ class _PlayerState extends State<Player> {
 
   @override
   Widget build(BuildContext context) {
+    final player = context.read<PlayerCubit>();
+    return ValueListenableBuilder(
+      valueListenable: player.musicSelectionFeedback,
+      builder: (context, selection, _) => _buildPlayer(context, selection),
+    );
+  }
+
+  Widget _buildPlayer(BuildContext context, MusicSelectionStatus? selection) {
     var themeData = Theme.of(context);
     ColorScheme colors = themeData.colorScheme;
     AppLocalizations locals = AppLocalizations.of(context)!;
@@ -160,13 +169,20 @@ class _PlayerState extends State<Player> {
             isPip || fullScreen == FullScreenState.fullScreen;
         // Between songs the mounted Music surface can already display and
         // swipe its pending queue entry, before the decoder finishes opening.
-        final showOpeningSong =
-            openingSong != null && !isMusic && !isMini && !isFullScreen;
-        _updateMusicFocus((isMusic && showPlayer || showOpeningSong) &&
-            !isHidden &&
-            !isClosing &&
-            !isMini &&
-            !isFullScreen);
+        final openingEntry =
+            context.select((PlayerCubit value) => value.openingMusicEntry);
+        final selectedOpeningEntry = context
+            .select((PlayerCubit value) => value.selectedMusicOpeningEntry);
+        final showSelection =
+            selection?.showOpeningPlayer == true && !isFullScreen;
+        final showOpeningSong = showSelection ||
+            (openingSong != null && !isMusic && !isMini && !isFullScreen);
+        _updateMusicFocus(showSelection ||
+            ((isMusic && showPlayer || showOpeningSong) &&
+                !isHidden &&
+                !isClosing &&
+                !isMini &&
+                !isFullScreen));
         final double aspectRatio =
             context.select((PlayerCubit value) => value.state.aspectRatio);
         final deviceType = getDeviceType();
@@ -882,7 +898,7 @@ class _PlayerState extends State<Player> {
                       child: ExcludeFocus(
                           excluding: showOpeningSong || suppressMini,
                           child: IgnorePointer(
-                            ignoring: suppressMini,
+                            ignoring: showOpeningSong || suppressMini,
                             child: Listener(
                               // Flutter can call onEnd for an accepted gesture
                               // that the platform cancels mid-pull.
@@ -895,26 +911,23 @@ class _PlayerState extends State<Player> {
                   if (showOpeningSong)
                     Positioned.fill(
                       child: BlockSemantics(
-                        child: MusicPlayerOpening(
-                          onBack: cubit.showMiniPlayer,
+                        child: MusicPlayerOpening.loading(
+                          entry: showSelection
+                              ? selectedOpeningEntry ??
+                                  selection!.occurrence.entry
+                              : openingEntry,
+                          title: showSelection
+                              ? selection!.occurrence.title
+                              : openingSong,
+                          onBack: showSelection
+                              ? cubit.dismissMusicOpeningPlayer
+                              : cubit.showMiniPlayer,
                           backFocus: _minimizeMusicFocus,
-                          child: SingleChildScrollView(
-                            child: Column(
-                                mainAxisSize: MainAxisSize.min,
-                                children: [
-                                  Semantics(
-                                    header: true,
-                                    child: Text(openingSong,
-                                        textAlign: TextAlign.center),
-                                  ),
-                                  const SizedBox(height: 16),
-                                  const CircularProgressIndicator(),
-                                ]),
-                          ),
                         ),
                       ),
                     ),
-                  if (!showPlayer &&
+                  if (!showOpeningSong &&
+                      !showPlayer &&
                       isMini &&
                       !isClosing &&
                       !isFullScreen &&
@@ -927,7 +940,8 @@ class _PlayerState extends State<Player> {
                           top: false,
                           child: MusicSelectionNotice(compact: true)),
                     ),
-                  if (tuckedSide != null &&
+                  if (!showOpeningSong &&
+                      tuckedSide != null &&
                       miniBounds != null &&
                       !miniBounds.isEmpty &&
                       !isClosing)

@@ -97,7 +97,9 @@ class _MainScreenState extends State<MainScreen> {
           ? getFractionOfAvailableSpace(context, tabletMiniPlayerFraction)
           : const Size(0, 0);
       var colors = Theme.of(context).colorScheme;
-      final podcasts = context.read<PlayerCubit>().podcasts;
+      final player = context.read<PlayerCubit>();
+      final podcasts = player.podcasts;
+      final musicSelection = player.musicSelectionFeedback;
       final keyboardInset = MediaQuery.viewInsetsOf(context).bottom;
       final slimMusicNavigation = context.select((SettingsCubit? cubit) =>
           cubit?.state.musicLayout.slimNavigation ?? false);
@@ -112,8 +114,10 @@ class _MainScreenState extends State<MainScreen> {
                 statusBarColor: colors.surface,
                 systemNavigationBarColor: colors.surface),
         child: ListenableBuilder(
-          listenable: Listenable.merge([podcasts, _musicDock]),
+          listenable: Listenable.merge([podcasts, _musicDock, musicSelection]),
           builder: (context, _) {
+            final openingMusic =
+                musicSelection.value?.showOpeningPlayer == true;
             final docked = deviceType == DeviceType.phone && _musicDock.active;
             final miniSuppressed = docked &&
                 keyboardInset > 0 &&
@@ -149,12 +153,15 @@ class _MainScreenState extends State<MainScreen> {
                           bottom: docked ? navigationInset + keyboardInset : 0,
                           right: playerHorizontalPosition.width,
                           child: SafeArea(child: const PlayerPlaceHolder())),
-                    if (!podcasts.active)
+                    if (!podcasts.active || openingMusic)
                       Player(constraints.maxHeight,
                           key: const ValueKey('main-player'),
                           navigationInset: navigationInset,
                           suppressMini: miniSuppressed),
-                    if (podcasts.active && !globalLoading && !miniSuppressed)
+                    if (podcasts.active &&
+                        !openingMusic &&
+                        !globalLoading &&
+                        !miniSuppressed)
                       Positioned(
                           left: playerHorizontalPosition.width,
                           right: playerHorizontalPosition.width,

@@ -65,6 +65,7 @@ import 'music_track_details.dart';
 import 'music_file_sharing.dart';
 import 'music_passage_bookmarks_sheet.dart';
 import 'music_song_operation.dart';
+import 'music_selection_row.dart';
 import 'music_ringtone.dart';
 
 final _catalogSongId = RegExp(r'^[A-Za-z0-9_-]{11}$');
@@ -1312,30 +1313,53 @@ class MusicLibraryActions extends StatefulWidget {
           preview ? null : locals.musicRadioTitle(song.musicMetadata!.title);
       final keepMounted = !preview && player.isCurrentMusicSongRadioSeed(song);
       ({Video song, bool Function() isCurrent})? fullSong;
-      final songs = await showDialog<List<Video>>(
-          context: context,
-          useRootNavigator: false,
-          builder: (_) => MusicSongOperation(
-              song: song,
-              player: player,
-              preview: preview,
-              isSessionCurrent: () => session.isCurrent,
-              isCurrent: operationCurrent,
-              sessionChanges: session.app.stream,
-              startCurrentRadio: keepMounted
-                  ? (isCurrent) => player.startCurrentMusicSongRadio(song,
-                      queueTitle: radioTitle!, isCurrent: isCurrent)
-                  : null,
-              previewSaveAction: (song, isCurrent) => _PreviewSaveAction(
-                  key: ObjectKey(song),
-                  session: session,
-                  entry: MusicLibraryEntry.song(song),
-                  isCurrent: isCurrent),
-              onPlayFullSong: preview
-                  ? (selected, isCurrent) {
-                      fullSong = (song: selected, isCurrent: isCurrent);
-                    }
-                  : null));
+      final operation = MusicSongOperation(
+          song: song,
+          player: player,
+          preview: preview,
+          isSessionCurrent: () => session.isCurrent,
+          isCurrent: operationCurrent,
+          sessionChanges: session.app.stream,
+          startCurrentRadio: keepMounted
+              ? (isCurrent) async {
+                  final result = await player.startCurrentMusicSongRadio(song,
+                      queueTitle: radioTitle!, isCurrent: isCurrent);
+                  if (result == MusicSongRadioResult.started &&
+                      session.isCurrent &&
+                      !player.isClosed &&
+                      player.isCurrentMusicSongRadioSeed(song) &&
+                      player.state.isMini) {
+                    player.showBigPlayer();
+                  }
+                  return result;
+                }
+              : null,
+          previewSaveAction: (song, isCurrent) => _PreviewSaveAction(
+              key: ObjectKey(song),
+              session: session,
+              entry: MusicLibraryEntry.song(song),
+              isCurrent: isCurrent),
+          onPlayFullSong: preview
+              ? (selected, isCurrent) {
+                  fullSong = (song: selected, isCurrent: isCurrent);
+                }
+              : null);
+      final result = preview
+          ? showDialog<List<Video>>(
+              context: context,
+              useRootNavigator: false,
+              builder: (_) => operation)
+          : Navigator.of(context, rootNavigator: !isTv)
+              .push(MaterialPageRoute<List<Video>>(
+                  builder: (_) => MultiBlocProvider(
+                        providers: [
+                          BlocProvider.value(value: session.app),
+                          BlocProvider.value(value: player.settings),
+                          BlocProvider.value(value: player),
+                        ],
+                        child: operation,
+                      )));
+      final songs = await result;
       if (fullSong case final request?) {
         if (!navigator.mounted ||
             source?.isCurrent == false ||
@@ -1374,8 +1398,19 @@ class MusicLibraryActions extends StatefulWidget {
       if (inPlayer && isTv) {
         await player.playVideo(songs,
             queueTitle: radioTitle, audio: true, fromMusic: true);
-      } else {
+      } else if (isTv) {
         await MusicScreen.playTracks(context, songs, queueTitle: radioTitle);
+      } else {
+        await selectMusicRow(
+            context,
+            MusicSelectionOccurrence(
+                source: _LibraryAction.radio,
+                id: playbackQueueId(song),
+                title: song.musicMetadata!.title,
+                entry: song),
+            (_) =>
+                MusicScreen.playTracks(context, songs, queueTitle: radioTitle),
+            isCurrent: () => session.isCurrent);
       }
     } else if (action == _LibraryAction.startMix) {
       await MusicScreen.playSeededMix(context, videos.single,

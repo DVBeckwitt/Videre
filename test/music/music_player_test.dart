@@ -58,6 +58,7 @@ import 'package:clipious/music/views/components/music_mini_player.dart';
 import 'package:clipious/music/views/components/music_playback_artwork.dart';
 import 'package:clipious/music/views/components/music_player.dart';
 import 'package:clipious/music/views/components/music_player_artwork.dart';
+import 'package:clipious/music/views/components/music_player_background.dart';
 import 'package:clipious/music/views/components/music_player_scrubber.dart';
 import 'package:clipious/music/views/components/music_word_timed_lyric_line.dart';
 import 'package:clipious/music/views/screens/music.dart';
@@ -366,6 +367,7 @@ class _Player extends TestPlayerCubit {
   Future<void>? switching;
   int playlistRetries = 0;
   final localQueueRequests = <List<LocalMusicTrack>>[];
+  Future<void>? localQueueStartup;
   final offlineSelections = <List<DownloadedVideo>>[];
   final musicPlayRequests = <List<Video>>[];
   Object? playlistError;
@@ -462,6 +464,7 @@ class _Player extends TestPlayerCubit {
       bool songTap = false,
       bool collectionDetail = false}) async {
     localQueueRequests.add(List.of(tracks));
+    if (localQueueStartup case final startup?) await startup;
   }
 
   @override
@@ -651,16 +654,17 @@ void main() {
 
   testWidgets('full player shows the selected occurrence and keeps transport',
       (tester) async {
-    const occurrence =
-        MusicSelectionOccurrence(source: 'queue', id: 'next#2', title: 'Next');
+    final occurrence = player.musicQueueSelectionOccurrence(next);
     await pump(tester);
     final locals =
         AppLocalizations.of(tester.element(find.byType(MusicPlayer)))!;
-    player.musicSelectionFeedback.value =
-        const MusicSelectionStatus(occurrence);
+    player.musicSelectionFeedback.value = MusicSelectionStatus(occurrence);
     await tester.pump();
+    final ring = find.byKey(const ValueKey('music-player-loading-ring'));
+    expect(ring, findsOneWidget);
     expect(find.bySemanticsLabel(locals.musicSelectionLoading('Next')),
         findsOneWidget);
+    expect(find.text(locals.musicSelectionLoading('Next')), findsNothing);
     expect(
         tester
             .widget<Text>(find.byKey(const ValueKey('music-player-title')))
@@ -672,8 +676,9 @@ void main() {
     expect(player.state.mediaCommand?.type, MediaCommandType.play);
     expect(player.state.currentlyPlaying, song);
     player.musicSelectionFeedback.value =
-        const MusicSelectionStatus(occurrence, failed: true);
+        MusicSelectionStatus(occurrence, failed: true);
     await tester.pump();
+    expect(ring, findsNothing);
     expect(find.byTooltip(locals.retry), findsOneWidget);
     expect(find.text(locals.musicSelectionFailed('Next')), findsOneWidget);
   });
@@ -787,6 +792,65 @@ void main() {
     final progress = tester.widget<LinearProgressIndicator>(
         find.byKey(const ValueKey('music-mini-progress')));
     expect(progress.color, ThemePalette.classicDark.onPrimaryContainer);
+  });
+
+  testWidgets('opening a song uses the same saved appearance as Now Playing',
+      (tester) async {
+    await tester.runAsync(() => MusicPlayerBackground.gradient.save(db));
+    await pump(tester,
+        disableAnimations: true,
+        child: const MusicPlayerOpening.loading(entry: next));
+
+    final ring = find.byKey(const ValueKey('music-player-loading-ring'));
+    final cover = find.byKey(const ValueKey('music-player-opening-artwork'));
+    final backdrop =
+        find.byKey(const ValueKey('music-player-artwork-background'));
+    expect(
+        Theme.of(tester.element(ring)).colorScheme, ThemePalette.classicDark);
+    final indicator = tester.widget<CircularProgressIndicator>(ring);
+    expect(indicator.color, ThemePalette.classicDark.onPrimaryContainer);
+    expect(indicator.value, isNotNull,
+        reason: 'Reduced motion keeps a visible, stationary loading ring.');
+    final locals = AppLocalizations.of(tester.element(ring))!;
+    expect(find.bySemanticsLabel(locals.musicSelectionLoading('Next')),
+        findsOneWidget);
+    expect(
+        tester.widget<ClipRRect>(cover).borderRadius, isNot(BorderRadius.zero));
+    expect(tester.widget<MusicPlayerBackgroundView>(backdrop).style,
+        MusicPlayerBackground.gradient);
+    final backdropArt = find.descendant(
+        of: backdrop, matching: find.byType(MusicPlaybackArtwork));
+    expect(tester.widget<MusicPlaybackArtwork>(backdropArt).video, same(next));
+    expect(find.byKey(const ValueKey('music-player-play')), findsNothing);
+
+    await tester.runAsync(() async {
+      await settings.setThemePalette(ThemePalette.neutral);
+      await MusicPlayerBackground.solid.save(db);
+      await MusicCoverCorners.square.save(db);
+    });
+    await tester.pump();
+    final openingColors = Theme.of(tester.element(ring)).colorScheme;
+    expect(openingColors.surface, const Color(0xff121212));
+    expect(backdrop, findsNothing);
+    expect(tester.widget<ClipRRect>(cover).borderRadius, BorderRadius.zero);
+
+    await player.seed(player.state.copyWith(currentlyPlaying: next));
+    player.setEvent(const MediaEvent(state: MediaState.buffering));
+    await pump(tester);
+    final play = find.byKey(const ValueKey('music-player-play'));
+    expect(Theme.of(tester.element(play)).colorScheme, openingColors);
+    expect(
+        tester
+            .widget<MusicPlayerArtwork>(find.byType(MusicPlayerArtwork))
+            .video,
+        same(next));
+    expect(backdrop, findsNothing);
+    expect(tester.widget<CircularProgressIndicator>(ring).value, isNull);
+    expect(tester.getCenter(ring), tester.getCenter(play));
+    player.setEvent(const MediaEvent(state: MediaState.ready));
+    await tester.pump();
+    await tester.pump();
+    expect(ring, findsNothing);
   });
 
   testWidgets(
@@ -2330,6 +2394,58 @@ void main() {
     expect(player.localQueueRequests, isEmpty);
   });
 
+  for (final tv in [false, true]) {
+    testWidgets(
+        'Back from a pending device album song keeps its source and playback on ${tv ? 'TV' : 'phone'}',
+        (tester) async {
+      final previousTv = app_main.isTv;
+      app_main.isTv = tv;
+      addTearDown(() => app_main.isTv = previousTv);
+      final tracks = await seedDeviceQueue(tester, albumKey: 'a' * 64);
+      final playing = player.state.offlineCurrentlyPlaying;
+      final startup = Completer<void>();
+      player.localQueueStartup = startup.future;
+      await pump(tester,
+          size: tv ? const Size(960, 640) : const Size(390, 844),
+          child: MusicPlayer(television: tv));
+      final source = find.byKey(const ValueKey('music-playing-source'));
+      await tester.tap(source);
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      final row = find.widgetWithText(ListTile, tracks.last.title);
+      final route = ModalRoute.of(tester.element(row));
+      await tester.ensureVisible(row);
+      await tester.tap(row);
+      await tester.pump();
+      final opening = find.byType(MusicPlayerOpening);
+      expect(
+          find.descendant(of: opening, matching: find.text(tracks.last.title)),
+          findsOneWidget);
+      expect(
+          find.descendant(
+              of: opening,
+              matching:
+                  find.byKey(const ValueKey('music-player-loading-ring'))),
+          findsOneWidget);
+      expect(player.localQueueRequests, hasLength(1));
+      expect(startup.isCompleted, isFalse);
+      expect(player.state.offlineCurrentlyPlaying, same(playing));
+
+      await pressAndroidBack(tester);
+      expect(opening, findsNothing);
+      expect(ModalRoute.of(tester.element(row)), same(route));
+      expect(route!.isCurrent, isTrue);
+      expect(player.musicSelectionFeedback.value, isNull);
+      startup.complete();
+      await tester.pumpAndSettle();
+      expect(row.hitTestable(), findsOneWidget);
+      expect(player.state.offlineCurrentlyPlaying, same(playing));
+      await pressAndroidBack(tester);
+      expect(source.hitTestable(), findsOneWidget);
+    });
+  }
+
   testWidgets(
       'music video lookup skips download-only, offline and device songs',
       (tester) async {
@@ -2401,6 +2517,17 @@ void main() {
       final title = find.descendant(
           of: opening, matching: find.text(queue.last.musicMetadata!.title));
       expect(title, findsOneWidget);
+      expect(
+          find.descendant(
+              of: opening,
+              matching: find.text(queue.last.musicMetadata!.artist)),
+          findsOneWidget);
+      final cover = find.byKey(const ValueKey('music-player-opening-artwork'));
+      final selectedArtwork = find.descendant(
+          of: cover, matching: find.byType(MusicPlaybackArtwork));
+      expect(
+          tester.widget<MusicPlaybackArtwork>(selectedArtwork).video?.videoId,
+          queue.last.videoId);
       if (long) {
         final paragraph = tester.renderObject<RenderParagraph>(title);
         expect(paragraph.didExceedMaxLines, isFalse);
@@ -2415,7 +2542,8 @@ void main() {
         final lastGlyph = paragraph.localToGlobal(last.last.toRect().center);
         expect(tester.getRect(opening).contains(lastGlyph), isTrue);
       }
-      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-player-loading-ring')),
+          findsOneWidget);
       expect(find.byKey(const ValueKey('music-player-play')), findsNothing);
 
       BackButtonInterceptor.add(player.handleBackButton,

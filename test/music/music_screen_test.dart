@@ -4,6 +4,7 @@ import 'dart:ui'
     show PointerDeviceKind, SemanticsAction, SemanticsRole, TextBox;
 
 import 'package:auto_route/auto_route.dart' show AutoRoute, DeepLink;
+import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/content_filter/community_filter_widgets.dart';
@@ -40,6 +41,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/services/music_offline_lyrics.dart';
 import 'package:clipious/music/services/music_online_recents.dart';
+import 'package:clipious/music/views/components/music_player.dart';
 import 'package:clipious/music/views/components/music_playlist_recommendation_toggle.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
@@ -55,6 +57,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_session.dart';
+import 'package:clipious/player/views/components/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_load_session.dart';
@@ -3357,18 +3360,24 @@ void main() {
         builder: (_) => MusicScreen(videoId: second.videoId))));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
+    final loadingRing = find.descendant(
+        of: find.byType(MusicPlayerOpening),
+        matching: find.byKey(const ValueKey('music-player-loading-ring')));
+    expect(loadingRing, findsOneWidget);
     catalog.song.complete(second);
     await tester.pump();
     player.musicSelectionFailureRevision.value++;
     player.pendingSelections.single.complete();
     await tester.pumpAndSettle();
     expect(find.text('Retry'), findsOneWidget);
+    expect(loadingRing, findsNothing);
     expect(find.text('Origin'), findsNothing);
     expect(player.state.currentlyPlaying?.videoId, first.videoId);
     expect(player.state.isPlaying, isTrue);
     expect(player.state.isMini, isTrue);
     await tester.tap(find.text('Retry'));
     await tester.pump();
+    expect(loadingRing, findsOneWidget);
     expect(player.calls, hasLength(2));
     player.commitSelection(player.calls.last.videos, 0);
     player.pendingSelections.last.complete();
@@ -4480,6 +4489,74 @@ void main() {
     expect(tester.takeException(), isNull);
     expect(player.state.currentQueueId, second.videoId);
     expect(catalog.searches, ['songs']);
+  });
+
+  testWidgets(
+      'search taps open Now playing immediately and Back cancels the pending song',
+      (tester) async {
+    player.holdSelections = true;
+    await show(tester,
+        screen: const Scaffold(
+            body: Stack(children: [
+          MusicScreen(initialQuery: 'songs'),
+          Player(600),
+        ])));
+    catalog.responses.single.complete([first, second]);
+    await tester.pumpAndSettle();
+    final opening = find.byType(MusicPlayerOpening);
+    final ring = find.byKey(const ValueKey('music-player-loading-ring'));
+    expect(opening, findsNothing);
+
+    await tester.tap(find.text(first.title));
+    await tester.pump();
+    expect(player.pendingSelections.single.isCompleted, isFalse);
+    expect(player.state.currentQueueId, isNull);
+    expect(find.descendant(of: opening, matching: find.text(first.title)),
+        findsOneWidget);
+    expect(find.descendant(of: opening, matching: ring), findsOneWidget);
+    expect(find.text('Loading ${first.title}…').hitTestable(), findsNothing);
+
+    await tester
+        .tap(find.descendant(of: opening, matching: find.byTooltip('Back')));
+    await tester.pump();
+    expect(opening, findsNothing);
+    expect(player.musicSelectionFeedback.value, isNull);
+    await tester.tap(find.text(second.title));
+    await tester.pump();
+    expect(player.pendingSelections, hasLength(2));
+    player.pendingSelections.first
+        .completeError(StateError('Cancelled selection'));
+    await tester.pump();
+    expect(find.descendant(of: opening, matching: find.text(second.title)),
+        findsOneWidget);
+    expect(find.descendant(of: opening, matching: ring), findsOneWidget);
+    expect(player.musicSelectionFeedback.value?.failed, isFalse);
+    expect(player.state.currentQueueId, isNull);
+
+    player.pendingSelections.last.completeError(StateError('Playback failed'));
+    await tester.pump();
+    expect(find.descendant(of: opening, matching: ring), findsNothing);
+    final retry =
+        find.descendant(of: opening, matching: find.byTooltip('Retry'));
+    await tester.tap(retry);
+    await tester.pump();
+    expect(player.pendingSelections, hasLength(3));
+    expect(player.calls.last.videos.single.videoId, second.videoId);
+    expect(find.descendant(of: opening, matching: ring), findsOneWidget);
+    BackButtonInterceptor.add(player.handleBackButton,
+        name: 'miniPlayer', zIndex: 2, ifNotYetIntercepted: true);
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+        SystemChannels.navigation.name,
+        SystemChannels.navigation.codec
+            .encodeMethodCall(const MethodCall('popRoute')),
+        null);
+    await tester.pump();
+    expect(player.musicSelectionFeedback.value, isNull);
+    player.pendingSelections.last.complete();
+    await tester.pump();
+    expect(opening, findsNothing);
+    expect(player.state.currentQueueId, isNull);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets('search row and overflow Play both play only the chosen result',

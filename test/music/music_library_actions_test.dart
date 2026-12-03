@@ -24,13 +24,16 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
+import 'package:clipious/music/views/components/music_player.dart';
 import 'package:clipious/music/views/components/music_playback_artwork.dart';
 import 'package:clipious/music/views/components/music_recommendation_collection.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/playback_queue.dart';
+import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/models/named_music_queue.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -250,7 +253,7 @@ class _SongOperationCatalog extends MusicCatalogService {
     Completer<MusicTrack> result,
     VideoLoadObserver observer,
   })>[];
-  final related = Completer<List<MusicTrack>>();
+  var related = Completer<List<MusicTrack>>();
   bool Function()? radioIsCurrent;
   List<String>? seeds;
 
@@ -358,6 +361,8 @@ void main() {
   TestSettingsCubit? settings;
   _PlaybackPlayer? player;
 
+  // Player teardown awaits this shared queue after the widget clock stops.
+  setUpAll(() => PlaybackSessionPersistence.pendingWrites);
   setUp(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(const MethodChannel('videre/recommendations'),
@@ -823,6 +828,11 @@ void main() {
     await tester.tap(find.text('Start related radio'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
+    final opening = find.byType(MusicPlayerOpening);
+    expect(opening, findsOneWidget);
+    expect(tester.widget<MusicPlayerOpening>(opening).entry?.videoId,
+        first.videoId);
+    expect(find.byType(AlertDialog), findsNothing);
   }
 
   Future<void> waitForBookmark(
@@ -1100,6 +1110,42 @@ void main() {
         [first.videoId, ...matches.take(6).map((track) => track.videoId)]);
   });
 
+  testWidgets('radio from a nested music page opens above the mini player',
+      (tester) async {
+    final catalog = useSongOperationCatalog();
+    final initial = mountedRadioPlaylist(playing: false).copyWith(isMini: true);
+    final nested = GlobalKey<NavigatorState>();
+    final current = await showSongActions(tester,
+        initial: initial,
+        body: (_) => Stack(children: [
+              Navigator(
+                  key: nested,
+                  onGenerateRoute: (_) => MaterialPageRoute<void>(
+                      builder: (_) =>
+                          Scaffold(body: songRow(initial.currentlyPlaying!)))),
+              const Align(
+                  alignment: Alignment.bottomCenter,
+                  child: Text('Mini player')),
+            ]));
+    await openRadio(tester);
+    final opening = tester.element(find.byType(MusicPlayerOpening));
+    expect(ModalRoute.of(opening)?.navigator,
+        same(Navigator.of(opening, rootNavigator: true)));
+    expect(ModalRoute.of(opening)?.navigator, isNot(same(nested.currentState)));
+    expect(find.text('Mini player').hitTestable(), findsNothing);
+    expect(current.state, same(initial));
+
+    catalog.related
+        .complete(const [MusicTrack(videoId: 'related0001', title: 'Related')]);
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicPlayerOpening), findsNothing);
+    expect(current.state.isMini, isFalse);
+    expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+    expect(current.state.isPlaying, isFalse);
+    expect(current.state.position, initial.position);
+    expect(current.state.playQueue, ['related0001']);
+  });
+
   for (final playing in [true, false]) {
     testWidgets('Now Playing starts radio with playing=$playing at 37 seconds',
         (tester) async {
@@ -1151,7 +1197,7 @@ void main() {
     final current = await showSongActions(tester,
         initial: initial, body: (_) => songRow(initial.currentlyPlaying!));
     await openRadio(tester);
-    await tester.tap(find.text('Cancel'));
+    await tester.tap(find.byTooltip('Back'));
     await tester.pumpAndSettle();
     expect(catalog.radioIsCurrent!(), isFalse);
     catalog.related
@@ -1216,6 +1262,10 @@ void main() {
       final initial = mountedRadioPlaylist(playing: false);
       final current = await showSongActions(tester,
           initial: initial, body: (_) => songRow(initial.currentlyPlaying!));
+      current.musicSelectionFeedback.value = const MusicSelectionStatus(
+          MusicSelectionOccurrence(
+              source: 'other', id: 'earlier', title: 'Earlier song'),
+          failed: true);
       await openRadio(tester);
 
       if (failed) {
@@ -1231,6 +1281,23 @@ void main() {
           findsOneWidget);
       expect(current.calls, isEmpty);
       expect(current.state, same(initial));
+      catalog.related = Completer<List<MusicTrack>>();
+      await tester.tap(find.text('Retry'));
+      await tester.pump();
+      expect(
+          tester
+              .widget<MusicPlayerOpening>(find.byType(MusicPlayerOpening))
+              .entry
+              ?.videoId,
+          first.videoId);
+      catalog.related.complete(
+          const [MusicTrack(videoId: 'related0001', title: 'Related')]);
+      await tester.pumpAndSettle();
+      expect(find.byType(MusicPlayerOpening), findsNothing);
+      expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+      expect(current.state.isPlaying, isFalse);
+      expect(current.state.position, initial.position);
+      expect(current.state.playQueue, ['related0001']);
     });
   }
 

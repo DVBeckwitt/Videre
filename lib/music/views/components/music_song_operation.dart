@@ -5,6 +5,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
+import 'package:clipious/music/views/components/music_player.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/states/player.dart';
@@ -291,6 +292,15 @@ class _MusicSongOperationState extends State<MusicSongOperation>
     return false;
   }
 
+  void _retryRadio() {
+    if ((!_failed && !_empty) || !_continueOperation()) return;
+    setState(() {
+      _failed = false;
+      _empty = false;
+    });
+    unawaited(_run());
+  }
+
   void _movePreview(int offset) {
     final next = _songIndex + offset;
     if (!_continueOperation() || next < 0 || next >= _songs.length) return;
@@ -475,66 +485,68 @@ class _MusicSongOperationState extends State<MusicSongOperation>
             unawaited(_close());
           }
         },
-        child: AlertDialog(
-          title: Text(widget.preview
-              ? locals.musicPreviewSong
-              : locals.musicRadioStart),
-          content: widget.preview
-              ? _previewContent(context, locals)
-              : Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(widget.song.musicMetadata!.title),
-                  const SizedBox(height: 12),
-                  if (_failed)
-                    Text(locals.musicRadioUnavailable)
-                  else if (_empty)
-                    Text(locals.musicRadioEmpty)
-                  else
-                    CircularProgressIndicator(
-                        semanticsLabel: locals.musicRadioStart),
-                ]),
-          actions: [
-            if (widget.preview && _songs.length > 1) ...[
-              IconButton(
-                tooltip: locals.musicPreviewPrevious,
-                onPressed: _songIndex > 0 ? () => _movePreview(-1) : null,
-                icon: const BackButtonIcon(),
+        child: !widget.preview
+            ? _radioPlayer(locals)
+            : AlertDialog(
+                title: Text(locals.musicPreviewSong),
+                content: _previewContent(context, locals),
+                actions: [
+                  if (_songs.length > 1) ...[
+                    IconButton(
+                      tooltip: locals.musicPreviewPrevious,
+                      onPressed: _songIndex > 0 ? () => _movePreview(-1) : null,
+                      icon: const BackButtonIcon(),
+                    ),
+                    IconButton(
+                      tooltip: locals.musicPreviewNext,
+                      onPressed: _songIndex < _songs.length - 1
+                          ? () => _movePreview(1)
+                          : null,
+                      icon: Icon(
+                        Directionality.of(context) == TextDirection.ltr
+                            ? Icons.arrow_forward
+                            : Icons.arrow_back,
+                      ),
+                    ),
+                  ],
+                  if (saveAction != null)
+                    saveAction(
+                        song,
+                        () =>
+                            _current &&
+                            _previewSelectionRevision == selection &&
+                            identical(_currentSong, song)),
+                  if (widget.onPlayFullSong != null)
+                    TextButton(
+                      onPressed: _cancelled ? null : _playFullSong,
+                      child: Text(locals.musicPlayFullSong),
+                    ),
+                  TextButton(
+                    autofocus: true,
+                    onPressed: () => unawaited(_close()),
+                    child: Text(_previewState != _PreviewState.loading
+                        ? material.closeButtonLabel
+                        : material.cancelButtonLabel),
+                  ),
+                ],
               ),
-              IconButton(
-                tooltip: locals.musicPreviewNext,
-                onPressed: _songIndex < _songs.length - 1
-                    ? () => _movePreview(1)
-                    : null,
-                icon: Icon(
-                  Directionality.of(context) == TextDirection.ltr
-                      ? Icons.arrow_forward
-                      : Icons.arrow_back,
-                ),
-              ),
-            ],
-            if (saveAction != null)
-              saveAction(
-                  song,
-                  () =>
-                      _current &&
-                      _previewSelectionRevision == selection &&
-                      identical(_currentSong, song)),
-            if (widget.preview && widget.onPlayFullSong != null)
-              TextButton(
-                onPressed: _cancelled ? null : _playFullSong,
-                child: Text(locals.musicPlayFullSong),
-              ),
-            TextButton(
-              autofocus: true,
-              onPressed: () => unawaited(_close()),
-              child: Text(_failed ||
-                      _empty ||
-                      (widget.preview && _previewState != _PreviewState.loading)
-                  ? material.closeButtonLabel
-                  : material.cancelButtonLabel),
-            ),
-          ],
-        ),
       ),
+    );
+  }
+
+  Widget _radioPlayer(AppLocalizations locals) {
+    void back() => unawaited(_close());
+    if (!_failed && !_empty) {
+      return MusicPlayerOpening.loading(entry: widget.song, onBack: back);
+    }
+    return MusicPlayerOpening(
+      onBack: back,
+      showSelectionNotice: false,
+      child: Column(mainAxisSize: MainAxisSize.min, children: [
+        Text(widget.song.musicMetadata!.title),
+        Text(_failed ? locals.musicRadioUnavailable : locals.musicRadioEmpty),
+        TextButton(onPressed: _retryRadio, child: Text(locals.retry)),
+      ]),
     );
   }
 }

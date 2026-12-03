@@ -398,7 +398,8 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
                           final occurrence = MusicSelectionOccurrence(
                               source: 'offline-downloads',
                               id: id,
-                              title: song.title);
+                              title: song.title,
+                              entry: file.download);
                           final seconds = file.download.lengthSeconds;
                           final selecting = _selection.active;
                           final selected = _selection.contains(id);

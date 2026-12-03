@@ -684,7 +684,8 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
       MusicSelectionOccurrence(
           source: ('library-songs', _filter),
           id: entry.id,
-          title: entry.displayTitle);
+          title: entry.displayTitle,
+          entry: entry.toVideo());
 
   Widget _bookmarkTitle(MusicLibraryEntry? entry, Widget title) {
     if (entry == null) return title;

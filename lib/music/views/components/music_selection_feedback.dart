@@ -63,10 +63,15 @@ void showMusicSelectionRecovery(
 
 /// The requested song can change while transport still controls the active song.
 class MusicSelectionNotice extends StatelessWidget {
-  const MusicSelectionNotice({super.key, this.fallback, this.compact = false});
+  const MusicSelectionNotice(
+      {super.key,
+      this.fallback,
+      this.compact = false,
+      this.failuresOnly = false});
 
   final Widget? fallback;
   final bool compact;
+  final bool failuresOnly;
 
   @override
   Widget build(BuildContext context) {
@@ -76,7 +81,9 @@ class MusicSelectionNotice extends StatelessWidget {
     return ValueListenableBuilder(
       valueListenable: player.musicSelectionFeedback,
       builder: (context, selection, _) {
-        if (selection == null) return fallback ?? const SizedBox.shrink();
+        if (selection == null || (failuresOnly && !selection.failed)) {
+          return fallback ?? const SizedBox.shrink();
+        }
         final label = musicSelectionStatusLabel(locals, selection);
         final failure = selection.failure;
         final backup = selection.backup;

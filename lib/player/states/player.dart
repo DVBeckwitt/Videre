@@ -4831,6 +4831,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   bool handleBackButton(bool stopDefaultButtonEvent, RouteInfo info) {
+    if (musicSelectionFeedback.value?.showOpeningPlayer == true) {
+      dismissMusicOpeningPlayer();
+      return true;
+    }
     cancelPendingMusicSelection();
     if (state.fullScreenState == FullScreenState.fullScreen) {
       setFullScreen(FullScreenState.notFullScreen);
@@ -6392,12 +6396,20 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   /// Publish the tapped occurrence before route resolution or decoder work.
   Future<void> selectMusicOccurrence(MusicSelectionOccurrence occurrence,
           Future<void> Function(bool Function() current) play,
-          {bool Function()? isCurrent}) =>
-      _selectMusicOccurrence(occurrence, play, isCurrent: isCurrent);
+          {bool Function()? isCurrent,
+          bool showOpeningPlayer = false,
+          Route<dynamic>? openingRoute}) =>
+      _selectMusicOccurrence(occurrence, play,
+          isCurrent: isCurrent,
+          showOpeningPlayer: showOpeningPlayer,
+          openingRoute: openingRoute);
 
   Future<void> _selectMusicOccurrence(MusicSelectionOccurrence occurrence,
       Future<void> Function(bool Function() current) play,
-      {bool Function()? isCurrent, _MusicRecordingBackup? backupAttempt}) {
+      {bool Function()? isCurrent,
+      _MusicRecordingBackup? backupAttempt,
+      bool showOpeningPlayer = false,
+      Route<dynamic>? openingRoute}) {
     final scope = _playbackSessionScope;
     if (scope == null || isCurrent?.call() == false) return Future.value();
     final pending = _musicTap;
@@ -6409,11 +6421,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     _cancelMusicSelection(keepEndWait: true);
     _musicSelectionBackupRevision = null;
-    final tap = _musicTap =
-        _MusicTap(this, occurrence, play, isCurrent, scope, backupAttempt);
+    final tap = _musicTap = _MusicTap(this, occurrence, play, isCurrent, scope,
+        backupAttempt, showOpeningPlayer, openingRoute);
     _preparingSelectedSong = true;
     _observeMusicSelectionSession();
-    musicSelectionFeedback.value = MusicSelectionStatus(occurrence);
+    musicSelectionFeedback.value = MusicSelectionStatus(occurrence,
+        showOpeningPlayer: showOpeningPlayer, openingRoute: openingRoute);
     unawaited(_runMusicTap(tap));
     return tap.done.future;
   }
@@ -6430,7 +6443,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return Future.value();
     }
     return selectMusicOccurrence(tap.occurrence, tap.play,
-        isCurrent: tap.isCurrent);
+        isCurrent: tap.isCurrent,
+        showOpeningPlayer: tap.showOpeningPlayer,
+        openingRoute: tap.openingRoute);
   }
 
   Future<void> tryMusicSelectionBackup(MusicSelectionStatus expected) {
@@ -6444,7 +6459,21 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     tap.offeredBackup = null;
     return _selectMusicOccurrence(tap.occurrence, tap.play,
-        isCurrent: tap.isCurrent, backupAttempt: backup);
+        isCurrent: tap.isCurrent,
+        backupAttempt: backup,
+        showOpeningPlayer: tap.showOpeningPlayer,
+        openingRoute: tap.openingRoute);
+  }
+
+  IdedVideo? get selectedMusicOpeningEntry =>
+      _musicTap?.openingGeneration == _videoSwitchGeneration
+          ? openingMusicEntry
+          : null;
+
+  void dismissMusicOpeningPlayer() {
+    final committed = _musicTap?.committed == true;
+    cancelPendingMusicSelection();
+    if (committed && !state.isMini) showMiniPlayer();
   }
 
   void cancelPendingMusicSelection() {
