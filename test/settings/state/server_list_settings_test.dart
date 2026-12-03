@@ -6,6 +6,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/server_list_settings.dart';
@@ -52,6 +53,19 @@ void main() {
       await app.initState();
       expect(app.state.firstIndex, index);
     }
+  });
+
+  test('startup restores the selected server with an invalid saved tab',
+      () async {
+    const server = Server(url: 'https://saved.example');
+    await db.upsertServer(server);
+    await db.useServer(server);
+    await db.saveSetting(SettingsValue(onOpenSettingName, 'invalid'));
+
+    await app.initState();
+
+    expect(app.state.firstIndex, 0);
+    expect(app.state.server?.url, server.url);
   });
 
   test('switching server', () async {
@@ -171,8 +185,9 @@ void main() {
       list =
           ServerListSettingsCubit(ServerListSettingsState(dbServers: []), app);
       messenger.setMockMethodCallHandler(api, (call) async {
-        if (call.method == 'clear')
+        if (call.method == 'clear') {
           clearedKeys.add(call.arguments['context'] as String);
+        }
         return {'state': 'ready'};
       });
       messenger.setMockMethodCallHandler(browser, (call) async => null);
@@ -370,4 +385,12 @@ class _UnavailableSetupDatabase extends Fake implements IDbClient {
   String get profileId => 'default';
   @override
   Future<Never> getProfiles() async => throw StateError('Database unavailable');
+
+  @override
+  Future<Never> upsertServer(Server server) async =>
+      throw StateError('Database unavailable');
+
+  @override
+  Future<Never> insertLogs(AppLog log) async =>
+      throw StateError('Database unavailable');
 }

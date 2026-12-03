@@ -1,5 +1,15 @@
 import 'dart:async';
 
+import 'package:flutter/services.dart';
+
+import 'package:clipious/router.dart';
+
+import 'package:clipious/home/models/db/home_layout.dart';
+
+import 'package:clipious/app/states/app.dart';
+
+import 'package:auto_route/auto_route.dart';
+
 import 'package:cached_network_image/cached_network_image.dart';
 import 'package:clipious/channels/models/channel.dart';
 import 'package:clipious/channels/models/channel_playlists.dart';
@@ -30,13 +40,16 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
 
+import '../../test_app_cubit.dart';
+
 class _Service extends Service {
   final List<ImageObject>? banners;
+  final List<Video> recommendations;
 
   final votes = Completer<Dislike>();
   final voteRequests = <String>[];
 
-  _Service({this.banners});
+  _Service({this.banners, this.recommendations = const []});
 
   @override
   Future<Dislike> getDislikes(String videoId) {
@@ -102,7 +115,21 @@ class _Service extends Service {
           author: 'A channel',
           authorId: 'channel',
           lengthSeconds: 30,
-          description: 'A video description.');
+          description: 'A video description.',
+          recommendedVideos: recommendations);
+}
+
+class _Router extends AppRouter {
+  _Router() : super(hasServer: true);
+
+  TvPlayerRouteArgs? playback;
+
+  @override
+  Future<T?> push<T extends Object?>(PageRouteInfo route,
+      {OnNavigationFailure? onFailure}) async {
+    playback = route.args as TvPlayerRouteArgs;
+    return null;
+  }
 }
 
 class _CacheManager implements cache.BaseCacheManager {
@@ -132,15 +159,26 @@ class _Downloads extends Cubit<DownloadManagerState>
 
 class _Settings extends Fake implements SettingsCubit {
   final bool useDislikes;
+  final bool autoplay;
+  final bool distractionFree;
+  @override
+  final AppCubit appCubit;
 
-  _Settings(this.useDislikes);
+  _Settings(this.appCubit,
+      {this.useDislikes = false,
+      this.autoplay = false,
+      this.distractionFree = false});
   @override
   Stream<SettingsState> get stream => const Stream.empty();
 
   @override
   SettingsState get state => SettingsState.init().copyWith(settings: {
         useReturnYoutubeDislikeSettingName:
-            SettingsValue(useReturnYoutubeDislikeSettingName, '$useDislikes')
+            SettingsValue(useReturnYoutubeDislikeSettingName, '$useDislikes'),
+        playRecommendedNextSettingName:
+            SettingsValue(playRecommendedNextSettingName, '$autoplay'),
+        distractionFreeModeSettingName:
+            SettingsValue(distractionFreeModeSettingName, '$distractionFree'),
       });
 }
 
@@ -161,6 +199,7 @@ void main() {
   late cache.BaseCacheManager originalCache;
   late _CacheManager imageCache;
   late _Downloads downloads;
+  late TestAppCubit app;
 
   setUp(() async {
     originalService = service;
@@ -171,6 +210,9 @@ void main() {
     CachedNetworkImageProvider.defaultCacheManager =
         imageCache = _CacheManager();
     downloads = _Downloads();
+    app = TestAppCubit(AppState(0, null, HomeLayout()));
+    app.intentDataStreamSubscription =
+        const Stream<void>.empty().listen((_) {});
   });
 
   tearDown(() async {
@@ -179,12 +221,13 @@ void main() {
     PaintingBinding.instance.imageCache.clear();
     PaintingBinding.instance.imageCache.clearLiveImages();
     await downloads.close();
+    await app.close();
     await db.close();
     service = originalService;
   });
 
   Future<void> mount(WidgetTester tester, Widget screen, Size size,
-      {bool useDislikes = false}) async {
+      {bool useDislikes = false, _Settings? settings}) async {
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -192,7 +235,8 @@ void main() {
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
         BlocProvider<DownloadManagerCubit>.value(value: downloads),
-        BlocProvider<SettingsCubit>.value(value: _Settings(useDislikes)),
+        BlocProvider<SettingsCubit>.value(
+            value: settings ?? _Settings(app, useDislikes: useDislikes)),
         BlocProvider<PlayerCubit>.value(value: _Player()),
       ],
       child: MaterialApp(
@@ -231,6 +275,47 @@ void main() {
         reason: 'Changing blur must not rebuild independent video lists');
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+  }
+
+  for (final (autoplay, distractionFree) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    testWidgets(
+        'TV Watch observes related-video settings ($autoplay, $distractionFree)',
+        (tester) async {
+      service = _Service(recommendations: const [
+        Video(videoId: 'next', title: 'Recommended video'),
+        Video(videoId: 'filtered', title: 'Filtered video', filterHide: true),
+      ]);
+      final router = _Router();
+      addTearDown(router.dispose);
+      await mount(
+        tester,
+        StackRouterScope(
+          controller: router,
+          stateHash: 0,
+          child: const TvVideoScreen(
+              videoId: 'video', startAt: Duration(seconds: 12)),
+        ),
+        const Size(1280, 900),
+        settings: _Settings(app,
+            autoplay: autoplay, distractionFree: distractionFree),
+      );
+
+      Focus.of(tester.element(find.byIcon(Icons.play_arrow))).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+      expect(router.playback?.startAt, const Duration(seconds: 12));
+      expect(router.playback?.videos.map((video) => video.videoId),
+          ['video', if (autoplay && !distractionFree) 'next']);
+      expect(find.byType(TvHorizontalVideoList),
+          distractionFree ? findsNothing : findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   testWidgets('TV channel blur preserves its content between animation ticks',

@@ -69,7 +69,8 @@ class _RetryDetectingService extends Service {
 }
 
 class _ManualSubscribeButton extends SubscribeButtonCubit {
-  _ManualSubscribeButton() : super(SubscribeButtonState.init('UC123'));
+  _ManualSubscribeButton([SubscribeButtonState? initial])
+      : super(initial ?? SubscribeButtonState.init('UC123'));
 
   @override
   Future<void> onReady() async {}
@@ -326,6 +327,49 @@ void main() {
     fakeService.channel!.complete(Channel('Channel', 'UC123', '', null, [], 0,
         null, null, false, null, '', null, null));
     await expectLater(changing, completes);
+    expect(await db.isOfflineSubscribed('UC123'), isTrue);
+  });
+
+  test('a pending offline follow keeps its original profile', () async {
+    final cubit = _ManualSubscribeButton();
+    addTearDown(cubit.close);
+    final original = db.forProfile(db.profileId);
+    final next = await db.createProfile('Another person');
+    fakeService.channel = Completer<Channel>();
+    final changing = cubit.setOfflineSubscription(true);
+    await db.useProfile(next.id);
+    fakeService.channel!.complete(Channel('Channel', 'UC123', '', null, [], 0,
+        null, null, false, null, '', null, null));
+
+    await changing;
+
+    expect(await original.isOfflineSubscribed('UC123'), isTrue);
+    expect(await db.isOfflineSubscribed('UC123'), isFalse);
+    expect(cubit.state.isOfflineSubscribed, isFalse);
+    expect(cubit.state.loading, isFalse);
+  });
+
+  test('account and offline unsubscribe share the original profile', () async {
+    final cubit = _ManualSubscribeButton(const SubscribeButtonState(
+        channelId: 'UC123',
+        isLoggedIn: true,
+        isAccountSubscribed: true,
+        isOfflineSubscribed: true));
+    addTearDown(cubit.close);
+    final original = db.forProfile(db.profileId);
+    final next = await db.createProfile('Another person');
+    const follow =
+        OfflineSubscription(channelId: 'UC123', channelName: 'Channel');
+    await original.addOfflineSubscription(follow);
+    await db.forProfile(next.id).addOfflineSubscription(follow);
+    fakeService.subscription = Completer<bool>();
+    final changing = cubit.unsubscribe();
+    await db.useProfile(next.id);
+    fakeService.subscription!.complete(false);
+
+    await changing;
+
+    expect(await original.isOfflineSubscribed('UC123'), isFalse);
     expect(await db.isOfflineSubscribed('UC123'), isTrue);
   });
 

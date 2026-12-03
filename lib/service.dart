@@ -3036,7 +3036,9 @@ class Service {
       String url = urlGetDeArrow.replaceAll(":id", videoId);
 
       log.fine("calling $url");
-      final response = await httpClient.get((Uri.parse(url)));
+      final response = await httpClient
+          .get(Uri.parse(url))
+          .timeout(const Duration(seconds: 3));
       var body = utf8.decode(response.bodyBytes);
       var deArrow = DeArrow.fromJson(jsonDecode(body));
       deArrow.videoId = videoId;
@@ -3047,11 +3049,13 @@ class Service {
   }
 
   Future<bool> testDeArrowThumbnail(String? url) async {
-    if (url != null) {
-      final response = await httpClient.head(Uri.parse(url));
-      log.fine("calling $url => ${response.statusCode}");
+    if (url == null) return false;
+    try {
+      final response = await httpClient
+          .head(Uri.parse(url))
+          .timeout(const Duration(seconds: 3));
       return response.statusCode == 200;
-    } else {
+    } on Exception {
       return false;
     }
   }
@@ -4291,37 +4295,54 @@ class Service {
   }
 
   /// Append in source order with a fresh identity for each admitted copy.
-  /// Membership is checked against the latest list within the write.
+  /// When requested, Music can label an existing video in place if no copy has
+  /// Music metadata. The result counts appended and enriched entries.
   Future<int> appendLocalPlaylistEntries(String playlistId, List<Video> videos,
       {bool allowDuplicates = false,
+      bool enrichExistingMusic = false,
       IDbClient? database,
       bool Function()? isCurrent}) async {
     if (!playlistId.startsWith('local:')) {
       throw ArgumentError('Choose a local playlist');
     }
     final requested = List<Video>.of(videos);
-    var added = 0;
+    var changed = 0;
     await _updateLocalPlaylists((playlists) {
+      changed = 0;
       if (isCurrent?.call() == false) return false;
       final index = playlists.indexWhere((p) => p.playlistId == playlistId);
       if (index < 0) throw StateError('Playlist no longer exists');
       final playlist = playlists[index];
-      final recorded = playlist.videos.map((entry) => entry.videoId).toSet();
-      final entries = [
-        for (final video in requested)
-          if (allowDuplicates || recorded.add(video.videoId))
-            _newLocalPlaylistEntry(video),
-      ];
-      if (entries.isEmpty) return false;
-      added = entries.length;
-      final updated = [...playlist.videos, ...entries];
+      final entries = [...playlist.videos];
+      final positions = <String, int>{};
+      for (final (position, entry) in entries.indexed) {
+        if (entry.musicMetadata != null ||
+            !positions.containsKey(entry.videoId)) {
+          positions[entry.videoId] = position;
+        }
+      }
+      for (final video in requested) {
+        final position = positions[video.videoId];
+        final music = video.musicMetadata;
+        if (allowDuplicates || position == null) {
+          positions[video.videoId] = entries.length;
+          entries.add(_newLocalPlaylistEntry(video));
+          changed++;
+        } else if (enrichExistingMusic &&
+            music != null &&
+            entries[position].musicMetadata == null) {
+          entries[position] = entries[position].copyWith(musicMetadata: music);
+          if (position < playlist.videos.length) changed++;
+        }
+      }
+      if (changed == 0) return false;
       playlists[index] = playlist.copyWith(
-          videos: updated,
-          videoCount: updated.length,
+          videos: entries,
+          videoCount: entries.length,
           updated: DateTime.now().millisecondsSinceEpoch ~/ 1000);
       return true;
     }, database: database);
-    return added;
+    return changed;
   }
 
   /// Apply only the requested memberships against the latest local playlists.
@@ -4622,12 +4643,30 @@ class Service {
     if (account == null) {
       return _localHistoryPage(owner, page, maxResults);
     }
+    return _getHistoryPageFromServer(account, page, maxResults);
+  }
+
+  /// Explicit server-history browsing stays scoped to the displayed account.
+  Future<List<String>> getServerHistoryPage(
+      Server account, int page, int maxResults) async {
+    final owner = db.forProfile(db.profileId);
+    return _getHistoryPageFromServer(account, page, maxResults,
+        requireCurrent: _serverHistoryGuard(owner, account));
+  }
+
+  Future<List<String>> _getHistoryPageFromServer(
+      Server account, int page, int maxResults,
+      {void Function(Server?)? requireCurrent}) async {
     final req = await buildRequest(urlGetClearHistory,
         query: {'page': page.toString(), 'max_results': maxResults.toString()},
         authenticated: true,
         serverOverride: account);
 
-    final response = await _get(req);
+    final response = await _get(req,
+        beforeRequest: requireCurrent == null
+            ? null
+            : () async => requireCurrent(req.server));
+    requireCurrent?.call(req.server);
     Iterable i = handleResponse(response);
 
     return List<String>.from(i.map((e) => e as String));
@@ -4768,29 +4807,59 @@ class Service {
     final owner = db.forProfile(db.profileId);
     final account = await _historyAccount(owner);
     if (account == null) return owner.clearLocalHistory();
-    Future<void> deleteRemote() async {
-      final req = await buildRequest(urlGetClearHistory,
-          authenticated: true, forceJson: true, serverOverride: account);
-      final response =
-          await _sameOriginClient.delete(req.uri, headers: req.headers);
-      handleResponse(response);
-    }
-
-    final worker = _watchSynchronizer(account, database: owner);
-    if (worker == null) return deleteRemote();
-    await worker.deleteHistory(account, deleteRemote: deleteRemote);
+    await _deleteHistoryFromServer(owner, account);
   }
 
   Future<void> deleteFromUserHistory(String videoId) async {
     final owner = db.forProfile(db.profileId);
     final account = await _historyAccount(owner);
     if (account == null) return owner.deleteLocalHistory(videoId);
+    await _deleteHistoryFromServer(owner, account, videoId: videoId);
+  }
+
+  /// Runs an explicit server-history action against its captured account.
+  Future<void> deleteServerHistory(Server expected, {String? videoId}) async {
+    final owner = db.forProfile(db.profileId);
+    await _deleteHistoryFromServer(owner, expected,
+        videoId: videoId, requireCurrent: _serverHistoryGuard(owner, expected));
+  }
+
+  void Function(Server?) _serverHistoryGuard(IDbClient owner, Server expected) {
+    final currentDatabase = db;
+    final revision = _sessionRevision;
+    final proxy = NetworkProxy.instance.config;
+    void requireCurrent(Server? used) {
+      final selected = owner.getAccount(expected.accountId);
+      if (!identical(db, currentDatabase) ||
+          currentDatabase.profileId != owner.profileId ||
+          _sessionRevision != revision ||
+          !identical(proxy, NetworkProxy.instance.config) ||
+          NetworkProxy.instance.isChanging ||
+          used == null ||
+          selected == null ||
+          !selected.inUse ||
+          !hasHistoryAccount(selected) ||
+          used.gatewayEnabled != selected.gatewayEnabled ||
+          !BackendPlayback(used).matches(selected)) {
+        throw StateError('The selected history account changed.');
+      }
+    }
+
+    requireCurrent(expected);
+    return requireCurrent;
+  }
+
+  Future<void> _deleteHistoryFromServer(IDbClient owner, Server account,
+      {String? videoId, void Function(Server?)? requireCurrent}) async {
     Future<void> deleteRemote() async {
-      final req = await buildRequest(urlAddDeleteHistory,
-          pathParams: {':id': videoId},
+      requireCurrent?.call(account);
+      final req = await buildRequest(
+          videoId == null ? urlGetClearHistory : urlAddDeleteHistory,
+          pathParams: videoId == null ? null : {':id': videoId},
           authenticated: true,
           forceJson: true,
           serverOverride: account);
+      requireCurrent?.call(req.server);
       final response =
           await _sameOriginClient.delete(req.uri, headers: req.headers);
       handleResponse(response);

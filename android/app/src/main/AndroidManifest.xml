@@ -86,7 +86,7 @@
             android:supportsPictureInPicture="true"
             android:theme="@style/LaunchTheme"
             android:windowSoftInputMode="adjustResize">
-            <!-- MainActivity consumes auth callbacks before ReceiveSharingIntent. -->
+            <!-- MainActivity handles auth callbacks and incoming content explicitly. -->
             <meta-data
                 android:name="flutter_deeplinking_enabled"
                 android:value="false" />
@@ -165,10 +165,6 @@
         <meta-data
             android:name="flutterEmbedding"
             android:value="2" />
-        <service
-            android:name=".BetterPlayerService"
-            android:stopWithTask="false" />
-
         <service
             android:name="com.ryanheise.audioservice.AudioService"
             android:exported="false"

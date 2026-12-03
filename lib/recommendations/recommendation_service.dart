@@ -141,12 +141,7 @@ class RecommendationService extends ChangeNotifier {
     if (!_current) return const RecommendationSnapshot(enabled: false);
     final raw = _database.getSettings(recommendationSettingName(domain))?.value;
     // A damaged snapshot must not silently re-enable learning.
-    if (raw != null &&
-        !validRecommendationSetting(
-            SettingsValue(recommendationSettingName(domain), raw))) {
-      return const RecommendationSnapshot(enabled: false);
-    }
-    return RecommendationSnapshot.tryParse(raw) ??
+    return RecommendationSnapshot.tryParse(raw, domain: domain) ??
         const RecommendationSnapshot(enabled: false);
   }
 
@@ -442,6 +437,19 @@ class RecommendationService extends ChangeNotifier {
         if (rows is! List || rows.length > recommendationMaximumCandidates) {
           throw const FormatException('Invalid recommendation ranking');
         }
+        if (domain == RecommendationDomain.video && surface == 'home') {
+          final saving = _saveInterestChips(response['state'], snapshot, token);
+          if (saving != null) {
+            await saving;
+            if (!_valid(domain, token)) return RecommendationResult.cancelled();
+          }
+        }
+        // Settings can change while the native ranker is working.
+        final visible = rows.isEmpty
+            ? const <String>{}
+            : _eligible(domain, items.values, metadata, toVideo)
+                .map(id)
+                .toSet();
         final seen = <String>{};
         final ranked = <RecommendedItem<T>>[];
         for (final row in rows) {
@@ -451,49 +459,18 @@ class RecommendationService extends ChangeNotifier {
           final score = row['score'];
           final reason = row['reason'];
           if (item == null ||
-              !seen.add(key) ||
+              !visible.contains(key) ||
               score is! num ||
               !score.isFinite ||
               reason is! String ||
-              reason.length > 1000) {
+              reason.length > 1000 ||
+              !seen.add(key)) {
             continue;
           }
           ranked.add(
               RecommendedItem(item, score: score.toDouble(), reason: reason));
         }
         final summary = response['summary'];
-        if (domain == RecommendationDomain.video && surface == 'home') {
-          // Flow keeps the last chosen chip set so labels and order do not
-          // reshuffle on every render. Preserve only this rank bookkeeping.
-          final state = response['state'];
-          final chips = state is Map ? state['interestChips'] : null;
-          final previous = snapshot.state['interestChips'];
-          if (chips is Map &&
-              chips['masses'] is Map &&
-              ((chips['masses'] as Map).isNotEmpty || previous != null) &&
-              validNativeSnapshot({
-                'schemaVersion': 1,
-                'domain': 'video',
-                'interestChips': chips,
-              }) &&
-              jsonEncode(chips) != jsonEncode(previous) &&
-              _read(domain).encode() == snapshot.encode()) {
-            try {
-              await _write(
-                  domain,
-                  snapshot.copyWith(state: {
-                    ...snapshot.state,
-                    'schemaVersion': 1,
-                    'domain': 'video',
-                    'interestChips': chips,
-                  }),
-                  token);
-            } on FormatException {
-              // A full snapshot can still serve the new in-memory ranking.
-            }
-            if (!_valid(domain, token)) return RecommendationResult.cancelled();
-          }
-        }
         return RecommendationResult(
             items: List.unmodifiable(ranked),
             available: true,
@@ -506,6 +483,33 @@ class RecommendationService extends ChangeNotifier {
       } on FormatException {
         return RecommendationResult<T>.unavailable('failed');
       }
+    });
+  }
+
+  /// Flow keeps its last chosen chip set to stabilize chip labels and order.
+  /// A failure to save this bookkeeping leaves the ranking usable.
+  Future<void>? _saveInterestChips(
+      Object? state, RecommendationSnapshot snapshot, int token) {
+    const domain = RecommendationDomain.video;
+    final chips = state is Map ? state['interestChips'] : null;
+    final masses = chips is Map ? chips['masses'] : null;
+    final previous = snapshot.state['interestChips'];
+    final nextState = {
+      'schemaVersion': 1,
+      'domain': domain.name,
+      'interestChips': chips,
+    };
+    if (masses is! Map ||
+        (masses.isEmpty && previous == null) ||
+        !validNativeSnapshot(nextState) ||
+        jsonEncode(chips) == jsonEncode(previous) ||
+        _read(domain).encode() != snapshot.encode()) {
+      return null;
+    }
+    return _write(domain,
+            snapshot.copyWith(state: {...snapshot.state, ...nextState}), token)
+        .catchError((Object _) {
+      _log.fine('Could not save local recommendation interest chips');
     });
   }
 

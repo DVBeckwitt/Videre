@@ -59,7 +59,8 @@ enum MusicPreviousTrackPolicy { previousTrack, restartCurrentAfterThreshold }
 enum EnableBackGroundNotificationResponse {
   ok,
   notificationsNotAllowed,
-  needBatteryOptimization;
+  needBatteryOptimization,
+  cancelled;
 }
 
 class SettingsCubit extends Cubit<SettingsState> {
@@ -107,10 +108,11 @@ class SettingsCubit extends Cubit<SettingsState> {
     await setUseReturnYoutubeDislike(value);
   }
 
-  toggleSearchHistory(bool value) async {
+  Future<void> toggleSearchHistory(bool value) async {
+    final owner = db.forProfile(db.profileId);
     await setUseSearchHistory(value);
     if (!value) {
-      await db.clearSearchHistory();
+      await owner.clearSearchHistory();
     }
   }
 
@@ -165,29 +167,19 @@ class SettingsCubit extends Cubit<SettingsState> {
     await setRememberSubtitles(value);
   }
 
-  changeSearchHistoryLimit({required bool increase}) async {
-    if (increase) {
-      if (state.searchHistoryLimit < 30) {
-        await setSearchHistoryLimit(state.searchHistoryLimit + 1);
-      }
-    } else {
-      if (state.searchHistoryLimit > 1) {
-        await setSearchHistoryLimit(state.searchHistoryLimit - 1);
-      }
-    }
-    if (!increase) {
-      await db.clearExcessSearchHistory();
-    }
-  }
+  Future<void> changeSearchHistoryLimit({required bool increase}) =>
+      setHistoryLimit(state.searchHistoryLimit + (increase ? 1 : -1));
 
-  setHistoryLimit(int value) async {
+  Future<void> setHistoryLimit(int value) async {
     if (value > 30) return;
     final limit = value < 1 ? 1 : value;
     final previousLimit = state.searchHistoryLimit;
+    if (limit == previousLimit) return;
+    final owner = db.forProfile(db.profileId);
     await setSearchHistoryLimit(limit);
 
     if (limit < previousLimit) {
-      await db.clearExcessSearchHistory();
+      await owner.clearExcessSearchHistory();
     }
   }
 
@@ -211,8 +203,9 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   Future<void> setLocale(Locale? locale) async {
     final key = locale?.toString();
+    final background = fileDb.forProfile(db.profileId);
     await _set(localeSettingName, key);
-    await fileDb.setLocale(key);
+    await background.setLocale(key);
     updateApp();
   }
 
@@ -246,39 +239,54 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   Future<EnableBackGroundNotificationResponse> setBackgroundNotifications(
-      bool b) async {
-    if (!b) {
-      EasyDebounce.cancel(_backgroundRestartDebounce);
-      await _setBackgroundNotifications(b);
-      await stopTasks();
-    } else {
-      var isAllowed = await AwesomeNotifications().isNotificationAllowed();
-      if (!isAllowed) {
-        var allowed =
-            await AwesomeNotifications().requestPermissionToSendNotifications();
+      bool enabled) async {
+    final profile = db.profileId;
+    final session = appCubit.state.sessionRevision;
+    bool current() => _isInteractiveSession(profile, session);
+    if (!current()) return EnableBackGroundNotificationResponse.cancelled;
+
+    if (enabled) {
+      final notifications = AwesomeNotifications();
+      final alreadyAllowed = await notifications.isNotificationAllowed();
+      if (!current()) return EnableBackGroundNotificationResponse.cancelled;
+      if (!alreadyAllowed) {
+        final allowed =
+            await notifications.requestPermissionToSendNotifications();
+        if (!current()) return EnableBackGroundNotificationResponse.cancelled;
         if (!allowed) {
           return EnableBackGroundNotificationResponse.notificationsNotAllowed;
         }
       }
-
-      await _setBackgroundNotifications(b);
-      await configureBackgroundService(this);
-      await setupTasks(this);
-      return EnableBackGroundNotificationResponse.ok;
+    } else {
+      EasyDebounce.cancel(_backgroundRestartDebounce);
     }
 
-    return EnableBackGroundNotificationResponse.ok;
+    await _set(backgroundNotificationsSettingName, enabled);
+    if (!current()) return EnableBackGroundNotificationResponse.cancelled;
+    if (enabled) {
+      await configureBackgroundService(this);
+      if (!current()) return EnableBackGroundNotificationResponse.cancelled;
+      await setupTasks(this);
+    } else {
+      await stopTasks();
+    }
+    return current()
+        ? EnableBackGroundNotificationResponse.ok
+        : EnableBackGroundNotificationResponse.cancelled;
   }
 
-  setBackgroundCheckFrequency(int i) async {
-    if (i > 0 && i <= 24) {
-      await setBackgroundNotificationFrequency(i);
-      if (isClosed || !state.backgroundNotifications) return;
-      EasyDebounce.debounce(
-          _backgroundRestartDebounce, const Duration(seconds: 2), () {
-        if (!isClosed && state.backgroundNotifications) setupTasks(this);
-      });
-    }
+  Future<void> setBackgroundCheckFrequency(int hours) async {
+    if (hours < 1 || hours > 24) return;
+    final profile = db.profileId;
+    final session = appCubit.state.sessionRevision;
+    bool current() => _isInteractiveSession(profile, session);
+    if (!current()) return;
+    await setBackgroundNotificationFrequency(hours);
+    if (!current() || !state.backgroundNotifications) return;
+    EasyDebounce.debounce(
+        _backgroundRestartDebounce, const Duration(seconds: 2), () {
+      if (current() && state.backgroundNotifications) setupTasks(this);
+    });
   }
 
   copySettingsAsJson(BuildContext context) {
@@ -289,26 +297,32 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   Future<void> backupLibrary(BuildContext context,
       {bool restore = false}) async {
-    if (_backupBusy) return;
+    if (isClosed || _backupBusy) return;
     _backupBusy = true;
     final locals = AppLocalizations.of(context)!;
     const files = MethodChannel('videre/files');
+    final source = db;
+    final profile = source.profileId;
+    final session = appCubit.state.sessionRevision;
+    bool isCurrent() => _isInteractiveSession(profile, session);
     try {
+      final database = source.forProfile(profile);
       if (!restore) {
-        final backup = await db.exportBackup();
+        final backup = await database.exportBackup();
+        if (!isCurrent() || !context.mounted) return;
         final saved = await files.invokeMethod<bool>('save', {
           'name':
               'videre-${DateTime.now().toIso8601String().split('T').first}.json',
           'text': backup.encode(),
         });
-        if (saved == true && context.mounted) {
+        if (saved == true && isCurrent() && context.mounted) {
           ScaffoldMessenger.of(context)
               .showSnackBar(SnackBar(content: Text(locals.backupSaved)));
         }
         return;
       }
       final text = await files.invokeMethod<String>('open');
-      if (text == null || !context.mounted) return;
+      if (text == null || !isCurrent() || !context.mounted) return;
       final backup = UserBackup.parse(text);
       final replace = await showDialog<bool>(
           animationStyle: AppMotion.dialogStyle(context),
@@ -329,7 +343,7 @@ class SettingsCubit extends Cubit<SettingsState> {
                       child: Text(locals.mergeBackup)),
                 ],
               ));
-      if (replace == null || !context.mounted) return;
+      if (replace == null || !isCurrent() || !context.mounted) return;
       if (context.read<PlayerCubit>().state.hasVideo) {
         showAlertDialog(
             context, locals.importBackup, [Text(locals.backupStopPlayback)]);
@@ -338,35 +352,39 @@ class SettingsCubit extends Cubit<SettingsState> {
       final downloads = backup.subscriptionsOnly
           ? null
           : context.read<DownloadManagerCubit>();
-      final database = db.forProfile(db.profileId);
       if (backup.subscriptionsOnly) {
         await database.restoreBackup(backup, replace: replace);
       } else {
-        await RecommendationService.forCurrentProfile().restoreBackup(() async {
-          await database.restoreBackup(backup, replace: replace);
-          DeviceMusicArtworkPreferences.notifySettingsReloaded();
+        await RecommendationService.forProfile(source, profile)
+            .restoreBackup(() async {
+          if (isCurrent()) {
+            await database.restoreBackup(backup, replace: replace);
+            DeviceMusicArtworkPreferences.notifySettingsReloaded();
+          }
         });
       }
+      if (!isCurrent()) return;
       if (!backup.subscriptionsOnly) {
         unawaited(communityFilters.reloadForProfile());
       }
       if (downloads != null) {
         await downloads.setWifiOnly(
-            db.getSettings('downloads-wifi-only')?.value == 'true');
+            database.getSettings('downloads-wifi-only')?.value == 'true');
       }
+      if (!isCurrent()) return;
       await fileDb.syncWithDb();
-      if (isClosed) return;
+      if (!isCurrent()) return;
       emit(state.copyWith(settings: {
-        for (final setting in db.getAllSettings()) setting.name: setting
+        for (final setting in database.getAllSettings()) setting.name: setting
       }));
       await appCubit.initState();
       playbackHistoryRevision.value++;
-      if (context.mounted) {
+      if (isCurrent() && context.mounted) {
         ScaffoldMessenger.of(context)
             .showSnackBar(SnackBar(content: Text(locals.backupRestored)));
       }
     } catch (error) {
-      if (context.mounted) {
+      if (isCurrent() && context.mounted) {
         final message = error is PlatformException
             ? error.message ?? error.code
             : error.toString();
@@ -377,12 +395,28 @@ class SettingsCubit extends Cubit<SettingsState> {
     }
   }
 
-  Future<void> saveSetting(SettingsValue settings) async {
-    await db.saveSetting(settings);
-    if (isClosed) return;
-    var newSettings = Map<String, SettingsValue>.from(state.settings);
-    newSettings[settings.name] = settings;
-    emit(state.copyWith(settings: newSettings));
+  bool _isCurrentSession(String profile, int session) =>
+      !isClosed &&
+      db.profileId == profile &&
+      appCubit.state.sessionRevision == session;
+
+  bool _isInteractiveSession(String profile, int session) =>
+      _isCurrentSession(profile, session) &&
+      !appCubit.state.globalLoading &&
+      !appCubit.state.sessionRecoveryRequired;
+
+  void _publishSettings(Iterable<SettingsValue> saved) {
+    emit(state.copyWith(settings: {
+      ...state.settings,
+      for (final setting in saved) setting.name: setting,
+    }));
+  }
+
+  Future<void> saveSetting(SettingsValue setting) async {
+    final profile = db.profileId;
+    final session = appCubit.state.sessionRevision;
+    await db.forProfile(profile).saveSetting(setting);
+    if (_isCurrentSession(profile, session)) _publishSettings([setting]);
   }
 
   setOnOpen(int i) async => await _set(onOpenSettingName, i);
@@ -401,21 +435,8 @@ class SettingsCubit extends Cubit<SettingsState> {
     await _set(lastVideoQualitySettingName, height);
   }
 
-  Future<void> setVideoDisplayMode(VideoDisplayMode mode) async {
-    final owner = db.forProfile(db.profileId);
-    final session = appCubit.state.sessionRevision;
-    final setting = SettingsValue(videoDisplayModeSettingName, mode.name);
-    await owner.saveSetting(setting);
-    if (isClosed ||
-        db.profileId != owner.profileId ||
-        appCubit.state.sessionRevision != session) {
-      return;
-    }
-    emit(state.copyWith(settings: {
-      ...state.settings,
-      videoDisplayModeSettingName: setting,
-    }));
-  }
+  Future<void> setVideoDisplayMode(VideoDisplayMode mode) =>
+      _set(videoDisplayModeSettingName, mode.name);
 
   setForceTvUi(bool b) async => await _set(forceTvUiSettingName, b);
 
@@ -486,26 +507,19 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   Future<void> _saveSettingInOrder(String name, String Function() nextValue,
       {Future<void> Function(IDbClient, SettingsValue)? persist}) {
-    final owner = db.forProfile(db.profileId);
-    final profile = owner.profileId;
+    final profile = db.profileId;
     final session = appCubit.state.sessionRevision;
-    bool isCurrentSession() =>
-        !isClosed &&
-        db.profileId == profile &&
-        appCubit.state.sessionRevision == session;
+    final owner = db.forProfile(profile);
 
     Future<void> save() async {
-      if (!isCurrentSession()) return;
+      if (!_isCurrentSession(profile, session)) return;
       final setting = SettingsValue(name, nextValue());
       if (persist == null) {
         await owner.saveSetting(setting);
       } else {
         await persist(owner, setting);
       }
-      if (isCurrentSession()) {
-        emit(state
-            .copyWith(settings: {...state.settings, setting.name: setting}));
-      }
+      if (_isCurrentSession(profile, session)) _publishSettings([setting]);
     }
 
     return _queueSettingWrite(name, save);
@@ -542,27 +556,17 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> setAppLayoutAndStartup(
       List<HomeDataSource> layout, int startupIndex) async {
     if (isClosed) return;
-    final owner = db.forProfile(db.profileId);
+    final profile = db.profileId;
     final session = appCubit.state.sessionRevision;
-    final layoutSetting = SettingsValue(
-        isTv ? tvAppLayoutSettingName : appLayoutSettingName,
-        layout.map((source) => source.name).join(','));
-    final startupSetting =
-        SettingsValue(onOpenSettingName, startupIndex.toString());
     // Both values belong to the original editor, even if it closes or the
-    // active profile/interface changes while the first write is pending.
-    await owner.saveSetting(layoutSetting);
-    await owner.saveSetting(startupSetting);
-    if (isClosed ||
-        db.profileId != owner.profileId ||
-        appCubit.state.sessionRevision != session) {
-      return;
-    }
-    emit(state.copyWith(settings: {
-      ...state.settings,
-      layoutSetting.name: layoutSetting,
-      startupSetting.name: startupSetting,
-    }));
+    // active profile/interface changes while the write is pending.
+    final settings = [
+      SettingsValue(isTv ? tvAppLayoutSettingName : appLayoutSettingName,
+          layout.map((source) => source.name).join(',')),
+      SettingsValue(onOpenSettingName, startupIndex.toString()),
+    ];
+    await db.forProfile(profile).saveSettings(settings);
+    if (_isCurrentSession(profile, session)) _publishSettings(settings);
   }
 
   Future<void> setPhoneNavigation(PhoneNavigation layout) =>
@@ -728,38 +732,11 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> setMusicMiniPlayerLyrics(bool enabled) =>
       _saveSettingInOrder(musicMiniPlayerLyricsSettingName, enabled.toString);
 
-  Future<void> setHomeTabsLayout(HomeTabsLayout layout) async {
-    final owner = db.forProfile(db.profileId);
-    final session = appCubit.state.sessionRevision;
-    final setting = SettingsValue(homeTabsLayoutSettingName, layout.encode());
-    await owner.saveSetting(setting);
-    if (isClosed ||
-        db.profileId != owner.profileId ||
-        appCubit.state.sessionRevision != session) {
-      return;
-    }
-    emit(state.copyWith(settings: {
-      ...state.settings,
-      homeTabsLayoutSettingName: setting,
-    }));
-  }
+  Future<void> setHomeTabsLayout(HomeTabsLayout layout) =>
+      _set(homeTabsLayoutSettingName, layout.encode());
 
-  Future<void> setHomeContentMode(HomeContentMode mode) async {
-    final owner = db.forProfile(db.profileId);
-    final session = appCubit.state.sessionRevision;
-    await owner
-        .saveSetting(SettingsValue(homeContentModeSettingName, mode.name));
-    if (isClosed ||
-        db.profileId != owner.profileId ||
-        appCubit.state.sessionRevision != session) {
-      return;
-    }
-    emit(state.copyWith(settings: {
-      ...state.settings,
-      homeContentModeSettingName:
-          SettingsValue(homeContentModeSettingName, mode.name),
-    }));
-  }
+  Future<void> setHomeContentMode(HomeContentMode mode) =>
+      _set(homeContentModeSettingName, mode.name);
 
   setNavigationBarLabelBehavior(
           NavigationDestinationLabelBehavior behavior) async =>
@@ -775,9 +752,6 @@ class SettingsCubit extends Cubit<SettingsState> {
     await _set(hideWatchedSubscriptionsSettingName, value);
     playbackHistoryRevision.value++;
   }
-
-  _setBackgroundNotifications(bool b) async =>
-      await _set(backgroundNotificationsSettingName, b);
 
   setBackgroundNotificationFrequency(int i) async =>
       await _set(backgroundCheckFrequency, i);
@@ -804,8 +778,10 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   Future<void> _set<T>(String name, T value) async {
     if (value == null) {
-      await db.deleteSetting(name);
-      if (isClosed) return;
+      final profile = db.profileId;
+      final session = appCubit.state.sessionRevision;
+      await db.forProfile(profile).deleteSetting(name);
+      if (!_isCurrentSession(profile, session)) return;
       final settings = Map<String, SettingsValue>.from(state.settings)
         ..remove(name);
       emit(state.copyWith(settings: settings));
@@ -841,7 +817,7 @@ sealed class SettingsState with _$SettingsState {
     return SettingsState(settings: settings, packageInfo: packageInfo);
   }
 
-  int get onOpen => int.parse(_get(onOpenSettingName)?.value ?? '0');
+  int get onOpen => parseStartupIndex(_get(onOpenSettingName)?.value);
 
   bool get blackBackground => _get(blackBackgroundSettingName)?.value == 'true';
 

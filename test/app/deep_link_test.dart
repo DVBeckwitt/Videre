@@ -322,6 +322,23 @@ void main() {
         isNull);
   });
 
+  test('recognizes a bare selected instance with a custom HTTPS port', () {
+    const selected = Server(url: 'https://instance.example:8443/iv');
+    const address = 'instance.example:8443/iv/watch?v=dQw4w9WgXcQ&t=90';
+    final pasted = ContentLink.parseAddress(address, server: selected);
+    final shared =
+        ContentLink.firstInText('Watch this: ($address).', server: selected);
+    for (final link in [pasted, shared]) {
+      expect(link?.id, 'dQw4w9WgXcQ');
+      expect(link?.startAt, const Duration(seconds: 90));
+    }
+    expect(ContentLink.parseAddress(address), isNull);
+    expect(
+        ContentLink.parseAddress(address.replaceFirst('8443', '8444'),
+            server: selected),
+        isNull);
+  });
+
   for (final initial in [true, false]) {
     test(
         'Android instance share waits for restored session (initial: $initial)',

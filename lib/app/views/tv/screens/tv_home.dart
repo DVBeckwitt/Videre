@@ -336,10 +336,8 @@ class _TvHomeContentState extends State<_TvHomeContent> {
               if (!music) _videosVisited = true;
               var appLayout = context
                   .select((SettingsCubit value) => value.state.appLayout);
-              var isLoggedIn =
-                  context.select((AppCubit value) => value.isLoggedIn);
               var allowedPages = appLayout
-                  .where((element) => element.isPermitted(context, isLoggedIn))
+                  .where((element) => element.isPermitted(context))
                   .toList();
               return BlocBuilder<AppCubit, AppState>(
                   buildWhen: (previous, current) {

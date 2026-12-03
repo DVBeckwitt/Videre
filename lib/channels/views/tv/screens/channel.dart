@@ -148,17 +148,23 @@ class TvChannelScreen extends StatelessWidget {
                                                           ?.authorThumbnails,
                                                       size: 70,
                                                     ),
-                                                    Padding(
-                                                      padding:
-                                                          const EdgeInsets.only(
-                                                              left: 8.0,
-                                                              right: 20),
-                                                      child: Text(
-                                                        channel.channel
-                                                                ?.author ??
-                                                            '',
-                                                        style: textTheme
-                                                            .displaySmall,
+                                                    Flexible(
+                                                      child: Padding(
+                                                        padding:
+                                                            const EdgeInsetsDirectional
+                                                                .only(
+                                                                start: 8,
+                                                                end: 20),
+                                                        child: Text(
+                                                          channel.channel
+                                                                  ?.author ??
+                                                              '',
+                                                          maxLines: 2,
+                                                          overflow: TextOverflow
+                                                              .ellipsis,
+                                                          style: textTheme
+                                                              .displaySmall,
+                                                        ),
                                                       ),
                                                     )
                                                   ]),

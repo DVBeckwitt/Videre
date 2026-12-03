@@ -78,7 +78,8 @@ class RecommendationSnapshot {
 
   String encode() => jsonEncode(toJson());
 
-  static RecommendationSnapshot? tryParse(String? value) {
+  static RecommendationSnapshot? tryParse(String? value,
+      {RecommendationDomain? domain}) {
     if (value == null) return const RecommendationSnapshot();
     if (utf8.encode(value).length > recommendationMaximumBytes) return null;
     try {
@@ -105,6 +106,13 @@ class RecommendationSnapshot {
           !validNativeSnapshot(data['state'], allowSession: false)) {
         return null;
       }
+      final state = data['state'] as Map<String, dynamic>;
+      if (domain != null &&
+          state.isNotEmpty &&
+          state['domain'] != domain.name) {
+        return null;
+      }
+
       List<String>? strings(String key, int limit, int length) {
         final list = data[key];
         if (list is! List ||
@@ -152,7 +160,7 @@ class RecommendationSnapshot {
       return RecommendationSnapshot(
         enabled: data['enabled'] as bool,
         revision: data['revision'] as int,
-        state: data['state'] as Map<String, dynamic>,
+        state: state,
         eventIds: events,
         blockedIds: ids.toSet(),
         blockedCreators: creatorKeys,
@@ -471,8 +479,6 @@ bool validRecommendationSetting(SettingsValue setting) {
   final domain = RecommendationDomain.values
       .where((domain) => recommendationSettingName(domain) == setting.name)
       .firstOrNull;
-  final parsed = RecommendationSnapshot.tryParse(setting.value);
   return domain != null &&
-      parsed != null &&
-      (parsed.state.isEmpty || parsed.state['domain'] == domain.name);
+      RecommendationSnapshot.tryParse(setting.value, domain: domain) != null;
 }

@@ -6,10 +6,19 @@ import 'package:clipious/utils/states/item_list.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/server.dart';
 
+import '../../utils/models/paginated_list.dart';
 import '../models/db/history_video_cache.dart';
 import '../models/video.dart';
 
 part 'history.freezed.dart';
+
+class HistoryPages extends PageBasedPaginatedList<String> {
+  HistoryPages({required super.getItemsFunc}) : super(maxResults: 20);
+
+  // New watches can move page boundaries, but each visible row needs one key.
+  @override
+  List<String> visibleItems(List<String> items) => items.toSet().toList();
+}
 
 enum HistorySource {
   video(PlaybackHistoryOrigin.video),
@@ -27,9 +36,13 @@ enum HistorySource {
         server => locals.combinedServerHistory,
       };
 
-  Future<List<String>> page(int page, int maxResults) => switch (this) {
+  Future<List<String>> page(int page, int maxResults, {Server? account}) =>
+      switch (this) {
         device => service.getLocalHistoryPage(page, maxResults),
-        server => service.getUserHistory(page, maxResults),
+        server => service.getServerHistoryPage(
+            account ?? (throw StateError('No server history account')),
+            page,
+            maxResults),
         _ => service.getPlaybackHistoryPage(origin!, page, maxResults),
       };
 
@@ -52,30 +65,32 @@ class HistoryCubit extends Cubit<void> {
   HistoryCubit(super.initialState, this.historyListCubit,
       {required this.source});
 
-  Future<void> removeFromHistory(String videoId) async {
-    await switch (source) {
-      HistorySource.device => db.deleteLocalHistory(videoId),
-      HistorySource.server => service.deleteFromUserHistory(videoId),
-      _ => db.deletePlaybackHistory(source.origin!, videoId),
-    };
+  Future<void> remove({String? videoId, Server? account}) async {
+    final owner = db.forProfile(db.profileId);
+    switch (source) {
+      case HistorySource.device:
+        await (videoId == null
+            ? owner.clearLocalHistory()
+            : owner.deleteLocalHistory(videoId));
+      case HistorySource.server:
+        if (account == null) throw StateError('No server history account');
+        await service.deleteServerHistory(account, videoId: videoId);
+      case HistorySource.video:
+      case HistorySource.music:
+        await (videoId == null
+            ? owner.clearPlaybackHistory(source.origin!)
+            : owner.deletePlaybackHistory(source.origin!, videoId));
+    }
     if (source != HistorySource.server) playbackHistoryRevision.value++;
-    await historyListCubit.refreshItems();
-  }
-
-  Future<void> clearHistory() async {
-    await switch (source) {
-      HistorySource.device => db.clearLocalHistory(),
-      HistorySource.server => service.clearUserHistory(),
-      _ => db.clearPlaybackHistory(source.origin!),
-    };
-    if (source != HistorySource.server) playbackHistoryRevision.value++;
-    await historyListCubit.refreshItems();
+    if (!isClosed) await historyListCubit.refreshItems();
   }
 }
 
 class HistoryItemCubit extends Cubit<HistoryItemState> {
   final HistorySource source;
   final Server? historyAccount;
+  bool _loading = false;
+
   HistoryItemCubit(super.initialState,
       {this.source = HistorySource.device, this.historyAccount}) {
     onReady();
@@ -85,21 +100,24 @@ class HistoryItemCubit extends Cubit<HistoryItemState> {
     getVideo();
   }
 
-  getVideo() async {
+  Future<void> getVideo() async {
+    if (isClosed || _loading) return;
+    _loading = true;
     emit(state.copyWith(loading: true));
-
-    // Rendering server history must not create a local watch entry, especially
-    // if its metadata finishes after the row has been removed.
-    final origin = source.origin;
-    final cachedVid = origin == null
-        ? await HistoryVideoCache.fromVideoIdToVideo(state.videoId,
-            cacheFetched: false,
-            historyAccount:
-                source == HistorySource.server ? historyAccount : null)
-        : db.getPlaybackHistoryVideo(origin, state.videoId);
-
-    if (!isClosed) {
-      emit(state.copyWith(cachedVid: cachedVid, loading: false));
+    try {
+      // Rendering server history must never create a local watch entry.
+      final origin = source.origin;
+      final cachedVid = origin == null
+          ? await HistoryVideoCache.fromVideoIdToVideo(state.videoId,
+              cacheFetched: false,
+              historyAccount:
+                  source == HistorySource.server ? historyAccount : null)
+          : db.getPlaybackHistoryVideo(origin, state.videoId);
+      if (!isClosed) emit(state.copyWith(cachedVid: cachedVid, loading: false));
+    } catch (_) {
+      if (!isClosed) emit(state.copyWith(cachedVid: null, loading: false));
+    } finally {
+      _loading = false;
     }
   }
 }

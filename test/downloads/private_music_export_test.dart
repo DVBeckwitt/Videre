@@ -103,6 +103,9 @@ class _Downloads extends Cubit<DownloadManagerState>
   bool canPlayAll() => false;
 
   @override
+  Future<bool> verifyPlaybackFile(DownloadedVideo video) async => true;
+
+  @override
   bool isMusicDownloadRequiredByPlaylist(String videoId) => false;
 
   @override

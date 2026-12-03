@@ -59,11 +59,9 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                     error: state.error,
                     onRetry: cubit.refreshItems);
               }
-              final canLoadMore = (state.itemList is SubscriptionVideoList ||
-                      hasLocallyHiddenVideos ||
-                      hiddenNotice != null) &&
-                  (state.itemList.getHasMore() ||
-                      state.error != ItemListErrors.none);
+              final hasError = state.error != ItemListErrors.none;
+              final hasPaginationAction =
+                  hasError || state.itemList.getHasMore();
               final noticeCount = hiddenNotice == null ? 0 : 1;
               return Stack(
                 children: [
@@ -81,7 +79,7 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                         )
                       : !state.loading &&
                               items.isEmpty &&
-                              !canLoadMore &&
+                              !hasPaginationAction &&
                               hiddenNotice == null
                           ? const SizedBox.shrink()
                           : SizedBox(
@@ -93,7 +91,7 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                                     items.length +
                                     (state.loading
                                         ? 10
-                                        : canLoadMore
+                                        : hasPaginationAction
                                             ? 1
                                             : 0),
                                 itemBuilder: (context, index) {
@@ -108,19 +106,21 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                                         width: 200,
                                         child: Center(
                                             child: TvButton(
-                                                autofocus: items.isEmpty,
-                                                onPressed: (_) => state.error ==
-                                                        ItemListErrors.none
-                                                    ? cubit.getMoreItems()
-                                                    : cubit.retryItems(),
+                                                autofocus: items.isEmpty &&
+                                                    (state.itemList
+                                                            is SubscriptionVideoList ||
+                                                        hasLocallyHiddenVideos ||
+                                                        hiddenNotice != null),
+                                                onPressed: (_) => hasError
+                                                    ? cubit.retryItems()
+                                                    : cubit.getMoreItems(),
                                                 child: Padding(
                                                     padding:
                                                         const EdgeInsets.all(
                                                             16),
-                                                    child: Text(state.error ==
-                                                            ItemListErrors.none
-                                                        ? locals.loadMore
-                                                        : locals.retry)))));
+                                                    child: Text(hasError
+                                                        ? locals.retry
+                                                        : locals.loadMore)))));
                                   }
                                   if (index >= items.length) {
                                     return getPlaceholder();

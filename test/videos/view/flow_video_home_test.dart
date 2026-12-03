@@ -6,11 +6,13 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/home/models/home_tabs_layout.dart';
 import 'package:clipious/home/views/components/flow_video_home.dart';
+import 'package:clipious/home/views/components/home.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
+import 'package:clipious/search/models/db/search_history_item.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
@@ -21,6 +23,7 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:clipious/videos/services/watch_history.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
 import 'package:clipious/videos/views/tv/components/video_item.dart';
@@ -291,6 +294,7 @@ void main() {
       bool settle = true,
       bool television = false,
       bool disableAnimations = false,
+      Widget? content,
       Widget? configuredFeed,
       Key? homeKey,
       GlobalKey<_PlaybackNavigatorState>? playbackNavigator,
@@ -301,17 +305,18 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final home = Scaffold(
-        body: FlowVideoHome(
-            key: homeKey,
-            active: active,
-            television: television,
-            configuredFeed: configuredFeed == null
-                ? null
-                : (shelf) => Column(children: [
-                      if (shelf != null) shelf,
-                      configuredFeed,
-                    ]),
-            onEdit: onEdit));
+        body: content ??
+            FlowVideoHome(
+                key: homeKey,
+                active: active,
+                television: television,
+                configuredFeed: configuredFeed == null
+                    ? null
+                    : (shelf) => Column(children: [
+                          if (shelf != null) shelf,
+                          configuredFeed,
+                        ]),
+                onEdit: onEdit));
     final surface = television
         ? Shortcuts(
             shortcuts: <LogicalKeySet, Intent>{
@@ -351,7 +356,9 @@ void main() {
   testWidgets('offline Home offers only readable completed video downloads',
       (tester) async {
     final platform = _OfflinePlatform();
-    final readable = _download('saved000001', 'Readable download');
+    final readable = _download('saved000001', 'Readable download').copyWith(
+      chapters: const [VideoChapter(title: 'Intro', start: Duration.zero)],
+    );
     final deleted = _download('saved000002', 'Deleted after opening Home');
     final missing = _download('missing0001', 'Missing download');
     final pending = _download('pending0001', 'Pending download', ready: false);
@@ -378,12 +385,14 @@ void main() {
 
     await tester.tap(_downloadCard(readable.videoId));
     await tester.pumpAndSettle();
-    expect(player.playedDownloads, [readable]);
+    expect(player.playedDownloads.map((video) => video.toJson()),
+        [readable.toJson()]);
 
     platform.files.remove(deleted.videoId);
     await tester.tap(_downloadCard(deleted.videoId));
     await tester.pumpAndSettle();
-    expect(player.playedDownloads, [readable]);
+    expect(player.playedDownloads.map((video) => video.toJson()),
+        [readable.toJson()]);
     expect(_downloadCard(deleted.videoId), findsNothing);
     expect(_downloadCard(readable.videoId), findsOneWidget);
 
@@ -403,7 +412,8 @@ void main() {
     delayedProbe.complete();
     await tester.pumpAndSettle();
     expect(find.text('Other action'), findsOneWidget);
-    expect(player.playedDownloads, [readable]);
+    expect(player.playedDownloads.map((video) => video.toJson()),
+        [readable.toJson()]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -1128,6 +1138,33 @@ void main() {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpAndSettle();
     expect(api.requests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Your feeds honors search history changes for saved sections',
+      (tester) async {
+    const query = 'saved search result';
+    await tester.runAsync(() async {
+      await db.addToSearchHistory(SearchHistoryItem(query, 1));
+      await db.upsertHomeLayout(HomeLayout()
+        ..smallSources = [HomeDataSource.searchHistory]
+        ..bigSource = HomeDataSource.searchHistory);
+      app.updateLayout();
+      await settings.setHomeTabsLayout(
+          HomeTabsLayout(enabledOrder: [HomeTabsLayout.yourFeeds]));
+    });
+    await show(tester, content: const HomeView());
+    expect(find.text(query), findsNWidgets(2));
+
+    await tester.runAsync(() => settings.setUseSearchHistory(false));
+    await tester.pumpAndSettle();
+    expect(find.text(query), findsNothing);
+    expect(find.text('Search history'), findsNothing);
+    expect(db.getSearchHistory(), [query]);
+
+    await tester.runAsync(() => settings.setUseSearchHistory(true));
+    await tester.pumpAndSettle();
+    expect(find.text(query), findsNWidgets(2));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

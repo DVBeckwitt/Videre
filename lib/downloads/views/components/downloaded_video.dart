@@ -42,10 +42,23 @@ class DownloadedVideoView extends StatelessWidget {
   final bool selected;
   final VoidCallback? onSelect;
 
-  void _openSongMenu(BuildContext context) {
+  Future<void> _play(BuildContext context) async {
+    final downloads = context.read<DownloadManagerCubit>();
+    final player = context.read<PlayerCubit>();
+    if (!await downloads.verifyPlaybackFile(video) || !context.mounted) return;
+    await player.playOfflineVideos([video]);
+  }
+
+  Future<void> _openSongMenu(BuildContext context) async {
+    if (video.downloadComplete) {
+      final downloads = context.read<DownloadManagerCubit>();
+      if (!await downloads.verifyPlaybackFile(video) || !context.mounted) {
+        return;
+      }
+    }
     final metadata = video.musicMetadata ??
         MusicMetadata(title: video.title, artist: video.author ?? '');
-    MusicLibraryActions.showSongMenu(
+    await MusicLibraryActions.showSongMenu(
       context,
       Video(
         videoId: video.videoId,
@@ -57,7 +70,7 @@ class DownloadedVideoView extends StatelessWidget {
       ),
       downloads: [video],
       onSelectSong: onSelect,
-      onPlay: () => context.read<PlayerCubit>().playOfflineVideos([video]),
+      onPlay: () => _play(context),
     );
   }
 
@@ -301,8 +314,7 @@ class DownloadedVideoView extends StatelessWidget {
             onTap: selectionMode
                 ? onSelect
                 : video.downloadComplete
-                    ? () =>
-                        context.read<PlayerCubit>().playOfflineVideos([video])
+                    ? () => _play(context)
                     : () => openVideoSheet(context),
             onLongPress: selectionMode
                 ? null

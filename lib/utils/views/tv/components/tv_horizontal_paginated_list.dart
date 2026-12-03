@@ -46,8 +46,7 @@ class TvHorizontalPaginatedListView<T> extends StatelessWidget {
           compactNotice: true,
           builder: (context, items, hiddenNotice) {
             final noticeCount = hiddenNotice == null ? 0 : 1;
-            final canLoadMore = hiddenNotice != null &&
-                !state.loading &&
+            final canLoadMore = !state.loading &&
                 !state.hasError &&
                 state.paginatedList.getHasMore();
             return Stack(

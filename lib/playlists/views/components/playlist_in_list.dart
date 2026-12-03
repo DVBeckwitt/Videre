@@ -57,7 +57,11 @@ class PlaylistInList extends StatelessWidget {
           canDeleteVideos: canDeleteVideos);
     }
     await AutoRouter.of(context).push(route);
-    if (cubit != null && !cubit.isClosed) await cubit.refreshPlaylists();
+    if ((canDeleteVideos || bookmarkOwner != null) &&
+        cubit != null &&
+        !cubit.isClosed) {
+      await cubit.refreshPlaylists();
+    }
   }
 
   @override
@@ -81,6 +85,11 @@ class PlaylistInList extends StatelessWidget {
       create: (context) => PlaylistInListCubit(playlist, reference: reference),
       child: BlocBuilder<PlaylistInListCubit, Playlist>(
         builder: (context, state) {
+          final preview = reference == null &&
+                  playlist.videoCount > 0 &&
+                  playlist.videos.isEmpty
+              ? state.videos
+              : playlist.videos;
           // Thumbnail transport follows the selected account. Do not send a
           // saved private playlist's preview IDs through a different account.
           final selectedAccount = reference?.kind == PlaylistSourceKind.account
@@ -97,7 +106,7 @@ class PlaylistInList extends StatelessWidget {
                       selectedAccount?.profileId != reference?.profileId ||
                       selectedOrigin != reference?.origin)
               ? const <Video>[]
-              : state.videos;
+              : preview;
           if (isTablet) {
             return InkWell(
               borderRadius: BorderRadius.circular(10),

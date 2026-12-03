@@ -170,7 +170,8 @@ void main() {
         isTrue);
   });
 
-  test('each eligibility batch reads filters once when it starts', () async {
+  test('ranking rechecks filters before returning and reads once per pass',
+      () async {
     final observed = _RecommendationDatabase(database);
     final entered = Completer<void>();
     final release = Completer<void>();
@@ -198,7 +199,7 @@ void main() {
     } finally {
       release.complete();
     }
-    expect((await first).items, hasLength(videos.length));
+    expect((await first).items, isEmpty);
     expect((await next).items, isEmpty);
     expect([
       admissionReads,
@@ -207,7 +208,7 @@ void main() {
     ], [
       1,
       1,
-      1
+      2
     ]);
   });
 
@@ -279,6 +280,36 @@ void main() {
     expect(snapshot(domain).revision, original.revision + 1);
     expect(snapshot(domain).eventIds, original.eventIds);
     expect(notifications, 0);
+  });
+
+  test('ranking stays available when saving interest chips fails', () async {
+    const domain = RecommendationDomain.video;
+    final failing = _RecommendationDatabase(database, failFirstWrite: true);
+    final chips = {
+      'masses': {'music': 1},
+      'computedAt': 10,
+    };
+    service.dispose();
+    service =
+        RecommendationService.forTesting(failing, bridge: (request) async {
+      final result = evaluate(request);
+      return {
+        ...result,
+        'state': {
+          ...result['state'] as Map<String, dynamic>,
+          'interestChips': chips
+        },
+      };
+    });
+
+    final result = await service.rankVideos([sample], subscriptionChannels: {});
+    expect(failing.attempts, 1);
+    expect(result.available, isTrue);
+    expect(result.items.single.item, sample);
+    expect(snapshot(domain).state, isEmpty);
+
+    await service.rankVideos([sample], subscriptionChannels: {});
+    expect(snapshot(domain).state['interestChips'], chips);
   });
 
   test('creator unblock preserves neighboring and other-mode blocks', () async {

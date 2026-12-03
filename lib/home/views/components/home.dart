@@ -93,13 +93,12 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
     });
   }
 
-  List<Widget> getSmallSources(
-      BuildContext context, HomeLayout layout, bool isLoggedIn) {
+  List<Widget> _buildSmallSources(BuildContext context, HomeLayout layout) {
     var textTheme = Theme.of(context).textTheme;
     var colors = Theme.of(context).colorScheme;
     var locals = AppLocalizations.of(context)!;
     return layout.smallSources
-        .where((element) => element.isPermitted(context, isLoggedIn))
+        .where((element) => element.isPermitted(context))
         .map((e) => Padding(
               key: ValueKey(e),
               padding: const EdgeInsets.only(bottom: 8.0),
@@ -126,8 +125,9 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
   @override
   Widget build(BuildContext context) {
     final layout = context.select((AppCubit app) => app.state.homeLayout);
-    final isLoggedIn = context.select((AppCubit app) => app.isLoggedIn);
-    final summaries = getSmallSources(context, layout, isLoggedIn);
+    final summaries = _buildSmallSources(context, layout);
+    final showBigSource =
+        layout.showBigSource && layout.bigSource.isPermitted(context);
     final theme = Theme.of(context);
     final locals = AppLocalizations.of(context)!;
 
@@ -138,7 +138,7 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
       padding: const EdgeInsets.only(left: innerHorizontalPadding),
       child: Column(children: summaries),
     );
-    if (!layout.showBigSource) {
+    if (!showBigSource) {
       return CustomScrollView(
         slivers: [
           if (shelf != null) SliverToBoxAdapter(child: shelf),
@@ -146,7 +146,7 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
             SliverToBoxAdapter(
                 key: const ValueKey('configured-summaries'),
                 child: smallSources),
-          if (layout.smallSources.isEmpty)
+          if (summaries.isEmpty)
             const SliverFillRemaining(
               hasScrollBody: false,
               child: Center(

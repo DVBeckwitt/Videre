@@ -105,7 +105,7 @@ Future<void> checkForNewVideos() async {
           source, client, account, fileDb.forAccount(account),
           subscriptions: true));
     }
-  } on Exception catch (error) {
+  } catch (error) {
     log.warning(
         'Subscription notifications could not be refreshed', error.runtimeType);
   }
@@ -113,6 +113,7 @@ Future<void> checkForNewVideos() async {
   await _handleChannelNotifications(check);
   if (!await check.isCurrent()) return;
   await _handlePlaylistNotifications(check);
+  if (await check.isCurrent()) check.rethrowRequestFailure();
 }
 
 Future<Server?> _subscriptionNotificationAccount(IDbClient source) async {
@@ -141,8 +142,26 @@ class _NotificationCheck {
   final FileDB files;
   final bool subscriptions;
 
-  const _NotificationCheck(this.source, this.client, this.server, this.files,
+  _NotificationCheck(this.source, this.client, this.server, this.files,
       {this.subscriptions = false});
+
+  (Object, StackTrace)? _requestFailure;
+
+  Future<T?> fetch<T extends Object>(Future<T> Function() request) async {
+    try {
+      return await request();
+    } catch (error, trace) {
+      // Check the remaining sources before reporting the first failed request.
+      _requestFailure ??= (error, trace);
+      return null;
+    }
+  }
+
+  void rethrowRequestFailure() {
+    if (_requestFailure case (final error, final trace)) {
+      Error.throwWithStackTrace(error, trace);
+    }
+  }
 
   Future<bool> isCurrent() async {
     if (!identical(db, source)) return false;
@@ -210,8 +229,18 @@ Future<void> _handlePlaylistNotifications(_NotificationCheck check) async {
   var notifs = await check.files.getAllPlaylistNotifications();
   for (var n in notifs) {
     if (!await check.isCurrent()) return;
-    var videos = await check.client.getPublicPlaylists(n.playlistId,
-        saveLastSeen: false, serverOverride: check.server);
+    final videos = await check.fetch(() => check.client.getPublicPlaylists(
+        n.playlistId,
+        saveLastSeen: false,
+        serverOverride: check.server));
+    if (videos == null) continue;
+    if (!await check.isCurrent()) return;
+    if (n.timestamp == 0) {
+      await check.files.setPlaylistNotificationLastViewedVideo(
+          n.playlistId, videos.videoCount,
+          onlyIfUninitialized: true);
+      continue;
+    }
     final videosToNotifyAbout = videos.videoCount - n.lastVideoCount;
     if (videos.videos.isEmpty || videosToNotifyAbout <= 0) continue;
 
@@ -226,46 +255,34 @@ Future<void> _handlePlaylistNotifications(_NotificationCheck check) async {
 }
 
 Future<void> _handleChannelNotifications(_NotificationCheck check) async {
-  var notifs = await check.files.getAllChannelNotifications();
-
-  for (var n in notifs) {
-    // we get the latest video,
+  final notifs = await check.files.getAllChannelNotifications();
+  for (final n in notifs) {
     if (!await check.isCurrent()) return;
-    var videos = await check.client.getChannelVideos(n.channelId, null,
-        saveLastSeen: false, serverOverride: check.server);
-
-    if (videos.videos.isNotEmpty) {
-      if (n.lastSeenVideoId.isNotEmpty) {
-        // if in list, we calculate
-        int videosToNotifyAbout = 0;
-
-        int index = videos.videos
-            .indexWhere((element) => element.videoId == n.lastSeenVideoId);
-
-        if (index >= 0) {
-          videosToNotifyAbout = index;
-        } else {
-          videosToNotifyAbout = videos.videos.length;
-        }
-
-        // if not we tell that list.size+ new videos are available
-        var locals = await getLocalization(check.files);
-
-        if (videosToNotifyAbout > 0) {
-          if (!await check.isCurrent()) return;
-          await check.send(
-              locals.channelNotificationTitle(n.channelName),
-              locals.channelNotificationContent(
-                  n.channelName, videosToNotifyAbout),
-              type: NotificationTypes.channel,
-              content: {
-                channelId: n.channelId,
-                lastSeenVideo: videos.videos.first.videoId
-              },
-              entity: n.channelId);
-        }
-      }
+    final videos = await check.fetch(() => check.client.getChannelVideos(
+        n.channelId, null,
+        saveLastSeen: false, serverOverride: check.server));
+    if (videos == null) continue;
+    if (!await check.isCurrent()) return;
+    final latest = videos.videos.firstOrNull;
+    // A newly selected account has no baseline. An explicitly followed empty
+    // channel already has one and should report its first upload.
+    if (n.timestamp == 0) {
+      await check.files.setChannelNotificationLastViewedVideo(
+          n.channelId, latest?.videoId ?? '',
+          onlyIfUninitialized: true);
+      continue;
     }
+    if (latest == null) continue;
+    final index =
+        videos.videos.indexWhere((video) => video.videoId == n.lastSeenVideoId);
+    final videosToNotifyAbout = index < 0 ? videos.videos.length : index;
+    if (videosToNotifyAbout == 0) continue;
+    final locals = await getLocalization(check.files);
+    await check.send(locals.channelNotificationTitle(n.channelName),
+        locals.channelNotificationContent(n.channelName, videosToNotifyAbout),
+        type: NotificationTypes.channel,
+        content: {channelId: n.channelId, lastSeenVideo: latest.videoId},
+        entity: n.channelId);
   }
 }
 

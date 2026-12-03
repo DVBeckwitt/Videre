@@ -47,7 +47,6 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
-import 'package:clipious/videos/states/compact_video.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -81,6 +80,7 @@ class _PausedLibrary extends Service {
     String playlistId,
     List<Video> videos, {
     bool allowDuplicates = false,
+    bool enrichExistingMusic = false,
     IDbClient? database,
     bool Function()? isCurrent,
   }) async {
@@ -90,6 +90,7 @@ class _PausedLibrary extends Service {
       playlistId,
       videos,
       allowDuplicates: allowDuplicates,
+      enrichExistingMusic: enrichExistingMusic,
       database: database,
       isCurrent: isCurrent,
     );
@@ -130,6 +131,9 @@ class _Downloads implements DownloadManagerCubit {
 
   @override
   Stream<DownloadManagerState> get stream => const Stream.empty();
+
+  @override
+  Future<bool> verifyPlaybackFile(DownloadedVideo video) async => true;
 
   @override
   Future<bool> addDownload(String videoId,
@@ -1586,9 +1590,6 @@ void main() {
               value: downloads,
               child: DownloadedVideoView(video: video),
             ));
-    final thumbnail = tester
-        .element(find.byType(BlocBuilder<CompactVideoCubit, CompactVideoState>))
-        .read<CompactVideoCubit>();
     if (video.musicMetadata != null) {
       final artwork = find.byType(MusicPlaybackArtwork);
       expect(artwork, findsOneWidget);
@@ -1600,7 +1601,6 @@ void main() {
       }));
       await waitForFixture(() => !pending, 'Song cover lookup must finish.');
       await tester.pumpAndSettle();
-      expect(thumbnail.state.offlineVideoThumbnailPath, isNull);
       expect(find.image(thumbnailImage), findsNothing);
       final cover = songCoverImage;
       if (cover == null) {
@@ -1613,9 +1613,6 @@ void main() {
       }
       return current;
     }
-    await waitForFixture(
-        () => thumbnail.state.offlineVideoThumbnailPath != null,
-        'The ordinary video row must resolve its poster.');
     await waitForImage(thumbnailImage);
     return current;
   }
@@ -2719,6 +2716,43 @@ void main() {
       );
     },
   );
+
+  testWidgets(
+      'skip duplicates saves Music details on an existing playlist video',
+      (tester) async {
+    await tester.runAsync(() async {
+      await service.addVideoToPlaylist(localWatchLaterId, first.videoId,
+          video: first.copyWith(
+              title: 'Original video title', musicMetadata: null));
+      await service.addVideoToPlaylist(localWatchLaterId, second.videoId,
+          video: second.copyWith(musicMetadata: null));
+    });
+    final session = MusicLibrarySession(app);
+    final original = storedPlaylist(localWatchLaterId);
+    expect(session.library.isMusicPlaylist(original), isFalse);
+    await show(tester,
+        body: const MusicLibraryActions(videos: [first], compact: false));
+    await tester.tap(find.text('Save to playlist'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => tester.tap(find.text('Watch Later')));
+    await tester.pumpAndSettle();
+    expect(find.text('Duplicate songs'), findsOneWidget);
+    await saveAndWait(
+      tester,
+      find.text('Skip duplicates'),
+      () =>
+          storedPlaylist(localWatchLaterId).videos.first.musicMetadata != null,
+    );
+
+    final playlist = storedPlaylist(localWatchLaterId);
+    expect(session.library.isMusicPlaylist(playlist), isTrue);
+    expect(playlist.videos.map((video) => video.indexId),
+        original.videos.map((video) => video.indexId));
+    expect(playlist.videos.first.title, original.videos.first.title);
+    expect(playlist.videos.first.musicMetadata?.toJson(),
+        first.musicMetadata!.toJson());
+    expect(playlist.videos.last, original.videos.last);
+  });
 
   testWidgets(
     'destinations show song counts and move latest edits to the top',

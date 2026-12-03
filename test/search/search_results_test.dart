@@ -14,6 +14,8 @@ import 'package:clipious/search/models/search_sort_by.dart';
 import 'package:clipious/search/models/search_suggestion.dart';
 import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/search/states/search.dart';
+import 'package:clipious/search/states/search_filter.dart';
+import 'package:clipious/search/views/components/search_filters.dart';
 import 'package:clipious/search/views/screens/channel_tab.dart';
 import 'package:clipious/search/views/screens/playlist_tab.dart';
 import 'package:clipious/search/views/screens/search.dart';
@@ -188,6 +190,34 @@ void main() {
     expect(find.byType(SubscribeButton), findsNothing);
     expect(fakeService.requests, hasLength(1));
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('tapping a filter label selects it and confirmation applies it',
+      (tester) async {
+    SearchFiltersState? applied;
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: Scaffold(
+        body: SearchFiltersButton(
+          initialFilters: const SearchFiltersState(),
+          onChanged: (filters) => applied = filters,
+        ),
+      ),
+    ));
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(SearchFiltersButton)))!;
+    await tester.tap(find.byTooltip(locals.searchFilterOptions));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(SearchDate.week.getLabel(locals)));
+    await tester.pumpAndSettle();
+    expect(applied, isNull);
+    await tester.tap(find.text(locals.ok));
+    await tester.pumpAndSettle();
+
+    expect(applied?.date, SearchDate.week);
+    expect(applied?.duration, SearchDuration.any);
+    expect(applied?.sortBy, SearchSortBy.relevance);
   });
 
   for (final type in [

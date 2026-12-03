@@ -19,7 +19,7 @@ class BellIcon<T> extends StatelessWidget {
 
   const BellIcon({super.key, required this.itemId, required this.type});
 
-  toggleNotifications(BuildContext context) async {
+  Future<void> toggleNotifications(BuildContext context) async {
     var cubit = context.read<BellIconCubit>();
     var result = await cubit.toggle();
     switch (result) {
@@ -30,10 +30,16 @@ class BellIcon<T> extends StatelessWidget {
               locals.askToEnableBackgroundServiceContent, () async {
             var settings = context.read<SettingsCubit>();
             await settings.setBackgroundNotifications(true);
-            if (context.mounted) {
-              cubit.toggle();
+            if (context.mounted && settings.state.backgroundNotifications) {
+              await toggleNotifications(context);
             }
           });
+        }
+        break;
+      case TurnOnStatus.failed:
+        if (context.mounted) {
+          ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+              SnackBar(content: Text(AppLocalizations.of(context)!.error)));
         }
         break;
       default:
@@ -45,6 +51,7 @@ class BellIcon<T> extends StatelessWidget {
   Widget build(BuildContext context) {
     var colors = Theme.of(context).colorScheme;
     return BlocProvider(
+      key: ValueKey((type, itemId)),
       create: (context) =>
           BellIconCubit(false, context.read<SettingsCubit>(), itemId, type),
       child: BlocBuilder<BellIconCubit, bool>(

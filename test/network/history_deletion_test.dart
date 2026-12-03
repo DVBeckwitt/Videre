@@ -184,6 +184,37 @@ void main() {
     expect(repository.pending(account.accountId), hasLength(1));
   });
 
+  test('an explicit server deletion cannot follow a newly selected account',
+      () async {
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final methods = <String>[];
+    final client = MockClient((request) async {
+      methods.add(request.method);
+      expect(request.headers['authorization'], 'Bearer first-token');
+      if (request.method == 'POST') {
+        started.complete();
+        await release.future;
+      }
+      return http.Response('{}', 200);
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client);
+    await repository.mark('video', true, account: account);
+    final syncing = api.syncAccountHistory(account,
+        database: database, force: true, pull: false);
+    await started.future;
+    final deletion = expectLater(
+        api.deleteServerHistory(account, videoId: 'video'), throwsStateError);
+
+    await database.useServer(other);
+    release.complete();
+    await Future.wait([syncing, deletion]);
+
+    expect(methods, ['POST']);
+    expect(repository.isWatched('video'), isTrue);
+  });
+
   test('an unsettled timed-out POST blocks DELETE with a bounded error',
       () async {
     final response = Completer<void>();
@@ -206,6 +237,42 @@ void main() {
     await coordinator.deleteHistory(account,
         deleteRemote: () async => deletes++);
     expect(deletes, 1);
+    expect(repository.pending(account.accountId), isEmpty);
+  });
+
+  test('a timed-out watched write cannot overtake a newer unwatched choice',
+      () async {
+    final release = Completer<void>();
+    final finishedFirst = Completer<void>();
+    final writes = <bool>[];
+    var remoteWatched = false;
+    final coordinator = WatchHistorySync(
+        repository: repository,
+        requestTimeout: const Duration(milliseconds: 20),
+        accountIsCurrent: (_) async => true,
+        readPage: (_, __, ___) async => [],
+        changeHistory: (_, __, present) async {
+          writes.add(present);
+          if (present) await release.future;
+          remoteWatched = present;
+          if (present) finishedFirst.complete();
+        });
+    addTearDown(() {
+      if (!release.isCompleted) release.complete();
+    });
+
+    await repository.mark('video', true, account: account);
+    await coordinator.run(account, pull: false);
+    await repository.mark('video', false, account: account);
+    await coordinator.run(account, force: true, pull: false);
+
+    final stillPending = repository.pending(account.accountId);
+    release.complete();
+    await finishedFirst.future;
+    await coordinator.run(account, force: true, pull: false);
+    expect(writes, [true, false]);
+    expect(remoteWatched, isFalse);
+    expect(stillPending.single.present, isFalse);
     expect(repository.pending(account.accountId), isEmpty);
   });
 }

@@ -234,6 +234,24 @@ void main() {
     });
   }
 
+  Widget restoreButton() => MultiBlocProvider(
+        providers: [
+          BlocProvider<PlayerCubit>.value(value: player),
+          BlocProvider<DownloadManagerCubit>.value(value: downloads),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+              body: Builder(
+                  builder: (context) => TextButton(
+                        onPressed: () =>
+                            settings.backupLibrary(context, restore: true),
+                        child: const Text('Restore'),
+                      ))),
+        ),
+      );
+
   for (final scenario in [
     (existing: false, imported: true, replace: true, expected: true),
     (existing: true, imported: false, replace: true, expected: false),
@@ -256,23 +274,7 @@ void main() {
       messenger.setMockMethodCallHandler(files, (call) async => backupText);
       messenger.setMockMethodCallHandler(
           pathProvider, (call) async => documents.path);
-      await tester.pumpWidget(MultiBlocProvider(
-        providers: [
-          BlocProvider<PlayerCubit>.value(value: player),
-          BlocProvider<DownloadManagerCubit>.value(value: downloads),
-        ],
-        child: MaterialApp(
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(
-              body: Builder(
-                  builder: (context) => TextButton(
-                        onPressed: () =>
-                            settings.backupLibrary(context, restore: true),
-                        child: const Text('Restore'),
-                      ))),
-        ),
-      ));
+      await tester.pumpWidget(restoreButton());
       // Keep the restore's file and database continuations on the real clock.
       await tester.runAsync(() async {
         await tester.tap(find.text('Restore'));
@@ -294,4 +296,38 @@ void main() {
           findsOneWidget);
     });
   }
+
+  testWidgets('restore confirmation cannot replace a different profile',
+      (tester) async {
+    const wifiOnly = 'downloads-wifi-only';
+    final owner = db.forProfile(db.profileId);
+    late String otherProfile;
+    await tester.runAsync(() async {
+      await owner.saveSetting(SettingsValue(wifiOnly, 'true'));
+      backupText = (await owner.exportBackup()).encode();
+      await owner.saveSetting(SettingsValue(wifiOnly, 'false'));
+      otherProfile = (await db.createProfile('Other')).id;
+      await db
+          .forProfile(otherProfile)
+          .saveSetting(SettingsValue(wifiOnly, 'false'));
+      downloads = DownloadManagerCubit(const DownloadManagerState(), player);
+    });
+    messenger.setMockMethodCallHandler(files, (_) async => backupText);
+    messenger.setMockMethodCallHandler(
+        pathProvider, (_) async => documents.path);
+    await tester.pumpWidget(restoreButton());
+    await tester.runAsync(() => tester.tap(find.text('Restore')));
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() => db.useProfile(otherProfile));
+    await tester.tap(find.text('Replace local data'));
+    await tester.pump();
+    await tester.runAsync(() => settings.backupOperation);
+    await tester.pumpAndSettle();
+
+    expect(owner.getSettings(wifiOnly)?.value, 'false');
+    expect(db.getSettings(wifiOnly)?.value, 'false');
+    expect(find.text('Library restored. Reopen Videre to refresh all screens.'),
+        findsNothing);
+  });
 }

@@ -54,11 +54,21 @@ import 'package:crypto/crypto.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:path/path.dart' as p;
+import 'package:sembast/sembast.dart';
 import 'package:sembast/sembast_io.dart' show databaseFactoryIo;
 
 import '../support/media_companion_transport.dart';
 
-class _Player extends Fake implements PlayerCubit {}
+class _Player extends Fake implements PlayerCubit {
+  final playback = <List<DownloadedVideo>>[];
+
+  @override
+  Future<void> playOfflineVideos(List<DownloadedVideo> videos,
+          {int startIndex = 0,
+          bool fromMusic = false,
+          bool songTap = false}) async =>
+      playback.add(videos);
+}
 
 class _Settings extends Fake implements SettingsCubit {
   @override
@@ -3247,6 +3257,84 @@ void main() {
         '.._Title_ a_b_${video.videoId}.webm');
     expect(video.copyWith(title: List.filled(200, '🙂').join()).fileName.length,
         lessThan(150));
+  });
+
+  final savedSong = video.copyWith(
+      audioOnly: true,
+      downloadComplete: true,
+      accountId: 'original-account',
+      musicMetadata: const MusicMetadata(title: 'Saved song', artist: 'Artist'),
+      sponsorSegments: [
+        SponsorSegment('skip', [0, 2], SponsorSegmentType.musicOffTopic)
+      ]);
+
+  test('missing completed private audio becomes an explicit retry', () async {
+    await db.upsertDownload(savedSong);
+    manager.setVideos();
+
+    expect(await manager.verifyPlaybackFile(savedSong), isFalse);
+    final unavailable =
+        savedSong.copyWith(downloadComplete: false, downloadFailed: true);
+    expect(manager.state.videos.single.toJson(), unavailable.toJson());
+    expect(manager.canPlayAll(), isFalse);
+
+    await manager.retryDownload(unavailable);
+    expect(manager.state.videos.single.toJson(),
+        unavailable.copyWith(downloadFailed: false).toJson());
+    expect(manager.state.waitingForWifi, isTrue);
+  });
+
+  test('Play all skips missing private media and keeps valid legacy files',
+      () async {
+    final legacyMp4 =
+        video.copyWith(videoId: 'legacy-mp4', downloadComplete: true);
+    final song = savedSong.copyWith(videoId: 'saved-song');
+    final external = video.copyWith(
+        videoId: 'external', downloadComplete: true, storageUri: document);
+    for (final download in [savedSong, legacyMp4, external]) {
+      await db.upsertDownload(download);
+    }
+    final database = db as SembastSqfDb;
+    await database.downloadedVideosStore
+        .record(song.videoId)
+        .put(database.db, song.copyWith(videoId: 'old-embedded-id').toJson());
+    await File(await legacyMp4.effectivePath).writeAsBytes([1]);
+    await File(await song.effectivePath).writeAsBytes([1]);
+    manager.setVideos();
+
+    expect(await manager.verifyPlaybackFile(song), isTrue);
+    await manager.playAll();
+
+    final player = manager.player as _Player;
+    expect(
+        player.playback.single.map((item) => item.toJson()),
+        unorderedEquals(
+            [legacyMp4.toJson(), song.toJson(), external.toJson()]));
+    expect(db.getDownloadByVideoId(savedSong.videoId)?.downloadFailed, isTrue);
+  });
+
+  test('a private file check cannot mark a replacement record missing',
+      () async {
+    await db.upsertDownload(savedSong);
+    manager.setVideos();
+    final requestedPath = Completer<void>();
+    final providePath = Completer<String>();
+    messenger.setMockMethodCallHandler(pathProvider, (_) {
+      requestedPath.complete();
+      return providePath.future;
+    });
+
+    final pending = manager.verifyPlaybackFile(savedSong);
+    await requestedPath.future.timeout(const Duration(seconds: 2));
+    final replacement = savedSong.copyWith(
+        musicMetadata:
+            const MusicMetadata(title: 'Replacement', artist: 'Artist'));
+    await db.upsertDownload(replacement);
+    providePath.complete(documentsDirectory.path);
+
+    expect(await pending, isFalse);
+    expect(
+        db.getDownloadByVideoId(video.videoId)?.toJson(), replacement.toJson());
   });
 
   test('different people keep separate files for the same video', () async {

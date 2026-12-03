@@ -2026,6 +2026,81 @@ void main() {
     expect(player.state.playQueue, [keys[1]]);
   });
 
+  test('appending videos keeps the existing Play next order', () {
+    player.playVideoNext(videos.last);
+    final precedingState = player.state;
+    player.queueVideos([const Video(videoId: 'd')]);
+
+    expect(precedingState.playQueue, ['c', 'b']);
+    expect(player.state.playQueue, ['c', 'b', 'd']);
+  });
+
+  test('shuffled media-session selection moves an old occurrence to current',
+      () async {
+    await player.playVideo(videos, startIndex: 2);
+    await settings.setShuffle(true);
+    await handler.skipToQueueItem(0);
+
+    expect(player.state.currentQueueId, 'a');
+    expect(player.state.playedVideos, ['b', 'c']);
+    final previous =
+        player.stream.firstWhere((state) => state.currentQueueId == 'c');
+    player.playPrevious();
+    await previous.timeout(const Duration(seconds: 2));
+    expect(player.state.playedVideos, ['b']);
+    expect(player.state.playQueue, ['a']);
+  });
+
+  test('a failed last queue item remains selected and can be retried',
+      () async {
+    final previousService = service;
+    final pending = _PendingMetadataService();
+    service = pending;
+    addTearDown(() => service = previousService);
+    await settings.setRepeatMode(PlayerRepeat.noRepeat);
+    await player.playVideo([videos.first, const Video(videoId: 'b')]);
+
+    final selection = player.selectQueueOccurrence('b');
+    await pending.started.future.timeout(const Duration(seconds: 2));
+    pending.response.completeError(StateError('Cannot load this video'));
+    await selection;
+
+    expect(player.state.currentQueueId, 'b');
+    expect(player.state.videos.map(playbackQueueId), ['a', 'b']);
+    expect(player.state.playedVideos, ['a']);
+    expect(player.state.playQueue, isEmpty);
+    expect(player.state.mediaEvent.state, MediaState.error);
+    expect(player.state.isPlaying, isFalse);
+
+    final retry = _PendingMetadataService();
+    service = retry;
+    final playback = player.retryCurrentVideo();
+    await retry.started.future.timeout(const Duration(seconds: 2));
+    retry.response.complete(videos[1]);
+    await playback;
+    expect(player.state.currentlyPlaying?.adaptiveFormats, isEmpty);
+  });
+
+  test('a repeated audio completion does not bypass the sleep timer', () async {
+    await player.playOfflineVideos(offlineSongs.take(2).toList());
+    player.setEvent(
+        const MediaEvent(state: MediaState.playing, type: MediaEventType.play));
+    player.sleepAtEndOfTrack();
+    expect(player.state.hasTimer, isTrue);
+
+    const completed = MediaEvent(state: MediaState.completed);
+    player.setEvent(completed);
+    expect(player.state.hasTimer, isFalse);
+    expect(player.requestedPlaying, isFalse);
+    // just_audio publishes completed again when Pause changes playing.
+    player.setEvent(completed);
+    await Future<void>.delayed(const Duration(milliseconds: 30));
+
+    expect(player.state.currentQueueId, 'saved-a');
+    expect(player.state.playQueue, ['saved-b']);
+    expect(player.state.isPlaying, isFalse);
+  });
+
   test('Music queue can select another song after a metadata failure',
       () async {
     final previousService = service;

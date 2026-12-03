@@ -2831,12 +2831,72 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       _current &&
       !_switchingProfile &&
       state.videos.any((v) => v.downloadComplete && !v.downloadFailed);
-  void playAll() {
-    if (!_current || _switchingProfile) return;
-    player.playOfflineVideos(state.videos
-        .where((v) => v.downloadComplete && !v.downloadFailed)
-        .toList());
+  Future<bool> verifyPlaybackFile(DownloadedVideo video) async =>
+      (await _availableForPlayback([video])).isNotEmpty;
+
+  Future<void> playAll() async {
+    final available = await _availableForPlayback(state.videos);
+    if (available.isNotEmpty && _current && !_switchingProfile) {
+      await player.playOfflineVideos(available);
+    }
   }
+
+  Future<List<DownloadedVideo>> _availableForPlayback(
+          Iterable<DownloadedVideo> requested) =>
+      _mutate(() async {
+        await _ready;
+        final library = _library;
+        bool current() =>
+            _current && !_switchingProfile && identical(library, _library);
+        final available = <DownloadedVideo>[];
+        var changed = false;
+        for (final video in requested) {
+          if (!current()) return <DownloadedVideo>[];
+          if (video.profileId != library.profileId ||
+              !video.downloadComplete ||
+              video.downloadFailed ||
+              video.storageFailed ||
+              video.authenticationRequired) {
+            continue;
+          }
+          bool isCurrentRecord() {
+            if (_deleting.contains(video.videoId)) return false;
+            final saved = library.getDownloadByVideoId(video.videoId);
+            // The Downloads list takes its ID from the database key.
+            return video
+                .hasSameSavedData(saved?.copyWith(videoId: video.videoId));
+          }
+
+          if (!isCurrentRecord()) continue;
+          if (video.storageUri != null) {
+            available.add(video);
+            continue;
+          }
+          final FileStat stat;
+          try {
+            stat = await File(await video.effectivePath).stat();
+          } on Exception catch (error) {
+            log.fine('Could not check the private download', error.runtimeType);
+            continue;
+          }
+          if (!current()) return <DownloadedVideo>[];
+          if (!isCurrentRecord()) continue;
+          if (stat.type == FileSystemEntityType.file && stat.size > 0) {
+            available.add(video);
+          } else {
+            // Keep the metadata and original download account for explicit retry.
+            await library.upsertDownload(video.copyWith(
+                downloadComplete: false,
+                downloadFailed: true,
+                downloadFailureReason: null,
+                downloadFailureHttpStatus: null,
+                playbackProvenance: null));
+            changed = true;
+          }
+        }
+        if (changed) setVideos();
+        return available;
+      });
 
   /// Publishes an existing song without fetching it again or moving the original.
   Future<bool> exportMusic(DownloadedVideo video) =>

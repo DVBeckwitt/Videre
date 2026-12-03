@@ -79,6 +79,7 @@ class HistoryVideoView extends StatelessWidget {
           source: source, historyAccount: historyAccount),
       child: BlocBuilder<HistoryItemCubit, HistoryItemState>(
           builder: (context, state) {
+        final locals = AppLocalizations.of(context)!;
         final cached = state.cachedVid?.toVideo();
         final video = cached == null || source != HistorySource.server
             ? cached
@@ -98,7 +99,16 @@ class HistoryVideoView extends StatelessWidget {
                       video: video,
                     ),
                   )
-                : const CompactVideoPlaceHolder(),
+                : state.loading
+                    ? const CompactVideoPlaceHolder()
+                    : ListTile(
+                        title: Text(locals.couldntLoadVideo),
+                        subtitle: Text(state.videoId),
+                        trailing: TextButton(
+                          onPressed: context.read<HistoryItemCubit>().getVideo,
+                          child: Text(locals.retry),
+                        ),
+                      ),
             crossFadeState: state.loading
                 ? CrossFadeState.showFirst
                 : CrossFadeState.showSecond,

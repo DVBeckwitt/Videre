@@ -267,24 +267,26 @@ class RecommendationCandidates {
               cached.expires.isAfter(now) &&
               identical(cached.proxy, proxy) &&
               cached.route.matchesConnection(server)) {
-            candidates.addAll(cached.videos.take(perSearch));
+            candidates.addAll(_videos(cached.videos, limit: perSearch));
             continue;
           }
           final results = await api.getVideoRecommendationCandidates(
               query: cleanQuery, server: server, beforeRequest: check);
           await check();
-          final videos =
-              _videos(results, limit: maximumVideoDiscoveryCandidates);
-          candidates.addAll(videos.take(perSearch));
+          candidates.addAll(_videos(results, limit: perSearch));
           _videoSearches.remove(cacheKey);
-          _videoSearches[cacheKey] = (
-            route: BackendPlayback(server),
-            proxy: proxy,
-            expires: now.add(const Duration(minutes: 5)),
-            videos: videos,
-          );
-          if (_videoSearches.length > 12) {
-            _videoSearches.remove(_videoSearches.keys.first);
+          // Keep bounded display metadata so repeated searches apply the
+          // current content filters, including rules that were removed.
+          if (results.length <= maximumVideoDiscoveryCandidates) {
+            _videoSearches[cacheKey] = (
+              route: BackendPlayback(server),
+              proxy: proxy,
+              expires: now.add(const Duration(minutes: 5)),
+              videos: results.map(_displayVideo).toList(growable: false),
+            );
+            if (_videoSearches.length > 12) {
+              _videoSearches.remove(_videoSearches.keys.first);
+            }
           }
         }
       } else if (selectedSeed != null &&
@@ -462,6 +464,9 @@ class RecommendationCandidates {
         keywords: video.keywords,
         genre: video.genre,
         liveNow: video.liveNow,
+        isUpcoming: video.isUpcoming,
+        filtered: video.filtered,
+        filterHide: video.filterHide,
         videoThumbnails: video.videoThumbnails,
         authorThumbnails: video.authorThumbnails,
         musicMetadata: video.musicMetadata,

@@ -455,37 +455,8 @@ class _MyAppState extends State<MyApp> {
                   includePrefixMatches: true),
               locale: savedLocale,
               localizationsDelegates: AppLocalizations.localizationsDelegates,
-              localeListResolutionCallback: (locales, supportedLocales) {
-                log.info(
-                    'device locales=$locales supported locales=$supportedLocales, saved: $savedLocale');
-                if (savedLocale != null) {
-                  log.info("using saved locale, $savedLocale");
-                  return savedLocale;
-                }
-                if (locales != null) {
-                  for (Locale locale in locales) {
-                    // if device language is supported by the app,
-                    // just return it to set it as current app language
-                    if (supportedLocales.contains(locale)) {
-                      log.info("Locale match found, $locale");
-                      return locale;
-                    } else {
-                      Locale? match = supportedLocales
-                          .where((element) =>
-                              element.languageCode == locale.languageCode)
-                          .firstOrNull;
-                      if (match != null) {
-                        log.info("found partial match $locale with $match");
-                        return match;
-                      }
-                    }
-                  }
-                }
-                // if device language is not supported by the app,
-                // the app will set it to english but return this to set to Bahasa instead
-                log.info("locale not supported, returning english");
-                return const Locale('en', 'US');
-              },
+              localeListResolutionCallback: (locales, _) =>
+                  savedLocale ?? resolveDeviceAppLocale(locales),
               supportedLocales: AppLocalizations.supportedLocales,
               scaffoldMessengerKey: scaffoldKey,
               debugShowCheckedModeBanner: false,

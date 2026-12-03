@@ -83,6 +83,8 @@ class _Database extends Fake implements IDbClient {
   DownloadedVideo? download;
   bool throwLookup = false;
   bool throwServerLookup = false;
+  Server Function(int lookup)? selectedServerAt;
+  int serverLookups = 0;
 
   @override
   String get profileId => activeProfile;
@@ -104,10 +106,12 @@ class _Database extends Fake implements IDbClient {
 
   @override
   Future<Server> getCurrentlySelectedServer() async {
+    serverLookups++;
     if (throwServerLookup) {
       throw StateError('Optional account lookup unavailable');
     }
-    return selected.copyWith(profileId: activeProfile);
+    return (selectedServerAt?.call(serverLookups) ?? selected)
+        .copyWith(profileId: activeProfile);
   }
 
   @override
@@ -373,6 +377,30 @@ void main() {
       }
       await cubit.load();
       expect(cubit.state.video, _remote);
+      expect(cubit.state.error, isEmpty);
+      expect(metadata.calls, 1);
+    });
+  }
+
+  for (final change in ['lookup failure', 'account change']) {
+    test('$change just before local publication falls back to metadata',
+        () async {
+      database.selectedServerAt = (lookup) {
+        // The first two lookups admit the rendition. The third confirms that
+        // the route can still publish it after the optional probe returns.
+        if (lookup < 3) return _server;
+        if (change == 'lookup failure') {
+          throw StateError('Could not confirm the selected account');
+        }
+        return _server.copyWith(id: 'replacement-account');
+      };
+
+      await cubit.load();
+
+      expect(states.any((state) => state.video?.downloadPlaybackOnly == true),
+          isFalse);
+      expect(cubit.state.video, _remote);
+      expect(cubit.state.loadingVideo, isFalse);
       expect(cubit.state.error, isEmpty);
       expect(metadata.calls, 1);
     });

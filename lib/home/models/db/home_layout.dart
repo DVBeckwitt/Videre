@@ -84,27 +84,13 @@ enum HomeDataSource {
     };
   }
 
-  bool isPermitted(BuildContext context, bool isLoggedIn) {
-    return switch (this) {
-      (HomeDataSource.searchHistory) =>
-        context.read<SettingsCubit>().state.useSearchHistory,
-      (_) => true
-    };
-  }
-
-  Widget getBottomBarNavigationWidget(BuildContext context) {
-    var locals = AppLocalizations.of(context)!;
-    return NavigationDestination(
-        icon: Icon(getIcon()), label: getLabel(locals));
-  }
-
-  NavigationRailDestination getNavigationRailWidget(BuildContext context) {
-    var locals = AppLocalizations.of(context)!;
-    return NavigationRailDestination(
-        icon: Icon(getIcon()), label: Text(getLabel(locals)));
-  }
+  bool isPermitted(BuildContext context) =>
+      this != HomeDataSource.searchHistory ||
+      context
+          .select((SettingsCubit settings) => settings.state.useSearchHistory);
 
   Widget build(BuildContext context, bool small, {bool nestedScroll = false}) {
+    if (!isPermitted(context)) return const SizedBox.shrink();
     final compactHeight = small ? smallVideoListHeight(context) : null;
     return switch (this) {
       (HomeDataSource.trending) => SizedBox(

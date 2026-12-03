@@ -82,7 +82,7 @@ class PodcastDownloads extends ChangeNotifier {
   /// Recheck an existing transfer when the shared download preference changes.
   static Future<void> notifyWifiOnlyChanged(
       IDbClient database, String profileId) async {
-    await _owners[database]?[profileId]?._wifiOnlyChanged();
+    await _owners[database]?[profileId]?._enforceWifiOnly();
   }
 
   factory PodcastDownloads.forProfile(IDbClient database, String profileId,
@@ -133,7 +133,7 @@ class PodcastDownloads extends ChangeNotifier {
     return isWifiConnected();
   }
 
-  Future<void> _wifiOnlyChanged() async {
+  Future<void> _enforceWifiOnly() async {
     final token = _token;
     final episodeId = _activeId;
     if (_closed ||
@@ -284,10 +284,7 @@ class PodcastDownloads extends ChangeNotifier {
 
       connectivity = network?.listen(networkChanged,
           onError: (Object _) => networkChanged(false));
-      if (_wifiOnly && !await _onWifi()) {
-        _errors[episode.id] = _wifiMessage;
-        token.cancel();
-      }
+      await _enforceWifiOnly();
       if (token.isCancelled) return;
       if ((clean.lengthBytes ?? 0) > maximumDownloadBytes) {
         throw const FormatException('The download exceeds the allowed size');

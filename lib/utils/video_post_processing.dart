@@ -9,20 +9,17 @@ const privateVideoString = Video.privatePlaceholderTitle;
 
 Future<List<Video>> postProcessVideos(List<Video> toProcess,
     {bool enrichResults = true}) async {
+  final start = DateTime.now();
+  var videos =
+      toProcess.where((video) => video.title != privateVideoString).toList();
   try {
-    int start = DateTime.now().millisecondsSinceEpoch;
-    List<Video> videos = toProcess
-        .where((element) => element.title != privateVideoString)
-        .toList();
-
     videos = await VideoFilter.filterVideos(videos);
     if (enrichResults) videos = await DeArrow.processVideos(videos);
 
     log.fine(
-        "Video post-processing took ${DateTime.now().millisecondsSinceEpoch - start}ms for ${toProcess.length} videos");
-    return videos;
+        'Video post-processing took ${DateTime.now().difference(start).inMilliseconds}ms for ${toProcess.length} videos');
   } catch (err) {
     log.severe('Issue while running post process', err);
-    return toProcess;
   }
+  return videos;
 }

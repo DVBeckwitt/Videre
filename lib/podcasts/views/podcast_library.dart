@@ -32,6 +32,7 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
       widget.downloads ?? PodcastDownloads.forProfile(db, _profileId);
   late final _changes = Listenable.merge([_library.changes, _downloads]);
   final _refreshing = <String>{};
+  int _playRequest = 0;
   String? _feedId;
   bool _downloaded = false;
 
@@ -93,11 +94,13 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
   Future<void> _play(PodcastEpisode episode, String feedTitle,
       {bool requireOffline = false}) async {
     if (!_current) return;
+    final request = ++_playRequest;
+    bool isCurrent() => _current && request == _playRequest;
     final locals = AppLocalizations.of(context)!;
     final player = context.read<PlayerCubit>();
     try {
       final path = await _downloads.localPath(episode.id);
-      if (!_current) return;
+      if (!isCurrent()) return;
       if (requireOffline && path == null) {
         _message(locals.podcastDownloadMissing);
         return;
@@ -108,7 +111,7 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
           profileId: _profileId,
           localPath: path);
     } catch (_) {
-      if (_current) _message(locals.podcastPlaybackError);
+      if (isCurrent()) _message(locals.podcastPlaybackError);
     }
   }
 

@@ -455,8 +455,7 @@ class WatchHistorySync {
       await _settled(running);
       // A sync timeout does not cancel its underlying HTTP request. Fail the
       // edit rather than issue DELETE while an earlier POST can still finish.
-      final writes = List<Future<void>>.of(_pendingWrites[id] ?? {});
-      await Future.wait(writes.map(_settled)).timeout(requestTimeout);
+      await _waitForPendingWrites(id);
       if (!await _accountIsCurrent(account)) {
         throw StateError('Account changed before history deletion');
       }
@@ -494,6 +493,13 @@ class WatchHistorySync {
     unawaited(request.then<void>((_) => finished(),
         onError: (Object _, StackTrace __) => finished()));
     return request.timeout(requestTimeout);
+  }
+
+  Future<void> _waitForPendingWrites(String accountId) async {
+    final writes = List<Future<void>>.of(_pendingWrites[accountId] ?? {});
+    if (writes.isNotEmpty) {
+      await Future.wait(writes.map(_settled)).timeout(requestTimeout);
+    }
   }
 
   Future<void> _runWithQueuedFlushes(Server account,
@@ -537,6 +543,9 @@ class WatchHistorySync {
     }
     var sent = 0;
     try {
+      // A previous timeout can leave HTTP work running. A newer outbox choice
+      // must wait until that request settles, even during a forced retry.
+      await _waitForPendingWrites(account.accountId);
       // Bound a run, including a queue accumulated during a long offline period.
       while (sent < mutationLimit) {
         if (_historyEdits.containsKey(account.accountId)) return sent;

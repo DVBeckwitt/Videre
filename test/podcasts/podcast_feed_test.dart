@@ -145,6 +145,16 @@ void main() {
     expect(feed.episodes.single.title, 'Episode one');
   });
 
+  test('blank enclosure URLs never serve the feed as audio', () {
+    final feed = parse(_feed(_episode(guid: 'empty', url: '') +
+        _episode(
+            guid: 'fallback',
+            url: '   ',
+            extra: '<enclosure url="valid.mp3" type="audio/mpeg"/>')));
+    expect(
+        feed.episodes.single.mediaUrl, 'https://publisher.example/valid.mp3');
+  });
+
   test('missing optional metadata is safe and an empty valid feed is accepted',
       () {
     final feed = parse(_feed(_episode(

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/channels/models/channel_playlists.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -12,6 +13,7 @@ import 'package:clipious/playlists/services/playlist_library_service.dart';
 import 'package:clipious/playlists/views/components/playlist_bookmark_button.dart';
 import 'package:clipious/playlists/views/components/playlist_in_list.dart';
 import 'package:clipious/playlists/views/components/playlist_list.dart';
+import 'package:clipious/playlists/views/components/playlist_thumbnail.dart';
 import 'package:clipious/playlists/views/tv/screens/playlist_grid.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -19,6 +21,7 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -222,6 +225,117 @@ void main() {
     expect(find.text(source.title), findsNothing);
     expect(find.byType(PlaylistInList), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('updated playlist metadata replaces the previous card artwork',
+      (tester) async {
+    const first = Video(videoId: 'first');
+    const second = Video(videoId: 'second');
+    final playlist = ValueNotifier(source.copyWith(
+      playlistId: 'local:artwork',
+      videoCount: 2,
+      videos: [first, second],
+    ));
+    addTearDown(playlist.dispose);
+    await tester.pumpWidget(host(ValueListenableBuilder(
+      valueListenable: playlist,
+      builder: (context, current, _) =>
+          PlaylistInList(playlist: current, canDeleteVideos: true),
+    )));
+    await tester.pumpAndSettle();
+
+    List<Video> artwork() => tester
+        .widget<PlaylistThumbnails>(find.byType(PlaylistThumbnails))
+        .videos;
+    expect(artwork(), [first, second]);
+    playlist.value = playlist.value.copyWith(videoCount: 1, videos: [second]);
+    await tester.pumpAndSettle();
+    expect(artwork(), [second]);
+    playlist.value = playlist.value.copyWith(videoCount: 0, videos: []);
+    await tester.pumpAndSettle();
+    expect(artwork(), isEmpty);
+  });
+
+  for (final tv in [false, true]) {
+    testWidgets('${tv ? 'TV' : 'phone'} retries the failed playlist page',
+        (tester) async {
+      tester.view.physicalSize =
+          tv ? const Size(960, 540) : const Size(400, 640);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+
+      final requests = <String?>[];
+      final second =
+          source.copyWith(playlistId: 'PLsecond', title: 'Second page');
+      final pages = ContinuationList<Playlist>((cursor) async {
+        requests.add(cursor);
+        if (requests.length.isOdd) throw StateError('Offline');
+        return cursor == null
+            ? ChannelPlaylists([source], 'next')
+            : ChannelPlaylists([second], null);
+      });
+      await tester.pumpWidget(host(tv
+          ? TvPlaylistGridScreen(playlistList: pages)
+          : PlaylistList(paginatedList: pages, canDeleteVideos: false)));
+      await tester.pumpAndSettle();
+
+      Future<void> press(String label) async {
+        final action = find.text(label);
+        if (tv) {
+          Focus.of(tester.element(action)).requestFocus();
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        } else {
+          await tester.tap(action);
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await press('Retry');
+      expect(find.text(source.title), findsOneWidget);
+      await press('Load more');
+      expect(find.text(source.title), findsOneWidget);
+      await press('Retry');
+      expect(find.text(source.title), findsOneWidget);
+      expect(find.text(second.title), findsOneWidget);
+      expect(find.text('Load more'), findsNothing);
+      expect(requests, [null, null, 'next', 'next']);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
+  testWidgets('returning from a read-only playlist preserves the loaded pages',
+      (tester) async {
+    tester.view.physicalSize = const Size(400, 640);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    final router = _Router();
+    addTearDown(router.dispose);
+    final requests = <String?>[];
+    final second =
+        source.copyWith(playlistId: 'PLsecond', title: 'Second page');
+    final pages = ContinuationList<Playlist>((cursor) async {
+      requests.add(cursor);
+      return cursor == null
+          ? ChannelPlaylists([source], 'next')
+          : ChannelPlaylists([second], null);
+    });
+    await tester.pumpWidget(host(StackRouterScope(
+      controller: router,
+      stateHash: 0,
+      child: PlaylistList(paginatedList: pages, canDeleteVideos: false),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Load more'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(second.title));
+    expect(router.pushed?.routeName, PlaylistViewRoute.name);
+    router.returned.complete();
+    await tester.pumpAndSettle();
+    expect(find.text(second.title), findsOneWidget);
+    expect(requests, [null, 'next']);
   });
 
   testWidgets('opening a saved library card preserves its source reference',

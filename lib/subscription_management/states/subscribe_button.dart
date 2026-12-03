@@ -7,6 +7,7 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:logging/logging.dart';
 
 import '../../globals.dart';
+import '../../utils/interfaces/db.dart';
 import '../services/subscription_account.dart';
 
 part 'subscribe_button.freezed.dart';
@@ -61,11 +62,18 @@ class SubscribeButtonCubit extends Cubit<SubscribeButtonState> {
     }
   }
 
-  Future<void> setOfflineSubscription(bool subscribed) async {
-    if (isClosed) return;
+  Future<void> setOfflineSubscription(bool subscribed) {
     final database = db;
-    final owner = database.forProfile(database.profileId);
-    emit(state.copyWith(loading: true));
+    return _setOfflineSubscription(
+        subscribed, database, database.forProfile(database.profileId));
+  }
+
+  Future<void> _setOfflineSubscription(
+      bool subscribed, IDbClient database, IDbClient owner) async {
+    if (isClosed) return;
+    if (identical(db, database) && database.profileId == owner.profileId) {
+      emit(state.copyWith(loading: true));
+    }
     try {
       if (subscribed) {
         final channel = await service.getChannel(state.channelId);
@@ -110,14 +118,17 @@ class SubscribeButtonCubit extends Cubit<SubscribeButtonState> {
 
   Future<void> unsubscribe() async {
     if (isClosed) return;
+    final database = db;
+    final owner = database.forProfile(database.profileId);
+    final wasOfflineSubscribed = state.isOfflineSubscribed;
     emit(state.copyWith(loading: true));
 
     if (state.isAccountSubscribed) {
       await setAccountSubscription(false);
     }
 
-    if (state.isOfflineSubscribed) {
-      await setOfflineSubscription(false);
+    if (wasOfflineSubscribed) {
+      await _setOfflineSubscription(false, database, owner);
     }
 
     if (!isClosed) emit(state.copyWith(loading: false));

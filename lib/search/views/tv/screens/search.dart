@@ -32,33 +32,35 @@ class TvSearchScreen extends StatelessWidget {
 
   const TvSearchScreen({super.key, this.query, this.searchNow});
 
-  Widget buildSuggestion(
-      BuildContext context, bool isHistory, String suggestion) {
-    ColorScheme colors = Theme.of(context).colorScheme;
-    var searchCubit = context.read<SearchCubit>();
-
-    return TvButton(
-        onPressed: (context) => searchCubit.setSearchQuery(suggestion),
-        focusedColor: colors.secondaryContainer,
-        unfocusedColor: Colors.transparent,
-        child: isHistory
-            ? Padding(
-                padding:
-                    const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
-                child: Row(children: [
-                  const Icon(Icons.history),
-                  Padding(
-                      padding: const EdgeInsets.only(left: 8),
-                      child: Text(
-                        suggestion,
-                      ))
-                ]),
-              )
-            : Padding(
-                padding:
-                    const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
-                child: Text(suggestion),
-              ));
+  Widget _buildSuggestions(BuildContext context, SearchState state) {
+    final history = state.queryController.text.trim().isEmpty;
+    final entries = history ? state.searchHistory : state.suggestions;
+    final colors = Theme.of(context).colorScheme;
+    final search = context.read<SearchCubit>();
+    return ListView.builder(
+      itemCount: entries.length,
+      itemBuilder: (context, index) {
+        final entry = entries[index];
+        return TvButton(
+          onPressed: (_) => search.setSearchQuery(entry),
+          focusedColor: colors.secondaryContainer,
+          unfocusedColor: Colors.transparent,
+          child: Padding(
+            padding: const EdgeInsets.symmetric(vertical: 8, horizontal: 16),
+            child: Row(children: [
+              if (history) ...[
+                const Icon(Icons.history),
+                const SizedBox(width: 8),
+              ],
+              Expanded(
+                child:
+                    Text(entry, maxLines: 2, overflow: TextOverflow.ellipsis),
+              ),
+            ]),
+          ),
+        );
+      },
+    );
   }
 
   @override
@@ -131,30 +133,19 @@ class TvSearchScreen extends StatelessWidget {
                       Expanded(
                         child: Padding(
                           padding: const EdgeInsets.only(top: 20),
-                          child: search.showResults
-                              ? FocusScope(
-                                  key: ValueKey(scope),
-                                  onKeyEvent: tvCubit.handleResultScopeKeyEvent,
-                                  canRequestFocus: true,
-                                  child: Row(
+                          child: FocusScope(
+                            key: ValueKey(scope),
+                            onKeyEvent: tvCubit.handleResultScopeKeyEvent,
+                            child: !search.showResults
+                                ? _buildSuggestions(context, search)
+                                : Row(
                                     crossAxisAlignment:
                                         CrossAxisAlignment.start,
                                     children: [
                                       SizedBox(
                                         width: 200,
-                                        child: ListView(
-                                          shrinkWrap: true,
-                                          children: search.queryController.value
-                                                  .text.isEmpty
-                                              ? search.searchHistory
-                                                  .map((e) => buildSuggestion(
-                                                      context, true, e))
-                                                  .toList()
-                                              : search.suggestions
-                                                  .map((e) => buildSuggestion(
-                                                      context, false, e))
-                                                  .toList(),
-                                        ),
+                                        child:
+                                            _buildSuggestions(context, search),
                                       ),
                                       Expanded(
                                           child: SingleChildScrollView(
@@ -256,7 +247,8 @@ class TvSearchScreen extends StatelessWidget {
                                                       const EdgeInsets.all(8.0),
                                                   child: TvButton(
                                                     onPressed: (context) =>
-                                                        openChannel(context, e),
+                                                        _openChannel(
+                                                            context, e),
                                                     borderRadius: 20,
                                                     child: Padding(
                                                       padding:
@@ -333,8 +325,7 @@ class TvSearchScreen extends StatelessWidget {
                                       ))
                                     ],
                                   ),
-                                )
-                              : const SizedBox.shrink(),
+                          ),
                         ),
                       )
                     ],
@@ -348,7 +339,7 @@ class TvSearchScreen extends StatelessWidget {
     );
   }
 
-  openChannel(BuildContext context, Channel c) {
+  void _openChannel(BuildContext context, Channel c) {
     AutoRouter.of(context).push(TvChannelRoute(channelId: c.authorId));
   }
 }

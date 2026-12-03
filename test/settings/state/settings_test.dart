@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:awesome_notifications/awesome_notifications_method_channel.dart';
+import 'package:awesome_notifications/awesome_notifications_platform_interface.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -350,6 +352,16 @@ Future<void> main() async {
     expect(restored.phoneNavigation.encode(), navigation.encode());
   });
 
+  test('malformed and negative startup settings fall back to the first tab',
+      () async {
+    for (final value in ['', 'unknown', '-1']) {
+      await settingsCubit.saveSetting(SettingsValue(onOpenSettingName, value));
+      expect(settingsCubit.state.onOpen, 0);
+    }
+    await settingsCubit.selectOnOpen(2);
+    expect(settingsCubit.state.onOpen, 2);
+  });
+
   test('removing app sections preserves the actual startup destination',
       () async {
     await settingsCubit.setAppLayout([
@@ -611,6 +623,42 @@ Future<void> main() async {
     expect(workmanager.initializeCalls, 1);
     await Future<void>.delayed(const Duration(milliseconds: 2100));
     expect(workmanager.registrations, 1);
+  });
+
+  test('a delayed notification permission grant cannot enable another profile',
+      () async {
+    const channel = MethodChannel('awesome_notifications');
+    final originalNotifications = AwesomeNotificationsPlatform.instance;
+    AwesomeNotificationsPlatform.instance = MethodChannelAwesomeNotifications();
+    final permissionRequested = Completer<void>();
+    final missingPermissions = Completer<List<String>>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'isNotificationAllowed') return false;
+      expect(call.method, 'requestNotifications');
+      permissionRequested.complete();
+      return missingPermissions.future;
+    });
+    addTearDown(() {
+      messenger.setMockMethodCallHandler(channel, null);
+      AwesomeNotificationsPlatform.instance = originalNotifications;
+    });
+
+    final owner = db.forProfile(db.profileId);
+    final other = await db.createProfile('Other');
+    final enabling = settingsCubit.setBackgroundNotifications(true);
+    await permissionRequested.future;
+    await db.useProfile(other.id);
+    await fileDb.useProfile(other.id);
+    appCubit.advanceSession();
+    await settingsCubit.reloadForProfile();
+    missingPermissions.complete([]);
+    expect(await enabling, EnableBackGroundNotificationResponse.cancelled);
+
+    expect(db.getSettings(backgroundNotificationsSettingName), isNull);
+    expect(owner.getSettings(backgroundNotificationsSettingName), isNull);
+    expect(settingsCubit.state.backgroundNotifications, isFalse);
+    expect(workmanager.initializeCalls, 0);
+    expect(workmanager.registrations, 0);
   });
 
   test(
@@ -1898,6 +1946,28 @@ Future<void> main() async {
     }
   });
 
+  test('changing language and theme preserves the clipboard', () async {
+    const originalText = 'already copied';
+    var clipboardText = originalText;
+    messenger.setMockMethodCallHandler(SystemChannels.platform, (call) async {
+      if (call.method == 'Clipboard.setData') {
+        clipboardText = (call.arguments as Map)['text'] as String;
+      }
+      return null;
+    });
+    addTearDown(() =>
+        messenger.setMockMethodCallHandler(SystemChannels.platform, null));
+
+    await settingsCubit.setLocale(const Locale('fr'));
+    await settingsCubit.setThemeMode(ThemeMode.dark);
+    await settingsCubit.setThemePalette(ThemePalette.neutral);
+
+    expect(settingsCubit.state.locale, 'fr');
+    expect(settingsCubit.state.themeMode, ThemeMode.dark);
+    expect(settingsCubit.state.themePalette, ThemePalette.neutral);
+    expect(clipboardText, originalText);
+  });
+
   test('search history defaults on and respects saved choices after reload',
       () async {
     expect(settingsCubit.state.useSearchHistory, isTrue);
@@ -2013,6 +2083,44 @@ Future<void> main() async {
     expect(settingsCubit.state.searchHistoryLimit, 2);
     expect(db.getSearchHistory(), hasLength(2));
   });
+
+  for (final disable in [false, true]) {
+    test('pending history changes stay with their profile (disable=$disable)',
+        () async {
+      final database = db;
+      final owner = database.forProfile(database.profileId);
+      final other =
+          database.forProfile((await database.createProfile('Other')).id);
+      for (var index = 0; index < 4; index++) {
+        await owner
+            .addToSearchHistory(SearchHistoryItem('original $index', index));
+        await other
+            .addToSearchHistory(SearchHistoryItem('other $index', index));
+      }
+      await other
+          .saveSetting(SettingsValue(searchHistoryLimitSettingName, '3'));
+
+      final pending = Completer<void>();
+      final started = Completer<void>();
+      db = _DelayedSettingsDb(owner, pending, started);
+      final saving = disable
+          ? settingsCubit.toggleSearchHistory(false)
+          : settingsCubit.setHistoryLimit(2);
+      await started.future;
+      db = database;
+      await db.useProfile(other.profileId);
+      await fileDb.useProfile(other.profileId);
+      appCubit.advanceSession();
+      await settingsCubit.reloadForProfile();
+      pending.complete();
+      await saving;
+
+      expect(settingsCubit.state.useSearchHistory, isTrue);
+      expect(settingsCubit.state.searchHistoryLimit, 3);
+      expect(other.getSearchHistory(), hasLength(4));
+      expect(owner.getSearchHistory(), hasLength(disable ? 0 : 2));
+    });
+  }
 
   test('closing settings during a save still persists the setting', () async {
     final saving = settingsCubit.setSkipStep(30);
@@ -2281,11 +2389,21 @@ class _DelayedSettingsDb implements IDbClient {
   SettingsValue? getSettings(String name) => delegate.getSettings(name);
 
   @override
-  Future<void> saveSetting(SettingsValue setting) async {
+  Future<void> saveSetting(SettingsValue setting) => saveSettings([setting]);
+
+  @override
+  Future<void> saveSettings(List<SettingsValue> settings) async {
     if (!started.isCompleted) started.complete();
     await pending.future;
-    await delegate.saveSetting(setting);
+    await delegate.saveSettings(settings);
   }
+
+  @override
+  Future<void> clearSearchHistory() => delegate.clearSearchHistory();
+
+  @override
+  Future<void> clearExcessSearchHistory() =>
+      delegate.clearExcessSearchHistory();
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);

@@ -360,6 +360,10 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
     }
   }
 
+  /// Compares persisted values even when database reads decode new objects.
+  bool hasSameSavedData(DownloadedVideo? other) =>
+      const DeepCollectionEquality().equals(toJson(), other?.toJson());
+
   static final _fileIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 
   /// Remote identifiers must remain a single bounded filesystem component.

@@ -11,15 +11,15 @@ class SearchFiltersCubit<T extends SearchFiltersState>
     extends Cubit<SearchFiltersState> {
   SearchFiltersCubit(super.initialState);
 
-  setDate(SearchDate? newValue) {
+  void setDate(SearchDate? newValue) {
     emit(state.copyWith(date: newValue ?? SearchDate.any));
   }
 
-  setDuration(SearchDuration? newValue) {
+  void setDuration(SearchDuration? newValue) {
     emit(state.copyWith(duration: newValue ?? SearchDuration.any));
   }
 
-  setSortBy(SearchSortBy? newValue) {
+  void setSortBy(SearchSortBy? newValue) {
     emit(state.copyWith(sortBy: newValue ?? SearchSortBy.relevance));
   }
 }

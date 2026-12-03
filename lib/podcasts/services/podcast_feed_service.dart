@@ -181,16 +181,20 @@ class PodcastFeedParser {
       PodcastEpisode? episode;
       for (final enclosure in item.childElements
           .where((node) => node.name.local == 'enclosure')) {
-        final rawUrl = enclosure.getAttribute('url');
+        final rawUrl = enclosure.getAttribute('url')?.trim();
         final mime = (enclosure.getAttribute('type') ?? '')
             .toLowerCase()
             .split(';')
             .first
             .trim();
-        if (rawUrl == null || !PodcastEpisode.isAudioMime(mime)) continue;
+        if (rawUrl == null ||
+            rawUrl.isEmpty ||
+            !PodcastEpisode.isAudioMime(mime)) {
+          continue;
+        }
         Uri media;
         try {
-          media = PodcastUrlPolicy.validate(base.resolve(rawUrl.trim()));
+          media = PodcastUrlPolicy.validate(base.resolve(rawUrl));
         } catch (_) {
           continue;
         }

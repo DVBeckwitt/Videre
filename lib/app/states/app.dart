@@ -98,13 +98,9 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     }
     _initialSessionReady = true;
     HomeLayout homeLayout = owner.getHomeLayout();
-    var firstIndex =
-        int.parse(owner.getSettings(onOpenSettingName)?.value ?? '0');
-    if (firstIndex < 0) {
-      firstIndex = 0;
-    }
     emit(state.copyWith(
-        firstIndex: firstIndex,
+        firstIndex:
+            parseStartupIndex(owner.getSettings(onOpenSettingName)?.value),
         homeLayout: homeLayout,
         server: server,
         profileId: owner.profileId));

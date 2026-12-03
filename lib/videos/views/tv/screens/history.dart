@@ -7,7 +7,6 @@ import '../../../../app/states/app.dart';
 import '../../../../globals.dart';
 import '../../../../l10n/generated/app_localizations.dart';
 import '../../../../settings/models/db/server.dart';
-import '../../../../utils/models/paginated_list.dart';
 import '../../../../utils/motion.dart';
 import '../../../../utils/states/item_list.dart';
 import '../../../../utils/views/tv/components/tv_button.dart';
@@ -37,7 +36,8 @@ class _TvHistoryScreenState extends State<TvHistoryScreen> {
   @override
   Widget build(BuildContext context) {
     final loggedIn = context.select((AppCubit app) => app.isLoggedIn);
-    final server = context.select((AppCubit app) => app.state.server);
+    final (sessionRevision, server) = context.select(
+        (AppCubit app) => (app.state.sessionRevision, app.state.server));
     final source = widget.music
         ? HistorySource.music
         : !loggedIn && selected == HistorySource.server
@@ -46,10 +46,11 @@ class _TvHistoryScreenState extends State<TvHistoryScreen> {
     final locals = AppLocalizations.of(context)!;
     return BlocProvider(
       // Discard in-flight account requests when changing source or account.
-      key: ValueKey((source, ObjectKey(server), db.profileId)),
+      key: ValueKey((source, sessionRevision, ObjectKey(server), db.profileId)),
       create: (_) => ItemListCubit<String>(ItemListState(
-        itemList: _HistoryPages(
-          getItemsFunc: source.page,
+        itemList: HistoryPages(
+          getItemsFunc: (page, size) =>
+              source.page(page, size, account: server),
         ),
       )),
       child: Scaffold(
@@ -210,15 +211,6 @@ class _TvHistoryScreenState extends State<TvHistoryScreen> {
       ),
     );
   }
-}
-
-class _HistoryPages extends PageBasedPaginatedList<String> {
-  _HistoryPages({required super.getItemsFunc}) : super(maxResults: 20);
-
-  // New watches can shift page boundaries while another page is loading.
-  // Keep raw page lengths for pagination, but give each visible video one key.
-  @override
-  List<String> visibleItems(List<String> items) => items.toSet().toList();
 }
 
 Widget _action({

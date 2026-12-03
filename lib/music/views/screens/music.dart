@@ -1546,24 +1546,32 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         oldWidget.initialMusicOnly != widget.initialMusicOnly ||
         oldWidget.initialSearchType != widget.initialSearchType ||
         oldWidget.initialQuery != widget.initialQuery) {
-      // Clearing every route argument has no replacement request to invalidate
-      // the old one. Revoke it before opening the new destination either way.
       _clearOnlineSuggestions();
       _generation++;
+      _searchIntentRevision++;
+      _searchSessionRevision++;
       _clearSongSelection();
       _resetPlaylistFind();
-      _onlineListing?.pending = null;
       _artistReleases?.retirePendingPages();
+      _onlineListing = null;
+      _collection = null;
+      _artistPage = null;
+      _artistReleases = null;
+      _browseHistory.clear();
       _tvSong = null;
       _resolvedSong = null;
       _loading = false;
       _pendingPlaylistId = null;
+      _browseRequest = false;
       _retryingSong = false;
+      _showCommunityHidden = false;
       _failure = null;
       _retry = null;
-      if (oldWidget.initialMusicOnly != widget.initialMusicOnly) {
-        _musicOnlySearch = widget.initialMusicOnly;
-      }
+      _searchSource = _MusicSearchSource.online;
+      _onlineVoiceDraftPending = false;
+      _type = widget.initialSearchType;
+      _musicOnlySearch = widget.initialMusicOnly;
+      _onlineSearch.clear();
       _openInitial();
     }
   }

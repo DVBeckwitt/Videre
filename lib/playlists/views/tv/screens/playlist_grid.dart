@@ -6,6 +6,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/states/playlist_list.dart';
 import 'package:clipious/playlists/views/components/playlist_in_list.dart';
+import 'package:clipious/playlists/views/components/playlist_list.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/components/placeholders.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
@@ -75,24 +76,30 @@ class TvPlaylistGridScreen extends StatelessWidget {
                       ],
                     ),
                     Expanded(
-                        child: GridView.count(
-                      controller: cubit.scrollController,
-                      childAspectRatio: 16 / 13,
-                      crossAxisCount: 3,
-                      children: [
-                        ...items.map((e) => PlaylistInList(
-                            key: ValueKey(e.key),
-                            playlist: e.playlist,
-                            reference: e.reference,
-                            bookmarkOwner: e.bookmarkOwner,
-                            saved: e.saved,
-                            canDeleteVideos: false,
-                            isTv: true)),
-                        if (state.loading)
-                          ...repeatWidget(() => const TvPlaylistPlaceHolder(),
-                              count: 10)
-                      ],
-                    ))
+                        child: items.isEmpty && state.error.isNotEmpty
+                            ? const Center(
+                                child: PlaylistListPageAction(autofocus: true))
+                            : GridView.count(
+                                controller: cubit.scrollController,
+                                childAspectRatio: 16 / 13,
+                                crossAxisCount: 3,
+                                children: [
+                                  ...items.map((e) => PlaylistInList(
+                                      key: ValueKey(e.key),
+                                      playlist: e.playlist,
+                                      reference: e.reference,
+                                      bookmarkOwner: e.bookmarkOwner,
+                                      saved: e.saved,
+                                      canDeleteVideos: false,
+                                      isTv: true)),
+                                  if (state.loading)
+                                    ...repeatWidget(
+                                        () => const TvPlaylistPlaceHolder(),
+                                        count: 10)
+                                ],
+                              )),
+                    if (items.isNotEmpty || state.error.isEmpty)
+                      PlaylistListPageAction(autofocus: items.isEmpty),
                   ],
                 );
               },

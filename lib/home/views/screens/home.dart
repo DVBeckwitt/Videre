@@ -1,7 +1,6 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:awesome_notifications/awesome_notifications.dart';
-import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -81,11 +80,9 @@ class _MainScreenState extends State<MainContentScreen> {
   }
 
   List<Widget> _topActions(BuildContext context, PhoneNavigation navigation,
-      {bool compact = false, HomeDataSource? selectedPage}) {
+      HomeDataSource selectedPage) {
     final locals = AppLocalizations.of(context)!;
-    final maxVisible = compact
-        ? (MediaQuery.textScalerOf(context).scale(14) > 23 ? 0 : 1)
-        : (navigation.top.length > 3 ? 2 : navigation.top.length);
+    final maxVisible = MediaQuery.textScalerOf(context).scale(14) > 23 ? 0 : 1;
     final visible = navigation.top.take(maxVisible);
     final hidden = navigation.top.skip(maxVisible);
     return [
@@ -96,38 +93,35 @@ class _MainScreenState extends State<MainContentScreen> {
                 tooltip: item.label(locals),
                 icon: Icon(item.icon),
                 onPressed: () => _openItem(context, item)),
-      if (hidden.isNotEmpty || compact)
-        PopupMenuButton<Object>(
-          tooltip: locals.phoneNavigationMore,
-          onSelected: (item) {
-            if (item is PhoneNavigationItem) {
-              _openItem(context, item);
-            } else if (item == _HomeUtility.profiles) {
-              showProfilePicker(context);
-            } else if (item == _HomeUtility.subscriptions) {
-              openSubscriptionManagement(context);
-            }
-          },
-          itemBuilder: (_) => [
-            for (final item in hidden)
-              PopupMenuItem(
-                  value: item,
-                  child: Row(children: [
-                    Icon(item.icon),
-                    const SizedBox(width: 12),
-                    Expanded(child: Text(item.label(locals)))
-                  ])),
-            if (compact) ...[
-              if (hidden.isNotEmpty) const PopupMenuDivider(),
-              PopupMenuItem(
-                  value: _HomeUtility.profiles, child: Text(locals.profiles)),
-              if (selectedPage == HomeDataSource.subscription)
-                PopupMenuItem(
-                    value: _HomeUtility.subscriptions,
-                    child: Text(locals.manageSubscriptions)),
-            ],
-          ],
-        ),
+      PopupMenuButton<Object>(
+        tooltip: locals.phoneNavigationMore,
+        onSelected: (item) {
+          if (item is PhoneNavigationItem) {
+            _openItem(context, item);
+          } else if (item == _HomeUtility.profiles) {
+            showProfilePicker(context);
+          } else if (item == _HomeUtility.subscriptions) {
+            openSubscriptionManagement(context);
+          }
+        },
+        itemBuilder: (_) => [
+          for (final item in hidden)
+            PopupMenuItem(
+                value: item,
+                child: Row(children: [
+                  Icon(item.icon),
+                  const SizedBox(width: 12),
+                  Expanded(child: Text(item.label(locals)))
+                ])),
+          if (hidden.isNotEmpty) const PopupMenuDivider(),
+          PopupMenuItem(
+              value: _HomeUtility.profiles, child: Text(locals.profiles)),
+          if (selectedPage == HomeDataSource.subscription)
+            PopupMenuItem(
+                value: _HomeUtility.subscriptions,
+                child: Text(locals.manageSubscriptions)),
+        ],
+      ),
     ];
   }
 
@@ -290,7 +284,6 @@ class _MainScreenState extends State<MainContentScreen> {
       WidgetsBinding.instance
           .addPostFrameCallback((_) => dock.setActive(this, false));
     }
-    BackButtonInterceptor.removeByName('mainNavigator');
     super.dispose();
   }
 
@@ -305,7 +298,6 @@ class _MainScreenState extends State<MainContentScreen> {
           previous.profileId != current.profileId ||
           previous.sessionRevision != current.sessionRevision;
     }, builder: (context, appState) {
-      var app = context.read<AppCubit>();
       var settings = context.watch<SettingsCubit>().state;
 
       final deviceType = getDeviceType();
@@ -328,8 +320,7 @@ class _MainScreenState extends State<MainContentScreen> {
           .available(searchHistory: settings.useSearchHistory);
       final configuredPages = settings.appLayout
           .where((element) =>
-              element.isPermitted(context, app.isLoggedIn) &&
-              element.route != null)
+              element.isPermitted(context) && element.route != null)
           .toList();
       final initialPage = phone
           ? phoneNavigation.startup.source
@@ -396,7 +387,7 @@ class _MainScreenState extends State<MainContentScreen> {
         }
         final source = item.source;
         final index = source == null ? -1 : allowedPages.indexOf(source);
-        if (index < 0 || (phone && !item.isTab)) {
+        if (index < 0) {
           _openItem(context, item);
           return;
         }
@@ -517,8 +508,8 @@ class _MainScreenState extends State<MainContentScreen> {
                                     icon: const Icon(Icons.checklist),
                                   ),
                                 if (phone)
-                                  ..._topActions(context, phoneNavigation,
-                                      compact: true, selectedPage: selectedPage)
+                                  ..._topActions(
+                                      context, phoneNavigation, selectedPage)
                                 else ...[
                                   const AppBarDownloadButton(),
                                   IconButton(
@@ -581,13 +572,6 @@ class _MainScreenState extends State<MainContentScreen> {
                     ? MusicModeScreen(
                         key: ValueKey(sessionKey),
                         appBar: _musicAppBar(context, showSearch: !hasMusicTab),
-                        mainNavigationBar: hasMusicTab && phone
-                            ? _phoneBar(
-                                context,
-                                phoneNavigation,
-                                PhoneNavigationItem.music,
-                                (item) => select(context, item))
-                            : null,
                         mainNavigationRail: hasMusicTab && tablet
                             ? _tabletRail(
                                 context,

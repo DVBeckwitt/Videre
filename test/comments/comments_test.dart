@@ -641,6 +641,31 @@ void main() {
     expect(find.text(lateComment, findRichText: true), findsNothing);
   });
 
+  testWidgets('a reused comments view switches to the replacement video',
+      (tester) async {
+    await _pumpComments(
+        tester,
+        CommentsView(
+          video: _video,
+          initialPage:
+              VideoComments(1, _video.videoId, null, [_comment('Old')]),
+        ));
+    expect(find.text('Old'), findsOneWidget);
+
+    final replacement = Video(videoId: 'replacement');
+    await _pumpComments(
+        tester,
+        CommentsView(
+          video: replacement,
+          initialPage: VideoComments(
+              1, replacement.videoId, null, [_comment('Replacement')]),
+        ));
+
+    expect(find.text('Old'), findsNothing);
+    expect(find.text('Replacement'), findsOneWidget);
+    expect(fakeService.requests, isEmpty);
+  });
+
   testWidgets(
       'reply toggle stays available to collapse with a full-size target',
       (tester) async {

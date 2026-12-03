@@ -20,7 +20,6 @@ import 'package:clipious/videos/views/components/video_metrics.dart';
 
 import '../../../../player/states/player.dart';
 import '../../../../player/views/components/video_retry_notice.dart';
-import '../../../models/community_video_filter.dart';
 import '../../../models/video.dart';
 import '../../../models/watch_video_selection.dart';
 import '../../../states/tv_video.dart';
@@ -41,11 +40,9 @@ class TvVideoScreen extends StatelessWidget {
       {super.key, required this.videoId, this.startAt, this.selection});
 
   playVideo(BuildContext context, Video video) {
-    AutoRouter.of(context).push(TvPlayerRoute(videos: [
-      video,
-      ...video.recommendedVideos.where(
-          (element) => !element.filterHide && !hideCommunityVideo(element))
-    ], startAt: startAt));
+    final videos = context.read<VideoCubit>().playbackQueue(video);
+    AutoRouter.of(context)
+        .push(TvPlayerRoute(videos: videos, startAt: startAt));
   }
 
   showChannel(BuildContext context, String channelId) {
@@ -77,6 +74,8 @@ class TvVideoScreen extends StatelessWidget {
         final showDislikes = context.select(
             (SettingsCubit cubit) => cubit.state.useReturnYoutubeDislike);
         var tvCubit = context.read<TvVideoCubit>();
+        final distractionFree = context
+            .select((SettingsCubit cubit) => cubit.state.distractionFreeMode);
 
         final content = DefaultTextStyle(
           style: textTheme.bodyLarge!,
@@ -350,23 +349,27 @@ class TvVideoScreen extends StatelessWidget {
                                                   authorUrl: videoState
                                                       .video?.authorUrl,
                                                 ),
-                                                Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                          top: 10.0),
-                                                  child: Text(
-                                                    locals.recommended,
-                                                    style:
-                                                        textTheme.titleLarge!,
+                                                if (!distractionFree) ...[
+                                                  Padding(
+                                                    padding:
+                                                        const EdgeInsets.only(
+                                                            top: 10.0),
+                                                    child: Text(
+                                                      locals.recommended,
+                                                      style:
+                                                          textTheme.titleLarge!,
+                                                    ),
                                                   ),
-                                                ),
-                                                TvHorizontalVideoList(
+                                                  TvHorizontalVideoList(
+                                                    key: ValueKey(videoState
+                                                        .video!
+                                                        .recommendedVideos),
                                                     paginatedVideoList:
-                                                        FixedItemList<
-                                                            Video>(videoState
-                                                                .video
-                                                                ?.recommendedVideos ??
-                                                            []))
+                                                        FixedItemList<Video>(
+                                                            videoState.video!
+                                                                .recommendedVideos),
+                                                  ),
+                                                ],
                                               ]),
                                         )
                                       ],

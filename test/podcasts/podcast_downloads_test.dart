@@ -198,6 +198,27 @@ void main() {
     expect(downloads.errors[episode.id], contains('Wi-Fi'));
   });
 
+  test('turning off Wi-Fi-only while checking connectivity allows downloads',
+      () async {
+    await database.saveSetting(SettingsValue('downloads-wifi-only', 'true'));
+    final started = Completer<void>();
+    final reply = Completer<bool>();
+    wifiQuery = () {
+      started.complete();
+      return reply.future;
+    };
+
+    final downloading = downloads.download(feed, episode);
+    await started.future;
+    await database.saveSetting(SettingsValue('downloads-wifi-only', 'false'));
+    reply.complete(false);
+    await downloading;
+
+    expect(requests, 1);
+    expect(downloads.entries, hasLength(1));
+    expect(downloads.errors, isEmpty);
+  });
+
   for (final connected in [false, true]) {
     test(
         connected

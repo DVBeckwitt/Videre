@@ -133,12 +133,16 @@ class SubscriptionRecommendationSource {
     final knownMusic = <String>{
       if (music) ..._musicCreators(localMusic),
     };
-    Map<String, String> channels() => {
-          for (final entry in followed.entries.take(_maximumChannels))
-            if ((!music || knownMusic.contains(entry.key)) &&
-                _allowed(entry.key, entry.value, music: music))
-              entry.key: entry.value,
-        };
+    Iterable<MapEntry<String, String>> allowedFollows() {
+      final filters = _database.getAllFilters().where((filter) =>
+          filter.filterAll || filter.type == FilterType.channelName);
+      return followed.entries.where(
+          (entry) => _allowed(entry.key, entry.value, filters, music: music));
+    }
+
+    Map<String, String> channels() => Map.fromEntries(allowedFollows()
+        .where((entry) => !music || knownMusic.contains(entry.key))
+        .take(_maximumChannels));
     SubscriptionRecommendationBatch batch(
             {List<Video> videos = const [],
             List<MusicTrack> tracks = const []}) =>
@@ -186,9 +190,7 @@ class SubscriptionRecommendationSource {
             await checkAccount();
             if (!_sameChannels(initial, channels())) yield batch();
           }
-          if (followed.entries
-              .take(_maximumChannels)
-              .any((entry) => _allowed(entry.key, entry.value, music: music))) {
+          if (allowedFollows().isNotEmpty) {
             videos.addAll(await api.getVideoRecommendationCandidates(
                 server: account, beforeRequest: checkAccount));
             await checkAccount();
@@ -203,10 +205,7 @@ class SubscriptionRecommendationSource {
 
       // One signed-in feed page and at most two local uploads, with a lower
       // limit when an account feed already ran. No generic discovery here.
-      final eligibleFollows = {
-        for (final entry in followed.entries.take(_maximumChannels))
-          if (_allowed(entry.key, entry.value, music: music)) entry.key,
-      };
+      final eligibleFollows = {for (final entry in allowedFollows()) entry.key};
       if (eligibleFollows.isEmpty) return;
       // Avoid sending more requests to a failing account's instance.
       if (playback != null &&
@@ -295,12 +294,10 @@ class SubscriptionRecommendationSource {
             id,
       };
 
-  bool _allowed(String id, String name, {required bool music}) {
+  bool _allowed(String id, String name, Iterable<VideoFilter> filters,
+      {required bool music}) {
     final channel = Video(videoId: '', authorId: id, author: name);
-    return !_database.getAllFilters().any((filter) =>
-            (filter.type == FilterType.channelName ||
-                filter.filterAll == true) &&
-            filter.filterVideo(channel)) &&
+    return !filters.any((filter) => filter.filterVideo(channel)) &&
         !communityFilters
             .match(authorId: id, music: music)
             .any((match) => match.action == CommunityAction.hide);

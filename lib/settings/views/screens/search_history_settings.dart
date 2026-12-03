@@ -26,8 +26,10 @@ class SearchHistorySettingsScreen extends StatelessWidget {
   })  : _target = target,
         _targetFocus = focusNode;
 
-  confirmClear(BuildContext context) {
+  void confirmClear(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
+    final profile = db.profileId;
+    final owner = db.forProfile(profile);
     showDialog(
         animationStyle: AppMotion.dialogStyle(context),
         context: context,
@@ -42,15 +44,17 @@ class SearchHistorySettingsScreen extends StatelessWidget {
                   TextButton(
                     child: Text(locals.cancel),
                     onPressed: () {
-                      Navigator.of(context).pop();
+                      Navigator.of(ctx).pop();
                     },
                   ),
                   TextButton(
                     child: Text(locals.ok),
                     onPressed: () async {
-                      await db.clearSearchHistory();
-                      if (context.mounted) {
-                        Navigator.of(context).pop();
+                      if (db.profileId != profile) return;
+                      await owner.clearSearchHistory();
+                      if (ctx.mounted &&
+                          ModalRoute.of(ctx)?.isCurrent == true) {
+                        Navigator.of(ctx).pop();
                       }
                     },
                   ),

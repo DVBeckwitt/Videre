@@ -227,7 +227,10 @@ class MusicLibraryEntry {
   bool get needsSongDetails =>
       kind == MusicLibraryKind.song &&
       _songId.stringMatch(id) == id &&
-      (title == id || subtitle.isEmpty || thumbnails.isEmpty);
+      (title == id ||
+          subtitle.isEmpty ||
+          durationSeconds == null ||
+          thumbnails.isEmpty);
 
   static final _id = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
   static final _songId = RegExp(r'^[A-Za-z0-9_-]{11}$');

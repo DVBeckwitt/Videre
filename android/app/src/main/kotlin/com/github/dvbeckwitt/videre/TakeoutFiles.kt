@@ -35,10 +35,9 @@ internal object TakeoutFiles {
     fun read(input: InputStream, name: String, cacheDirectory: File): List<Map<String, String>> {
         BufferedInputStream(input).use { stream ->
             stream.mark(4)
-            val first = stream.read()
-            val second = stream.read()
+            val signature = List(4) { stream.read() }
             stream.reset()
-            val zip = name.endsWith(".zip", ignoreCase = true) || (first == 0x50 && second == 0x4b)
+            val zip = name.endsWith(".zip", ignoreCase = true) || signature in zipSignatures
             if (!zip) {
                 if (!name.endsWith(".csv", ignoreCase = true)) {
                     throw ReadError("TAKEOUT_FORMAT", "Choose a Google Takeout ZIP or CSV file saved on this device.")
@@ -71,6 +70,12 @@ internal object TakeoutFiles {
             }
         }
     }
+
+    private val zipSignatures = setOf(
+        listOf(0x50, 0x4b, 0x03, 0x04), // Local file header
+        listOf(0x50, 0x4b, 0x05, 0x06), // Empty archive
+        listOf(0x50, 0x4b, 0x07, 0x08), // Split archive marker
+    )
 
     // Bound the central-directory allocation before ZipFile parses it. ZIP64 and
     // split archives are unnecessary for the small CSV exports supported here.

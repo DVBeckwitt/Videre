@@ -259,4 +259,29 @@ void main() {
             .toList(),
         isEmpty);
   });
+
+  test('non-music local follows do not crowd out signed-in Music follows',
+      () async {
+    for (var index = 0; index < 200; index++) {
+      await db.addOfflineSubscription(OfflineSubscription(
+          channelId: 'UC${index.toString().padLeft(22, '0')}',
+          channelName: 'Video creator $index'));
+    }
+    server = server.copyWith(sidCookie: 'fixture-a');
+    await db.upsertServer(server);
+    api.follows = [Subscription('First', first)];
+    api.uploads[null] = [
+      Video(videoId: 'recording01', title: 'Music', authorId: first)
+    ];
+    final catalog = _VerifiedCatalog();
+    final source =
+        SubscriptionRecommendationSource(db, api: api, catalog: catalog);
+
+    final batch = await source
+        .warm(server: server, isCurrent: () => true, music: true)
+        .single;
+    expect(catalog.examined, ['recording01']);
+    expect(batch.channels, {first: 'First'});
+    expect(batch.music.single.videoId, 'recording01');
+  });
 }

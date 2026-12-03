@@ -1,5 +1,7 @@
 import 'dart:async';
 
+import 'package:clipious/downloads/models/downloaded_video.dart';
+
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
@@ -15,6 +17,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
+import 'package:clipious/videos/views/components/offline_video_thumbnail.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/components/video_metrics.dart';
 import 'package:flutter/material.dart';
@@ -102,6 +105,35 @@ void main() {
     likeCount: 40,
     publishedText: '2 days ago',
   );
+
+  testWidgets('offline thumbnail keeps one lookup across equivalent rebuilds',
+      (tester) async {
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var requests = 0;
+    final pending = Completer<String>();
+    messenger.setMockMethodCallHandler(pathProvider, (_) {
+      requests++;
+      return pending.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(pathProvider, null));
+    const download = DownloadedVideo(
+        videoId: 'missing-thumbnail',
+        title: 'Download',
+        lengthSeconds: 50,
+        quality: '720p');
+
+    await show(tester, const OfflineVideoThumbnail(video: download));
+    expect(requests, 1);
+    await show(tester,
+        OfflineVideoThumbnail(video: download.copyWith(), borderRadius: 8));
+    expect(requests, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+    pending.completeError(PlatformException(code: 'no-documents'));
+    await tester.pump();
+    expect(tester.takeException(), isNull);
+  });
 
   List<String> recordClipboardWrites() {
     final copied = <String>[];

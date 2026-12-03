@@ -128,6 +128,11 @@ const forceTvUiSettingName = "force-tv-ui";
 
 const onOpenSettingName = "on-open";
 
+int parseStartupIndex(String? value) {
+  final index = int.tryParse(value ?? '');
+  return index != null && index >= 0 ? index : 0;
+}
+
 @JsonSerializable()
 class SettingsValue {
   String name;

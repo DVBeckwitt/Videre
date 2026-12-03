@@ -4533,11 +4533,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           unawaited(_completePlaylistEntry(length, advance: !stopAtEnd));
         } else {
           unawaited(saveProgress(length));
-          // A late completion must not undo a Stop already in progress.
-          if (!state.isClosing && !stopAtEnd) {
+          // A repeated EOF after Pause still belongs to the stopped item.
+          if (!state.isClosing && !stopAtEnd && intendsPlayback) {
             if (settings.state.autoplayQueue) {
               _advanceAfterSongEnd();
-            } else if (!_preparingSelectedSong && _requestedPlaying != false) {
+            } else if (!_preparingSelectedSong) {
               pause();
             }
           }
@@ -5202,11 +5202,20 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         .where((video) => !video.filtered && ids.add(video.videoId))
         .toList();
     if (additions.isEmpty) return;
+    final onlineQueue = state.videos.isNotEmpty;
     final queue = assignPlaybackQueueIds([...state.videos, ...additions]);
-    _musicHistoryEntries
-        .removeAll(queue.skip(state.videos.length).map(playbackQueueId));
-    emit(state.copyWith(offlineVideos: [], videos: queue));
-    generatePlayQueue();
+    final upcoming =
+        queue.skip(state.videos.length).map(playbackQueueId).toList();
+    _musicHistoryEntries.removeAll(upcoming);
+    if (musicQueueShuffled) upcoming.shuffle();
+    emit(state.copyWith(
+        offlineVideos: [],
+        videos: queue,
+        playedVideos: onlineQueue ? state.playedVideos : [],
+        playQueue: ListQueue.of([
+          if (onlineQueue) ...state.playQueue,
+          ...upcoming,
+        ])));
   }
 
   void showBigPlayer() {
@@ -6893,7 +6902,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (shuffled) {
       emit(state.copyWith(
           playedVideos: [
-            ...state.playedVideos,
+            ...state.playedVideos
+                .where((id) => id != selectedId && id != currentId),
             if (currentId != null) currentId,
           ],
           playQueue:
@@ -7781,10 +7791,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _openingSong = null;
       _clearMetadataRetry();
       _backendSwitchPending = false;
+      final repeat = _queueRepeatMode;
+      final canAdvance = repeat != PlayerRepeat.repeatOne &&
+          (state.playQueue.any((id) => id != queueId && _canOpenQueueId(id)) ||
+              !playlistComplete ||
+              repeat == PlayerRepeat.repeatAll);
+      final lastQueueFailure = state.videos.length > 1 && !canAdvance;
       if (device ||
           retainOnFailure ||
           (video is Video &&
-              (state.backendRecovery != null || video.musicMetadata != null))) {
+              (state.backendRecovery != null ||
+                  video.musicMetadata != null ||
+                  lastQueueFailure))) {
+        if (lastQueueFailure) startAt ??= Duration.zero;
         videoDragCancelled();
         _sessionTransitionPending = false;
         // Retry belongs to this selection, even when metadata never arrived.

@@ -86,6 +86,15 @@ class _HistoryService extends Service {
   }
 
   @override
+  Future<List<String>> getServerHistoryPage(
+          Server account, int page, int maxResults) =>
+      getUserHistory(page, maxResults);
+
+  @override
+  Future<void> deleteServerHistory(Server expected, {String? videoId}) =>
+      videoId == null ? clearUserHistory() : deleteFromUserHistory(videoId);
+
+  @override
   Future<Video> getVideo(String videoId,
       {Server? serverOverride,
       VideoLoadObserver? loadObserver,
@@ -277,6 +286,159 @@ void main() {
     await settle(tester);
     expect(find.byKey(const ValueKey('first')), findsOneWidget);
   });
+
+  Future<void> mountPhoneServerHistory(WidgetTester tester,
+      {Future<void> Function()? beforeOpen}) async {
+    const server = Server(
+        url: 'https://instance.example', authToken: 'test-token', inUse: true);
+    await tester.runAsync(() => db.upsertServer(server));
+    app.setServer(server);
+    await tester.pumpWidget(BlocProvider<AppCubit>.value(
+      value: app,
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: HistoryView()),
+      ),
+    ));
+    await settle(tester);
+    await beforeOpen?.call();
+    await tester.tap(find.byType(DropdownButton<HistorySource>));
+    await settle(tester);
+    await tester.tap(find.text('All history on your server').last);
+    await settle(tester);
+  }
+
+  testWidgets('the server history tab cannot display local fallback records',
+      (tester) async {
+    await tester.runAsync(() => db.upsertHistoryVideo(HistoryVideoCache(
+        'device-only', 'Video device-only', 'A channel', '')));
+    await mountPhoneServerHistory(tester, beforeOpen: () async {
+      await tester.runAsync(() async {
+        final account = await db.getCurrentlySelectedServer();
+        await db.upsertServer(account.copyWith(authToken: null));
+      });
+      service = Service();
+    });
+
+    expect(find.text('Video device-only'), findsNothing);
+    expect(find.text('Could not fetch data'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('phone history retries only the failed video metadata',
+      (tester) async {
+    history.serverPages[1] = ['missing', 'available'];
+    history.failingVideos.add('missing');
+    await mountPhoneServerHistory(tester);
+
+    expect(tester.takeException(), isNull);
+    expect(find.text('Video available'), findsOneWidget);
+    final retry = find.widgetWithText(TextButton, 'Retry');
+    expect(retry, findsOneWidget);
+
+    history.failingVideos.clear();
+    await tester.tap(retry);
+    await settle(tester);
+
+    expect(find.text('Video missing'), findsOneWidget);
+    expect(find.text('Video available'), findsOneWidget);
+    expect(history.historyRequests, [1]);
+    expect(history.metadataRequests, ['missing', 'available', 'missing']);
+    expect(db.getHistoryVideoByVideoId('missing'), isNull);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('phone history keeps rows and retries the failed next page',
+      (tester) async {
+    history.serverPages[1] = List.generate(20, (index) => 'page-$index');
+    history.serverPages[2] = ['page-19', 'tail'];
+    history.failingPages.add(2);
+    await mountPhoneServerHistory(tester);
+    final scrollable = find.descendant(
+        of: find.byType(ListView), matching: find.byType(Scrollable));
+    final position = tester.state<ScrollableState>(scrollable).position;
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump(const Duration(milliseconds: 600));
+    await settle(tester);
+    expect(history.historyRequests, [1, 2]);
+    expect(find.byKey(const ValueKey('page-19')), findsOneWidget);
+    final retry = find.widgetWithText(TextButton, 'Retry');
+    expect(retry, findsOneWidget);
+
+    history.failingPages.clear();
+    await tester.ensureVisible(retry);
+    await tester.tap(retry);
+    await settle(tester);
+    expect(history.historyRequests, [1, 2, 2]);
+    expect(find.byKey(const ValueKey('page-19')), findsOneWidget);
+    await tester.scrollUntilVisible(find.byKey(const ValueKey('tail')), 150,
+        scrollable: scrollable);
+    expect(find.byKey(const ValueKey('tail')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('phone history discards a late page from the previous account',
+      (tester) async {
+    final previous = Completer<List<String>>();
+    history.historyResponse = (_) => previous.future;
+    await mountPhoneServerHistory(tester);
+    expect(history.historyRequests, [1]);
+    history.historyResponse = null;
+    history.serverPages[1] = ['new-account'];
+    const next = Server(
+        url: 'https://instance.example',
+        authToken: 'new-test-token',
+        inUse: true);
+    await tester.runAsync(() => db.upsertServer(next));
+    app.setServer(next);
+    await settle(tester);
+    previous.complete(['old-account']);
+    await settle(tester);
+
+    expect(history.historyRequests, [1, 1]);
+    expect(find.text('Video new-account'), findsOneWidget);
+    expect(find.text('Video old-account'), findsNothing);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final clearAll in [false, true]) {
+    final action = clearAll ? 'clear' : 'delete';
+    testWidgets(
+        'server history $action preserves local history after authentication disappears',
+        (tester) async {
+      history.serverPages[1] = ['shared-entry'];
+      await tester.runAsync(() => db.upsertHistoryVideo(HistoryVideoCache(
+          'shared-entry', 'Video shared-entry', 'A channel', '')));
+      await mountPhoneServerHistory(tester);
+      if (clearAll) {
+        await tester.tap(find.byType(FloatingActionButton));
+      } else {
+        await tester.longPress(find.byKey(const ValueKey('shared-entry')));
+      }
+      await settle(tester);
+      // Credentials can change in persistent storage before the route's app
+      // snapshot is published. A server action must never fall back locally.
+      await tester.runAsync(() async {
+        final account = await db.getCurrentlySelectedServer();
+        await db.upsertServer(account.copyWith(authToken: null));
+      });
+      service = Service();
+      await tester
+          .tap(find.widgetWithText(TextButton, clearAll ? 'OK' : 'Delete'));
+      await settle(tester);
+
+      expect(db.getHistoryVideoByVideoId('shared-entry'), isNotNull);
+      expect(find.byType(SnackBar), findsOneWidget);
+      expect(tester.takeException(), isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('phone history swipes preserve rows and holding offers deletion',
       (tester) async {

@@ -29,6 +29,8 @@ class TvSearchHistorySettingsScreen extends StatelessWidget {
 
   void showClearHistoryDialog(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
+    final profile = db.profileId;
+    final owner = db.forProfile(profile);
 
     showTvDialog(
         context: context,
@@ -56,8 +58,10 @@ class TvSearchHistorySettingsScreen extends StatelessWidget {
           ),
           TvButton(
             onPressed: (context) async {
-              await db.clearSearchHistory();
-              if (context.mounted) {
+              if (db.profileId != profile) return;
+              await owner.clearSearchHistory();
+              if (context.mounted &&
+                  ModalRoute.of(context)?.isCurrent == true) {
                 Navigator.of(context).pop();
               }
             },

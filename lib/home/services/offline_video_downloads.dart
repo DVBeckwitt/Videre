@@ -22,7 +22,8 @@ Future<List<DownloadedVideo>> readableHomeDownloads({
       DownloadStorage.isReadyVideoFile(video, profileId) &&
       (include?.call(video) ?? true);
   bool stillSaved(DownloadedVideo video) =>
-      owner.getDownloadByVideoId(video.videoId) == video && eligible(video);
+      video.hasSameSavedData(owner.getDownloadByVideoId(video.videoId)) &&
+      eligible(video);
 
   final candidates = selection == null
       ? (owner.getAllDownloads().where(eligible).toList()

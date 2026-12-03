@@ -6,9 +6,13 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/notifications/models/db/subscription_notifications.dart';
 import 'package:clipious/router.dart';
 import 'package:logging/logging.dart';
+import '../l10n/app_languages.dart';
+import '../main.dart' show isTv;
 import '../settings/models/db/server.dart';
+import '../settings/models/db/settings.dart';
 import '../settings/models/errors/no_server_selected.dart';
 import '../subscription_management/services/subscription_account.dart';
+import '../utils/models/paginated_list.dart';
 
 final log = Logger('notifications');
 
@@ -223,7 +227,12 @@ class NotificationController {
           payload.containsKey(channelId) &&
           payload.containsKey(lastSeenVideo)) {
         log.fine('Launching channel screen');
-        appRouter.push(ChannelRoute(channelId: payload[channelId]!));
+        final id = payload[channelId]!;
+        if (isTv) {
+          appRouter.push(TvChannelRoute(channelId: id));
+        } else {
+          appRouter.push(ChannelRoute(channelId: id));
+        }
         await notifications.setChannelNotificationLastViewedVideo(
             payload[channelId]!, payload[lastSeenVideo]!);
       } else if (receivedAction.channelKey == NotificationTypes.playlist.id &&
@@ -235,19 +244,33 @@ class NotificationController {
         if (current == null ||
             current.profileId != account.profileId ||
             current.accountId != account.accountId) return;
-        appRouter
-            .push(PlaylistViewRoute(playlist: value, canDeleteVideos: false));
+        if (isTv) {
+          appRouter
+              .push(TvPlaylistRoute(playlist: value, canDeleteVideos: false));
+        } else {
+          appRouter
+              .push(PlaylistViewRoute(playlist: value, canDeleteVideos: false));
+        }
         await notifications.setPlaylistNotificationLastViewedVideo(
             value.playlistId, value.videoCount);
       } else if (receivedAction.channelKey ==
               NotificationTypes.subscription.id &&
           payload.containsKey(lastSeenVideo)) {
         log.fine('going to subscriptions');
-        appRouter.replaceAll([
-          const MainRoute(children: [
-            MainContentRoute(children: [SubscriptionRoute()])
-          ]),
-        ]);
+        if (isTv) {
+          final savedLocale = db.getSettings(localeSettingName)?.value;
+          final locale = parseSavedLocale(savedLocale) ??
+              resolveDeviceAppLocale(PlatformDispatcher.instance.locales);
+          appRouter.push(TvGridRoute(
+              paginatedVideoList: SubscriptionVideoList(),
+              title: lookupAppLocalizations(locale).subscriptions));
+        } else {
+          appRouter.replaceAll([
+            const MainRoute(children: [
+              MainContentRoute(children: [SubscriptionRoute()])
+            ]),
+          ]);
+        }
         await notifications.setLastSubscriptionNotification(
             SubscriptionNotification(payload[lastSeenVideo]!,
                 DateTime.now().millisecondsSinceEpoch));

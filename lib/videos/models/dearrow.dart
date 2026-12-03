@@ -44,7 +44,7 @@ class DeArrow {
 
   static Future<List<Video>> processVideos(List<Video>? videos,
       {IDbClient? owner, Duration? timeout}) async {
-    final library = owner ?? db;
+    final library = owner ?? db.forProfile(db.profileId);
     var process = library.getSettings(dearrowSettingName)?.value == "true";
     if (videos != null && process) {
       bool doThumbnails =
@@ -69,55 +69,49 @@ class DeArrow {
 
   static Future<Video> _deArrowVideo(Video video, bool doThumbnails,
       IDbClient library, _EnrichmentDeadline? deadline) async {
-    var cache = library.getDeArrowCache(video.videoId);
-
-    var vid = video.copyWith();
-
+    final cache = library.getDeArrowCache(video.videoId);
+    var result = video;
     if (cache != null) {
-      if (cache.title != null) {
-        vid = vid.copyWith(title: cache.title!);
-      }
-
-      // if we just need the title, we're done
-      if (!doThumbnails) return vid;
-
+      if (cache.title != null) result = result.copyWith(title: cache.title);
+      if (!doThumbnails) return result;
       if (cache.url != null) {
-        // bool isThumbnailAvailable = await service.testDeArrowThumbnail(cache.url);
-        // if (isThumbnailAvailable) {
-        vid = vid.copyWith(deArrowThumbnailUrl: cache.url);
-        // if we've set both things from cache, we stop otherwise we go through normal process
-        return vid;
-        // }
+        return result.copyWith(deArrowThumbnailUrl: cache.url);
       }
     }
 
-    final lookup = service.getDeArrow(video.videoId);
+    final api = service;
+    final lookup = api.getDeArrow(video.videoId);
     final deArrow =
         deadline == null ? await lookup : await deadline.wait(lookup);
-    if (deadline?.expired == true) return vid;
-    var titles = deArrow?.titles ?? [];
-    if (titles.isNotEmpty) {
-      vid = vid.copyWith(title: deArrow!.titles.first.title ?? video.title);
-    }
-    if (doThumbnails) {
-      var thumbnail = deArrow?.thumbnailUrl;
-      final check = service.testDeArrowThumbnail(thumbnail);
-      final isThumbnailAvailable =
+    if (deadline?.expired == true) return result;
+    final title = deArrow?.titles.firstOrNull?.title;
+    if (title != null) result = result.copyWith(title: title);
+    String? verifiedThumbnail;
+    final thumbnail = doThumbnails ? deArrow?.thumbnailUrl : null;
+    if (thumbnail != null) {
+      final check = api.testDeArrowThumbnail(thumbnail);
+      final available =
           deadline == null ? await check : await deadline.wait(check);
-      if (deadline?.expired == true) return vid;
-      if (isThumbnailAvailable == true) {
-        vid = vid.copyWith(deArrowThumbnailUrl: thumbnail);
+      if (deadline?.expired == true) return result;
+      if (available == true) {
+        verifiedThumbnail = thumbnail;
+        result = result.copyWith(deArrowThumbnailUrl: thumbnail);
       }
     }
 
-    DeArrowCache newCache = DeArrowCache(video.videoId);
-    newCache.title = deArrow?.titles.firstOrNull?.title;
-    newCache.url = deArrow?.thumbnailUrl;
+    final newCache = DeArrowCache(video.videoId)
+      ..title = title ?? cache?.title
+      ..url = verifiedThumbnail;
     if (newCache.title != null || newCache.url != null) {
-      await library.upsertDeArrowCache(newCache);
+      try {
+        await library
+            .upsertDeArrowCache(newCache)
+            .timeout(const Duration(seconds: 1));
+      } catch (_) {
+        // Once metadata is ready, a cache failure can leave it usable.
+      }
     }
-
-    return vid;
+    return result;
   }
 }
 

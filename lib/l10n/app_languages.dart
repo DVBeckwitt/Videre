@@ -1,4 +1,4 @@
-import 'dart:ui';
+import 'package:flutter/widgets.dart' show Locale, basicLocaleListResolution;
 
 import 'package:intl/locale.dart' as intl;
 
@@ -20,3 +20,12 @@ Locale? parseSavedLocale(String? value) {
   );
   return AppLocalizations.delegate.isSupported(locale) ? locale : null;
 }
+
+final _deviceLocalesWithEnglishFallback = [
+  const Locale('en'),
+  for (final locale in AppLocalizations.supportedLocales)
+    if (locale != const Locale('en')) locale,
+];
+
+Locale resolveDeviceAppLocale(List<Locale>? preferences) =>
+    basicLocaleListResolution(preferences, _deviceLocalesWithEnglishFallback);

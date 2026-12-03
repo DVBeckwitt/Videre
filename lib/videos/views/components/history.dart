@@ -10,7 +10,6 @@ import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/components/top_loading.dart';
 import 'package:clipious/videos/views/components/history_video.dart';
 
-import '../../../utils/models/paginated_list.dart';
 import '../../../utils/views/components/placeholders.dart';
 import '../../states/history.dart';
 
@@ -34,6 +33,15 @@ class _HistoryViewState extends State<HistoryView> {
     final app = context.read<AppCubit>();
     final session = app.state.sessionRevision;
     final server = app.state.server;
+    bool current() =>
+        context.mounted &&
+        !history.isClosed &&
+        !app.isClosed &&
+        db.profileId == profile &&
+        app.state.sessionRevision == session &&
+        app.state.server == server &&
+        !app.state.globalLoading &&
+        !app.state.sessionRecoveryRequired;
     final confirmed = await showDialog<bool>(
       context: context,
       useRootNavigator: false,
@@ -61,20 +69,15 @@ class _HistoryViewState extends State<HistoryView> {
     );
     // Both row and bulk deletion belong to the original source and person,
     // even if that list or session changes while its confirmation is open.
-    if (confirmed == true &&
-        context.mounted &&
-        !history.isClosed &&
-        !app.isClosed &&
-        db.profileId == profile &&
-        app.state.sessionRevision == session &&
-        app.state.server == server &&
-        !app.state.globalLoading &&
-        !app.state.sessionRecoveryRequired) {
-      if (videoId == null) {
-        await history.clearHistory();
-      } else {
-        await history.removeFromHistory(videoId);
-      }
+    if (confirmed != true || !current()) return;
+    try {
+      await history.remove(videoId: videoId, account: server);
+    } catch (_) {
+      if (!context.mounted || !current()) return;
+      ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
+        content: Text(
+            videoId == null ? locals.error : locals.flowRemoveFromHistoryError),
+      ));
     }
   }
 
@@ -90,13 +93,14 @@ class _HistoryViewState extends State<HistoryView> {
     final session = context.select((AppCubit app) =>
         (app.state.profileId, app.state.sessionRevision, app.state.server));
     return MultiBlocProvider(
-      key: ValueKey((source, session)),
+      key: ValueKey((source, session.$1, session.$2, ObjectKey(session.$3))),
       providers: [
         BlocProvider(
             create: (BuildContext context) => ItemListCubit<String>(
                 ItemListState<String>(
-                    itemList: PageBasedPaginatedList<String>(
-                        getItemsFunc: source.page, maxResults: 20)))),
+                    itemList: HistoryPages(
+                        getItemsFunc: (page, size) =>
+                            source.page(page, size, account: session.$3))))),
         BlocProvider(
           create: (context) => HistoryCubit(
               null, context.read<ItemListCubit<String>>(),
@@ -127,71 +131,81 @@ class _HistoryViewState extends State<HistoryView> {
         Expanded(child:
             BlocBuilder<ItemListCubit<String>, ItemListState<String>>(
                 builder: (context, state) {
-          var listCubit = context.read<ItemListCubit<String>>();
-          var historyCubit = context.read<HistoryCubit>();
+          final listCubit = context.read<ItemListCubit<String>>();
+          final historyCubit = context.read<HistoryCubit>();
+          final error = switch (state.error) {
+            ItemListErrors.none => null,
+            ItemListErrors.nerdVpnApprovalPending =>
+              locals.nerdVpnAccessPendingShort,
+            ItemListErrors.invalidScope => locals.itemListErrorInvalidScope,
+            _ => locals.itemlistErrorGeneric,
+          };
+          final hasMore = state.itemList.getHasMore();
+          final extraRows =
+              state.loading ? 5 : (error != null || hasMore ? 1 : 0);
           return Stack(
             children: [
-              if (!state.loading &&
-                  (state.error != ItemListErrors.none || state.items.isEmpty))
+              if (!state.loading && state.items.isEmpty && error == null)
                 Center(
                     child: Column(mainAxisSize: MainAxisSize.min, children: [
-                  Text(switch (state.error) {
-                    ItemListErrors.none => widget.music
-                        ? locals.noMusicPlaybackHistory
-                        : locals.noHistory,
-                    ItemListErrors.nerdVpnApprovalPending =>
-                      locals.nerdVpnAccessPendingShort,
-                    ItemListErrors.invalidScope =>
-                      locals.itemListErrorInvalidScope,
-                    _ => locals.itemlistErrorGeneric
-                  }),
+                  Text(widget.music
+                      ? locals.noMusicPlaybackHistory
+                      : locals.noHistory),
                   IconButton(
                       icon: const Icon(Icons.refresh),
-                      tooltip: state.error == ItemListErrors.none
-                          ? locals.refresh
-                          : locals.retry,
+                      tooltip: locals.refresh,
                       onPressed: listCubit.refreshItems),
                 ]))
               else
-                Padding(
-                  padding: const EdgeInsets.only(top: 3),
-                  child: RefreshIndicator(
-                    onRefresh: () {
-                      if (!widget.music) {
-                        unawaited(service.syncHistory());
+                RefreshIndicator(
+                  onRefresh: () {
+                    if (!widget.music) unawaited(service.syncHistory());
+                    return listCubit.refreshItems();
+                  },
+                  child: NotificationListener<ScrollUpdateNotification>(
+                    onNotification: (notice) {
+                      if (widget.nestedScroll && notice.depth == 0) {
+                        listCubit.onScrollEvent(notice.metrics);
                       }
-                      return listCubit.refreshItems();
+                      return false;
                     },
-                    child: NotificationListener<ScrollUpdateNotification>(
-                      onNotification: (notice) {
-                        if (widget.nestedScroll && notice.depth == 0) {
-                          listCubit.onScrollEvent(notice.metrics);
+                    child: ListView.builder(
+                      physics: const AlwaysScrollableScrollPhysics(),
+                      controller: widget.nestedScroll
+                          ? null
+                          : listCubit.scrollController,
+                      primary: widget.nestedScroll ? true : null,
+                      padding: const EdgeInsets.only(top: 3, bottom: 70),
+                      itemCount: state.items.length + extraRows,
+                      itemBuilder: (context, index) {
+                        if (index < state.items.length) {
+                          final id = state.items[index];
+                          return HistoryVideoView(
+                            key: ValueKey(id),
+                            videoId: id,
+                            source: source,
+                            historyAccount: session.$3,
+                            onLongPress: () =>
+                                _confirmRemoval(context, historyCubit, id),
+                          );
                         }
-                        return false;
+                        if (state.loading) {
+                          return const CompactVideoPlaceHolder();
+                        }
+                        return Column(
+                          children: [
+                            if (error != null) Text(error),
+                            TextButton(
+                              onPressed: error == null
+                                  ? listCubit.getMoreItems
+                                  : listCubit.retryItems,
+                              child: Text(error == null
+                                  ? locals.loadMore
+                                  : locals.retry),
+                            ),
+                          ],
+                        );
                       },
-                      child: ListView.builder(
-                        physics: const AlwaysScrollableScrollPhysics(),
-                        controller: widget.nestedScroll
-                            ? null
-                            : listCubit.scrollController,
-                        primary: widget.nestedScroll ? true : null,
-                        scrollDirection: Axis.vertical,
-                        itemCount: state.items.length + (state.loading ? 5 : 0),
-                        itemBuilder: (context, index) => Padding(
-                          padding: EdgeInsets.only(
-                              bottom:
-                                  index == state.items.length - 1 ? 70.0 : 0),
-                          child: index >= state.items.length
-                              ? const CompactVideoPlaceHolder()
-                              : HistoryVideoView(
-                                  key: ValueKey(state.items[index]),
-                                  videoId: state.items[index],
-                                  source: source,
-                                  historyAccount: session.$3,
-                                  onLongPress: () => _confirmRemoval(context,
-                                      historyCubit, state.items[index])),
-                        ),
-                      ),
                     ),
                   ),
                 ),

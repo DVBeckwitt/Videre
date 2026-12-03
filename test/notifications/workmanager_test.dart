@@ -3,7 +3,10 @@ import 'dart:io';
 
 import 'package:awesome_notifications/awesome_notifications_method_channel.dart';
 import 'package:awesome_notifications/awesome_notifications_platform_interface.dart';
+import 'package:clipious/channels/models/channel_sort_by.dart';
+import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/notifications/models/db/channel_notifications.dart';
 import 'package:clipious/notifications/models/db/playlist_notifications.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
@@ -18,13 +21,17 @@ import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:intl/intl.dart';
 
 class _NotificationService extends Service {
   UserFeed feed = UserFeed([], []);
+  List<Video> channelVideos = const [];
   int playlistCount = 7;
   Future<void> Function()? beforeFeed;
   Future<void> Function()? beforePlaylist;
   final requestedServers = <Server?>[];
+  final requestedPlaylists = <String>[];
+  final unavailablePlaylists = <String>{};
 
   @override
   Future<UserFeed> getUserFeed(
@@ -40,6 +47,17 @@ class _NotificationService extends Service {
   }
 
   @override
+  Future<VideosWithContinuation> getChannelVideos(
+      String channelId, String? continuation,
+      {bool saveLastSeen = true,
+      Server? serverOverride,
+      ChannelSortBy sortBy = ChannelSortBy.newest}) async {
+    expect(saveLastSeen, isFalse);
+    requestedServers.add(serverOverride);
+    return VideosWithContinuation(channelVideos, null);
+  }
+
+  @override
   Future<Playlist> getPublicPlaylists(String playlistId,
       {int? page,
       bool saveLastSeen = true,
@@ -47,7 +65,11 @@ class _NotificationService extends Service {
       bool enrichResults = true}) async {
     expect(saveLastSeen, isFalse);
     requestedServers.add(serverOverride);
+    requestedPlaylists.add(playlistId);
     await beforePlaylist?.call();
+    if (unavailablePlaylists.contains(playlistId)) {
+      throw StateError('Playlist unavailable');
+    }
     return Playlist(
         title: 'A playlist',
         playlistId: playlistId,
@@ -122,6 +144,51 @@ void main() {
     });
   });
 
+  test('a failed subscriptions request does not starve playlist notifications',
+      () async {
+    await fileDb.setSubscriptionNotifications(true);
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 5, 123, 'A playlist'));
+    notificationService.beforeFeed =
+        () async => throw StateError('Feed unavailable');
+
+    await checkForNewVideos();
+
+    expect(sent.single['payload'], containsPair('playlistId', 'playlist'));
+    expect(await fileDb.getLastSubscriptionNotification(), isNull);
+  });
+
+  test('an unavailable playlist does not block the next followed playlist',
+      () async {
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('first', 5, 123, 'First playlist'));
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('next', 5, 123, 'Next playlist'));
+    notificationService.unavailablePlaylists.add('first');
+
+    await expectLater(checkForNewVideos(), throwsStateError);
+
+    expect(notificationService.requestedPlaylists, ['first', 'next']);
+    expect(sent.single['payload'], containsPair('playlistId', 'next'));
+  });
+
+  test('an unsupported saved language falls back to a supported app language',
+      () async {
+    await fileDb.setLocale('zz_ZZ');
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 5, 123, 'A playlist'));
+
+    await Intl.withLocale('en_US', checkForNewVideos);
+
+    expect(sent.single['body'], contains('2 new videos'));
+  });
+
+  test('a saved language tag preserves its supported script', () async {
+    await fileDb.setLocale('zh-Hant-TW');
+
+    expect((await getLocalization(fileDb)).localeName, 'zh_Hant');
+  });
+
   for (final count in [5, 3]) {
     test('playlist count $count does not report new videos after count 5',
         () async {
@@ -144,6 +211,83 @@ void main() {
 
     expect(sent, hasLength(1));
     expect(sent.single['body'], contains('1 new video'));
+  });
+
+  test('an initially empty followed channel reports its first upload',
+      () async {
+    await fileDb.upsertChannelNotification(
+        ChannelNotification('channel', 'A channel', '', 123));
+    await checkForNewVideos();
+    expect(sent, isEmpty);
+    notificationService.channelVideos = const [Video(videoId: 'first-upload')];
+    await checkForNewVideos();
+
+    expect(sent.single['body'], contains('1 new video'));
+    expect(
+        sent.single['payload'], containsPair('lastSeenVideo', 'first-upload'));
+  });
+
+  test('a new account seeds followed item cursors before reporting additions',
+      () async {
+    final original = await db.getCurrentlySelectedServer();
+    await fileDb.upsertChannelNotification(
+        ChannelNotification('channel', 'A channel', 'older', 123));
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 5, 123, 'A playlist'));
+    final next = original.copyWith(id: 'second-account', authToken: 'second');
+    await db.upsertServer(next);
+    await db.useServer(next);
+    await fileDb.useServer(next);
+    notificationService.channelVideos = const [Video(videoId: 'latest')];
+
+    await checkForNewVideos();
+
+    expect(sent, isEmpty);
+    expect((await fileDb.getChannelNotification('channel'))!.lastSeenVideoId,
+        'latest');
+    expect(
+        (await fileDb.getPlaylistNotification('playlist'))!.lastVideoCount, 7);
+    expect(
+        (await fileDb.forAccount(original).getChannelNotification('channel'))!
+            .lastSeenVideoId,
+        'older');
+
+    notificationService.channelVideos = const [
+      Video(videoId: 'new-upload'),
+      Video(videoId: 'latest'),
+    ];
+    notificationService.playlistCount = 8;
+    await checkForNewVideos();
+    expect(sent.map((entry) => entry['body']),
+        everyElement(contains('1 new video')));
+    expect(sent, hasLength(2));
+  });
+
+  test('a late baseline cannot overwrite a foreground playlist cursor',
+      () async {
+    final original = await db.getCurrentlySelectedServer();
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 5, 123, 'A playlist'));
+    final next = original.copyWith(id: 'second-account', authToken: 'second');
+    await db.upsertServer(next);
+    await db.useServer(next);
+    await fileDb.useServer(next);
+    final started = Completer<void>();
+    final release = Completer<void>();
+    notificationService.beforePlaylist = () {
+      started.complete();
+      return release.future;
+    };
+
+    final checking = checkForNewVideos();
+    await started.future;
+    await fileDb.setPlaylistNotificationLastViewedVideo('playlist', 9);
+    release.complete();
+    await checking;
+
+    expect(sent, isEmpty);
+    expect(
+        (await fileDb.getPlaylistNotification('playlist'))!.lastVideoCount, 9);
   });
 
   test(

@@ -68,6 +68,11 @@ class TakeoutFilesTest {
             read(text.toByteArray(), "Liked Music.csv"))
     }
 
+    @Test fun csvStartingWithPkIsNotMistakenForZip() {
+        val text = "PK,Video ID,Song Title\r\n1,abcdefghijk,Track\r\n"
+        assertEquals(text, read(text.toByteArray(), "playlist.csv").single()["text"])
+    }
+
     @Test fun takeoutZipReadsOnlyMusicAndPlaylistCsvData() {
         val library = "Takeout/YouTube and YouTube Music/music-library-songs/music-library-songs.csv"
         val likes = "Takeout/YouTube and YouTube Music/playlists/Liked Music.csv"

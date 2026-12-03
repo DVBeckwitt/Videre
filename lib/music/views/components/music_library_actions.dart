@@ -170,18 +170,19 @@ class MusicLibrarySession {
     bool Function()? canSave,
   }) async {
     _requireCurrent();
-    final added = await _service.appendLocalPlaylistEntries(
+    final changed = await _service.appendLocalPlaylistEntries(
       playlistId,
       videos,
       allowDuplicates: allowDuplicates,
+      enrichExistingMusic: true,
       database: _playlistOwner,
       isCurrent: () => isCurrent && canSave?.call() != false,
     );
     _requireCurrent();
-    if (added == 0) return 0;
+    if (changed == 0) return 0;
     library.notifyChanged();
     _learnPlaylistSave(videos);
-    return added;
+    return changed;
   }
 
   void _learnPlaylistSave(List<Video> videos) {
@@ -3064,14 +3065,14 @@ class _SaveMusicDialogState extends State<_SaveMusicDialog> {
         if (!created) return;
         result = _SaveMusicResult.saved;
       } else {
-        final added = await widget.session.saveToPlaylist(
+        final changed = await widget.session.saveToPlaylist(
           playlistId,
           widget.videos,
           allowDuplicates: allowDuplicates,
           canSave: widget.canSave,
         );
         result =
-            added > 0 ? _SaveMusicResult.saved : _SaveMusicResult.unchanged;
+            changed > 0 ? _SaveMusicResult.saved : _SaveMusicResult.unchanged;
       }
       if (mounted && widget.session.isCurrent) {
         Navigator.of(context).pop(result);

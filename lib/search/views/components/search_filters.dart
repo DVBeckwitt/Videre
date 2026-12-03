@@ -10,7 +10,7 @@ import '../../states/search_filter.dart';
 
 class SearchFiltersButton extends StatelessWidget {
   final SearchFiltersState initialFilters;
-  final Function(SearchFiltersState) onChanged;
+  final ValueChanged<SearchFiltersState> onChanged;
 
   const SearchFiltersButton({
     super.key,
@@ -40,54 +40,30 @@ class SearchFiltersButton extends StatelessWidget {
               child: BlocBuilder<SearchFiltersCubit, SearchFiltersState>(
                 builder: (context, state) {
                   final cubit = context.read<SearchFiltersCubit>();
-                  onDateChanged(SearchDate? newValue) {
-                    cubit.setDate(newValue);
-                  }
-
-                  onDurationChanged(SearchDuration? newValue) {
-                    cubit.setDuration(newValue);
-                  }
-
-                  onSortByChanged(SearchSortBy? newValue) {
-                    cubit.setSortBy(newValue);
-                  }
-
                   return AlertDialog(
                     content: SingleChildScrollView(
                       child: ListBody(children: <Widget>[
-                        Text(locals.searchUploadDate),
-                        ...SearchDate.values.map((value) {
-                          return ListTile(
-                            title: Text(value.getLabel(locals)),
-                            leading: Radio<SearchDate>(
-                              value: value,
-                              groupValue: state.date,
-                              onChanged: onDateChanged,
-                            ),
-                          );
-                        }),
-                        Text(locals.searchDuration),
-                        ...SearchDuration.values.map((value) {
-                          return ListTile(
-                            title: Text(value.getLabel(locals)),
-                            leading: Radio<SearchDuration>(
-                              value: value,
-                              groupValue: state.duration,
-                              onChanged: onDurationChanged,
-                            ),
-                          );
-                        }),
-                        Text(locals.searchSortBy),
-                        ...SearchSortBy.values.map((value) {
-                          return ListTile(
-                            title: Text(value.getLabel(locals)),
-                            leading: Radio<SearchSortBy>(
-                              value: value,
-                              groupValue: state.sortBy,
-                              onChanged: onSortByChanged,
-                            ),
-                          );
-                        }),
+                        _filterGroup<SearchDate>(
+                          title: locals.searchUploadDate,
+                          options: SearchDate.values,
+                          selected: state.date,
+                          label: (option) => option.getLabel(locals),
+                          onChanged: cubit.setDate,
+                        ),
+                        _filterGroup<SearchDuration>(
+                          title: locals.searchDuration,
+                          options: SearchDuration.values,
+                          selected: state.duration,
+                          label: (option) => option.getLabel(locals),
+                          onChanged: cubit.setDuration,
+                        ),
+                        _filterGroup<SearchSortBy>(
+                          title: locals.searchSortBy,
+                          options: SearchSortBy.values,
+                          selected: state.sortBy,
+                          label: (option) => option.getLabel(locals),
+                          onChanged: cubit.setSortBy,
+                        ),
                       ]),
                     ),
                     actions: <Widget>[
@@ -120,3 +96,24 @@ class SearchFiltersButton extends StatelessWidget {
     );
   }
 }
+
+Widget _filterGroup<T>({
+  required String title,
+  required Iterable<T> options,
+  required T selected,
+  required String Function(T) label,
+  required ValueChanged<T?> onChanged,
+}) =>
+    RadioGroup<T>(
+      groupValue: selected,
+      onChanged: onChanged,
+      child: ListBody(children: [
+        Text(title),
+        for (final option in options)
+          RadioListTile<T>(
+            value: option,
+            controlAffinity: ListTileControlAffinity.leading,
+            title: Text(label(option)),
+          ),
+      ]),
+    );

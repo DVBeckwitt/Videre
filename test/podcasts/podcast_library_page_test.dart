@@ -62,9 +62,11 @@ class _Downloads extends ChangeNotifier implements PodcastDownloads {
   @override
   String? activeId;
   String? path;
+  Future<String?> Function(String)? resolvePath;
   int started = 0;
   @override
-  Future<String?> localPath(String episodeId) async => path;
+  Future<String?> localPath(String episodeId) async =>
+      resolvePath == null ? path : await resolvePath!(episodeId);
   @override
   Future<void> download(PodcastFeed feed, PodcastEpisode episode) async {
     started++;
@@ -363,6 +365,37 @@ void main() {
     expect(player.podcasts.calls,
         [(_episode.id, '/private/podcast.audio', db.profileId)]);
     expect(feeds.calls, isEmpty);
+  });
+
+  testWidgets('a slow local lookup cannot replace the later episode tap',
+      (tester) async {
+    const second = PodcastEpisode(
+        id: 'cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc',
+        title: 'Another episode',
+        mediaUrl: 'https://publisher.example/another.mp3',
+        mimeType: 'audio/mpeg');
+    feeds.result = () async => PodcastFeed(
+        id: _feed.id,
+        feedUrl: _feed.feedUrl,
+        title: _feed.title,
+        episodes: const [_episode, second]);
+    final pending = Completer<String?>();
+    downloads.resolvePath =
+        (id) => id == _episode.id ? pending.future : Future.value(null);
+    await tester.runAsync(() => library.subscribe(_feed.feedUrl));
+    await show(tester);
+    await tester.tap(find.text(_feed.title));
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text(_episode.title));
+    await tester.pump();
+    await tester.tap(find.text(second.title));
+    await tester.pumpAndSettle();
+    expect(player.podcasts.calls, [(second.id, null, db.profileId)]);
+
+    pending.complete('/private/podcast.audio');
+    await tester.pumpAndSettle();
+    expect(player.podcasts.calls, [(second.id, null, db.profileId)]);
   });
 
   testWidgets('an older download shows newly cached notes without fetching',

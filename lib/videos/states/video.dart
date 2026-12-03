@@ -130,10 +130,16 @@ class VideoCubit extends Cubit<VideoState> {
         !NetworkProxy.instance.isChanging &&
         identical(NetworkProxy.instance.config, proxy);
     Future<bool> savedConnectionCurrent(BackendPlayback route) async {
-      final admitted = route.activityRoute != null
-          ? route.isAdmitted(database)
-          : route.matches(await database.getCurrentlySelectedServer());
-      return admitted && connectionCurrent();
+      try {
+        final admitted = route.activityRoute != null
+            ? route.isAdmitted(database)
+            : route.matches(await database.getCurrentlySelectedServer());
+        return admitted && connectionCurrent();
+      } catch (_) {
+        // A missing or inaccessible account makes only the local candidate
+        // unavailable. The normal metadata path can still handle the selection.
+        return false;
+      }
     }
 
     emit(state.copyWith(
@@ -508,19 +514,20 @@ class VideoCubit extends Cubit<VideoState> {
 
   Future<void> playVideo(bool? audio,
       {bool selectedByUser = true, Duration? startAt}) async {
-    if (isClosed) return;
-    if (state.video != null) {
-      List<Video> videos = [state.video!];
-      if (!settings.state.distractionFreeMode &&
-          settings.state.playRecommendedNext) {
-        videos.addAll(state.video!.recommendedVideos
-            .where((video) => !hideCommunityVideo(video)));
-      }
-      if (selectedByUser) player.noteWatchSelection(state.video!.videoId);
-      await player.playVideo(videos,
-          audio: audio, startAt: startAt ?? this.startAt);
-    }
+    final video = state.video;
+    if (isClosed || video == null) return;
+    if (selectedByUser) player.noteWatchSelection(video.videoId);
+    await player.playVideo(playbackQueue(video),
+        audio: audio, startAt: startAt ?? this.startAt);
   }
+
+  List<Video> playbackQueue(Video video) => [
+        video,
+        if (!settings.state.distractionFreeMode &&
+            settings.state.playRecommendedNext)
+          ...video.recommendedVideos
+              .where((item) => !item.filterHide && !hideCommunityVideo(item)),
+      ];
 }
 
 @freezed

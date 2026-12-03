@@ -647,6 +647,27 @@ void main() {
     expect(library.entries.single.needsSongDetails, isTrue);
   });
 
+  test('detail repair includes saved songs missing only their duration',
+      () async {
+    const cover = 'https://lh3.googleusercontent.com/saved-cover';
+    await library.save(MusicLibraryEntry(
+      kind: MusicLibraryKind.song,
+      id: song.id,
+      title: song.title,
+      subtitle: song.subtitle,
+      album: song.album,
+      thumbnails: [ImageObject(null, cover, 320, 320)],
+    ));
+    expect(library.entries.single.needsSongDetails, isTrue);
+
+    expect(await library.fillSongDetails([song], isCurrent: () => true), 1);
+
+    final repaired = library.entries.single;
+    expect(repaired.durationSeconds, song.durationSeconds);
+    expect(repaired.coverThumbnails.single.url, cover);
+    expect(repaired.needsSongDetails, isFalse);
+  });
+
   test('captured library writes and notifications stay with their profile',
       () async {
     final originalId = database.profileId;

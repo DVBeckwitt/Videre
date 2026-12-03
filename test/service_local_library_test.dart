@@ -444,8 +444,8 @@ void main() {
         observed.add(db.getLocalHistory().map((v) => v.videoId).toList());
     playbackHistoryRevision.addListener(onChanged);
     try {
-      await cubit.removeFromHistory('first');
-      await cubit.clearHistory();
+      await cubit.remove(videoId: 'first');
+      await cubit.remove();
       expect(observed, [
         ['second'],
         <String>[]

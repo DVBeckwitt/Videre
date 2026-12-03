@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/channels/models/channel.dart';
+import 'package:clipious/channels/models/channel_playlists.dart';
 import 'package:clipious/channels/models/channel_sort_by.dart';
 import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/channels/views/components/info.dart';
+import 'package:clipious/channels/views/tv/screens/channel.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -24,15 +26,18 @@ import '../../test_player_cubit.dart';
 import '../../test_settings_cubit.dart';
 
 class _ChannelService extends Service {
+  final String author;
   int infoRequests = 0;
   final videoRequests = <(String?, ChannelSortBy)>[];
+
+  _ChannelService({this.author = 'Flow test channel'});
 
   @override
   Future<Channel> getChannel(String channelId,
       {bool saveLastSeen = true, Server? serverOverride}) async {
     infoRequests++;
     return Channel(
-        'Flow test channel',
+        author,
         channelId,
         '/@flowtest',
         [],
@@ -51,6 +56,21 @@ class _ChannelService extends Service {
               author: 'Creator'),
         ]);
   }
+
+  @override
+  Future<VideosWithContinuation> getChannelShorts(
+          String channelId, String? continuation) async =>
+      VideosWithContinuation([], null);
+
+  @override
+  Future<VideosWithContinuation> getChannelStreams(
+          String channelId, String? continuation) async =>
+      VideosWithContinuation([], null);
+
+  @override
+  Future<ChannelPlaylists> getChannelPlaylists(String channelId,
+          {String? continuation}) async =>
+      ChannelPlaylists([], null);
 
   @override
   Future<VideosWithContinuation> getChannelVideos(
@@ -76,6 +96,49 @@ class _ChannelService extends Service {
 }
 
 void main() {
+  testWidgets('TV channel header fits a long name inside overscan',
+      (tester) async {
+    tester.view.physicalSize = const Size(640, 360);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    const author = 'A long creator name with a local chapter, live archive, '
+        'international editions, and volunteers from several continents';
+    final previousService = service;
+    final database = (await tester.runAsync(createPlayerTestDatabase))!;
+    db = database;
+    service = _ChannelService(author: author);
+    final app = TestAppCubit(AppState(0, null, HomeLayout()));
+    app.intentDataStreamSubscription =
+        const Stream<void>.empty().listen((_) {});
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    final player = TestPlayerCubit(PlayerState.init(null), settings);
+    addTearDown(() async {
+      service = previousService;
+      await player.close();
+      await settings.close();
+      await app.close();
+      await database.close();
+    });
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<AppCubit>.value(value: app),
+        BlocProvider<SettingsCubit>.value(value: settings),
+        BlocProvider<PlayerCubit>.value(value: player),
+      ],
+      child: MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: const TvChannelScreen(channelId: 'fixture-channel'),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    expect(find.text(author), findsOneWidget);
+    expect(tester.getRect(find.text(author)).right, lessThanOrEqualTo(572));
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('channel tabs share a collapsing header and keep pagination',
       (tester) async {
     tester.view.physicalSize = const Size(400, 720);

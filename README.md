@@ -32,7 +32,7 @@ Captured from Videre 1.22.46 on Android. The player shows *Spring* © Blender Fo
 
 ## Start watching
 
-1. Download `app-release.apk` from GitHub Releases and allow installation if Android asks. One APK supports phones, tablets, and TVs.
+1. Download an APK from GitHub Releases and allow installation if Android asks. Choose the smaller APK for your device's CPU architecture (`arm64-v8a`, `armeabi-v7a`, or `x86_64`), or choose the universal `app-release.apk` if you are unsure.
 2. Choose **Public instances** or enter your server address, then select **Test and add server**.
 3. Find videos, follow channels, and save to Watch Later.
 

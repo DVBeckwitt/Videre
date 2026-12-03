@@ -35,8 +35,14 @@ class AndroidIncomingLinks {
       try {
         do {
           requested = false;
-          final pending =
-              await _channel.invokeListMethod<Object?>('takePending');
+          final List<Object?>? pending;
+          try {
+            pending = await _channel.invokeListMethod<Object?>('takePending');
+          } catch (error, trace) {
+            if (!controller.isClosed) controller.addError(error, trace);
+            // A notification during this read still requests another drain.
+            continue;
+          }
           if (controller.isClosed) return;
           final batch = <AndroidIncomingContent>[];
           for (final event in pending ?? const <Object?>[]) {
@@ -59,8 +65,6 @@ class AndroidIncomingLinks {
           }
           if (batch.isNotEmpty) controller.add(batch);
         } while (requested && !controller.isClosed);
-      } catch (error, trace) {
-        if (!controller.isClosed) controller.addError(error, trace);
       } finally {
         taking = false;
       }

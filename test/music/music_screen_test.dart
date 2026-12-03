@@ -1576,6 +1576,21 @@ void main() {
     expect(find.text('First song'), findsNothing);
   });
 
+  testWidgets('clearing a mounted route removes completed results and query',
+      (tester) async {
+    await show(tester, screen: const MusicScreen(initialQuery: 'jazz music'));
+    catalog.responses.single.complete([first]);
+    await tester.pumpAndSettle();
+    expect(find.text('First song'), findsOneWidget);
+
+    await show(tester);
+
+    expect(find.text('First song'), findsNothing);
+    expect(find.text('jazz music'), findsNothing);
+    expect(find.text('Search for a song, album, artist, or public playlist.'),
+        findsOneWidget);
+  });
+
   testWidgets('blank search arguments do not make catalog requests',
       (tester) async {
     await show(tester, screen: const MusicScreen(initialQuery: '   '));

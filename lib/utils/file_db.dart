@@ -407,13 +407,20 @@ class FileDB extends IDbClient {
   }
 
   Future<void> setChannelNotificationLastViewedVideo(
-      String channelId, String videoId) async {
+      String channelId, String videoId,
+      {bool onlyIfUninitialized = false}) async {
     final context = await _notificationContext();
     final contents = await _readFileAsMap(
         await _openAppFile(_profilePath(_channelNotifFile, context.profileId)));
     if (!contents.containsKey(channelId)) return;
     await _updateCursors(context, (account) {
       final channels = _cursorSection(account, 'channels');
+      final previous = channels[channelId];
+      if (onlyIfUninitialized &&
+          previous is Map &&
+          previous['timestamp'] != 0) {
+        return;
+      }
       channels[channelId] = {
         'lastSeenVideoId': videoId,
         'timestamp': DateTime.now().millisecondsSinceEpoch
@@ -474,13 +481,20 @@ class FileDB extends IDbClient {
   }
 
   Future<void> setPlaylistNotificationLastViewedVideo(
-      String playlistId, int videoCount) async {
+      String playlistId, int videoCount,
+      {bool onlyIfUninitialized = false}) async {
     final context = await _notificationContext();
     final contents = await _readFileAsMap(await _openAppFile(
         _profilePath(_playlistNotifsFile, context.profileId)));
     if (!contents.containsKey(playlistId)) return;
     await _updateCursors(context, (account) {
       final playlists = _cursorSection(account, 'playlists');
+      final previous = playlists[playlistId];
+      if (onlyIfUninitialized &&
+          previous is Map &&
+          previous['timestamp'] != 0) {
+        return;
+      }
       playlists[playlistId] = {
         'lastVideoCount': videoCount,
         'timestamp': DateTime.now().millisecondsSinceEpoch

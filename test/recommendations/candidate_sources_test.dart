@@ -430,6 +430,31 @@ void main() {
     expect(videos.single.publishedText, '2 days ago');
   });
 
+  test('cached discovery searches use the current content filters', () async {
+    respond = (request) async => http.Response(
+        jsonEncode([
+          {..._video(0), 'isUpcoming': true},
+          {
+            ..._video(1, title: 'Filtered title'),
+            'dashUrl': 'https://invidious.example/manifest?token=temporary',
+          },
+          _video(2),
+        ]),
+        200,
+        request: request);
+    await db.saveFilter(VideoFilter(value: 'Filtered')..hideFromFeed = true);
+    final source = RecommendationCandidates(db, api: api);
+
+    final initial = await source.discoverVideos(query: 'same query');
+    expect(initial.map((video) => video.videoId), [_id(2)]);
+
+    await db.deleteFilter(db.getAllFilters().single);
+    final updated = await source.discoverVideos(query: 'same query');
+    expect(updated.map((video) => video.videoId), [_id(1), _id(2)]);
+    expect(updated.first.dashUrl, isNull);
+    expect(requests, hasLength(1));
+  });
+
   test('Flow queries and selected subscription feed share three requests',
       () async {
     const account = Server(

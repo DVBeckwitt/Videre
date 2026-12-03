@@ -21,6 +21,7 @@ import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/utils/video_post_processing.dart';
 import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -61,6 +62,61 @@ class _DeferredLinkRequestService extends Service {
 }
 
 void main() {
+  test('an optional thumbnail failure keeps the filtered, enriched page',
+      () async {
+    final previousService = service;
+    db = await SembastSqfDb.createInMemory();
+    final owner = db;
+    final client = MockClient((request) async {
+      if (request.method == 'HEAD') throw http.ClientException('Unavailable');
+      return http.Response(
+          '{"titles":[{"title":"Improved title"}],'
+          '"thumbnails":[{"timestamp":30}]}',
+          200);
+    });
+    service = Service(httpClient: client);
+    addTearDown(() async {
+      service = previousService;
+      client.close();
+      await owner.close();
+    });
+    await db.saveSettings([
+      SettingsValue(dearrowSettingName, 'true'),
+      SettingsValue(dearrowThumbnailsSettingName, 'true'),
+    ]);
+
+    final videos = await postProcessVideos(const [
+      Video(videoId: 'available', title: 'Original title'),
+      Video(videoId: 'private', title: privateVideoString),
+    ]);
+
+    expect(videos.single.videoId, 'available');
+    expect(videos.single.title, 'Improved title');
+    expect(videos.single.deArrowThumbnailUrl, isNull);
+    expect(db.getDeArrowCache('available')?.url, isNull);
+  });
+
+  test('DeArrow metadata and thumbnail probes have a deadline', () async {
+    final stalled = Completer<http.Response>();
+    final client = MockClient((_) => stalled.future);
+    addTearDown(client.close);
+    final api = Service(httpClient: client);
+    var completed = false;
+    final results = Future.wait<Object?>([
+      api.getDeArrow('available'),
+      api.testDeArrowThumbnail('https://dearrow-thumb.ajay.app/thumbnail'),
+    ]).then((result) {
+      completed = true;
+      return result;
+    });
+
+    await Future<void>.delayed(const Duration(seconds: 4));
+    final completedAtDeadline = completed;
+    stalled.complete(http.Response('Unavailable', 503));
+    expect(completedAtDeadline, isTrue);
+    expect(await results, [null, false]);
+  });
+
   test('cookie login still accepts a valid session response', () async {
     final client = MockClient((request) async {
       expect(request.method, 'POST');

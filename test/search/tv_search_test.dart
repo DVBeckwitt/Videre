@@ -5,6 +5,7 @@ import 'package:clipious/channels/models/channel.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/search/models/db/search_history_item.dart';
 import 'package:clipious/search/models/search_date.dart';
 import 'package:clipious/search/models/search_duration.dart';
 import 'package:clipious/search/models/search_results.dart';
@@ -21,6 +22,7 @@ import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_text_field.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -277,5 +279,80 @@ void main() {
     }
     await tester.pump();
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV search history can be submitted using the D-pad',
+      (tester) async {
+    const entry = 'a long recent search with enough words to wrap '
+        'across several lines and still leave the row usable';
+    await tester
+        .runAsync(() => db.addToSearchHistory(SearchHistoryItem(entry, 1)));
+    await mountSearch(tester);
+    await tester.pumpAndSettle();
+
+    final field = tester.widget<TvTextField>(find.byType(TvTextField));
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(fakeService.requests, isEmpty);
+    final history = find.text(entry);
+    expect(history, findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(history)).hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.goBack,
+        physicalKey: PhysicalKeyboardKey.escape);
+    await tester.pumpAndSettle();
+    expect(field.focusNode!.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+
+    expect(field.controller.text, entry);
+    expect(fakeService.requests.map((request) => request.query),
+        [entry, entry, entry]);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 1));
+  });
+
+  testWidgets('TV search shows suggestions before submission', (tester) async {
+    await mountSearch(tester);
+    final field = tester.widget<TvTextField>(find.byType(TvTextField));
+    field.controller.text = 'dogs';
+    await tester.pump(const Duration(milliseconds: 500));
+    await tester.pumpAndSettle();
+
+    expect(find.text('dogs suggestion'), findsOneWidget);
+    expect(fakeService.requests, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV video search retries a failed first page with the remote',
+      (tester) async {
+    fakeService.deferred = true;
+    await showSearch(tester);
+    await tester.pump();
+    for (final request in fakeService.requests) {
+      if (request.type == SearchType.video) {
+        request.result.completeError(StateError('offline'));
+      } else {
+        request.result.complete(SearchResults());
+      }
+    }
+    await tester.pumpAndSettle();
+
+    final retry = find.text('Retry');
+    expect(retry, findsOneWidget);
+    Focus.of(tester.element(retry)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pump();
+    final requests = fakeService.requests
+        .where((request) => request.type == SearchType.video);
+    expect(requests.map((request) => request.page), [1, 1]);
+    requests.last.result.complete(SearchResults());
+    await tester.pumpAndSettle();
+    expect(retry, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 }

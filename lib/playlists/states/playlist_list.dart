@@ -16,6 +16,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   Timer? _loadMoreTimer;
   bool _loading = false;
   Completer<void>? _loadComplete;
+  Future<List<Playlist>> Function()? _failedLoad;
   PlaylistListCubit(super.initialState) {
     onReady();
   }
@@ -26,7 +27,12 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   }
 
   void onScrollEvent([ScrollMetrics? metrics]) {
-    if (isClosed || _loading || !state.paginatedList.getHasMore()) return;
+    if (isClosed ||
+        _loading ||
+        _failedLoad != null ||
+        !state.paginatedList.getHasMore()) {
+      return;
+    }
     final position = metrics ??
         (scrollController.hasClients ? scrollController.position : null);
     if (position == null) return;
@@ -55,10 +61,16 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
     await loadPlaylist(state.paginatedList.getItems);
   }
 
+  Future<void> retry() async {
+    final request = _failedLoad;
+    if (request != null) await loadPlaylist(request);
+  }
+
   Future<void> loadPlaylist(
       Future<List<Playlist>> Function() refreshFunction) async {
     if (_loading || isClosed) return;
     _loading = true;
+    _failedLoad = null;
     final completed = _loadComplete = Completer<void>();
     _loadMoreTimer?.cancel();
     emit(state.copyWith(error: '', loading: true));
@@ -69,6 +81,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
       }
     } catch (_) {
       if (!isClosed) {
+        _failedLoad = refreshFunction;
         emit(state.copyWith(error: couldNotGetPlaylits, loading: false));
       }
     } finally {
@@ -81,6 +94,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   @override
   Future<void> close() {
     _loadMoreTimer?.cancel();
+    _failedLoad = null;
     scrollController.dispose();
     return super.close();
   }

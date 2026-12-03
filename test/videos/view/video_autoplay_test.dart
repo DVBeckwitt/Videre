@@ -1,5 +1,9 @@
 import 'dart:async';
 
+import 'package:clipious/home/models/db/home_layout.dart';
+
+import 'package:clipious/app/states/app.dart';
+
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/comments/models/comment.dart';
 import 'package:clipious/comments/models/video_comments.dart';
@@ -32,6 +36,8 @@ import 'package:flutter/foundation.dart'
     show debugDefaultTargetPlatformOverride;
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+
+import '../../test_app_cubit.dart';
 
 const _playing = Video(videoId: 'playing', title: 'Playlist entry one');
 const _next = Video(videoId: 'next', title: 'Playlist entry two');
@@ -134,7 +140,7 @@ class _Downloads extends Cubit<DownloadManagerState>
 }
 
 class _Settings extends Fake implements SettingsCubit {
-  _Settings(bool autoplay, {bool distractionFree = true})
+  _Settings(bool autoplay, this.appCubit, {bool distractionFree = true})
       : state = SettingsState.init().copyWith(settings: {
           playerAutoplayOnLoad:
               SettingsValue(playerAutoplayOnLoad, '$autoplay'),
@@ -143,6 +149,9 @@ class _Settings extends Fake implements SettingsCubit {
           distractionFreeModeSettingName:
               SettingsValue(distractionFreeModeSettingName, '$distractionFree'),
         });
+
+  @override
+  final AppCubit appCubit;
 
   @override
   final SettingsState state;
@@ -212,6 +221,7 @@ void main() {
   late _Service metadata;
   late _Downloads downloads;
   late _Player player;
+  late TestAppCubit app;
 
   setUp(() async {
     originalService = service;
@@ -219,11 +229,15 @@ void main() {
     db = await SembastSqfDb.createInMemory();
     downloads = _Downloads();
     player = _Player();
+    app = TestAppCubit(AppState(0, null, HomeLayout()));
+    app.intentDataStreamSubscription =
+        const Stream<void>.empty().listen((_) {});
   });
 
   tearDown(() async {
     await downloads.close();
     await player.close();
+    await app.close();
     await db.close();
     service = originalService;
     debugDefaultTargetPlatformOverride = null;
@@ -263,7 +277,7 @@ void main() {
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
         BlocProvider<SettingsCubit>.value(
-            value: _Settings(false, distractionFree: false)),
+            value: _Settings(false, app, distractionFree: false)),
         BlocProvider<PlayerCubit>.value(value: player),
         BlocProvider<DownloadManagerCubit>.value(value: downloads),
       ],
@@ -349,7 +363,7 @@ void main() {
       addTearDown(router.dispose);
       await tester.pumpWidget(MultiBlocProvider(
         providers: [
-          BlocProvider<SettingsCubit>.value(value: _Settings(true)),
+          BlocProvider<SettingsCubit>.value(value: _Settings(true, app)),
           BlocProvider<PlayerCubit>.value(value: player),
           BlocProvider<DownloadManagerCubit>.value(value: downloads),
         ],
@@ -450,7 +464,7 @@ void main() {
       await tester.pumpWidget(MultiBlocProvider(
         providers: [
           BlocProvider<SettingsCubit>.value(
-              value: _Settings(scenario.autoplay)),
+              value: _Settings(scenario.autoplay, app)),
           BlocProvider<PlayerCubit>.value(value: player),
           BlocProvider<DownloadManagerCubit>.value(value: downloads),
         ],
