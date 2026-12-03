@@ -2191,7 +2191,6 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         sessionRevision: revision,
         proxyRevision: proxyRevision,
         connection: _playlistConnection(server),
-        knownPublic: knownPublic,
         gateway: gateway,
       );
       final scope = _savedPlaylists;
@@ -2208,7 +2207,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
 
       final cache = _savedPlaylists ??= _SavedPlaylistScope(key, library);
-      final entry = cache.entry(playlistId);
+      final entry = cache.entry(playlistId, knownPublic: knownPublic);
       Future<void> check() async {
         try {
           await checkSession();

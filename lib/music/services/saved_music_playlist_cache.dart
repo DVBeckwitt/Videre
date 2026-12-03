@@ -9,7 +9,6 @@ typedef _SavedPlaylistScopeKey = ({
   int sessionRevision,
   int proxyRevision,
   String connection,
-  bool knownPublic,
   _PlaylistGatewayIdentity? gateway,
 });
 
@@ -92,9 +91,13 @@ class _SavedPlaylistScope {
     _library.changes.addListener(_pruneBookmarks);
   }
 
-  _SavedPlaylistEntry entry(String id) {
-    final entry = _entries.remove(id) ?? _SavedPlaylistEntry();
-    return _entries[id] = entry;
+  _SavedPlaylistEntry entry(String id, {required bool knownPublic}) {
+    final previous = _entries.remove(id);
+    if (previous != null) {
+      if (previous.knownPublic == knownPublic) return _entries[id] = previous;
+      previous.invalidated = true;
+    }
+    return _entries[id] = _SavedPlaylistEntry(knownPublic);
   }
 
   bool owns(String id, _SavedPlaylistEntry entry) =>
@@ -152,6 +155,9 @@ class _SavedPlaylistScope {
 }
 
 class _SavedPlaylistEntry {
+  _SavedPlaylistEntry(this.knownPublic);
+
+  final bool knownPublic;
   ({MusicCollection collection, DateTime time})? snapshot;
   _SavedPlaylistRequest? request;
   bool invalidated = false;

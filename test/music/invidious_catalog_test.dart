@@ -3597,6 +3597,51 @@ void main() {
       expect(requests, hasLength(4));
     });
 
+    for (final refreshing in [false, true]) {
+      test(
+          'mixed bookmark visibility preserves a ${refreshing ? "refresh" : "snapshot"} on the same account',
+          () async {
+        const publicId = 'PLpublic_bookmark';
+        final library = MusicLibraryService.forProfile(db, db.profileId);
+        await library.save(const MusicLibraryEntry(
+            kind: MusicLibraryKind.playlist,
+            id: publicId,
+            title: 'Public playlist',
+            isListed: true));
+        final started = Completer<void>();
+        final resume = Completer<void>();
+        var holdRefresh = false;
+        respond = (request) async {
+          final id = request.url.pathSegments.last;
+          if (id == publicId && holdRefresh) {
+            started.complete();
+            await resume.future;
+          }
+          return _json({
+            ...page([_song()]),
+            'playlistId': id
+          }, request);
+        };
+        Future<MusicCollection> openPublic({bool refresh = false}) =>
+            catalog.getSavedPlaylistProgressively(publicId,
+                onProgress: (_) {},
+                isCurrent: () => true,
+                forceRefresh: refresh);
+
+        final first = await openPublic();
+        holdRefresh = refreshing;
+        final pending = refreshing ? openPublic(refresh: true) : null;
+        if (refreshing) await started.future;
+        await openSaved();
+        holdRefresh = false;
+        resume.complete();
+        final expected = await pending ?? first;
+        expect(await openPublic(), same(expected));
+        expect(requests.map((request) => request.url.pathSegments.last),
+            [publicId, if (refreshing) publicId, _playlistId]);
+      });
+    }
+
     test('only matching private playlist metadata revokes a public route',
         () async {
       await setMusicSource();
