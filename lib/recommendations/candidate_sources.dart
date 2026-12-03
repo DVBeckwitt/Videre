@@ -115,23 +115,24 @@ class RecommendationCandidates {
 
   /// Watched and locally saved videos are metadata, not fabricated events.
   /// Music history stays in the music pool even if the recording is a video.
-  List<Video> localVideos({int limit = maximumLocalCandidates}) {
-    if (!_current || limit <= 0) return const [];
-    final maximum = limit.clamp(0, maximumLocalCandidates);
+  /// Supply [ids] to check existing cards against the full local collection.
+  List<Video> localVideos({Set<String>? ids, int? limit}) {
+    final maximum = ids?.length ?? maximumLocalCandidates;
+    final count = (limit ?? maximum).clamp(0, maximum);
+    if (!_current || count == 0) return const [];
     try {
       final videos = <Video>[];
       try {
         videos.addAll(_database
             .getPlaybackHistory(PlaybackHistoryOrigin.video)
+            .where((entry) => ids == null || ids.contains(entry.videoId))
             .map((entry) => entry.toVideo()));
       } on UnsupportedError {
         // A database without history can still supply saved playlists.
       }
-      videos.addAll(_playlistVideos(music: false));
-      return _videos(
-        videos,
-        limit: maximum,
-      );
+      videos.addAll(_playlistVideos(music: false)
+          .where((video) => ids == null || ids.contains(video.videoId)));
+      return _videos(videos, limit: count);
     } on StateError {
       return const [];
     }

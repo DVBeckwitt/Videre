@@ -87,11 +87,15 @@ class RecommendationService extends ChangeNotifier {
   int _feedbackSequence = 0;
   Object? _latestMusicDismissal;
   int _musicDismissalRevision = 0;
+  int _videoFeedbackRevision = 0;
 
   Listenable get changes => this;
 
   /// Lets a rendered shelf update eligibility without replacing its order.
   int get musicDismissalRevision => _musicDismissalRevision;
+
+  /// Explicit video feedback can change which cards the native ranker admits.
+  int get videoFeedbackRevision => _videoFeedbackRevision;
 
   /// Call after finalizing the outgoing playback session. Already-running
   /// native calls may finish, but their old result can no longer be committed.
@@ -206,7 +210,10 @@ class RecommendationService extends ChangeNotifier {
             ..remove(creatorKey),
           revision: snapshot.revision + 1);
       await _write(domain, next, token);
-      if (_valid(domain, token)) notifyListeners();
+      if (_valid(domain, token)) {
+        if (domain == RecommendationDomain.video) _videoFeedbackRevision++;
+        notifyListeners();
+      }
     });
   }
 
@@ -977,6 +984,9 @@ class RecommendationService extends ChangeNotifier {
       await _write(domain, next, token);
       if (_valid(domain, token)) {
         if (nextSession != null) _sessionContexts[domain] = nextSession;
+        if (explicit && domain == RecommendationDomain.video) {
+          _videoFeedbackRevision++;
+        }
         if (onDismissed != null) {
           onDismissed(_MusicDismissal(candidate!, eventId, snapshot, next));
         }

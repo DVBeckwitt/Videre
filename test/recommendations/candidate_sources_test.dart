@@ -110,6 +110,25 @@ void main() {
     expect(requests, isEmpty);
   });
 
+  test('existing local cards can be found beyond the candidate pool', () async {
+    final candidates = RecommendationCandidates(db, api: api);
+    const cap = RecommendationCandidates.maximumLocalCandidates;
+    for (var i = 0; i <= cap; i++) {
+      await db.recordPlaybackHistory(
+          PlaybackHistoryOrigin.video,
+          HistoryVideoCache(_id(i), 'Video $i', 'Uploader', '')
+            ..created = DateTime.utc(2026, 1, 1).add(Duration(minutes: i)));
+    }
+    final retained = {for (var i = 0; i <= cap; i++) _id(i)};
+    expect(candidates.localVideos().map((video) => video.videoId),
+        isNot(contains(_id(0))));
+    expect(candidates.localVideos(ids: retained).map((video) => video.videoId),
+        unorderedEquals(retained));
+    await db.deletePlaybackHistory(PlaybackHistoryOrigin.video, _id(0));
+    expect(candidates.localVideos(ids: {_id(0)}), isEmpty);
+    expect(requests, isEmpty);
+  });
+
   test('local music deduplicates saved/history entries and respects limits',
       () async {
     await MusicLibraryService.forProfile(db, db.profileId).save(

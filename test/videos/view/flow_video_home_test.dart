@@ -26,6 +26,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:clipious/videos/services/watch_history.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
+import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/tv/components/video_item.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -803,9 +804,10 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('returning to For You shows its cards while ranking catches up',
+  testWidgets('returning from Discover keeps For You cards until refresh',
       (tester) async {
     await tester.runAsync(() async {
+      await connect();
       await remember('video000001', 'Local video', 0);
       await settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [
         HomeTabsLayout.forYou,
@@ -813,14 +815,23 @@ void main() {
         HomeTabsLayout.discover,
       ]));
     });
+    discoveryQueries = ['new videos'];
+    api.discoveryResults = (_) => const [
+          Video(videoId: 'found000001', title: 'Discovered video'),
+        ];
     await show(tester, configuredFeed: const Text('Configured feed'));
     expect(find.text('Local video'), findsOneWidget);
+    expect(find.text('Discovered video'), findsNothing);
     final before = calls.length;
     await tester.tap(find.byKey(const ValueKey('video-home-your-feeds')));
     await tester.pumpAndSettle();
     expect(find.text('Configured feed'), findsOneWidget);
-    expect(calls, hasLength(before),
-        reason: 'The completed rank already resolved the empty topic catalog');
+    expect(calls, hasLength(before));
+    final discover = find.byKey(const ValueKey('video-home-discover'));
+    await tester.ensureVisible(discover);
+    await tester.tap(discover);
+    await tester.pumpAndSettle();
+    expect(find.text('Discovered video'), findsOneWidget);
 
     final pending = Completer<Map<String, Object?>>();
     var ranking = false;
@@ -829,13 +840,23 @@ void main() {
       ranking = true;
       return pending.future;
     });
-    await tester.tap(find.byKey(const ValueKey('video-home-for-you')));
-    await tester.pump();
+    final forYou = find.byKey(const ValueKey('video-home-for-you'));
+    await tester.ensureVisible(forYou);
+    await tester.tap(forYou);
+    await tester.pumpAndSettle();
+    expect(ranking, isFalse);
+    expect(find.text('Local video'), findsOneWidget);
+    expect(find.text('Discovered video'), findsNothing);
+
+    final refresh =
+        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final refreshed = refresh.onRefresh();
     await tester.pump();
     expect(ranking, isTrue);
     expect(find.text('Local video'), findsOneWidget);
     pending.complete({'state': <String, Object?>{}, 'ranked': <Object?>[]});
     await tester.pumpAndSettle();
+    await refreshed;
     expect(find.text('Local video'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1538,6 +1559,19 @@ void main() {
     await refreshed;
     expect(lateCard, findsOneWidget);
     expect(tester.getTopLeft(lateCard).dy, viewport.top);
+
+    final nextUploads = Completer<List<Video>>();
+    api.discoveryResults = (_) => nextUploads.future;
+    await show(tester, active: false, disableAnimations: true);
+    await show(tester, disableAnimations: true);
+    expect(api.requests, 2);
+    // The initial channel list arrives before the refreshed uploads do.
+    playbackHistoryRevision.value++;
+    await tester.pumpAndSettle();
+    expect(lateCard, findsOneWidget);
+    expect(tester.getTopLeft(lateCard).dy, viewport.top);
+    nextUploads.complete(await uploads.future);
+    await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
@@ -1612,6 +1646,125 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  testWidgets('pending For You refresh cannot restore a deleted history card',
+      (tester) async {
+    await tester.runAsync(() async {
+      await remember('local000001', 'Removed video', 0);
+      await remember('local000002', 'Remaining video', 0);
+    });
+    await show(tester);
+    expect(find.text('Removed video'), findsOneWidget);
+    expect(find.text('Remaining video'), findsOneWidget);
+
+    final gate = Completer<void>();
+    var refreshStarted = false;
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      final candidates = (call.arguments as Map)['candidates'] as List;
+      refreshStarted = true;
+      await gate.future;
+      return {
+        'state': <String, Object?>{},
+        'ranked': [
+          for (final item in candidates.whereType<Map>())
+            {'id': item['id'], 'score': 1.0, 'reason': 'Local'}
+        ]
+      };
+    });
+    final refresh =
+        tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+    final refreshed = refresh.onRefresh();
+    await tester.pump();
+    expect(refreshStarted, isTrue);
+    await tester.runAsync(() => db.deleteLocalHistory('local000001'));
+    playbackHistoryRevision.value++;
+    await tester.pump();
+    expect(find.text('Removed video'), findsNothing);
+    expect(find.text('Remaining video'), findsOneWidget);
+
+    gate.complete();
+    await tester.pumpAndSettle();
+    await refreshed;
+    expect(find.text('Removed video'), findsNothing);
+    expect(find.text('Remaining video'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (tab, openResult) in [
+    (HomeTabsLayout.forYou, false),
+    (HomeTabsLayout.discover, false),
+    (HomeTabsLayout.discover, true),
+  ]) {
+    final when =
+        openResult ? 'after visiting a result' : 'as playback advances';
+    testWidgets('$tab keeps its cards in place $when', (tester) async {
+      await tester.runAsync(() async {
+        await connect();
+        await settings.setHomeTabsLayout(HomeTabsLayout(enabledOrder: [tab]));
+        await remember('local000001', 'First local video', 0);
+        await remember('local000002', 'Second local video', 0);
+      });
+      discoveryQueries = ['new videos'];
+      api.discoveryResults = (_) => const [
+            Video(videoId: 'found000001', title: 'Discovered video'),
+          ];
+      await show(tester, disableAnimations: true);
+      expect(api.queries, tab == HomeTabsLayout.discover ? ['new videos'] : []);
+
+      List<Video> cards() => tester
+          .widgetList<VideoListItem>(find.byType(VideoListItem))
+          .map((card) => card.video!)
+          .toList();
+      final before = cards();
+      expect(before.length, greaterThan(1));
+      final first = before.first;
+
+      // The native ranker can omit a recently seen card and reorder the rest.
+      TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+          .setMockMethodCallHandler(channel, (call) async {
+        final candidates = (call.arguments as Map)['candidates'] as List;
+        return {
+          'state': <String, Object?>{},
+          'summary': {'discoveryQueries': discoveryQueries},
+          'ranked': [
+            for (final candidate in candidates.whereType<Map>())
+              if (candidate['id'] != first.videoId)
+                {'id': candidate['id'], 'score': 1.0, 'reason': 'Local'},
+          ],
+        };
+      });
+      if (openResult) {
+        final navigator = tester.state<NavigatorState>(find.byType(Navigator));
+        unawaited(navigator
+            .push<void>(MaterialPageRoute(builder: (_) => const Scaffold())));
+        await tester.pumpAndSettle();
+        await tester.runAsync(() =>
+            RecommendationService.forProfile(db, db.profileId)
+                .recordVideoClick(first, occurrenceId: 'opened-from-home'));
+        navigator.pop();
+      } else {
+        await tester.runAsync(() async {
+          final watch = WatchRepository.forDatabase(db)!;
+          expect(await watch.recordPlayback('local000001', 0.2, 0), isTrue);
+        });
+      }
+      await tester.pump();
+      await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+      await tester.pumpAndSettle();
+      expect(cards().map((video) => video.videoId),
+          before.map((video) => video.videoId));
+
+      final refresh =
+          tester.widget<RefreshIndicator>(find.byType(RefreshIndicator));
+      final refreshed = refresh.onRefresh();
+      await tester.pumpAndSettle();
+      await refreshed;
+      expect(cards(), isNotEmpty);
+      expect(find.byKey(ValueKey('flow-video-${first.videoId}')), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('For You and Discover keep their card delegate during scroll',
       (tester) async {
