@@ -9110,8 +9110,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   bool canKeepMountedMusicSongRadioSeed(Video seed) {
-    if (activePodcast != null || !isCurrentMusicSongRadioSeed(seed))
+    if (activePodcast != null || !isCurrentMusicSongRadioSeed(seed)) {
       return false;
+    }
     final account = settings.appCubit.state.server;
     final selected =
         WatchVideoSelection.fromVideo(seed, originatingAccount: account);
