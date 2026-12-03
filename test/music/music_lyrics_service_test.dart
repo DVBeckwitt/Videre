@@ -154,6 +154,41 @@ void main() {
     }
   });
 
+  test('an albumless duet checks the full byline before using solo lyrics',
+      () async {
+    final track = MusicMetadata(
+        title: duet.title,
+        artist: duet.artist,
+        artistCredits: duet.artistCredits);
+    for (final hasDuet in [true, false]) {
+      final artists = <String>[];
+      final service = LrclibMusicLyricsService(
+          createClient: () => MockClient((request) async {
+                final artist = request.url.queryParameters['artist_name']!;
+                artists.add(artist);
+                return _json([
+                  if (artist == 'Example Artist')
+                    _recordData(
+                        {'plainLyrics': 'Solo lyrics', 'syncedLyrics': null}),
+                  if (hasDuet && artist == duet.artist)
+                    _recordData({
+                      'id': 22,
+                      'artistName': duet.artist,
+                      'plainLyrics': 'Duet lyrics',
+                      'syncedLyrics': null
+                    }),
+                ]);
+              }));
+      final result = await service.load(track, 180, isCurrent: () => true);
+      expect(result.text, hasDuet ? 'Duet lyrics' : 'Solo lyrics');
+      expect(artists, [
+        'Example Artist',
+        duet.artist,
+        if (!hasDuet) 'Guest Artist',
+      ]);
+    }
+  });
+
   test('automatic lookup recognizes both credits on the combined-byline search',
       () async {
     final queries = <Map<String, String>>[];

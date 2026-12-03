@@ -525,8 +525,10 @@ class _AutomaticLyricsMatch {
     final rank = _rank;
     return rank != null &&
         !_conflicting &&
-        (_albumKey.isEmpty || rank.album == 0) &&
-        rank.artist < 2 &&
+        // A lead-only result can be the solo version of a collaboration.
+        (_albumKey.isEmpty
+            ? rank.artist == 0
+            : rank.album == 0 && rank.artist < 2) &&
         rank.difference <= 2;
   }
 
