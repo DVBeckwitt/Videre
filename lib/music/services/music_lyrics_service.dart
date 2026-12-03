@@ -19,9 +19,7 @@ import 'music_lyrics_preferences.dart';
 
 const _source = 'LRCLIB';
 const _host = 'lrclib.net';
-const _lookupPath = '/api/get';
 const _searchPath = '/api/search';
-const _maxResponseBytes = 512 * 1024;
 const _maxSearchResponseBytes = 2 * 1024 * 1024;
 const _maxSearchResults = 20;
 const _maxCandidateDuration = Duration(days: 365);
@@ -46,6 +44,7 @@ Future<List<MusicLyricsMatch>> searchMusicLyrics({
   required String albumName,
   required int? durationSeconds,
   required bool Function() isCurrent,
+  MusicMetadata? originalTrack,
 }) {
   return _withLrclibConsent(
     const <MusicLyricsMatch>[],
@@ -56,6 +55,7 @@ Future<List<MusicLyricsMatch>> searchMusicLyrics({
       albumName: albumName,
       durationSeconds: durationSeconds,
       isCurrent: isCurrent,
+      originalTrack: originalTrack,
     ),
   );
 }
@@ -86,7 +86,7 @@ void _validateDestination(Uri uri) {
   if (uri.scheme != 'https' ||
       uri.host != _host ||
       uri.port != 443 ||
-      (uri.path != _lookupPath && uri.path != _searchPath) ||
+      uri.path != _searchPath ||
       uri.userInfo.isNotEmpty ||
       uri.hasFragment) {
     throw const MusicLyricsRequestException();
@@ -122,45 +122,31 @@ class LrclibMusicLyricsService {
   Future<MusicLyrics> load(MusicMetadata track, int? playbackSeconds,
       {required bool Function() isCurrent, Future<void>? retired}) async {
     const unavailable = MusicLyrics.unavailable();
-    final signature = _signature(track);
-    if (signature == null) return unavailable;
-    final (title, artist, album) = signature;
+    final artists =
+        _lyricsArtists(track.artist, track.artistCredits.map((c) => c.name));
+    if (artists.isEmpty) return unavailable;
+    final title = _lyricsTitle(track.title, track.artist, artists.first);
+    if (title.isEmpty) return unavailable;
+    final album = _label(track.album);
     final duration =
         playbackSeconds != null && playbackSeconds > 0 ? playbackSeconds : null;
-    final uri = Uri.https(_host, _lookupPath, {
-      'track_name': title,
-      'artist_name': artist,
-      if (album.isNotEmpty) 'album_name': album,
-      if (duration != null && duration <= 3600) 'duration': '$duration',
-    });
+    final matches = _AutomaticLyricsMatch(title, artists, album, duration);
     var readerRetired = false;
     retired?.then((_) => readerRetired = true);
     bool current() => !readerRetired && isCurrent();
-    final lyrics =
-        await _request(uri, _maxResponseBytes, unavailable, current, (json) {
-      if (json is! Map<String, dynamic>) {
-        throw const MusicLyricsRequestException();
+    for (final uri in _lyricsQueries(title, artists, track.artist, album)) {
+      if (!current()) return unavailable;
+      try {
+        await _request<void>(
+            uri, _maxSearchResponseBytes, null, current, matches.consider,
+            retired: retired);
+      } on MusicLyricsRequestException {
+        if (matches.lyrics.kind == MusicLyricsKind.unavailable) rethrow;
+        break;
       }
-      final record = _recordMetadata(json);
-      if (record == null) throw const MusicLyricsRequestException();
-      if (_key(record.title) != _key(title) ||
-          _key(record.artist) != _key(artist) ||
-          (album.isNotEmpty && _key(record.album) != _key(album)) ||
-          (duration != null && (record.duration - duration).abs() > 2)) {
-        return unavailable;
-      }
-      return _parseLyrics(json, duration);
-    }, retired: retired);
-    if (!current()) return unavailable;
-    if (lyrics.kind != MusicLyricsKind.unavailable) return lyrics;
-    if (duration == null && album.isEmpty) return unavailable;
-    return _request(
-        _searchUri(title, artist, ''),
-        _maxSearchResponseBytes,
-        unavailable,
-        current,
-        (json) => _bestRecordingLyrics(json, title, artist, album, duration),
-        retired: retired);
+      if (matches.canStop) break;
+    }
+    return current() ? matches.lyrics : unavailable;
   }
 
   Future<List<MusicLyricsMatch>> search({
@@ -169,53 +155,105 @@ class LrclibMusicLyricsService {
     required String albumName,
     required int? durationSeconds,
     required bool Function() isCurrent,
+    MusicMetadata? originalTrack,
   }) async {
     const unavailable = <MusicLyricsMatch>[];
-    final (title, artist) = _recordingLabels(trackName, artistName);
+    // Only the unchanged artist field represents the catalog credits.
+    final credits = originalTrack != null &&
+            artistName.trim().isNotEmpty &&
+            artistName == originalTrack.artist
+        ? originalTrack.artistCredits.map((credit) => credit.name)
+        : const <String>[];
+    final artists = _lyricsArtists(artistName, credits);
+    final lead = artists.firstOrNull ?? '';
+    final title = _lyricsTitle(trackName, artistName, lead);
     final album = _label(albumName);
     if (title.isEmpty) return unavailable;
-    Future<List<MusicLyricsMatch>> lookup(String release) => _request(
-            _searchUri(title, artist, release),
-            _maxSearchResponseBytes,
-            unavailable,
-            isCurrent, (json) {
-          if (json is! List) throw const MusicLyricsRequestException();
-          final matches = <MusicLyricsMatch>[];
-          final ids = <int>{};
-          for (final entry in json.take(_maxSearchResults)) {
-            if (entry is! Map<String, dynamic>) continue;
-            final result = _recordMetadata(entry);
-            if (result == null ||
-                result.duration > _maxCandidateDuration.inSeconds) {
-              continue;
-            }
-            final canSync = durationSeconds != null &&
-                (result.duration - durationSeconds).abs() <= 2;
-            final lyrics =
-                _parseLyrics(entry, canSync ? durationSeconds : null);
-            if (lyrics.kind == MusicLyricsKind.unavailable ||
-                !ids.add(result.id)) {
-              continue;
-            }
-            matches.add(MusicLyricsMatch(
-              id: result.id,
-              trackName: result.title,
-              artistName: result.artist,
-              albumName: result.album,
-              duration: Duration(
-                  microseconds:
-                      (result.duration * Duration.microsecondsPerSecond)
-                          .round()),
-              lyrics: lyrics,
-            ));
-          }
-          return List.unmodifiable(matches);
-        });
-    final matches = await lookup(album);
-    if (matches.isNotEmpty || album.isEmpty || artist.isEmpty || !isCurrent()) {
-      return matches;
+    final titleKey = _key(title);
+    final albumKey = _key(album);
+    final artistMatch = _LyricsArtistMatch(artists);
+    final ids = <int>{};
+    final choices = <({MusicLyricsMatch match, List<num> rank})>[];
+    var confirmed = false;
+
+    void consider(Object json) {
+      if (json is! List) throw const MusicLyricsRequestException();
+      for (final entry in json.take(_maxSearchResults)) {
+        if (entry is! Map<String, dynamic>) continue;
+        final result = _recordMetadata(entry);
+        if (result == null ||
+            result.duration > _maxCandidateDuration.inSeconds ||
+            ids.contains(result.id)) {
+          continue;
+        }
+        final distance = durationSeconds == null
+            ? null
+            : (result.duration - durationSeconds).abs();
+        final canSync = distance != null && distance <= 2;
+        final lyrics = _parseLyrics(entry, canSync ? durationSeconds : null);
+        if (lyrics.kind == MusicLyricsKind.unavailable) continue;
+        ids.add(result.id);
+        final sameTitle =
+            _key(_lyricsTitle(result.title, result.artist, lead)) == titleKey;
+        final creditRank = artistMatch.rank(result.artist);
+        final sameAlbum = albumKey.isNotEmpty && _key(result.album) == albumKey;
+        final related = sameTitle || creditRank != null;
+        if (sameTitle &&
+            (artists.isEmpty || creditRank == 0) &&
+            (album.isEmpty || sameAlbum) &&
+            (distance == null || canSync)) {
+          confirmed = true;
+        }
+        choices.add((
+          match: MusicLyricsMatch(
+            id: result.id,
+            trackName: result.title,
+            artistName: result.artist,
+            albumName: result.album,
+            duration: Duration(
+                microseconds:
+                    (result.duration * Duration.microsecondsPerSecond).round()),
+            lyrics: lyrics,
+          ),
+          // Within the right song and lead, prefer a matching length and
+          // release, then the full credits. Break ties in provider order.
+          rank: [
+            sameTitle ? 0 : 1,
+            creditRank == 1 ? 0 : creditRank ?? 3,
+            related && distance != null && !canSync ? 1 : 0,
+            related && album.isNotEmpty && !sameAlbum ? 1 : 0,
+            creditRank ?? 3,
+            related ? distance ?? 0 : 0,
+            choices.length,
+          ],
+        ));
+      }
     }
-    return lookup('');
+
+    final queries = artists.isEmpty
+        ? [_searchUri(title, '', album)]
+        : _lyricsQueries(title, artists, artistName, album);
+    for (final uri in queries) {
+      if (!isCurrent()) return unavailable;
+      try {
+        await _request<void>(
+            uri, _maxSearchResponseBytes, null, isCurrent, consider);
+      } on MusicLyricsRequestException {
+        if (choices.isEmpty) rethrow;
+        break;
+      }
+      if (confirmed) break;
+    }
+    if (!isCurrent()) return unavailable;
+    choices.sort((a, b) {
+      for (var index = 0; index < a.rank.length; index++) {
+        final order = a.rank[index].compareTo(b.rank[index]);
+        if (order != 0) return order;
+      }
+      return 0;
+    });
+    return List.unmodifiable(
+        choices.take(_maxSearchResults).map((choice) => choice.match));
   }
 
   Future<T> _request<T>(
@@ -331,9 +369,15 @@ final _uploadSuffix = RegExp(
     caseSensitive: false);
 final _artistSuffix =
     RegExp(r'(?:\s+[-–—]\s+Topic|VEVO)$', caseSensitive: false);
+final _featuredByline = RegExp(r'\s+(?:[\[(]\s*)?(?:feat(?:uring)?|ft)\.?\s+',
+    caseSensitive: false);
+const _creditJoin =
+    r'(?:\s*[,;&+]\s*|\s+(?:and|with|x|feat(?:uring)?\.?|ft\.?)\s+)';
 final _separator = RegExp(r'\s+[-–—]\s+');
 final _spaces = RegExp(r'\s+');
 final _dashes = RegExp(r'[‐‑–—−]');
+final _releaseVersion = RegExp(
+    r'(?:\s*[\[(]\s*|\s+-\s+)(live|acoustic|remix|instrumental)\b(.*?)\s*[\])]?$');
 final _lyricsWord = RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true);
 
 String _label(Object? value) => value is String && value.length <= 320
@@ -353,7 +397,7 @@ Uri _searchUri(String title, String artist, String album) =>
 
 (String, String) _recordingLabels(String rawTitle, String rawArtist) {
   var title = _label(rawTitle);
-  var artist = _label(rawArtist).replaceFirst(_artistSuffix, '').trim();
+  var artist = _artistLabel(rawArtist);
   while (_uploadSuffix.hasMatch(title)) {
     title = title.replaceFirst(_uploadSuffix, '').trim();
   }
@@ -368,67 +412,207 @@ Uri _searchUri(String title, String artist, String album) =>
   return (title, artist);
 }
 
-(String, String, String)? _signature(MusicMetadata track) {
-  final (title, artist) = _recordingLabels(track.title, track.artist);
-  if (title.isEmpty || artist.isEmpty) return null;
-  return (title, artist, _label(track.album));
+String _lyricsTitle(String rawTitle, String rawByline, String lead) =>
+    _recordingLabels(_recordingLabels(rawTitle, rawByline).$1, lead).$1;
+
+String _artistLabel(String value) =>
+    _label(value).replaceFirst(_artistSuffix, '').trim();
+
+List<String> _lyricsArtists(String rawByline,
+    [Iterable<String> credits = const []]) {
+  final names = <String, String>{};
+  void add(String value) {
+    final label = _artistLabel(value);
+    if (label.isNotEmpty) names.putIfAbsent(_key(label), () => label);
+  }
+
+  for (final credit in credits.take(8)) {
+    add(credit);
+  }
+  final byline = _artistLabel(rawByline);
+  final feature = _featuredByline.firstMatch(byline);
+  // Some catalogs synthesize a single credit from the flat uploader byline.
+  if (names.isNotEmpty &&
+      (names.length != 1 ||
+          !names.containsKey(_key(byline)) ||
+          feature == null)) {
+    return names.values.toList(growable: false);
+  }
+  if (feature == null) {
+    add(byline);
+  } else {
+    names.clear();
+    add(byline.substring(0, feature.start));
+    var guest = byline.substring(feature.end);
+    final marker = feature.group(0)!;
+    if ((marker.contains('(') && guest.endsWith(')')) ||
+        (marker.contains('[') && guest.endsWith(']'))) {
+      guest = guest.substring(0, guest.length - 1);
+    }
+    add(guest);
+  }
+  return names.values.toList(growable: false);
 }
 
-MusicLyrics _bestRecordingLyrics(
-    Object json, String title, String artist, String album, int? duration) {
-  if (json is! List) throw const MusicLyricsRequestException();
-  const unavailable = MusicLyrics.unavailable();
-  var best = unavailable;
-  (int, num)? bestRank;
-  var conflicting = false;
-  final titleKey = _key(title);
-  final artistKey = _key(artist);
-  final albumKey = _key(album);
-  for (final entry in json.take(_maxSearchResults)) {
-    if (entry is! Map<String, dynamic>) continue;
-    final record = _recordMetadata(entry);
-    if (record == null) continue;
-    final (candidateTitle, candidateArtist) =
-        _recordingLabels(record.title, record.artist);
-    if (_key(candidateTitle) != titleKey ||
-        _key(candidateArtist) != artistKey) {
-      continue;
+List<Uri> _lyricsQueries(
+    String title, List<String> artists, String rawByline, String album) {
+  final lead = artists.firstOrNull ?? '';
+  final byline = _artistLabel(rawByline);
+  final combined = artists.length < 2
+      ? ''
+      : _LyricsArtistMatch(artists).rank(byline) == 0
+          ? byline
+          : _label(artists.join(', '));
+  return {
+    _searchUri(title, lead, ''),
+    if (album.isNotEmpty) _searchUri(title, lead, album),
+    if (combined.isNotEmpty && _key(combined) != _key(lead))
+      _searchUri(title, combined, ''),
+    if (artists.length > 1) _searchUri(title, artists[1], album),
+  }.toList(growable: false);
+}
+
+class _LyricsArtistMatch {
+  _LyricsArtistMatch(List<String> artists)
+      : _keys = artists.map(_key).toList(growable: false) {
+    _combined = _keys.length > 1
+        ? RegExp('^${_keys.map(RegExp.escape).join(_creditJoin)}' r'$')
+        : null;
+  }
+
+  final List<String> _keys;
+  late final RegExp? _combined;
+
+  int? rank(String rawArtist) {
+    if (_keys.isEmpty) return null;
+    final key = _key(_artistLabel(rawArtist));
+    if (_keys.length == 1) return key == _keys.first ? 0 : null;
+    if (_combined?.hasMatch(key) == true ||
+        _combined?.hasMatch(_lyricsArtists(rawArtist).map(_key).join(', ')) ==
+            true) {
+      return 0;
     }
-    final sameAlbum = albumKey.isNotEmpty && _key(record.album) == albumKey;
+    if (key == _keys.first) return 1;
+    return _keys.contains(key) ? 2 : null;
+  }
+}
+
+typedef _LyricsRank = ({int album, int artist, num difference});
+
+class _AutomaticLyricsMatch {
+  _AutomaticLyricsMatch(
+      String title, List<String> artists, String album, this._duration)
+      : _titleKey = _key(title),
+        _lead = artists.first,
+        _artistMatch = _LyricsArtistMatch(artists),
+        _albumKey = _key(album);
+
+  final String _titleKey;
+  final String _lead;
+  final _LyricsArtistMatch _artistMatch;
+  final String _albumKey;
+  final int? _duration;
+  final _ids = <int>{};
+  MusicLyrics _best = const MusicLyrics.unavailable();
+  _LyricsRank? _rank;
+  bool _conflicting = false;
+
+  MusicLyrics get lyrics =>
+      _conflicting ? const MusicLyrics.unavailable() : _best;
+
+  bool get canStop {
+    final rank = _rank;
+    return rank != null &&
+        !_conflicting &&
+        (_albumKey.isEmpty || rank.album == 0) &&
+        rank.artist < 2 &&
+        rank.difference <= 2;
+  }
+
+  void consider(Object json) {
+    if (json is! List) throw const MusicLyricsRequestException();
+    var valid = false;
+    for (final entry in json.take(_maxSearchResults)) {
+      if (entry is! Map<String, dynamic>) continue;
+      final record = _recordMetadata(entry);
+      if (record == null) continue;
+      valid = true;
+      _consider(entry, record);
+    }
+    if (json.isNotEmpty && !valid) throw const MusicLyricsRequestException();
+  }
+
+  void _consider(Map<String, dynamic> entry, _RecordMetadata record) {
+    final title = _lyricsTitle(record.title, record.artist, _lead);
+    if (_key(title) != _titleKey || _ids.contains(record.id)) return;
+    final artist = _artistMatch.rank(record.artist);
+    if (artist == null) return;
+    final album = _key(record.album);
+    final sameAlbum = _albumKey.isNotEmpty && album == _albumKey;
+    if (!sameAlbum && _differentReleaseVersion(album)) return;
+    final duration = _duration;
     final difference =
-        duration == null ? null : (record.duration - duration).abs();
+        duration == null ? null : (duration - record.duration).abs();
     final canSync = difference != null && difference <= 2;
-    // A close duration can corroborate an alternate release. A slightly
-    // different cut of the same release is suitable for reading only.
+    // A guest-only listing needs both independent checks to identify the
+    // recording. Require the known release for a lead-only alternate byline.
+    if ((artist == 2 && (!sameAlbum || !canSync)) ||
+        (artist == 1 && _albumKey.isNotEmpty && !sameAlbum)) {
+      return;
+    }
     if (!canSync &&
-        (!sameAlbum ||
-            (difference != null && difference > 5) ||
-            entry['instrumental'] == true)) {
-      continue;
+        (sameAlbum
+            ? difference != null && difference > 5
+            : duration != null || _albumKey.isNotEmpty || artist != 0)) {
+      return;
     }
-    final rank = (sameAlbum ? 0 : 1, difference ?? 0);
-    final previous = bestRank;
-    if (previous != null &&
-        (rank.$1 > previous.$1 ||
-            (rank.$1 == previous.$1 && rank.$2 > previous.$2))) {
-      continue;
+    if (entry['instrumental'] == true &&
+        !canSync &&
+        (duration != null || artist != 0 || !sameAlbum)) {
+      return;
     }
-    final lyrics = _parseLyrics(entry, canSync ? duration : null);
-    if (lyrics.kind == MusicLyricsKind.unavailable) continue;
-    if (rank == previous) {
-      if ((best.kind == MusicLyricsKind.instrumental) !=
-              (lyrics.kind == MusicLyricsKind.instrumental) ||
-          (!sameAlbum && !_sameLyricWords(best, lyrics))) {
-        conflicting = true;
+    final rank =
+        (album: sameAlbum ? 0 : 1, artist: artist, difference: difference ?? 0);
+    final previous = _rank;
+    final comparison = previous == null ? -1 : _compare(rank, previous);
+    if (comparison > 0) return;
+    final candidate = _parseLyrics(entry, canSync ? duration : null);
+    if (candidate.kind == MusicLyricsKind.unavailable) return;
+    _ids.add(record.id);
+    if (comparison == 0) {
+      if ((_best.kind == MusicLyricsKind.instrumental) !=
+              (candidate.kind == MusicLyricsKind.instrumental) ||
+          (!sameAlbum && !_sameLyricWords(_best, candidate))) {
+        _conflicting = true;
       }
-      if (lyrics.kind == MusicLyricsKind.synced) best = lyrics;
+      if (candidate.kind == MusicLyricsKind.synced) _best = candidate;
     } else {
-      bestRank = rank;
-      best = lyrics;
-      conflicting = false;
+      _rank = rank;
+      _best = candidate;
+      _conflicting = false;
     }
   }
-  return conflicting ? unavailable : best;
+
+  bool _differentReleaseVersion(String album) {
+    final candidate = _releaseVersion.firstMatch(album);
+    final expected = _releaseVersion.firstMatch(_albumKey);
+    final candidateDetail = candidate?.group(2)?.trim() ?? '';
+    final expectedDetail = expected?.group(2)?.trim() ?? '';
+    final different = candidate?.group(1) != expected?.group(1) ||
+        (candidateDetail.isNotEmpty &&
+            expectedDetail.isNotEmpty &&
+            candidateDetail != expectedDetail);
+    if (!different) return false;
+    return album.substring(0, candidate?.start).trim() ==
+        _albumKey.substring(0, expected?.start).trim();
+  }
+
+  static int _compare(_LyricsRank first, _LyricsRank second) {
+    final artist = first.artist.compareTo(second.artist);
+    if (artist != 0) return artist;
+    final album = first.album.compareTo(second.album);
+    return album != 0 ? album : first.difference.compareTo(second.difference);
+  }
 }
 
 Iterable<String> _lyricWords(MusicLyrics lyrics) sync* {

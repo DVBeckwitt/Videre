@@ -225,7 +225,21 @@ class _MusicLyricsReaderState extends State<MusicLyricsReader> {
                 currentLyrics: lyrics,
                 hasCorrection: hasCorrection,
                 isCurrent: mayCorrect,
-                search: searchMusicLyrics,
+                search: ({
+                  required trackName,
+                  required artistName,
+                  required albumName,
+                  required durationSeconds,
+                  required isCurrent,
+                }) =>
+                    searchMusicLyrics(
+                  trackName: trackName,
+                  artistName: artistName,
+                  albumName: albumName,
+                  durationSeconds: durationSeconds,
+                  isCurrent: isCurrent,
+                  originalTrack: target.track,
+                ),
                 save: (correction) async {
                   if (!mayCorrect()) return;
                   if (correction == null) {
