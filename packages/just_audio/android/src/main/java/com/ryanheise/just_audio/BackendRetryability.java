@@ -1,6 +1,7 @@
 package com.ryanheise.just_audio;
 
 import androidx.media3.common.MediaItem;
+import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
@@ -23,6 +24,29 @@ import javax.net.ssl.SSLException;
 /** Classifies backend failures without treating every source error as a retry. */
 final class BackendRetryability {
     private BackendRetryability() {}
+
+    static boolean isRenditionUnplayable(PlaybackException error, MediaItem item) {
+        if (!(error instanceof ExoPlaybackException) || item == null || item.localConfiguration == null) return false;
+        final ExoPlaybackException failure = (ExoPlaybackException) error;
+        final MediaItem.LocalConfiguration source = item.localConfiguration;
+        return isRenditionUnplayable(failure.type, failure.errorCode,
+                failure.rendererFormat == null || failure.rendererFormat.drmInitData != null
+                        ? null : failure.rendererFormat.sampleMimeType,
+                source.uri.getScheme(), source.mimeType);
+    }
+
+    static boolean isRenditionUnplayable(int type, int code, String rendererMime, String scheme, String sourceMime) {
+        if (type == ExoPlaybackException.TYPE_RENDERER && MimeTypes.isAudio(rendererMime)) {
+            return code == PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES
+                    || code == PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
+        }
+        // A remote parse failure may be a login page. Adaptive manifests can
+        // also reference remote children, even when the manifest is a local file.
+        return type == ExoPlaybackException.TYPE_SOURCE && sourceMime == null
+                && ("file".equalsIgnoreCase(scheme) || "content".equalsIgnoreCase(scheme))
+                && (code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_MALFORMED
+                    || code == PlaybackException.ERROR_CODE_PARSING_CONTAINER_UNSUPPORTED);
+    }
 
     static boolean isMissingUpload(PlaybackException error, MediaItem item) {
         if (!(error instanceof ExoPlaybackException)

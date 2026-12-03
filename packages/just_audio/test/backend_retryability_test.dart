@@ -120,10 +120,15 @@ void main() {
     expect(error.backendRetryable, isFalse);
     expect(error.mediaOriginBlocked, isFalse);
     expect(error.uploadUnavailable, isFalse);
+    expect(error.renditionUnplayable, isFalse);
     expect(error.hasInstanceCooldown, isFalse);
   });
 
-  for (final classification in ['uploadUnavailable', 'hasInstanceCooldown']) {
+  for (final classification in [
+    'uploadUnavailable',
+    'hasInstanceCooldown',
+    'renditionUnplayable',
+  ]) {
     test('load errors deliver $classification', () async {
       final details = {'index': 0, classification: true};
       final source =
@@ -133,6 +138,8 @@ void main() {
       final matcher = isA<PlayerException>()
           .having((e) => e.uploadUnavailable, 'uploadUnavailable',
               classification == 'uploadUnavailable')
+          .having((e) => e.renditionUnplayable, 'renditionUnplayable',
+              classification == 'renditionUnplayable')
           .having((e) => e.hasInstanceCooldown, 'hasInstanceCooldown',
               classification == 'hasInstanceCooldown');
       await expectLater(player.setAudioSource(source), throwsA(matcher));
@@ -153,6 +160,8 @@ void main() {
       final error = await result;
       expect(error.uploadUnavailable, classification == 'uploadUnavailable');
       expect(
+          error.renditionUnplayable, classification == 'renditionUnplayable');
+      expect(
           error.hasInstanceCooldown, classification == 'hasInstanceCooldown');
       await player.setAudioSource(source);
       final next = player.errorStream.first;
@@ -160,6 +169,7 @@ void main() {
           platform.player!.event(errorCode: 0, errorMessage: 'Source error'));
       final unrelated = await next;
       expect(unrelated.uploadUnavailable, isFalse);
+      expect(unrelated.renditionUnplayable, isFalse);
       expect(unrelated.hasInstanceCooldown, isFalse);
     });
   }

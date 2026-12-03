@@ -5,6 +5,10 @@ import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 
 /** Native player errors expose admission, not a server-cooldown scheduler. */
 object NativeHttpRetryPolicy {
+    // Accept the single Invidious error object. A generic JSON error from a
+    // gateway, proxy, or missing endpoint cannot identify a recording.
+    private val missingVideoJson = Regex("""[ \t\r\n]*\{[ \t\r\n]*"error"[ \t\r\n]*:[ \t\r\n]*"Video unavailable"[ \t\r\n]*\}[ \t\r\n]*""")
+
     /** Delay advertised to Music preparation and standby, including errors
      * wrapped by the player. An unreadable Retry-After still imposes a hold. */
     @JvmStatic
@@ -29,10 +33,13 @@ object NativeHttpRetryPolicy {
     fun isMissingUploadResponse(status: Int, headers: Map<out String?, List<String>>, body: ByteArray): Boolean {
         if (status !in setOf(404, 410) || body.size > 80 || hasCooldown(status, headers)) return false
         val types = headers.filterKeys { it.equals("Content-Type", ignoreCase = true) }.values.flatten()
+            .map { it.substringBefore(';').trim().lowercase() }
+        if (types.isNotEmpty() && types.all { it == "application/json" }) {
+            return missingVideoJson.matches(body.toString(Charsets.US_ASCII))
+        }
         if (types.any {
-                val type = it.substringBefore(';').trim().lowercase()
-                type != "text/plain" && type != "application/octet-stream" &&
-                    !type.startsWith("audio/") && !type.startsWith("video/")
+                it != "text/plain" && it != "application/octet-stream" &&
+                    !it.startsWith("audio/") && !it.startsWith("video/")
             }) return false
         val message = body.toString(Charsets.US_ASCII).trim().lowercase()
         return message.isEmpty() || when (status) {

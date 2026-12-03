@@ -6,6 +6,27 @@ import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class NativeHttpRetryPolicyTest {
+    @Test fun `only explicit recording unavailable JSON identifies the missing media`() {
+        val json = mapOf("Content-Type" to listOf("application/json; charset=utf-8"))
+        val message = """{"error": "Video unavailable"}""".toByteArray()
+        for (status in listOf(404, 410)) {
+            assertTrue(NativeHttpRetryPolicy.isMissingUploadResponse(status, json, message))
+            assertTrue(NativeHttpRetryPolicy.isMissingUploadResponse(status, json,
+                "{\n\t\"error\" : \"Video unavailable\"\r\n}".toByteArray()))
+            for (other in listOf("""{"error":"Not found"}""", """{"error":"Gateway authentication required"}""",
+                    """{"error":"Video unavailable","status":"rateLimited"}""", """{"error":"Video unavailable"} trailing""",
+                    """{"reason":"Video unavailable"}""", "Video unavailable", "<html>Video unavailable</html>")) {
+                assertFalse(NativeHttpRetryPolicy.isMissingUploadResponse(status, json, other.toByteArray()))
+            }
+            assertFalse(NativeHttpRetryPolicy.isMissingUploadResponse(status, json + ("Retry-After" to listOf("5")), message))
+            assertFalse(NativeHttpRetryPolicy.isMissingUploadResponse(status,
+                mapOf("content-type" to listOf("application/json", "text/html")), message))
+        }
+        for (status in listOf(200, 401, 403, 429, 500, 503)) {
+            assertFalse(NativeHttpRetryPolicy.isMissingUploadResponse(status, json, message))
+        }
+    }
+
     @Test fun `only missing media without gateway content or cooldown identifies the upload`() {
         for ((code, message) in listOf(404 to "Not Found", 410 to "410 Gone")) {
             assertTrue(NativeHttpRetryPolicy.isMissingUploadResponse(code, emptyMap(), byteArrayOf()))

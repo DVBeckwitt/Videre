@@ -380,6 +380,7 @@ class AudioPlayer {
               backendRetryable: event.backendRetryable,
               mediaOriginBlocked: event.mediaOriginBlocked,
               uploadUnavailable: event.uploadUnavailable,
+              renditionUnplayable: event.renditionUnplayable,
               hasInstanceCooldown: event.hasInstanceCooldown,
             ))
         .distinct()
@@ -391,6 +392,7 @@ class AudioPlayer {
               backendRetryable: error.backendRetryable,
               mediaOriginBlocked: error.mediaOriginBlocked,
               uploadUnavailable: error.uploadUnavailable,
+              renditionUnplayable: error.renditionUnplayable,
               hasInstanceCooldown: error.hasInstanceCooldown,
             )));
     _playerStateSubject.addStream(playerEventStream
@@ -1863,6 +1865,7 @@ class AudioPlayer {
           backendRetryable: matchingError?.backendRetryable ?? false,
           mediaOriginBlocked: matchingError?.mediaOriginBlocked ?? false,
           uploadUnavailable: matchingError?.uploadUnavailable ?? false,
+          renditionUnplayable: matchingError?.renditionUnplayable ?? false,
           hasInstanceCooldown: matchingError?.hasInstanceCooldown ?? false,
         );
         _loadFuture = Future.value(newPlaybackEvent.duration);
@@ -2112,6 +2115,7 @@ class AudioPlayer {
           backendRetryable: details?['backendRetryable'] == true,
           mediaOriginBlocked: details?['mediaOriginBlocked'] == true,
           uploadUnavailable: details?['uploadUnavailable'] == true,
+          renditionUnplayable: details?['renditionUnplayable'] == true,
           hasInstanceCooldown: details?['hasInstanceCooldown'] == true);
     }
   }
@@ -2146,6 +2150,10 @@ class PlayerException implements Exception {
   /// The progressive upload returned a classified missing-media response.
   final bool uploadUnavailable;
 
+  /// The selected audio format exceeds this player's capabilities, or the
+  /// selected local file uses an unsupported or malformed container.
+  final bool renditionUnplayable;
+
   /// The server rate-limited playback or supplied a Retry-After header.
   final bool hasInstanceCooldown;
 
@@ -2153,6 +2161,7 @@ class PlayerException implements Exception {
       {this.backendRetryable = false,
       this.mediaOriginBlocked = false,
       this.uploadUnavailable = false,
+      this.renditionUnplayable = false,
       this.hasInstanceCooldown = false,
       this.retryAfter});
 
@@ -2332,6 +2341,7 @@ class PlaybackEvent {
   final bool mediaOriginBlocked;
 
   final bool uploadUnavailable;
+  final bool renditionUnplayable;
   final bool hasInstanceCooldown;
 
   PlaybackEvent({
@@ -2348,6 +2358,7 @@ class PlaybackEvent {
     this.backendRetryable = false,
     this.mediaOriginBlocked = false,
     this.uploadUnavailable = false,
+    this.renditionUnplayable = false,
     this.hasInstanceCooldown = false,
   }) : updateTime = updateTime ?? DateTime.now();
 
@@ -2366,6 +2377,7 @@ class PlaybackEvent {
     bool? backendRetryable,
     bool? mediaOriginBlocked,
     bool? uploadUnavailable,
+    bool? renditionUnplayable,
     bool? hasInstanceCooldown,
   }) =>
       PlaybackEvent(
@@ -2383,6 +2395,7 @@ class PlaybackEvent {
         backendRetryable: backendRetryable ?? this.backendRetryable,
         mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
         uploadUnavailable: uploadUnavailable ?? this.uploadUnavailable,
+        renditionUnplayable: renditionUnplayable ?? this.renditionUnplayable,
         hasInstanceCooldown: hasInstanceCooldown ?? this.hasInstanceCooldown,
       );
 
@@ -2401,6 +2414,7 @@ class PlaybackEvent {
         backendRetryable,
         mediaOriginBlocked,
         uploadUnavailable,
+        renditionUnplayable,
         hasInstanceCooldown,
       );
 
@@ -2421,6 +2435,7 @@ class PlaybackEvent {
       backendRetryable == other.backendRetryable &&
       mediaOriginBlocked == other.mediaOriginBlocked &&
       uploadUnavailable == other.uploadUnavailable &&
+      renditionUnplayable == other.renditionUnplayable &&
       hasInstanceCooldown == other.hasInstanceCooldown;
 
   @override

@@ -480,6 +480,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 "mediaOriginBlocked", MediaOriginFailure.isBlocked(error),
                 "retryAfterMillis", retryAfterMillis,
                 "hasInstanceCooldown", retryAfterMillis != null,
+                "renditionUnplayable", BackendRetryability.isRenditionUnplayable(error, player.getCurrentMediaItem()),
                 "uploadUnavailable", BackendRetryability.isMissingUpload(error, player.getCurrentMediaItem()),
                 "backendRetryable", BackendRetryability.isRetryable(error)));
     }
