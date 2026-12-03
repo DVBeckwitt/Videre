@@ -27,10 +27,30 @@ class UnsavedSettingsGuard extends StatefulWidget {
 
 class _UnsavedSettingsGuardState extends State<UnsavedSettingsGuard> {
   bool _confirming = false;
+  final _canSave = ValueNotifier(false);
+
+  @override
+  void didUpdateWidget(UnsavedSettingsGuard oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (_confirming && (oldWidget.onSave == null) != (widget.onSave == null)) {
+      // The confirmation is a separate overlay route. Refresh it after the
+      // settings screen has finished rebuilding from discovery or validation.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        if (mounted && _confirming) _canSave.value = widget.onSave != null;
+      });
+    }
+  }
+
+  @override
+  void dispose() {
+    _canSave.dispose();
+    super.dispose();
+  }
 
   Future<void> _confirmExit() async {
     if (_confirming || widget.saving || !widget.changed) return;
     _confirming = true;
+    _canSave.value = widget.onSave != null;
     try {
       final locals = AppLocalizations.of(context)!;
       final action = await showDialog<_ExitAction>(
@@ -57,10 +77,14 @@ class _UnsavedSettingsGuardState extends State<UnsavedSettingsGuard> {
                     onPressed: () => navigator.pop(_ExitAction.discard),
                     child: Text(locals.settingsDiscard),
                   ),
-                  FilledButton(
-                    onPressed: widget.onSave == null
-                        ? null
-                        : () => navigator.pop(_ExitAction.save),
+                  ValueListenableBuilder<bool>(
+                    valueListenable: _canSave,
+                    builder: (_, enabled, child) => FilledButton(
+                      onPressed: enabled
+                          ? () => navigator.pop(_ExitAction.save)
+                          : null,
+                      child: child!,
+                    ),
                     child: Text(locals.save),
                   ),
                 ],

@@ -193,6 +193,7 @@ class _RateLimitedPreparationService extends _AdjacentService {
 
 class _MatchedUploadCatalog extends MusicCatalogService {
   final Video upload;
+  bool available = true;
   final requests = <(Video, Server?)>[];
   _MatchedUploadCatalog(this.upload);
 
@@ -200,8 +201,28 @@ class _MatchedUploadCatalog extends MusicCatalogService {
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
       {required bool Function() isCurrent, Server? expectedServer}) async {
     requests.add((original, expectedServer));
+    if (!available) {
+      return const MusicAlternateUploadResult(
+          MusicAlternateUploadStatus.exhausted);
+    }
     return MusicAlternateUploadResult(MusicAlternateUploadStatus.ready,
         automatic: upload);
+  }
+}
+
+class _RefreshOpeningService extends _AdjacentService {
+  final Video Function(String) fresh;
+  _RefreshOpeningService(this.fresh);
+
+  @override
+  Future<Video> getCatalogSongVideo(
+      String id,
+      Server server,
+      VideoLoadObserver? observer,
+      Future<void> Function() beforeRequest) async {
+    await beforeRequest();
+    requests.add(id);
+    return fresh(id);
   }
 }
 
@@ -2760,9 +2781,7 @@ void main() {
       expect(catalog.requests, isEmpty);
     });
 
-    test(
-        'a distant unavailable upload buffers its alternate under the original occurrence',
-        () async {
+    Future<void> distantAlternate({required bool retryFirst}) async {
       final oldPlatform = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       final server = await db.getCurrentlySelectedServer();
@@ -2788,6 +2807,10 @@ void main() {
           upload('original001').copyWith(queueEntryId: 'song-occurrence');
       final alternate = upload('alternate01');
       final matcher = _MatchedUploadCatalog(alternate);
+      if (retryFirst) {
+        service = catalog = _RefreshOpeningService(upload);
+        matcher.available = false;
+      }
       final previousCatalog = musicCatalogService;
       musicCatalogService = matcher;
       final reads = <(String, String?)>[];
@@ -2825,12 +2848,20 @@ void main() {
         player.setEvent(const MediaEvent(
             state: MediaState.playing, type: MediaEventType.play));
         player.setMusicOpeningPlaybackReady(true);
-        await alternateRequested.future.timeout(const Duration(seconds: 3));
         final occurrence = playbackQueueId(original);
         final statuses = player.musicQueuePreparationStatuses;
-        expect(matcher.requests.single.$1.videoId, original.videoId);
-        expect(matcher.requests.single.$2, server);
+        if (retryFirst) {
+          await until(() => statuses.value[occurrence]?.canRetry == true);
+          matcher.available = true;
+          player.retryMusicPreparation(occurrence);
+        }
+        await alternateRequested.future.timeout(const Duration(seconds: 3));
+        expect(matcher.requests, hasLength(retryFirst ? 2 : 1));
+        expect(matcher.requests.last.$1.videoId, original.videoId);
+        expect(matcher.requests.last.$2, server);
+        if (retryFirst) expect(catalog.requests, contains(original.videoId));
         expect(reads, [
+          if (retryFirst) (original.videoId, original.videoId),
           (original.videoId, original.videoId),
           (alternate.videoId, alternate.videoId),
         ]);
@@ -2861,7 +2892,14 @@ void main() {
         messenger.setMockMethodCallHandler(channel, null);
         debugDefaultTargetPlatformOverride = oldPlatform;
       }
-    });
+    }
+
+    test(
+        'a distant unavailable upload buffers its alternate under the original occurrence',
+        () => distantAlternate(retryFirst: false));
+    test(
+        'retry refreshes the original upload after an unsuccessful alternate search',
+        () => distantAlternate(retryFirst: true));
 
     group('Music transport preferences', () {
       const completed = MediaEvent(state: MediaState.completed);

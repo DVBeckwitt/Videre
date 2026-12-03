@@ -276,13 +276,15 @@ class MusicLibraryService {
   bool contains(MusicLibraryKind kind, String id) =>
       entries.any((entry) => entry.kind == kind && entry.id == id);
 
-  WatchVideoAccount? restrictedPlaylistSource(String id) =>
+  WatchVideoAccount? restrictedPlaylistSource(String id,
+          {bool includeUnverified = false}) =>
       _changes.restrictedPlaylists[id] ??
       entries
           .where((entry) =>
               entry.kind == MusicLibraryKind.playlist &&
               entry.id == id &&
-              entry.isListed == false)
+              (entry.isListed == false ||
+                  includeUnverified && entry.isListed == null))
           .firstOrNull
           ?.watchSource;
 

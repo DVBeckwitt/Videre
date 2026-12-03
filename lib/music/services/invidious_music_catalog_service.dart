@@ -2073,7 +2073,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       Future<MusicCollection> Function(Service, Server, Future<void> Function())
           load) {
     final library = MusicLibraryService.forProfile(db, db.profileId);
-    final restricted = library.restrictedPlaylistSource(id);
+    WatchVideoAccount? binding() =>
+        library.restrictedPlaylistSource(id, includeUnverified: !knownPublic);
+    final restricted = binding();
     final origin = restricted?.resolve(db);
     if (restricted != null && origin == null) {
       throw const MusicPlaylistAccessChanged();
@@ -2082,7 +2084,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final selected = WatchVideoAccount.fromServer(server);
       Future<void> check() async {
         await checkSession();
-        final latest = library.restrictedPlaylistSource(id);
+        final latest = binding();
         if (latest != null && latest != selected) {
           throw const MusicPlaylistAccessChanged();
         }

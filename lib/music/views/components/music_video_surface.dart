@@ -258,9 +258,14 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
           ?.sampleMusicVideoPosition()
           .timeout(const Duration(milliseconds: 32), onTimeout: () => null);
       if (!_active) return;
-      final position = song != null && revision == _timelineRevision
-          ? song + widget.offset
-          : _videoPosition(_clock.elapsed);
+      final now = _clock.elapsed;
+      if (song != null && revision == _timelineRevision) {
+        // READY and the clip-boundary timer must follow the same clock as the
+        // initial frame, including while the seek bar still shows an older tick.
+        _audioPosition = song;
+        _sampleTime = now;
+      }
+      final position = _videoPosition(now);
       _beforeStart = position.isNegative;
       await _platform.setDataSource(
           texture,

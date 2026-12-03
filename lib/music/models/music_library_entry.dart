@@ -149,6 +149,8 @@ class MusicLibraryEntry {
           id: collection.id,
           title: collection.title,
           isListed: collection.isListed,
+          watchSource:
+              collection.isListed == true ? null : collection.catalogAccount,
           subtitle: collection.artists.join(', '),
           thumbnails: collection.thumbnails);
 

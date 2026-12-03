@@ -71,7 +71,11 @@ internal class MediaRangeResponseGuard : Interceptor {
             if (!relative && !absolute) return null
         } else if (urlSlice != null) {
             // A slice URL may describe a complete standalone resource in its own coordinates.
-            val completeSlice = first == 0L && total == length && last == urlSlice.last - urlSlice.first
+            val sliceEnd = urlSlice.last - urlSlice.first
+            // A 200 ignoring the HTTP Range may contain the whole, shorter final slice.
+            // Media3 will skip the requested number of bytes within that body.
+            val completeSlice = first == 0L && total == length &&
+                (last == sliceEnd || (response.code == 200 && start != null && last < sliceEnd))
             val expectedLast = if (total == null) urlSlice.last else minOf(urlSlice.last, total - 1)
             if (!completeSlice && (first != urlSlice.first || last != expectedLast)) return null
         } else if (response.code != 206 || start == null) {

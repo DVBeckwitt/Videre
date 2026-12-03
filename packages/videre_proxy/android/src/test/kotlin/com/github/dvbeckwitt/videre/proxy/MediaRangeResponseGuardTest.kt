@@ -221,6 +221,22 @@ class MediaRangeResponseGuardTest {
         }
     }
 
+    @Test fun aRangedReadCanFallBackToTheCompleteShortFinalSlice() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=8-15")
+            .header("Range", "bytes=1-2").build()
+        for (chunked in listOf(false, true)) {
+            val fixture = Fixture(200 to "bytes 0-11/12", 200 to "bytes 0-3/4").apply {
+                bodyFor = { index ->
+                    val bytes = if (index == 0) "0123456789ab" else "89ab"
+                    if (chunked) unknownLengthBody(bytes) else bytes.toResponseBody()
+                }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("89ab", it.body!!.string()) }
+            assertEquals(2, fixture.requests.size)
+            assertTrue(fixture.requests.last().cacheControl.noCache)
+        }
+    }
+
     @Test fun anAmbiguousSliceOrNonMediaRouteDoesNotRestrictAnOrdinary200() {
         val cases = listOf("/videoplayback?range=8-4", "/videoplayback?range=4-7&range=0-3",
             "/videoplayback?range=4-7&sq=1", "/manifest.mpd?range=4-7", "/signin/videoplayback?range=4-7")

@@ -444,6 +444,32 @@ void main() {
     await flushNativeShutdown(tester);
   });
 
+  testWidgets('opening across a local clip boundary keeps native song time',
+      (tester) async {
+    player.runtimeAudioDecoder = _AudioClock()
+      ..nativePosition = const Duration(milliseconds: 12800);
+    await mount(tester, offset: const Duration(milliseconds: -12500));
+    expect(position, 300);
+    await initialize(tester);
+    expect(position, 300);
+    expect(calls.where((call) => call.method == 'play'), hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+    await flushNativeShutdown(tester);
+  });
+
+  testWidgets('opening beyond a local clip end holds its final frame',
+      (tester) async {
+    player.state = player.state.copyWith(position: const Duration(seconds: 72));
+    player.runtimeAudioDecoder = _AudioClock()
+      ..nativePosition = const Duration(milliseconds: 72800);
+    await mount(tester, offset: const Duration(milliseconds: 17500));
+    await initialize(tester);
+    expect(calls.where((call) => call.method == 'play'), isEmpty);
+    expect(position, 90000);
+    await tester.pumpWidget(const SizedBox());
+    await flushNativeShutdown(tester);
+  });
+
   testWidgets('a seek supersedes a pending opening clock sample',
       (tester) async {
     final read = Completer<Duration?>();

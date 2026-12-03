@@ -519,6 +519,30 @@ void main() {
     expect(saves, 0);
   });
 
+  testWidgets('Back prompt enables Save when backend discovery finishes',
+      (tester) async {
+    final pending = Completer<Server>();
+    final saved = <String?>[];
+    await pumpPicker(tester,
+        discover: () => pending.future,
+        onSave: (value, _) async => saved.add(value));
+    await selectChoice(tester, '0');
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final promptSave = find.widgetWithText(FilledButton, 'Save').last;
+    expect(tester.widget<FilledButton>(promptSave).onPressed, isNull);
+    pending.complete(server);
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(promptSave).onPressed, isNotNull);
+    await tester.tap(promptSave);
+    await tester.pumpAndSettle();
+    expect(saved, ['0']);
+  });
+
   testWidgets('pending save from Back disables controls and can be retried',
       (tester) async {
     final pending = Completer<void>();

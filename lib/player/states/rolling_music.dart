@@ -365,22 +365,26 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     final selected = activity.primary;
     try {
       song.speculativeMetadata = true;
+      Video? opening;
       try {
         final resolved =
             await (song.preparation = _prepare(song, token: token));
         if (!_mayWarm(token)) return _waiting;
         if (resolved is! Video || resolved.downloadPlaybackOnly)
           return MusicPreparationStatus.failed;
+        opening = resolved;
         return await _warmSource(song, resolved, token);
       } catch (error) {
         final missing = error is PlatformException &&
                 error.code == 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE' ||
             classifyMusicAlternateFailure(error) ==
                 MusicAlternateUploadStatus.exhausted;
+        final source = opening ?? song.source;
         if (!missing ||
-            (song.source is Video &&
-                (song.source as Video).playbackSourceId
-                    is MusicAlternateUpload)) rethrow;
+            source is Video &&
+                source.playbackSourceId is MusicAlternateUpload) {
+          rethrow;
+        }
         bool current() =>
             _mayWarm(token) &&
             identical(db, database) &&
@@ -487,6 +491,9 @@ extension _RollingMusic on _AdjacentMusicPreparation {
           requestId: id);
     } on PlatformException catch (error) {
       if (error.code == 'MUSIC_PREFETCH_FAILED') return failedOpening();
+      // Try a matched upload now, but a later user retry must obtain a fresh
+      // stream URL even when no alternate can be found.
+      if (error.code == 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE') failedOpening();
       rethrow; // Preserve the instance cooldown or alternate-upload handling.
     }
     if (_openingStatus(result) != null && token.isCurrent) {

@@ -55,6 +55,21 @@ class MediaRangePlaybackDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun media3ReadsTheCorrectOffsetOfACompleteShortFinalSlice() {
+        val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+            .addInterceptor { chain ->
+                val request = chain.request()
+                check(request.header("Range") == "bytes=1-2")
+                check(!request.cacheControl.noCache)
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+                    .code(200).header("Content-Range", "bytes 0-3/4")
+                    .body("89ab".toResponseBody()).build()
+            }.build()
+        val slice = Uri.parse("https://instance.example/videoplayback?range=8-15")
+        assertEquals("9a", read(client, DataSpec.Builder().setUri(slice).setPosition(1).setLength(2).build()))
+    }
+
+    @Test(timeout = 15000)
     fun media3CannotReadRepeatedBytesAppendedPastAChunkedRange() {
         val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
             .addInterceptor { chain ->

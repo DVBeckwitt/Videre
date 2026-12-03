@@ -3744,6 +3744,28 @@ void main() {
       expect(requests, hasLength(2));
     });
 
+    test('a bookmarked playlist of unknown visibility keeps its source account',
+        () async {
+      await setMusicSource();
+      await db.useServer(musicBackup);
+      respond = (request) async => _json(_playlist(count: 1), request);
+      final opened = await catalog.getPlaylist(_playlistId);
+      expect(opened.isListed, isNull);
+      final library = MusicLibraryService.forProfile(db, db.profileId);
+      await library.save(MusicLibraryEntry.collection(opened, album: false));
+
+      await db.useServer(musicPrimary);
+      final reopened = await openSaved();
+      expect(reopened.catalogAccount?.accountId, musicBackup.accountId);
+      expect(requests.map((request) => request.url.origin),
+          [musicBackup.url, musicBackup.url]);
+
+      await db.deleteServerById(musicBackup);
+      await expectLater(
+          openSaved(), throwsA(isA<MusicPlaylistAccessChanged>()));
+      expect(requests, hasLength(2));
+    });
+
     test('a filtered saved playlist is read on every reopen', () async {
       respond = (request) async => _json(
           page(

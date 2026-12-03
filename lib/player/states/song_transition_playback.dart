@@ -44,6 +44,7 @@ class _SongTransitionPlayback {
   Duration? _lastSampleRequest;
   NativePlaybackProgress? _incomingProgress;
   Duration? _incomingAdvancedAt;
+  Future<Duration>? _positionBeforeMute;
 
   bool get _checkNativeProgress =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
@@ -77,6 +78,14 @@ class _SongTransitionPlayback {
     if (decoder.volume == volume ||
         (volume != 0 && (decoder.volume - volume).abs() < 0.001)) {
       return;
+    }
+    final slot = incoming;
+    if (volume == 0 &&
+        slot != null &&
+        identical(decoder, slot.decoder) &&
+        _secondaryGain > 0) {
+      // The decoder can keep advancing silently until a later interruption.
+      _positionBeforeMute = _audiblePosition(slot);
     }
     unawaited(decoder.setVolume(volume).catchError((Object _) {
       // A closed decoder can no longer contribute to the mix.
@@ -150,6 +159,7 @@ class _SongTransitionPlayback {
     _lastSampleRequest = null;
     _incomingProgress = null;
     _incomingAdvancedAt = null;
+    _positionBeforeMute = null;
     _primaryGain = 1;
     _secondaryGain = 0;
     _unwatch();
@@ -219,7 +229,7 @@ class _SongTransitionPlayback {
         target: _crossfadeTarget(slot.entry),
         position: slot.decoder.volume > 0
             ? _audiblePosition(slot)
-            : Future.value(Duration.zero),
+            : _positionBeforeMute ?? Future.value(Duration.zero),
       );
       // Pausing an admitted decoder retains the samples queued at its output.
       // Seeking to its logical playhead would flush and replay those samples.

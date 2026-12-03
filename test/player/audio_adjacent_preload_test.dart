@@ -1938,6 +1938,7 @@ void main() {
 
   for (final action in [
     'cold handoff',
+    'muted before pause',
     'manual selection',
     'duplicate queue occurrence',
     'seek within outgoing tail',
@@ -1955,6 +1956,15 @@ void main() {
       await incoming.report(ProcessingStateMessage.ready, heard);
       await _until(() => incoming.lastNativePositionMs >= heard.inMilliseconds,
           'Native progress confirms the heard opening');
+      if (action == 'muted before pause') {
+        audio.toggleVolume(false);
+        await _until(() => incoming.volume == 0, 'The incoming song is muted');
+        // The decoder continues advancing after its output falls silent.
+        await incoming.report(
+            ProcessingStateMessage.ready, const Duration(seconds: 7));
+        await _until(() => incoming.lastNativePositionMs >= 7000,
+            'Native progress includes the muted part of the song');
+      }
       audio.pause();
       await _until(
           () => !incoming.playing && !outgoing.playing, 'Both decoders paused');
@@ -1968,6 +1978,7 @@ void main() {
       } else if (action == 'seek within outgoing tail') {
         audio.seek(const Duration(seconds: 118));
       }
+      if (action == 'muted before pause') audio.toggleVolume(true);
       audio.play();
       await outgoing.report(
           ProcessingStateMessage.completed, const Duration(minutes: 2));
@@ -1984,7 +1995,7 @@ void main() {
           .singleWhere((d) => !d.disposed && d.playing)
           .playPositions
           .last;
-      if (action == 'cold handoff') {
+      if (action == 'cold handoff' || action == 'muted before pause') {
         expect(position, greaterThanOrEqualTo(heard));
         expect(position, lessThan(heard + const Duration(seconds: 1)));
       } else {
