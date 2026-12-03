@@ -489,6 +489,49 @@ void main() {
     expect(requests.single.url.path, '/api/v1/videos/${seed.videoId}');
   });
 
+  test('an offline history card needs provenance before seeding discovery',
+      () async {
+    final other = await db.getCurrentlySelectedServer();
+    const owner = Server(id: 'original', url: 'https://original.example');
+    await db.upsertServer(owner);
+    await db.useServer(other);
+    final entry = HistoryVideoCache(_id(1), 'Downloaded video', 'Uploader', '',
+        playedFromDownload: true, downloadAccountId: owner.accountId);
+    await db.recordPlaybackHistory(PlaybackHistoryOrigin.video, entry);
+    respond = (request) async => http.Response(
+        jsonEncode({
+          ..._video(1),
+          'recommendedVideos': [_video(2)],
+        }),
+        200,
+        request: request);
+
+    final candidates = RecommendationCandidates(db, api: api);
+    final saved = candidates.localVideos().single;
+    expect(saved.videoId, entry.videoId);
+    expect(await candidates.discoverVideos(seed: saved), isEmpty);
+    expect(await candidates.discoverVideos(), isEmpty);
+    expect(requests, isEmpty);
+
+    entry.rememberPlaybackSource(
+        Video(
+            videoId: entry.videoId,
+            watchSource: WatchVideoAccount.fromServer(owner)),
+        profileId: db.profileId);
+    await db.recordPlaybackHistory(PlaybackHistoryOrigin.video, entry);
+    final bound = candidates.localVideos().single;
+    expect(
+        RecommendationCandidates.canUseRelatedVideoSeed(bound, owner), isTrue);
+    expect(
+        RecommendationCandidates.canUseRelatedVideoSeed(bound, other), isFalse);
+
+    entry.rememberPlaybackSource(Video(videoId: entry.videoId, isListed: true),
+        profileId: db.profileId);
+    await db.recordPlaybackHistory(PlaybackHistoryOrigin.video, entry);
+    expect((await candidates.discoverVideos()).single.videoId, _id(2));
+    expect(requests.single.url.path, '/api/v1/videos/${entry.videoId}');
+  });
+
   test('cached discovery searches use the current content filters', () async {
     respond = (request) async => http.Response(
         jsonEncode([

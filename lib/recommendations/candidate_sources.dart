@@ -138,7 +138,18 @@ class RecommendationCandidates {
         videos.addAll(_database
             .getPlaybackHistory(PlaybackHistoryOrigin.video)
             .where((entry) => ids == null || ids.contains(entry.videoId))
-            .map((entry) => entry.toVideo()));
+            .map((entry) {
+          final video = entry.toVideo();
+          // Offline history may retain only an account ID, with no endpoint
+          // or public-listing evidence. Show the card without using its ID
+          // for a network lookup.
+          if (entry.playedFromDownload &&
+              !entry.publicRecording &&
+              video.watchSource == null) {
+            return video.copyWith(isListed: false);
+          }
+          return video;
+        }));
       } on UnsupportedError {
         // A database without history can still supply saved playlists.
       }
