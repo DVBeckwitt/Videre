@@ -426,7 +426,8 @@ List<String> _lyricsArtists(String rawByline,
     if (label.isNotEmpty) names.putIfAbsent(_key(label), () => label);
   }
 
-  for (final credit in credits.take(8)) {
+  // Catalog and saved tracks can carry up to 64 structured credits.
+  for (final credit in credits.take(64)) {
     add(credit);
   }
   final byline = _artistLabel(rawByline);
@@ -475,7 +476,7 @@ List<Uri> _lyricsQueries(
 class _LyricsArtistMatch {
   _LyricsArtistMatch(List<String> artists)
       : _keys = artists.map(_key).toList(growable: false) {
-    _combined = _keys.length > 1
+    _combined = _keys.length > 1 && _keys.join(',').length <= 320
         ? RegExp('^${_keys.map(RegExp.escape).join(_creditJoin)}' r'$')
         : null;
   }

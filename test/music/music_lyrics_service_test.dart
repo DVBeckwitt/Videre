@@ -236,6 +236,31 @@ void main() {
     ]);
   });
 
+  test('automatic lyrics recognize the complete byline of a nine-artist song',
+      () async {
+    final credits = List.generate(
+        9, (index) => MusicArtistCredit(name: 'Artist ${index + 1}'));
+    final byline = credits.map((credit) => credit.name).join(', ');
+    final track = MusicMetadata(
+        title: 'Example Song',
+        artist: byline,
+        artistCredits: credits,
+        album: 'Example Album');
+    final requestedArtists = <String>[];
+    final service = LrclibMusicLyricsService(
+        createClient: () => MockClient((request) async {
+              final artist = request.url.queryParameters['artist_name']!;
+              requestedArtists.add(artist);
+              return artist == byline
+                  ? _record(changes: {'artistName': byline})
+                  : _json([]);
+            }));
+
+    final lyrics = await service.load(track, 180, isCurrent: () => true);
+    expect(lyrics.kind, MusicLyricsKind.synced);
+    expect(requestedArtists, ['Artist 1', 'Artist 1', byline]);
+  });
+
   test('automatic queries stay sequential and bounded for a long credit list',
       () async {
     const credits = MusicMetadata(
