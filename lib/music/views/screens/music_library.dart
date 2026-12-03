@@ -601,6 +601,9 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                   entry.kind == MusicLibraryKind.artist ? entry.title : null,
               playlistId:
                   entry.kind == MusicLibraryKind.playlist ? entry.id : null,
+              publicPlaylist: entry.kind == MusicLibraryKind.playlist &&
+                  entry.isListed == true &&
+                  !isMusicPlaylistOverlapCandidate(entry.id),
             )));
     if (mounted && session.isCurrent) setState(() {});
   }

@@ -6,28 +6,31 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart' show ValueListenable;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 final _onlineId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
-Iterable<String> _seedIds(Playlist playlist) sync* {
+Iterable<Video> _seeds(Playlist playlist) sync* {
+  final seen = <String>{};
   for (final video in playlist.videos) {
-    if (video.musicMetadata != null && _onlineId.hasMatch(video.videoId)) {
-      yield video.videoId;
+    if (video.musicMetadata != null &&
+        _onlineId.hasMatch(video.videoId) &&
+        seen.add(video.videoId)) {
+      yield video;
     }
   }
 }
 
 bool hasMusicPlaylistSuggestionSeeds(Playlist playlist) =>
-    _seedIds(playlist).isNotEmpty;
+    _seeds(playlist).isNotEmpty;
 
 Future<List<MusicTrack>> loadMusicPlaylistSuggestions(
         Playlist playlist, MusicCatalogService catalog,
         {required bool Function() isCurrent}) =>
-    catalog.getRelatedSongs(_seedIds(playlist).toSet().take(3),
-        isCurrent: isCurrent);
+    catalog.getRelatedToSongs(_seeds(playlist).take(3), isCurrent: isCurrent);
 
 List<MusicTrack> eligibleMusicPlaylistSuggestions(
     Playlist playlist, String profileId, Iterable<MusicTrack> candidates,

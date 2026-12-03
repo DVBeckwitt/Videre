@@ -30,8 +30,10 @@ instance, manage saved accounts, and choose a first instance and backups for
 **Video playback**, **Music**, and **Downloads**. **Use current instance**
 follows the profile's selected account. Choosing a saved account pins that
 activity to the specific account, including when multiple accounts share one
-address. Back closes an editor without applying unsaved changes. Changes apply
-to the next operation.
+address. If you use Back after editing a first choice, the backup order, or an
+account's backend, choose **Save**, **Discard**, or **Keep editing**. An editor
+with no pending changes closes immediately. Saved choices apply to the next
+operation.
 
 Video playback choices apply to starting public Watch videos and to Listen
 within that playback session. Video browsing stays with the current instance.

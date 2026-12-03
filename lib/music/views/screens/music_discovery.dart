@@ -351,7 +351,8 @@ class _MusicHomeShortcuts extends StatelessWidget {
         identical(database, db) &&
         (route?.isCurrent ?? true) &&
         _sameSession(session, app.state)) {
-      context.router.push(MusicRoute(playlistId: playlistId));
+      context.router
+          .push(MusicRoute(playlistId: playlistId, publicPlaylist: true));
     }
   }
 
@@ -2027,7 +2028,8 @@ class _FreshSelectionState extends State<_FreshSelection>
                   if (current() &&
                       _releases.values
                           .any((items) => items.contains(release))) {
-                    context.router.push(MusicRoute(playlistId: release.id));
+                    context.router.push(MusicRoute(
+                        playlistId: release.id, publicPlaylist: true));
                   }
                 },
               );

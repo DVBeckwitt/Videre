@@ -38,6 +38,23 @@ class MediaRangePlaybackDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun media3ResumesAtTheRightByteOfAUrlAddressedAudioSlice() {
+        val requests = mutableListOf<String?>()
+        val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+            .addInterceptor { chain ->
+                val request = chain.request()
+                requests.add(request.header("Range"))
+                val retry = request.cacheControl.noCache
+                Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+                    .code(206).header("Content-Range", if (retry) "bytes 5-6/12" else "bytes 1-2/12")
+                    .body((if (retry) "56" else "12").toResponseBody()).build()
+            }.build()
+        val slice = Uri.parse("https://instance.example/videoplayback?range=4-7")
+        assertEquals("56", read(client, DataSpec.Builder().setUri(slice).setPosition(1).setLength(2).build()))
+        assertEquals(listOf("bytes=1-2", "bytes=1-2"), requests)
+    }
+
+    @Test(timeout = 15000)
     fun media3CannotReadRepeatedBytesAppendedPastAChunkedRange() {
         val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
             .addInterceptor { chain ->

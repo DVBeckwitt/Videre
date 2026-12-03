@@ -1076,6 +1076,7 @@ void main() {
     await tester.pumpAndSettle();
     final args = router.pushed!.args as MusicRouteArgs;
     expect(args.playlistId, release.id);
+    expect(args.publicPlaylist, isTrue);
   });
 
   Future<void> playFromMenu(WidgetTester tester, Finder row) async {

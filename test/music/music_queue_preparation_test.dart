@@ -164,8 +164,8 @@ void main() {
     addTearDown(queue.dispose);
     await queue.setWindow(['a', 'b', 'local']);
     expect(queue.statuses.value, {
-      'a': MusicPreparationStatus.deferred,
-      'b': MusicPreparationStatus.deferred,
+      'a': MusicPreparationStatus.waitingForInstance,
+      'b': MusicPreparationStatus.waitingForInstance,
       'local': MusicPreparationStatus.offline,
     });
     queue.reset();
@@ -268,6 +268,61 @@ void main() {
     await queue.refresh(retry: true);
     expect(network, ['a', 'b', 'b', 'a']);
     expect(queue.statuses.value['b'], MusicPreparationStatus.offline);
+  });
+
+  test('a standby error preserves verified bytes and the server cooldown',
+      () async {
+    final warmed = <String>[];
+    final queue = MusicQueuePreparation<String>(
+      idOf: (entry) => entry,
+      probe: (entry, _) async => switch (entry) {
+        'cached' => MusicPreparationStatus.buffered,
+        'saved' => MusicPreparationStatus.offline,
+        _ => null,
+      },
+      prepareCached: (entry, _, __) async {
+        if (entry == 'cached') throw StateError('Decoder unavailable');
+        throw const MusicPreparationCooldown(Duration(seconds: 30));
+      },
+      warm: (entry, _) async {
+        warmed.add(entry);
+        return MusicPreparationStatus.buffered;
+      },
+    );
+    addTearDown(queue.dispose);
+    await queue.setWindow(['cached', 'saved', 'remote']);
+    expect(queue.value, {
+      'cached': MusicPreparationStatus.buffered,
+      'saved': MusicPreparationStatus.offline,
+      'remote': MusicPreparationStatus.waitingForInstance,
+    });
+    expect(warmed, isEmpty);
+  });
+
+  test('a retry requested during a read survives its late failure', () async {
+    final started = Completer<void>();
+    final finish = Completer<void>();
+    var reads = 0;
+    final queue = MusicQueuePreparation<String>(
+      idOf: (entry) => entry,
+      probe: (_, __) async => null,
+      warm: (_, __) async {
+        if (++reads == 1) {
+          started.complete();
+          await finish.future;
+          return MusicPreparationStatus.openingFailed;
+        }
+        return MusicPreparationStatus.buffered;
+      },
+    );
+    addTearDown(queue.dispose);
+    final pass = queue.setWindow(['song']);
+    await started.future;
+    final retry = queue.refresh(retry: true);
+    finish.complete();
+    await Future.wait([pass, retry]);
+    expect(reads, 2);
+    expect(queue.value['song'], MusicPreparationStatus.buffered);
   });
 
   testWidgets('visible status checks detect eviction without a network read',

@@ -11,8 +11,12 @@ enum MusicPreparationStatus {
   offline,
   notPrepared,
   failed,
+  openingFailed,
   deferred,
   waitingForWifi,
+  waitingForInstance;
+
+  bool get canRetry => this == failed || this == openingFailed;
 }
 
 class MusicPreparationCooldown implements Exception {
@@ -72,7 +76,7 @@ class MusicQueuePreparation<T> extends ChangeNotifier
 
   List<T> _window = const [];
   T? _previous;
-  final _failed = <String>{};
+  final _failed = <String, MusicPreparationStatus>{};
   final _retryIds = <String>{};
   MusicPreparationToken? _active;
   Future<void>? _running;
@@ -131,7 +135,7 @@ class MusicQueuePreparation<T> extends ChangeNotifier
     _window = List.unmodifiable(upcoming);
     _previous = previous;
     final ids = _window.map(idOf).toSet();
-    _failed.removeWhere((id) => !ids.contains(id));
+    _failed.removeWhere((id, _) => !ids.contains(id));
     _statuses = Map.unmodifiable({
       for (final id in ids) id: MusicPreparationStatus.queued,
     });
@@ -146,7 +150,7 @@ class MusicQueuePreparation<T> extends ChangeNotifier
     if (_disposed || (_window.isEmpty && _previous == null)) {
       return _running ?? Future.value();
     }
-    if (retry) _failed.clear();
+    if (retry) _retryIds.addAll(_window.map(idOf));
     _pending = true;
     return _running ??= Future.microtask(_drain);
   }
@@ -156,7 +160,6 @@ class MusicQueuePreparation<T> extends ChangeNotifier
     if (_disposed || !_statuses.containsKey(id)) {
       return _running ?? Future.value();
     }
-    _failed.remove(id);
     _retryIds.add(id);
     return _running ??= Future.microtask(_drain);
   }
@@ -168,6 +171,11 @@ class MusicQueuePreparation<T> extends ChangeNotifier
         final fullPass = _pending;
         final targets = fullPass ? const <String>{} : Set.of(_retryIds);
         final verifyOnly = !_pending && targets.isEmpty;
+        // A preceding pass can fail after the user has requested a retry.
+        // Consume that request only when the next serial pass actually starts.
+        for (final id in _retryIds) {
+          _failed.remove(id);
+        }
         _retryIds.clear();
         if (targets.isEmpty) _verifyPending = false;
         _pending = false;
@@ -213,18 +221,20 @@ class MusicQueuePreparation<T> extends ChangeNotifier
       {required bool verifyOnly}) async {
     final token = _active = MusicPreparationToken();
     final origin = _originGeneration;
+    MusicPreparationStatus? verified;
+    MusicPreparationStatus? status;
     if (!verifyOnly) _publish(id, MusicPreparationStatus.preparing);
     try {
       if (!token.isCurrent) return;
-      var status = await probe(entry, token);
+      status = await probe(entry, token);
       if (!token.isCurrent) return;
       if (status == null) {
         if (verifyOnly) {
           status = MusicPreparationStatus.notPrepared;
-        } else if (_failed.contains(id)) {
-          status = MusicPreparationStatus.failed;
+        } else if (_failed[id] case final failure?) {
+          status = failure;
         } else if (_retryAt?.isAfter(passStarted) == true) {
-          status = MusicPreparationStatus.deferred;
+          status = MusicPreparationStatus.waitingForInstance;
         } else {
           status = await warm(entry, token);
         }
@@ -233,25 +243,26 @@ class MusicQueuePreparation<T> extends ChangeNotifier
           _retryAt?.isAfter(passStarted) != true) {
         // A former distant opening can now occupy the adjacent standby.
         // A passive cache verification never starts a decoder.
+        verified = status;
         await prepareCached?.call(entry, status, token);
       }
-      if (!token.isCurrent) return;
-      if (status == MusicPreparationStatus.failed) {
-        _failed.add(id);
-      } else {
-        _failed.remove(id);
-      }
-      _publish(id, status);
     } on MusicPreparationCooldown catch (error) {
       // The deadline still applies if the queue changed while this request
       // was waiting for response headers from the same server.
       if (!_disposed && origin == _originGeneration) _defer(error.duration);
-      if (token.isCurrent) _publish(id, MusicPreparationStatus.deferred);
+      status = verified ?? MusicPreparationStatus.waitingForInstance;
     } catch (_) {
-      if (!token.isCurrent) return;
-      _failed.add(id);
-      _publish(id, MusicPreparationStatus.failed);
+      // Optional decoder setup cannot invalidate locally verified bytes.
+      status = verified ?? MusicPreparationStatus.failed;
     } finally {
+      if (token.isCurrent && status != null) {
+        if (status.canRetry) {
+          _failed[id] = status;
+        } else {
+          _failed.remove(id);
+        }
+        _publish(id, status);
+      }
       token._finish();
       _active = null;
     }

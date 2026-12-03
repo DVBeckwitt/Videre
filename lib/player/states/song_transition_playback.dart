@@ -1,5 +1,18 @@
 part of 'audio_player.dart';
 
+typedef _CrossfadeTarget = ({
+  String occurrence,
+  String recording,
+  String? file
+});
+
+_CrossfadeTarget _crossfadeTarget(IdedVideo entry) => (
+      occurrence: playbackQueueId(entry),
+      recording: entry is Video ? musicTimelineId(entry) : entry.videoId,
+      file: explicitAudioDownloadFingerprint(entry) ??
+          (entry is DownloadedVideo ? entry.storageUri : null),
+    );
+
 /// Applies gains only to the current Music decoder and its admitted successor.
 /// The primary decoder owns the queue, media session and genuine EOF event.
 class _SongTransitionPlayback {
@@ -21,7 +34,11 @@ class _SongTransitionPlayback {
   double _primaryGain = 1;
   double _secondaryGain = 0;
   double? _overlapSpanMs;
-  ({int sourceRevision, String successorId})? _failedAudibleOverlap;
+  ({
+    int sourceRevision,
+    _CrossfadeTarget target,
+    Future<Duration> position
+  })? _interruptedOverlap;
   final _progressClock = Stopwatch();
   bool _samplingProgress = false;
   Duration? _lastSampleRequest;
@@ -92,16 +109,18 @@ class _SongTransitionPlayback {
     _timer = null;
   }
 
-  void _rewind(_StandbyAudio slot) {
+  void _pauseStandby(_StandbyAudio slot, {required bool keepPosition}) {
     final prepared = slot.ready;
     final decoder = slot.decoder;
+    slot.holdsAudiblePosition = keepPosition;
     _gain(decoder, 0);
     final paused = decoder.pause();
     slot.ready = () async {
       try {
         await paused;
         final source = await prepared;
-        if (source != null &&
+        if (!keepPosition &&
+            source != null &&
             (identical(owner._standbys[playbackQueueId(slot.entry)], slot) ||
                 identical(owner._promoted, slot)) &&
             decoder.position != Duration.zero) {
@@ -114,7 +133,7 @@ class _SongTransitionPlayback {
     }();
   }
 
-  void stop({bool release = false}) {
+  void stop({bool release = false, bool keepPosition = false}) {
     final slot = incoming;
     final started = _started;
     final changedPrimary = _primaryGain != 1;
@@ -139,7 +158,7 @@ class _SongTransitionPlayback {
         _gain(slot.decoder, 0);
         unawaited(slot.decoder.pause().catchError((Object _) {}));
       } else {
-        _rewind(slot);
+        _pauseStandby(slot, keepPosition: keepPosition);
       }
     }
     if (changedPrimary) applyStartVolume();
@@ -148,10 +167,13 @@ class _SongTransitionPlayback {
   void interruption(AudioInterruptionEvent event) {
     _ducked = event.type == AudioInterruptionType.duck && event.begin;
     if (event.begin) {
-      final slot = incoming;
-      final retire =
-          slot != null && _started && event.type != AudioInterruptionType.duck;
-      stop(release: retire);
+      final slot =
+          incoming ?? owner._standbys[_interruptedOverlap?.target.occurrence];
+      final retire = slot != null &&
+          (_started || slot.holdsAudiblePosition) &&
+          event.type != AudioInterruptionType.duck;
+      _fallBackToHandoff(incoming,
+          release: retire, userPause: event.type == AudioInterruptionType.duck);
       // just_audio can remember a system pause and auto-resume on focus gain.
       // An incoming preview must never resume apart from the selected song.
       if (retire &&
@@ -177,29 +199,64 @@ class _SongTransitionPlayback {
     }
   }
 
-  void suspend({bool outgoingBuffering = false}) {
+  void suspend({bool interrupted = false, bool userPause = false}) {
     final slot = incoming;
-    if (slot != null && outgoingBuffering) {
-      _fallBackToHandoff(slot);
+    if (slot != null && interrupted) {
+      _fallBackToHandoff(slot, userPause: userPause);
     } else if (slot != null || _primaryGain != 1 || _intro) {
       stop();
     }
   }
 
-  void _fallBackToHandoff(_StandbyAudio slot) {
-    if (_secondaryGain > 0) {
-      // stop() rewinds the standby. Starting it again in this tail would
-      // replay the audible opening before the ordinary handoff.
-      _failedAudibleOverlap = (
+  void _fallBackToHandoff(_StandbyAudio? slot,
+      {bool release = false, bool userPause = false}) {
+    var keepPosition = false;
+    if (slot != null && _secondaryGain > 0) {
+      // The standby may be rewound, replaced on focus loss or evicted before
+      // EOF. Remember what was heard independently of that decoder.
+      _interruptedOverlap = (
         sourceRevision: owner._sourceLoadRevision,
-        successorId: playbackQueueId(slot.entry),
+        target: _crossfadeTarget(slot.entry),
+        position: slot.decoder.volume > 0
+            ? _audiblePosition(slot)
+            : Future.value(Duration.zero),
       );
+      // Pausing an admitted decoder retains the samples queued at its output.
+      // Seeking to its logical playhead would flush and replay those samples.
+      keepPosition = userPause &&
+          !release &&
+          slot.decoder.volume > 0 &&
+          slot.decoder.processingState == ProcessingState.ready &&
+          slot.decoder.playbackEvent.errorCode == null;
     }
+    stop(release: release, keepPosition: keepPosition);
+  }
+
+  Future<Duration> _audiblePosition(_StandbyAudio slot) async {
+    final previous = _incomingProgress;
+    if (!_checkNativeProgress) return slot.decoder.position;
+    if (previous == null) return Duration.zero;
+    final latest = await _readProgress(slot);
+    if (latest == null ||
+        latest.sourceRevision != previous.sourceRevision ||
+        latest.sampledAtMillis < previous.sampledAtMillis ||
+        latest.seekPending ||
+        latest.hasError ||
+        latest.position < previous.position) {
+      return previous.position;
+    }
+    return latest.position;
+  }
+
+  void seek() {
+    _interruptedOverlap = null;
     stop();
   }
 
-  Future<bool> switchTo(IdedVideo entry, _StandbyAudio? standby) async {
-    _failedAudibleOverlap = null;
+  Future<({bool continuing, Duration? resumeAt})> switchTo(
+      IdedVideo entry, _StandbyAudio? standby) async {
+    final interrupted = _interruptedOverlap;
+    _interruptedOverlap = null;
     final id = playbackQueueId(entry);
     final mode = owner.player.isAutomaticMusicHandoffTo(id)
         ? owner.player.musicTransitionModeTo(entry)
@@ -222,8 +279,16 @@ class _SongTransitionPlayback {
     stop();
     _intro = mode == SongTransitionMode.fade;
     _primaryGain = _intro ? 0 : 1;
-    if (lastSample != null) return _confirmProgress(standby!, lastSample);
-    return continuing;
+    if (lastSample != null && !await _confirmProgress(standby!, lastSample)) {
+      return (continuing: false, resumeAt: lastSample.position);
+    }
+    final resumeAt = mode == SongTransitionMode.crossfade &&
+            interrupted != null &&
+            interrupted.sourceRevision == owner._sourceLoadRevision &&
+            interrupted.target == _crossfadeTarget(entry)
+        ? await interrupted.position
+        : null;
+    return (continuing: continuing, resumeAt: resumeAt);
   }
 
   void completed() {
@@ -242,7 +307,7 @@ class _SongTransitionPlayback {
       _gain(slot.decoder, 1);
       _watch();
     } else {
-      stop();
+      _fallBackToHandoff(slot);
     }
   }
 
@@ -256,7 +321,7 @@ class _SongTransitionPlayback {
           owner.player.musicTransitionModeTo(slot.entry) !=
               SongTransitionMode.crossfade ||
           owner.player.playbackInterrupted) {
-        stop();
+        _fallBackToHandoff(slot);
       } else {
         _sampleIncomingIfDue(slot);
       }
@@ -292,9 +357,9 @@ class _SongTransitionPlayback {
         !decoder.playing ||
         decoder.processingState != ProcessingState.ready) {
       suspend(
-          outgoingBuffering: decoder != null &&
-              decoder.playing &&
-              decoder.processingState == ProcessingState.buffering);
+          interrupted: decoder != null &&
+              (!decoder.playing ||
+                  decoder.processingState == ProcessingState.buffering));
       return;
     }
     final duration = decoder.duration ?? owner.state.audioLength;
@@ -318,7 +383,7 @@ class _SongTransitionPlayback {
     }
     _intro = false;
     if (remainingMs > span) {
-      _failedAudibleOverlap = null;
+      _interruptedOverlap = null;
       suspend();
       return;
     }
@@ -337,8 +402,10 @@ class _SongTransitionPlayback {
       return;
     }
     final successorId = playbackQueueId(target);
-    if (_failedAudibleOverlap ==
-        (sourceRevision: owner._sourceLoadRevision, successorId: successorId)) {
+    final interrupted = _interruptedOverlap;
+    if (interrupted != null &&
+        interrupted.sourceRevision == owner._sourceLoadRevision &&
+        interrupted.target == _crossfadeTarget(target)) {
       return;
     }
     final slot = owner._standbys[successorId];
@@ -524,6 +591,10 @@ class _SongTransitionPlayback {
     try {
       // A manual reservation or an earlier audible overlap may have owned
       // this decoder while the user changed the streaming default.
+      if (slot.holdsAudiblePosition) {
+        // A new overlap follows a deliberate seek or a new outgoing source.
+        _pauseStandby(slot, keepPosition: false);
+      }
       if (entry is Video && !owner._requiresLocalSource(entry)) {
         owner._refreshStandbyQuality(
             slot, MusicStreamingQuality.forDatabase(db));

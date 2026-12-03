@@ -2282,7 +2282,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final sameOnlineTimeline = !occurrenceChanged &&
           previous != null &&
           current != null &&
-          _musicTimelineId(previous) == _musicTimelineId(current) &&
+          musicTimelineId(previous) == musicTimelineId(current) &&
           previous.explicitMusicDownload == null &&
           current.explicitMusicDownload == null &&
           CachedMusicPlayback.of(previous) == null &&
@@ -6444,7 +6444,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                 candidate.explicitMusicDownload == null &&
                 CachedMusicPlayback.of(candidate) == null
             ? _sponsorMemory[
-                _sponsorCacheKey(_musicTimelineId(candidate), sponsorTypes)]
+                _sponsorCacheKey(musicTimelineId(candidate), sponsorTypes)]
             : null;
         final remote = cached != null && cached.expires.isAfter(DateTime.now())
             ? _sponsorIntervals(cached.segments, sponsorTypes,
@@ -7386,7 +7386,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     // loading. It never delays source setup, even on a failed connection.
     final knownSource = preparedMusic?.entry ?? resolvedVideo ?? video;
     var sponsorId = knownSource is Video
-        ? _musicTimelineId(knownSource)
+        ? musicTimelineId(knownSource)
         : knownSource.videoId;
     if (knownSource is Video &&
         knownSource.playbackSourceId is MusicAlternateUpload) {
@@ -7516,7 +7516,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             currentlyPlaying = v.copyWith(chapters: chapters);
           }
         }
-        final timelineId = _musicTimelineId(v);
+        final timelineId = musicTimelineId(v);
         if (timelineId != sponsorId) {
           sponsorId = timelineId;
           savedSponsorSegments = const [];
@@ -11295,8 +11295,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final queueId = state.currentQueueId;
     final offline = state.offlineCurrentlyPlaying;
     final online = state.currentlyPlaying;
-    final videoId =
-        online == null ? offline?.videoId : _musicTimelineId(online);
+    final videoId = online == null ? offline?.videoId : musicTimelineId(online);
     final types = _enabledSponsorTypes;
     List<SponsorSegment> segments = [];
     if (videoId != null &&

@@ -289,6 +289,7 @@ class MusicScreen extends StatefulWidget {
   final MusicSongLaunch? songLaunch;
   final int startIndex;
   final String? playlistId;
+  final bool publicPlaylist;
   final String? artistId;
   final String? artistName;
   final String? initialQuery;
@@ -307,6 +308,7 @@ class MusicScreen extends StatefulWidget {
       this.songLaunch,
       this.startIndex = 0,
       this.playlistId,
+      this.publicPlaylist = false,
       this.artistId,
       this.artistName,
       this.initialQuery,
@@ -1066,6 +1068,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     MusicCollection? collection,
     MusicArtistPage? artist,
     _ArtistReleaseListing? releases,
+    Future<void> Function()? retry,
   })>[];
   bool _loading = false;
   bool _browseRequest = false;
@@ -1541,6 +1544,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         oldWidget.cardOrigin != widget.cardOrigin ||
         !listEquals(oldWidget.queue, widget.queue) ||
         oldWidget.playlistId != widget.playlistId ||
+        oldWidget.publicPlaylist != widget.publicPlaylist ||
         oldWidget.artistId != widget.artistId ||
         oldWidget.startAt != widget.startAt ||
         oldWidget.initialMusicOnly != widget.initialMusicOnly ||
@@ -1659,7 +1663,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
   Future<void> _openInitial() async {
     if (widget.playlistId != null) {
-      await _openCollection(widget.playlistId!);
+      await _openCollection(widget.playlistId!,
+          knownPublic: widget.publicPlaylist);
     } else if (widget.videoId != null) {
       final launch = widget.songLaunch;
       if (launch == null) {
@@ -1714,6 +1719,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           collection: _collection,
           artist: _artistPage,
           releases: _artistReleases,
+          retry: _retry,
         ));
         _collection = null;
         _artistPage = null;
@@ -1911,7 +1917,6 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           _pendingPlaylistId = null;
           _loading = false;
           _failure = const MusicPlaylistAccessChanged();
-          _retry = () => _openCollection(id, retrying: true);
         }
       });
     }
@@ -2686,17 +2691,18 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         _collection = previous.collection;
         _artistPage = previous.artist;
         _artistReleases = previous.releases;
+        _retry = previous.retry;
       } else {
         _collection = null;
         _artistPage = null;
         _artistReleases = null;
+        _retry = null;
       }
       _loading = false;
       _pendingPlaylistId = null;
       _browseRequest = false;
       _retryingSong = false;
       _failure = null;
-      _retry = null;
     });
   }
 
@@ -3662,8 +3668,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                 else ...[
                   if (_failure != null) Text(locals.playlistLoadFailed),
                   TextButton(
-                    onPressed: () => unawaited(
-                        _openCollection(collection.id, retrying: true)),
+                    onPressed: _retry,
                     child:
                         Text(_failure != null ? locals.retry : locals.loadMore),
                   ),
@@ -3768,9 +3773,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             collection.tracks.isNotEmpty &&
             isMusicPlaylistOverlapCandidate(collection.id))
           MusicPlaylistOverlapShelf(
-            key: ValueKey(collection.id),
+            key: ValueKey((collection.id, collection.catalogAccount)),
             playlistId: collection.id,
-            onOpen: _openCollection,
+            catalogAccount: collection.catalogAccount,
+            onOpen: (id) => _openCollection(id, knownPublic: true),
           ),
         if (collection.isListed != false)
           MusicBookmarkButton(
@@ -4000,7 +4006,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             context, song.toVideo(),
             queueTitle: artist.name, isCurrent: selectionCurrent),
         onOpenRelease: (context, id) => MusicScreen.openDeviceCollection(
-            context, MusicScreen(playlistId: id)),
+            context, MusicScreen(playlistId: id, publicPlaylist: true)),
       ),
     );
   }
@@ -4744,10 +4750,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                       IconButton(
                         key: const ValueKey('music-saved-playlist-refresh'),
                         tooltip: locals.refresh,
-                        onPressed: _loading
-                            ? null
-                            : () => _openCollection(collection.id,
-                                retrying: true, forceRefresh: true),
+                        onPressed: _loading ? null : _retry,
                         icon: const Icon(Icons.refresh),
                       ),
                     if (_collection != null && !_findingPlaylist)

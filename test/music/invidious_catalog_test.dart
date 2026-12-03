@@ -8,6 +8,7 @@ import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
@@ -19,6 +20,7 @@ import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/notifications/models/db/channel_notifications.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/recommendations/candidate_sources.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -30,6 +32,7 @@ import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -297,6 +300,89 @@ void main() {
     expect(song.toVideo().watchSource?.resolve(db), source);
     expect(collection.tracks.single.toVideo().watchSource?.resolve(db), source);
     expect(requests, hasLength(2));
+  });
+
+  test(
+      'Music Home keeps each saved song on its admitted metadata and audio route',
+      () async {
+    await setMusicSource();
+    final current = await db.getCurrentlySelectedServer();
+    final expected = {
+      _discoveryId(1): musicPrimary,
+      _discoveryId(2): musicBackup,
+      _discoveryId(3): current,
+    };
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    for (final id in expected.keys) {
+      await library.save(MusicLibraryEntry(
+          kind: MusicLibraryKind.song,
+          id: id,
+          title: 'Saved song',
+          isListed: id == _discoveryId(1) ? true : null,
+          watchSource: id == _discoveryId(2)
+              ? WatchVideoAccount.fromServer(musicBackup)
+              : null));
+    }
+    respond = (request) async {
+      final id = request.url.pathSegments.last;
+      expect(request.url.origin, expected[id]!.url);
+      expect(request.headers['x-activity-account'],
+          expected[id]!.customHeaders['x-activity-account']);
+      return _json({
+        ..._song(id: id),
+        'adaptiveFormats': [
+          {
+            'type': 'audio/mp4',
+            'itag': '140',
+            'url': '${request.url.origin}/videoplayback?id=$id',
+            'clen': '90',
+            'lmt': '0',
+            'projectionType': 'RECTANGULAR',
+          },
+        ],
+      }, request);
+    };
+
+    final cards = RecommendationCandidates(db).localMusic();
+    expect(cards.map((card) => card.videoId), unorderedEquals(expected.keys));
+    expect(requests, isEmpty);
+    for (final card in cards) {
+      final song = await catalog.getSongForPlayback(card.toVideo(),
+          loadObserver:
+              VideoLoadObserver(isCurrent: () => true, onRetry: () {}));
+      final video =
+          song.playbackVideo!.preservingMusicMetadataFrom(song.toVideo());
+      final plan = await resolveAudioPlaybackSources(
+          video: video,
+          offlineVideo: null,
+          sessionId: 'music-home',
+          isCurrent: () => true,
+          skipDownload: true);
+      final media = plan!.sources.single as ProgressiveAudioSource;
+      expect(media.uri.origin, expected[card.videoId]!.url);
+      expect(plan.playbackRoute!.server.accountId,
+          expected[card.videoId]!.accountId);
+    }
+    expect(requests, hasLength(3));
+  });
+
+  test('mixed suggestion seeds use one authorized account per lookup',
+      () async {
+    await setMusicSource();
+    final public = Video(videoId: _discoveryId(1), isListed: true);
+    final bound = Video(
+        videoId: _discoveryId(2),
+        watchSource: WatchVideoAccount.fromServer(musicBackup));
+    final legacy = Video(videoId: _discoveryId(3));
+    respond = (request) async =>
+        _json(_song(id: request.url.pathSegments.last), request);
+    await catalog
+        .getRelatedToSongs([bound, legacy, public], isCurrent: () => true);
+    await catalog.getRelatedToSongs([bound, legacy], isCurrent: () => true);
+    expect(requests.map((r) => (r.url.origin, r.url.pathSegments.last)), [
+      (musicPrimary.url, public.videoId),
+      (musicBackup.url, bound.videoId),
+    ]);
   });
 
   test('Music only verifies the selected instance and preserves raw progress',
@@ -896,22 +982,55 @@ void main() {
 
     test('never checks candidates for empty, unlisted or unknown sources',
         () async {
-      for (final data in [
+      for (final (index, data) in [
         page(source, []),
         page(source, [_song()], listed: false),
         page(source, [_song()], listed: null),
         page(source, [
           {..._song(), 'title': '[Private video]'}
         ]),
-      ]) {
+      ].indexed) {
         requests.clear();
-        respond = (request) async => _json(data, request);
-        expect(await findMatches(), isEmpty);
-        expect(requests.single.url.pathSegments.last, source);
+        final id = '$source$index';
+        respond =
+            (request) async => _json({...data, 'playlistId': id}, request);
+        expect(await findMatches(playlistId: id), isEmpty);
+        expect(requests.single.url.pathSegments.last, id);
       }
       requests.clear();
       expect(await findMatches(playlistId: 'IVPaccount'), isEmpty);
       expect(await findMatches(candidates: ['IVPaccount', source]), isEmpty);
+      expect(requests, isEmpty);
+    });
+
+    test('an open Music playlist checks public bookmarks on its own account',
+        () async {
+      await setMusicSource();
+      final library = MusicLibraryService.forProfile(db, db.profileId);
+      for (final id in [weak, unknown]) {
+        await library.save(MusicLibraryEntry(
+            kind: MusicLibraryKind.playlist,
+            id: id,
+            title: id,
+            isListed: id == weak ? true : null));
+      }
+      final origin = WatchVideoAccount.fromServer(musicPrimary);
+      var listed = true;
+      respond = (request) async {
+        expect(request.url.origin, musicPrimary.url);
+        final id = request.url.pathSegments.last;
+        return _json(
+            page(id, [_song()], listed: id == source || listed), request);
+      };
+      Future<List<MusicPlaylist>> check() =>
+          catalog.findPlaylistsWithSongsInCommon(source, [unknown, weak],
+              catalogAccount: origin, isCurrent: () => true);
+      expect((await check()).single.id, weak);
+      expect(requests.map((r) => r.url.pathSegments.last), [source, weak]);
+      listed = false;
+      expect(await check(), isEmpty);
+      requests.clear();
+      expect(await check(), isEmpty);
       expect(requests, isEmpty);
     });
 
@@ -1356,6 +1475,23 @@ void main() {
       expect(requests.last.url.queryParameters['page'], '2');
       expect(requests.last.url.host, 'invidious.example');
     });
+  });
+
+  test('artist releases exclude explicitly unlisted and account playlists',
+      () async {
+    respond = (request) async => _json({
+          'playlists': [
+            {'playlistId': 'PLvisible', 'title': 'Listed'},
+            {'playlistId': 'PLprivate', 'title': 'Private', 'isListed': false},
+            {
+              'playlistId': 'PLaccount',
+              'title': 'Account',
+              'type': 'invidiousPlaylist'
+            },
+          ],
+        }, request);
+    final result = await catalog.getArtistReleases(_channelId);
+    expect(result.releases.map((release) => release.id), ['PLvisible']);
   });
 
   group('artist song search', () {
@@ -3227,6 +3363,108 @@ void main() {
 
     setUp(
         () => MusicLibraryService.forProfile(db, db.profileId).save(bookmark));
+
+    test(
+        'verified public bookmarks reopen and refresh on the Music first choice',
+        () async {
+      await setMusicSource();
+      respond = (request) async => _json(page([_song()]), request);
+      // A legacy bookmark has no evidence that its ID can leave the current account.
+      final current = await db.getCurrentlySelectedServer();
+      expect((await openSaved()).catalogAccount?.accountId, current.accountId);
+      final listed = await catalog.getPublicPlaylistProgressively(_playlistId,
+          onProgress: (_) {}, isCurrent: () => true);
+      await MusicLibraryService.forProfile(db, db.profileId)
+          .save(MusicLibraryEntry.collection(listed, album: false));
+      final reopened = await openSaved();
+      expect(reopened.catalogAccount?.accountId, musicPrimary.accountId);
+      expect(await openSaved(), same(reopened));
+      final refresh = await openSaved(forceRefresh: true);
+      expect(refresh.catalogAccount?.accountId, musicPrimary.accountId);
+      expect(requests.map((request) => request.url.origin),
+          [current.url, musicPrimary.url, musicPrimary.url, musicPrimary.url]);
+      respond = (request) async => _json({
+            ...page([_song()]),
+            'isListed': false
+          }, request);
+      await expectLater(openSaved(forceRefresh: true),
+          throwsA(isA<MusicPlaylistAccessChanged>()));
+      final library = MusicLibraryService.forProfile(db, db.profileId);
+      final persisted =
+          MusicLibraryEntry.tryParse(library.entries.single.toJson())!;
+      expect(persisted.isListed, isFalse);
+      expect(persisted.watchSource?.accountId, musicPrimary.accountId);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice:
+                  InstanceActivityPreferences.choiceId(musicBackup)));
+      requests.clear();
+      // A stale public result, the persisted bookmark and the plain link may
+      // only retry against the account that returned the private playlist.
+      await expectLater(
+          catalog.getPublicPlaylistProgressively(_playlistId,
+              onProgress: (_) {}, isCurrent: () => true),
+          throwsA(isA<MusicPlaylistAccessChanged>()));
+      expect((await openSaved()).isListed, isFalse);
+      expect((await catalog.getPlaylist(_playlistId)).catalogAccount?.accountId,
+          musicPrimary.accountId);
+      expect(requests.map((request) => request.url.origin),
+          [musicPrimary.url, musicPrimary.url, musicPrimary.url]);
+
+      // Restore the stored bookmark into a fresh database and catalog. No
+      // in-process restriction or playlist cache carries into this reopen.
+      final settings = db.getSettings(musicLibrarySettingName)!;
+      await db.close();
+      db = await SembastSqfDb.createInMemory();
+      await db.upsertServer(current);
+      await setMusicSource();
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice:
+                  InstanceActivityPreferences.choiceId(musicBackup)));
+      await db.saveSetting(settings);
+      catalog = InvidiousMusicCatalogService(api: Service(httpClient: client));
+      expect((await openSaved()).catalogAccount?.accountId,
+          musicPrimary.accountId);
+      expect(requests.last.url.origin, musicPrimary.url);
+      await db.deleteServerById(musicPrimary);
+      await expectLater(
+          openSaved(), throwsA(isA<MusicPlaylistAccessChanged>()));
+      expect(requests, hasLength(4));
+    });
+
+    test('only matching private playlist metadata revokes a public route',
+        () async {
+      await setMusicSource();
+      final library = MusicLibraryService.forProfile(db, db.profileId);
+      Future<MusicCollection> openPublic() =>
+          catalog.getPublicPlaylistProgressively(_playlistId,
+              onProgress: (_) {}, isCurrent: () => true);
+      respond = (request) async => _json({
+            ...page([_song()]),
+            'playlistId': 'PLother',
+            'isListed': false
+          }, request);
+      await expectLater(openPublic(), throwsA(isA<MusicCatalogException>()));
+      expect(library.restrictedPlaylistSource(_playlistId), isNull);
+      respond = (request) async => http.Response('{"error":"Forbidden"}', 403,
+          headers: {'content-type': 'application/json'}, request: request);
+      await expectLater(openPublic(), throwsA(isA<InvidiousServiceError>()));
+      expect(library.restrictedPlaylistSource(_playlistId), isNull);
+
+      respond = (request) async => _json({
+            ...page([_song(index: 1)], count: 2),
+            if (request.url.queryParameters['page'] == '2') 'isListed': false,
+          }, request);
+      await expectLater(
+          openPublic(), throwsA(isA<MusicPlaylistAccessChanged>()));
+      expect(library.restrictedPlaylistSource(_playlistId)?.accountId,
+          musicPrimary.accountId);
+    });
 
     test('a terminal empty page keeps a cold saved playlist playable',
         () async {

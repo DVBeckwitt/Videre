@@ -311,11 +311,10 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         _recommendations.eligibleMusic(_candidates.listeningHistory(limit: 12));
     // Progress ticks often update history without changing the displayed pool.
     // Do not rerank eighty candidates on every position notification.
+    Record identity(MusicTrack t) =>
+        (t.videoId, t.title, t.artists.join(', '), t.isListed, t.watchSource);
     if (listEquals(
-        current.map((t) => (t.videoId, t.title, t.artists.join(', '))).toList(),
-        _history
-            .map((t) => (t.videoId, t.title, t.artists.join(', ')))
-            .toList())) {
+        current.map(identity).toList(), _history.map(identity).toList())) {
       return;
     }
     _refresh();
@@ -620,7 +619,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     // The selected instance verifies the recordings before they enter a mix.
     _preparingMix = true;
     try {
-      final related = await musicCatalogService.getRelatedSongs(mix.seeds,
+      final related = await musicCatalogService.getRelatedToSongs(
+          [for (final id in mix.seeds) _mixCovers[id]!.toVideo()],
           isCurrent: current);
       if (!current()) return;
       final ranked =

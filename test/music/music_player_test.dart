@@ -61,6 +61,7 @@ import 'package:clipious/music/views/components/music_player_scrubber.dart';
 import 'package:clipious/music/views/components/music_word_timed_lyric_line.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
@@ -176,6 +177,7 @@ class _ReleasePlaybackService extends Service {
 
 class _QueuePreparationService extends Service {
   final speculative = <String>[];
+  final preparationAccounts = <String>[];
   final foreground = <String>[];
   bool openingAvailable = false;
 
@@ -186,7 +188,8 @@ class _QueuePreparationService extends Service {
         formatStreams: const [],
         adaptiveFormats: [
           AdaptiveFormat.fromJson({
-            'url': '${server.url}/videoplayback?id=$id',
+            'url':
+                '${server.url}/videoplayback?id=$id&attempt=${speculative.length}',
             'itag': '140',
             'type': 'audio/mp4',
             'clen': '3000000',
@@ -203,6 +206,20 @@ class _QueuePreparationService extends Service {
       VideoLoadObserver? observer,
       Future<void> Function() beforeRequest) async {
     await beforeRequest();
+    return _opening(id, server);
+  }
+
+  @override
+  Future<Video> getActivityVideo(String id, ActivityInstanceRoute route,
+      {void Function(BackendPlayback)? onBackendRequest,
+      VideoLoadObserver? loadObserver}) async {
+    return _opening(id, route.primary).copyWith(
+        playbackConnection:
+            BackendPlayback(route.primary, activityRoute: route));
+  }
+
+  Video _opening(String id, Server server) {
+    preparationAccounts.add(server.accountId);
     speculative.add(id);
     if (!openingAvailable) throw StateError('Opening request failed');
     return _resolvedSong(id, server);
@@ -5636,7 +5653,11 @@ void main() {
       for (final entry in {
         MusicPreparationStatus.buffered: 'Start buffered',
         MusicPreparationStatus.offline: 'Available offline',
+        MusicPreparationStatus.waitingForInstance:
+            'Waiting for the instance to allow another attempt',
         MusicPreparationStatus.failed: 'Preparation failed',
+        MusicPreparationStatus.openingFailed:
+            'Couldn’t buffer the start of this song',
       }.entries) {
         player.preparation.value = {next.videoId: entry.key};
         await tester.pump();
@@ -5676,9 +5697,18 @@ void main() {
       service = catalog;
       const proxy = MethodChannel('videre/proxy');
       final messenger = tester.binding.defaultBinaryMessenger;
+      const profileServer = Server(url: 'https://inv.example', inUse: true);
+      const musicServer = Server(id: 'music', url: 'https://music.example');
+      final separateAccount = control == 'queue options';
+      final owner = separateAccount ? musicServer : profileServer;
+      final probes = <String>[];
       messenger.setMockMethodCallHandler(proxy, (call) async {
-        if (call.method == 'musicOpening' ||
-            call.method == 'warmMusicOpening') {
+        if (call.method == 'musicOpening') {
+          probes.add(call.arguments['accountId'] as String);
+          return 'missing';
+        }
+        if (call.method == 'warmMusicOpening') {
+          probes.add(call.arguments['playbackCache']['accountId'] as String);
           return 'missing';
         }
         throw MissingPluginException();
@@ -5703,24 +5733,40 @@ void main() {
       }
 
       final queuePlayer = (await tester.runAsync(() async {
-        const server = Server(url: 'https://inv.example', inUse: true);
-        await db.upsertServer(server);
+        await db.upsertServer(profileServer);
+        if (separateAccount) {
+          await db.upsertServer(musicServer);
+          await InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.music,
+              InstanceActivityPreference(
+                  primaryChoice:
+                      InstanceActivityPreferences.choiceId(musicServer)));
+        }
         await app.initState();
         await settings.setMusicQueuePrefetchCount(1);
         final queuePlayer = TestPlayerCubit(PlayerState.init(null), settings);
         queuePlayer.audioSession = await AudioSession.instance;
         app_main.mediaHandler = MediaHandler(queuePlayer);
         var buffered = false;
-        queuePlayer.awaitMusicStandby = (_) async => buffered = true;
+        String? expiredUrl;
+        queuePlayer.awaitMusicStandby = (entry) async {
+          // The first successful metadata response carries an expired stream
+          // URL. Retrying the same URL cannot produce buffered bytes.
+          final url = (entry as Video).adaptiveFormats!.single.url;
+          expect(Uri.parse(url).origin, owner.url);
+          expiredUrl ??= url;
+          return buffered = url != expiredUrl;
+        };
         queuePlayer.isMusicStandbyBuffered = (_) => buffered;
         queuePlayer.addAdjacentMusicListener(standbyChanged);
         await queuePlayer.playVideo([
           song.copyWith(
-            playbackConnection: BackendPlayback(server),
+            playbackConnection: BackendPlayback(profileServer),
             adaptiveFormats: const [],
             formatStreams: const [],
           ),
-          next,
+          next.copyWith(isListed: true),
           next.copyWith(videoId: 'distant'),
         ], audio: true);
         queuePlayer.setEvent(const MediaEvent(
@@ -5789,10 +5835,15 @@ void main() {
       expect(status(), MusicPreparationStatus.failed);
       catalog.openingAvailable = true;
       await pressPrepare();
+      expect(status(), MusicPreparationStatus.openingFailed);
+      await pressPrepare();
       expect(status(), MusicPreparationStatus.buffered);
       await pressPrepare();
       expect(status(), MusicPreparationStatus.buffered);
-      expect(catalog.speculative, List.filled(3, next.videoId));
+      expect(catalog.speculative, List.filled(4, next.videoId));
+      expect(catalog.preparationAccounts, List.filled(4, owner.accountId));
+      expect(probes, isNotEmpty);
+      expect(probes, everyElement(owner.accountId));
       expect(catalog.foreground, isEmpty);
       expect(statuses.value.keys, [next.videoId]);
       expect(queuePlayer.state.currentQueueId, song.videoId);

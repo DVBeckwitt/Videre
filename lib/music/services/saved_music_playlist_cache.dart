@@ -9,6 +9,7 @@ typedef _SavedPlaylistScopeKey = ({
   int sessionRevision,
   int proxyRevision,
   String connection,
+  bool knownPublic,
   _PlaylistGatewayIdentity? gateway,
 });
 

@@ -323,7 +323,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<List<MusicPlaylist>> findPlaylistsWithSongsInCommon(
       String playlistId, List<String> savedPlaylistIds,
-      {required bool Function() isCurrent}) async {
+      {WatchVideoAccount? catalogAccount,
+      required bool Function() isCurrent}) async {
     if (!isCurrent() || !isMusicPlaylistOverlapCandidate(playlistId)) {
       return const [];
     }
@@ -333,13 +334,50 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         .take(musicPlaylistOverlapCandidateLimit);
     if (candidates.isEmpty) return const [];
 
+    final origin = catalogAccount?.resolve(db);
+    if (catalogAccount != null && origin == null) return const [];
     return _inSession((api, server, checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
-      Future<Playlist?> publicPage(String id) async {
+      final library = MusicLibraryService.forProfile(db, server.profileId);
+      final destination = WatchVideoAccount.fromServer(server);
+      bool canRead(String id) {
+        if (library.restrictedPlaylistSource(id) != null) return false;
+        final bookmark = library.entries
+            .where((entry) =>
+                entry.kind == MusicLibraryKind.playlist && entry.id == id)
+            .firstOrNull;
+        if (bookmark == null) return catalogAccount == null;
+        if (bookmark.isListed == false) return false;
+        if (bookmark.watchSource case final binding?) {
+          return binding == destination;
+        }
+        return bookmark.isListed == true ||
+            db.getAccount(server.accountId)?.inUse == true;
+      }
+
+      if (library.restrictedPlaylistSource(playlistId) != null ||
+          !candidates.any(canRead)) {
+        return const <MusicPlaylist>[];
+      }
+      Future<Playlist?> publicPage(String id, {bool saved = false}) async {
+        Future<void> checkPage() async {
+          await check();
+          if (library.restrictedPlaylistSource(playlistId) != null ||
+              saved && !canRead(id)) {
+            throw const MusicCatalogException(
+                'The music connection changed. Retry the request.');
+          }
+        }
+
         // A successful lookup can also resolve unlisted playlists. Require
         // explicit public visibility before using any membership or artwork.
-        final page = await api.getMusicPlaylistPage(id, 1, server, check);
-        await check();
+        final page = await api.getMusicPlaylistPage(id, 1, server, checkPage);
+        await checkPage();
+        if (page.playlistId == id &&
+            (page.isListed == false || page.type == invidiousPlaylist)) {
+          await library.restrictPlaylist(id, destination);
+          return null;
+        }
         return page.playlistId == id &&
                 page.type != invidiousPlaylist &&
                 page.isListed == true &&
@@ -365,8 +403,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       // Bounded first-page reads keep the shelf independent of normal
       // playlist loading. Each match still proves actual track membership.
       for (final (position, id) in candidates.indexed) {
+        if (!canRead(id)) continue;
         try {
-          final page = await publicPage(id);
+          final page = await publicPage(id, saved: true);
           if (page == null) continue;
           final tracks = visibleTracks(page).toList();
           final shared = tracks
@@ -396,7 +435,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       });
       await check();
       return [for (final match in matches) match.playlist];
-    }, sourceBound: true);
+    }, sourceBound: true, originatingAccount: origin);
   }
 
   @override
@@ -662,7 +701,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       case {'type': 'channel', 'authorId': final String id}
           when _channelId.hasMatch(id):
         return (MusicCatalogSearchType.artists, id);
-      case {'type': 'playlist', 'playlistId': final String rawId}:
+      case {'type': 'playlist', 'playlistId': final String rawId}
+          when row['isListed'] != false:
         final id = rawId.startsWith('VL') ? rawId.substring(2) : rawId;
         if (validMusicAlbumPlaylistId(id) != null) {
           return (MusicCatalogSearchType.albums, id);
@@ -743,53 +783,73 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getRelatedSongs(Iterable<String> seedIds,
           {bool Function()? isCurrent}) =>
-      _getRelatedSongs(seedIds, isCurrent: isCurrent);
+      _getRelatedSongs(seedIds.map((id) => Video(videoId: id)),
+          isCurrent: isCurrent);
 
   @override
   Future<List<MusicTrack>> getSongRadioRelatedSongs(String seedId,
           {required bool Function() isCurrent,
           required void Function() onInstanceFailure}) =>
-      _getRelatedSongs([seedId],
+      _getRelatedSongs([Video(videoId: seedId)],
           isCurrent: isCurrent, onAccessRejection: onInstanceFailure);
 
   @override
+  Future<List<MusicTrack>> getRelatedToSongs(Iterable<Video> seeds,
+          {required bool Function() isCurrent}) =>
+      _getRelatedSongs(seeds, isCurrent: isCurrent);
+
+  @override
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
-      {required bool Function() isCurrent,
-      void Function()? onInstanceFailure}) {
-    final source = seed.watchSource;
+          {required bool Function() isCurrent,
+          void Function()? onInstanceFailure}) =>
+      _getRelatedSongs([seed],
+          isCurrent: isCurrent, onAccessRejection: onInstanceFailure);
+
+  Future<List<MusicTrack>> _getRelatedSongs(Iterable<Video> seeds,
+      {bool Function()? isCurrent, void Function()? onAccessRejection}) async {
+    final recordings = <String, Video>{};
+    for (final seed in seeds) {
+      if (_videoId.hasMatch(seed.videoId)) {
+        recordings.putIfAbsent(seed.videoId, () => seed);
+      }
+      if (recordings.length == 3) break;
+    }
+    if (recordings.isEmpty) return const [];
+    _requireCurrentDiscovery(isCurrent);
+    // A recommendation batch has one destination. Public seeds can use the
+    // Music primary. An account-bound seed may only accompany its own group.
+    final first = recordings.values.firstWhere((song) => song.canRoutePublicly,
+        orElse: () => recordings.values.first);
+    final source = first.watchSource;
     final account = source?.resolve(db);
     if (source != null && account == null) {
       throw const MusicCatalogException('The music source is unavailable.');
     }
-    return _getRelatedSongs([seed.videoId],
-        isCurrent: isCurrent,
-        onAccessRejection: onInstanceFailure,
-        publicSeed: seed.canRoutePublicly,
-        originatingAccount: account);
-  }
-
-  Future<List<MusicTrack>> _getRelatedSongs(Iterable<String> seedIds,
-      {bool Function()? isCurrent,
-      void Function()? onAccessRejection,
-      bool publicSeed = false,
-      Server? originatingAccount}) async {
-    final seeds = <String>{};
-    for (final id in seedIds) {
-      if (_videoId.hasMatch(id)) seeds.add(id);
-      if (seeds.length == 3) break;
-    }
-    if (seeds.isEmpty) return const [];
-    _requireCurrentDiscovery(isCurrent);
     return _inSession((api, server, checkSession) async {
-      Future<void> check() => _checkDiscovery(checkSession, isCurrent);
+      final destination = WatchVideoAccount.fromServer(server);
+      bool admitted(Video song) =>
+          song.canRoutePublicly ||
+          (song.watchSource != null
+              ? song.watchSource == destination
+              : db.getAccount(server.accountId)?.inUse == true);
+      final batch = recordings.values.where(admitted).toList();
+      Future<void> check() async {
+        await _checkDiscovery(checkSession, isCurrent);
+        if (!batch.every(admitted)) {
+          throw const MusicCatalogException(
+              'The music connection changed. Retry the request.');
+        }
+      }
+
+      final excluded = recordings.keys.toSet();
       final lanes = <List<String>>[];
       var seedFailures = 0;
-      for (final seed in seeds) {
+      for (final song in batch) {
         await check();
         try {
-          final video =
-              await _discoveryVideo(api, server, seed, isCurrent, check);
-          lanes.add(_relatedLane(video, excluding: seeds));
+          final video = await _discoveryVideo(
+              api, server, song.videoId, isCurrent, check);
+          lanes.add(_relatedLane(video, excluding: excluded));
         } catch (error) {
           await check();
           if (musicDiscoveryMustStop(error) ||
@@ -804,7 +864,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       return _inspectDiscoverySongs(
           api, server, _interleaveDiscoveryLanes(lanes), check, isCurrent,
           seedFailures: seedFailures, onAccessRejection: onAccessRejection);
-    }, sourceBound: !publicSeed, originatingAccount: originatingAccount);
+    }, sourceBound: !first.canRoutePublicly, originatingAccount: account);
   }
 
   @override
@@ -1891,6 +1951,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           final playlistId = id.startsWith('VL') ? id.substring(2) : id;
           if (!_playlistId.hasMatch(playlistId) ||
               playlistId.startsWith('RD') ||
+              entry['isListed'] == false ||
+              entry['type'] == invidiousPlaylist ||
               title.trim().isEmpty ||
               !seen.add(playlistId)) {
             continue;
@@ -1990,7 +2052,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     if (!_playlistId.hasMatch(playlistId)) {
       throw const MusicCatalogException('Invalid music playlist.');
     }
-    return _inSession((api, server, checkSession) async {
+    return _inPlaylistSession(playlistId, knownPublic,
+        (api, server, checkSession) async {
       Future<void> check() async {
         await checkSession();
         if (isCurrent?.call() == false) {
@@ -2001,7 +2064,37 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       return (await _fetchPlaylist(playlistId, api, server, check,
               onProgress: onProgress, knownPublic: knownPublic))
           .collection;
-    }, sourceBound: !knownPublic);
+    });
+  }
+
+  Future<MusicCollection> _inPlaylistSession(
+      String id,
+      bool knownPublic,
+      Future<MusicCollection> Function(Service, Server, Future<void> Function())
+          load) {
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    final restricted = library.restrictedPlaylistSource(id);
+    final origin = restricted?.resolve(db);
+    if (restricted != null && origin == null) {
+      throw const MusicPlaylistAccessChanged();
+    }
+    return _inSession((api, server, checkSession) async {
+      final selected = WatchVideoAccount.fromServer(server);
+      Future<void> check() async {
+        await checkSession();
+        final latest = library.restrictedPlaylistSource(id);
+        if (latest != null && latest != selected) {
+          throw const MusicPlaylistAccessChanged();
+        }
+      }
+
+      await check();
+      final result = await load(api, server, check);
+      await check();
+      return result;
+    },
+        sourceBound: restricted != null || !knownPublic,
+        originatingAccount: origin);
   }
 
   @override
@@ -2014,6 +2107,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       return getPlaylistProgressively(id,
           onProgress: onProgress, isCurrent: isCurrent);
     }
+    final knownPublic = MusicLibraryService.forProfile(db, db.profileId)
+        .entries
+        .any((entry) =>
+            entry.kind == MusicLibraryKind.playlist &&
+            entry.id == playlistId &&
+            entry.isListed == true);
 
     void checkCaller() {
       if (!isCurrent()) {
@@ -2022,7 +2121,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
 
     checkCaller();
-    return _inSession((api, server, checkSession) async {
+    return _inPlaylistSession(playlistId, knownPublic,
+        (api, server, checkSession) async {
       final owner = db;
       final proxyRevision = NetworkProxy.instance.revision;
       final revision = api.sessionRevision;
@@ -2045,6 +2145,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         sessionRevision: revision,
         proxyRevision: proxyRevision,
         connection: _playlistConnection(server),
+        knownPublic: knownPublic,
         gateway: gateway,
       );
       final scope = _savedPlaylists;
@@ -2056,7 +2157,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         return (await _fetchPlaylist(playlistId, api, server, () async {
           await checkSession();
           checkCaller();
-        }, onProgress: onProgress))
+        }, onProgress: onProgress, knownPublic: knownPublic))
             .collection;
       }
 
@@ -2103,8 +2204,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       if (previous == null) pending.observers.add(progress);
       try {
         if (pending.result == null) {
-          pending.result = _refreshSavedPlaylist(
-              playlistId, api, server, check, cache, entry, pending);
+          pending.result = _refreshSavedPlaylist(playlistId, api, server, check,
+              cache, entry, pending, knownPublic);
         } else if (previous == null && pending.prefix != null) {
           progress(pending.prefix!);
         }
@@ -2115,7 +2216,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       } finally {
         pending.observers.remove(progress);
       }
-    }, sourceBound: true);
+    });
   }
 
   Future<MusicCollection> _refreshSavedPlaylist(
@@ -2125,10 +2226,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       Future<void> Function() check,
       _SavedPlaylistScope cache,
       _SavedPlaylistEntry entry,
-      _SavedPlaylistRequest request) async {
+      _SavedPlaylistRequest request,
+      bool knownPublic) async {
     final replacingSnapshot = entry.snapshot != null;
     try {
       final result = await _fetchPlaylist(id, api, server, check,
+          knownPublic: knownPublic,
           requireComplete: replacingSnapshot,
           onProgress: request.publish, onFirstPage: (page) {
         if (replacingSnapshot &&
@@ -2178,15 +2281,28 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           videoCount: mix.videoCount,
           updated: mix.updated,
           catalogAccount: WatchVideoAccount.fromServer(server),
+          isListed: knownPublic ? true : null,
         ),
         cacheable: false
       );
     }
     final first = await api.getMusicPlaylistPage(playlistId, 1, server, check);
-    final sourceBound =
-        first.isListed == false || first.type == invidiousPlaylist;
-    if (knownPublic && sourceBound) {
-      throw const MusicPlaylistAccessChanged();
+    bool sourceOnly(Playlist page) =>
+        page.isListed == false || page.type == invidiousPlaylist;
+    final sourceBound = sourceOnly(first);
+    Future<void> restrictSource() async {
+      await check();
+      await MusicLibraryService.forProfile(db, server.profileId)
+          .restrictPlaylist(playlistId, WatchVideoAccount.fromServer(server));
+    }
+
+    if (first.playlistId != playlistId) {
+      throw const MusicCatalogException(
+          'The server returned another playlist.');
+    }
+    if (sourceBound) {
+      await restrictSource();
+      if (knownPublic) throw const MusicPlaylistAccessChanged();
     }
     if (onFirstPage != null) {
       await check();
@@ -2219,13 +2335,22 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           updated: first.updated,
           loadingComplete: complete,
           catalogAccount: WatchVideoAccount.fromServer(server),
-          isListed: sourceBound ? false : first.isListed,
+          isListed: sourceBound
+              ? false
+              : first.isListed ?? (knownPublic ? true : null),
         );
 
     for (var pageNumber = 1;
         pageNumber <= _maximumPlaylistPages;
         pageNumber++) {
       await check();
+      if (pageNumber > 1 &&
+          page.playlistId == playlistId &&
+          !sourceBound &&
+          sourceOnly(page)) {
+        await restrictSource();
+        throw const MusicPlaylistAccessChanged();
+      }
       if (page.playlistId != playlistId ||
           page.videoCount != first.videoCount) {
         throw const MusicCatalogException(

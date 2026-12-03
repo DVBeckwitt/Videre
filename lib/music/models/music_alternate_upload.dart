@@ -65,6 +65,12 @@ MusicAlternateUploadStatus classifyMusicAlternateFailure(Object failure) {
   return MusicAlternateUploadStatus.instanceUnavailable;
 }
 
+/// Identifies the recording used for playback positions and timed segments.
+String musicTimelineId(Video video) => switch (video.playbackSourceId) {
+      MusicAlternateUpload(:final upload) => upload.videoId,
+      _ => video.videoId,
+    };
+
 /// Ephemeral transport identity. Queue/library actions continue to refer to
 /// the original occurrence, while the decoder and timed data use [upload].
 class MusicAlternateUpload {

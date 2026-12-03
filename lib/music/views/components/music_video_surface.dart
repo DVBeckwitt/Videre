@@ -161,6 +161,7 @@ class _SongVideoTexture extends StatefulWidget {
 
 class _SongVideoTextureState extends State<_SongVideoTexture>
     with WidgetsBindingObserver {
+  static const _driftTolerance = Duration(milliseconds: 70);
   final _platform = river.initializedVideoPlayerPlatform;
   late final PlayerCubit _player;
   Future<int?>? _allocation;
@@ -176,6 +177,7 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
   bool _dirty = false;
   bool _seek = false;
   bool _newSample = false;
+  int _timelineRevision = 0;
   MediaCommand? _lastCommand;
   MediaEvent? _lastEvent;
   bool _playing = false;
@@ -249,7 +251,16 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
       // Starting at zero and seeking after READY forces a second round of
       // buffering, particularly expensive over a proxied range request.
       final source = widget.source;
-      final position = _videoPosition(_clock.elapsed);
+      final revision = _timelineRevision;
+      // Opening the surface between seek-bar updates must not start its picture
+      // at the previous tick. A slow clock must not hold up the video request.
+      final song = await _player.runtimeAudioDecoder
+          ?.sampleMusicVideoPosition()
+          .timeout(const Duration(milliseconds: 32), onTimeout: () => null);
+      if (!_active) return;
+      final position = song != null && revision == _timelineRevision
+          ? song + widget.offset
+          : _videoPosition(_clock.elapsed);
       _beforeStart = position.isNegative;
       await _platform.setDataSource(
           texture,
@@ -291,6 +302,7 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
         _timeout = null;
         _scheduleSync();
       case river.VideoEventType.bufferingStart:
+        _timelineRevision++;
         _watchBuffering();
         _resetVideoSamples();
         if (!_buffering) setState(() => _buffering = true);
@@ -307,6 +319,7 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
   }
 
   void _scheduleSync({bool seek = false}) {
+    if (seek) _timelineRevision++;
     _seek |= seek;
     _dirty = true;
     if (!_syncing && _active && _size != null) unawaited(_sync());
@@ -343,10 +356,14 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
     _audioPosition = moved || seekTo != null ? position : _songPosition(now);
     _sampleTime = now;
     _reportedPosition = position;
-    _audioRate = state.speed;
     final status = _player.playbackStatus;
-    _audioRunning = state.isPlaying &&
+    final running = state.isPlaying &&
         (status == MediaState.playing || status == MediaState.ready);
+    if (_audioRunning != running || _audioRate != state.speed) {
+      _timelineRevision++;
+    }
+    _audioRunning = running;
+    _audioRate = state.speed;
     _newSample |= moved && seekTo == null;
   }
 
@@ -395,37 +412,61 @@ class _SongVideoTextureState extends State<_SongVideoTexture>
           }
           if (!_active) return;
         }
-        // READY after a seek does not advance either clock. Only compare on a
-        // fresh song sample, once the native renderer has had time to move.
-        if (newSample &&
-            !requestedSeek &&
+        // The song can pause before the picture becomes ready. Align its
+        // still frame too, without starting either decoder.
+        final alignStillFrame = !_audioRunning && !beforeStart && !atEnd;
+        if (!requestedSeek &&
             !crossedBoundary &&
             !_buffering &&
-            _playing) {
-          final actual = await _platform.getPosition(texture);
+            (alignStillFrame || (newSample && _playing))) {
+          final revision = _timelineRevision;
+          final requestTime = _clock.elapsed;
+          final firstTarget =
+              _boundedVideoPosition(_videoPosition(requestTime));
+          final (actual, song) = await (
+            _platform.getPosition(texture),
+            _player.runtimeAudioDecoder?.sampleMusicVideoPosition() ??
+                Future<Duration?>.value(),
+          ).wait;
           if (!_active) return;
-          if (_dirty || _buffering) continue;
-          final previous = _lastVideoSample;
-          _lastVideoSample = actual;
-          _movingSamples =
-              previous != null && actual > previous ? _movingSamples + 1 : 0;
+          if (revision != _timelineRevision || _buffering) continue;
           final now = _clock.elapsed;
-          final target = _boundedVideoPosition(_videoPosition(now));
-          final drift = target - actual;
-          if (_movingSamples >= 3 &&
-              now >= _nextHardCorrection &&
-              drift.abs() >= const Duration(seconds: 3)) {
-            _resetVideoSamples();
-            _nextHardCorrection = now + const Duration(seconds: 12);
-            await _platform.seekTo(texture, target);
-            if (!_active) return;
-          } else if (_movingSamples > 0) {
-            // Trim small steady differences without flushing Media3's buffers.
-            _rateAdjustment = drift.abs() < const Duration(milliseconds: 300)
-                ? 1
-                : drift.isNegative
-                    ? 0.95
-                    : 1.05;
+          final range = (now - requestTime) * _audioRate;
+          final target = _boundedVideoPosition(
+              song == null ? _videoPosition(now) : song + widget.offset);
+          if (alignStillFrame) {
+            if ((target - actual).abs() >= _driftTolerance) {
+              await _platform.seekTo(texture, target);
+              if (!_active) return;
+            }
+          } else {
+            final previous = _lastVideoSample;
+            _lastVideoSample = actual;
+            _movingSamples =
+                previous != null && actual > previous ? _movingSamples + 1 : 0;
+            // Android samples somewhere between the request and its reply. New
+            // audio progress in that interval is normal. Correct only the skew
+            // that exists even at the nearer end of the interval.
+            final earliest = song == null ? firstTarget : target - range;
+            final latest = song == null ? target : target + range;
+            final drift = actual < earliest
+                ? earliest - actual
+                : actual > latest
+                    ? latest - actual
+                    : Duration.zero;
+            if (_movingSamples >= 3 &&
+                now >= _nextHardCorrection &&
+                drift.abs() >= const Duration(seconds: 3)) {
+              _resetVideoSamples();
+              _nextHardCorrection = now + const Duration(seconds: 12);
+              await _platform.seekTo(texture, target);
+              if (!_active) return;
+            } else if (_movingSamples > 0) {
+              // Trim small steady differences without flushing Media3's buffers.
+              _rateAdjustment = drift.abs() < _driftTolerance
+                  ? 1
+                  : 1 + (drift.inMicroseconds / 2000000).clamp(-0.15, 0.15);
+            }
           }
         }
         final speed = _audioRate * _rateAdjustment;

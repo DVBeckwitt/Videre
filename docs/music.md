@@ -321,7 +321,9 @@ If the instance is down or asks Videre to wait, the queue waits with it.
 
 In **Queue**, choose **Prepare upcoming songs** to check the upcoming window.
 If a song fails, open its row menu and choose **Retry preparation**.
-If the instance asks Videre to wait, retry respects that delay.
+If the opening fails to buffer, retry requests a fresh stream URL. If the
+instance asks Videre to wait, preparation resumes after its retry delay.
+You can still play a song normally when its opening could not be buffered.
 **Start buffered** means its opening is ready and playback may need the
 network to continue. **Available offline** means the full recording is
 available locally. The playback cache can evict prepared audio as it fills.

@@ -5,17 +5,20 @@ import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 class MusicPlaylistOverlapShelf extends StatefulWidget {
   final String playlistId;
+  final WatchVideoAccount? catalogAccount;
   final ValueChanged<String> onOpen;
 
   const MusicPlaylistOverlapShelf({
     super.key,
     required this.playlistId,
+    this.catalogAccount,
     required this.onOpen,
   });
 
@@ -47,6 +50,7 @@ class _MusicPlaylistOverlapShelfState extends State<MusicPlaylistOverlapShelf> {
     final candidates = _session.library.entries
         .where((entry) =>
             entry.kind == MusicLibraryKind.playlist &&
+            entry.isListed != false &&
             entry.id != widget.playlistId &&
             isMusicPlaylistOverlapCandidate(entry.id))
         .map((entry) => entry.id)
@@ -59,6 +63,7 @@ class _MusicPlaylistOverlapShelfState extends State<MusicPlaylistOverlapShelf> {
           ? null
           : musicCatalogService.findPlaylistsWithSongsInCommon(
               widget.playlistId, candidates,
+              catalogAccount: widget.catalogAccount,
               isCurrent: () =>
                   mounted &&
                   _session.isCurrent &&

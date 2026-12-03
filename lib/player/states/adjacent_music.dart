@@ -5,6 +5,7 @@ class _AdjacentSong {
   Future<IdedVideo?>? preparation;
   IdedVideo? source;
   Uri? preparedOpening;
+  bool refreshOpening = false;
   bool stage = false;
   bool speculativeMetadata = false;
   (String, String)? verifiedDownload;
@@ -179,6 +180,24 @@ class _AdjacentMusicPreparation {
         recentlyFailed: service.backendHealth.hasRecentInstanceStartupFailure);
   }
 
+  Future<Video?> _downloadedOpening(Video entry, IDbClient database,
+      ActivityInstanceRoute activity, bool Function() current) async {
+    bool admitted() => current() && activity.isCurrentPrimary();
+    final saved = await prepareDownloadedPlaybackVideo(
+        database: database,
+        video: entry,
+        server: activity.primary,
+        requireSelectedAccount: !activity.requiresScopedPlayback,
+        audioOnly: true,
+        isCurrent: admitted);
+    if (saved == null || !admitted()) return null;
+    return activity.requiresScopedPlayback
+        ? saved.copyWith(
+            playbackConnection:
+                BackendPlayback(activity.primary, activityRoute: activity))
+        : saved;
+  }
+
   bool _hasCurrentRetryLimit(BackendPlayback route, IDbClient database) =>
       route.server.backendSelector?.automaticFallback != true ||
       route.backendRetryLimit ==
@@ -236,12 +255,7 @@ class _AdjacentMusicPreparation {
         // candidate before asking this method for a remote rendition.
         final saved = token != null
             ? null
-            : await prepareDownloadedPlaybackVideo(
-                database: database,
-                video: entry,
-                server: selected,
-                audioOnly: true,
-                isCurrent: current);
+            : await _downloadedOpening(entry, database, activity, current);
         if (!current()) return null;
         if (saved != null) {
           resolved = saved;
@@ -264,7 +278,8 @@ class _AdjacentMusicPreparation {
           };
           final connection =
               cached.playbackConnection ?? cached.backendPlayback;
-          final video = !cached.downloadPlaybackOnly &&
+          final video = !song.refreshOpening &&
+                  !cached.downloadPlaybackOnly &&
                   cached.adaptiveFormats != null &&
                   (cached.formatStreams != null ||
                       cached.playbackSourceId is MusicAlternateUpload) &&
@@ -320,6 +335,7 @@ class _AdjacentMusicPreparation {
       }
       if (!current()) return null;
       song.source = resolved;
+      song.refreshOpening = false;
       song.stage = token == null;
       _publish();
       return resolved;

@@ -1520,7 +1520,8 @@ void main() {
         expect(CachedMusicPlayback.of(queue.state.currentlyPlaying), isNotNull);
         if (rollsBack) {
           expect(incoming.playedTracks, [digest, digest]);
-          expect(incoming.playPositions.last, Duration.zero);
+          expect(incoming.playPositions.last,
+              greaterThanOrEqualTo(const Duration(seconds: 6)));
         } else {
           expect(incoming.seeks.skip(previousSeeks), isEmpty);
           expect(incoming.playedTracks, [digest]);
@@ -1650,6 +1651,8 @@ void main() {
 
       await incoming.report(
           ProcessingStateMessage.ready, const Duration(milliseconds: 500));
+      await _until(() => incoming.lastNativePositionMs >= 500,
+          'The incoming decoder confirmed the audible half second');
       if (outgoingBuffers) {
         await outgoing.report(
             ProcessingStateMessage.buffering, const Duration(seconds: 115));
@@ -1681,7 +1684,9 @@ void main() {
       await _until(() => outgoing.disposed && !audio.state.loading,
           'The next song starts normally at the handoff');
       expect(incoming.playedTracks, ['next', 'next']);
-      expect(incoming.playPositions.last, Duration.zero);
+      expect(incoming.playPositions.last,
+          greaterThanOrEqualTo(const Duration(milliseconds: 500)));
+      expect(incoming.playPositions.last, lessThan(const Duration(seconds: 1)));
       expect(incoming.volume, 1);
     });
   }
@@ -1860,6 +1865,133 @@ void main() {
     expect(outgoing.seeks.last, const Duration(seconds: 20));
     expect(player.state.currentQueueId, current.queueEntryId);
   });
+
+  for (final interruption in [
+    'pause',
+    'duck',
+    'focus loss',
+    'pause then focus loss'
+  ]) {
+    test('resuming after $interruption does not replay an audible crossfade',
+        () async {
+      final (outgoing, incoming) =
+          await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 115));
+      await _until(() => incoming.volume > 0 && outgoing.volume < 1,
+          'The opening of the next song is audible');
+      const heard = Duration(seconds: 4);
+      await incoming.report(ProcessingStateMessage.ready, heard);
+      await _until(() => incoming.lastNativePositionMs >= heard.inMilliseconds,
+          'Four seconds of the successor reached the native playhead');
+      final previousSeeks = incoming.seeks.length;
+      final focus = interruption == 'duck'
+          ? AudioInterruptionType.duck
+          : AudioInterruptionType.pause;
+      final paused = interruption.startsWith('pause');
+      if (paused) {
+        audio.pause();
+      } else {
+        audio.handleAudioInterruption(AudioInterruptionEvent(true, focus));
+      }
+      await _until(() => incoming.disposed || !incoming.playing,
+          'The interrupted standby stops');
+      if (interruption == 'pause then focus loss') {
+        audio.handleAudioInterruption(AudioInterruptionEvent(true, focus));
+        await _until(() => incoming.disposed,
+            'Android focus loss retires even an already paused overlap');
+        audio.handleAudioInterruption(AudioInterruptionEvent(false, focus));
+      }
+      if (paused) {
+        audio.play();
+      } else {
+        audio.handleAudioInterruption(AudioInterruptionEvent(false, focus));
+      }
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 116));
+      await Future<void>.delayed(const Duration(milliseconds: 500));
+      expect(
+          loaded('next').expand((decoder) => decoder.playedTracks), ['next']);
+      expect(outgoing.volume, 1);
+      await outgoing.report(
+          ProcessingStateMessage.completed, const Duration(minutes: 2));
+      await _until(
+          () => player.events.any((e) => e.state == MediaState.completed),
+          'The current song reached EOF');
+      selectNext(automatic: true);
+      await _until(() => loaded('next').any((d) => !d.disposed && d.playing),
+          'The next song begins at its turn');
+      final mounted =
+          loaded('next').singleWhere((d) => !d.disposed && d.playing);
+      expect(mounted.playPositions.last, greaterThanOrEqualTo(heard));
+      expect(mounted.playPositions.last,
+          lessThan(heard + const Duration(seconds: 1)));
+      if (!interruption.contains('focus loss')) {
+        expect(mounted, same(incoming));
+        expect(incoming.seeks.skip(previousSeeks), isEmpty,
+            reason:
+                'Seeking flushes decoded samples still in the paused audio output');
+        expect(incoming.loads, ['next']);
+      }
+    });
+  }
+
+  for (final action in [
+    'cold handoff',
+    'manual selection',
+    'duplicate queue occurrence',
+    'seek within outgoing tail',
+    'explicit incoming position',
+  ]) {
+    test('interrupted crossfade uses the correct position for $action',
+        () async {
+      final (outgoing, incoming) =
+          await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 115));
+      await _until(() => incoming.volume > 0 && outgoing.volume < 1,
+          'The successor is audible');
+      const heard = Duration(seconds: 4);
+      await incoming.report(ProcessingStateMessage.ready, heard);
+      await _until(() => incoming.lastNativePositionMs >= heard.inMilliseconds,
+          'Native progress confirms the heard opening');
+      audio.pause();
+      await _until(
+          () => !incoming.playing && !outgoing.playing, 'Both decoders paused');
+      if (action == 'cold handoff') {
+        player.publish([]);
+        await _until(() => incoming.disposed, 'The preloader was evicted');
+      }
+      if (action == 'duplicate queue occurrence') {
+        next = next.copyWith(queueEntryId: 'other-occurrence');
+        player.automaticMusicSuccessor = next;
+      } else if (action == 'seek within outgoing tail') {
+        audio.seek(const Duration(seconds: 118));
+      }
+      audio.play();
+      await outgoing.report(
+          ProcessingStateMessage.completed, const Duration(minutes: 2));
+      await _until(
+          () => player.events.any((e) => e.state == MediaState.completed),
+          'The original item completed');
+      final start = action == 'explicit incoming position'
+          ? const Duration(seconds: 12)
+          : Duration.zero;
+      selectNext(automatic: action != 'manual selection', startAt: start);
+      await _until(() => loaded('next').any((d) => !d.disposed && d.playing),
+          'A foreground decoder started the selected occurrence');
+      final position = loaded('next')
+          .singleWhere((d) => !d.disposed && d.playing)
+          .playPositions
+          .last;
+      if (action == 'cold handoff') {
+        expect(position, greaterThanOrEqualTo(heard));
+        expect(position, lessThan(heard + const Duration(seconds: 1)));
+      } else {
+        expect(position, start);
+      }
+    });
+  }
 
   test('audio focus loss stops the overlapping song', () async {
     final (outgoing, incoming) = await overlap();

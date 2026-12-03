@@ -15,6 +15,7 @@ import '../../models/instance_activity_preferences.dart';
 import '../components/instance_playback_recovery.dart';
 import '../components/saved_account_setting.dart' show savedAccountLabel;
 import '../components/saved_instance_navigation.dart';
+import '../components/unsaved_settings_guard.dart';
 
 final _remoteSelect = <ShortcutActivator, Intent>{
   for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
@@ -80,6 +81,11 @@ class _InstancesPageState extends State<_InstancesPage> {
       mounted &&
       identical(db, _database) &&
       _database.profileId == _owner.profileId;
+
+  bool get _changed =>
+      widget.activity != null &&
+      (_primary != _initial.primaryChoice ||
+          !listEquals(_initial.backups, _backups));
 
   AppLocalizations get _locals => AppLocalizations.of(context)!;
 
@@ -487,9 +493,8 @@ class _InstancesPageState extends State<_InstancesPage> {
     final available = _availableBackups(activity, accounts, first, _backups);
     final valid =
         (_primary == null || first != null) && available.every((item) => item);
-    final changed = _primary != _initial.primaryChoice ||
-        !listEquals(_initial.backups, _backups);
-    return Column(
+    final onSave = _changed && valid && !_saving ? _save : null;
+    final editor = Column(
       children: [
         if (_saving) const LinearProgressIndicator(),
         Expanded(
@@ -567,7 +572,7 @@ class _InstancesPageState extends State<_InstancesPage> {
               Align(
                 alignment: AlignmentDirectional.centerEnd,
                 child: FilledButton(
-                  onPressed: _saving || !changed || !valid ? null : _save,
+                  onPressed: onSave,
                   child: Text(_locals.save),
                 ),
               ),
@@ -576,6 +581,8 @@ class _InstancesPageState extends State<_InstancesPage> {
         ),
       ],
     );
+    return UnsavedSettingsGuard(
+        changed: _changed, saving: _saving, onSave: onSave, child: editor);
   }
 
   Widget _backupTile(
@@ -622,24 +629,30 @@ class _InstancesPageState extends State<_InstancesPage> {
   @override
   Widget build(BuildContext context) {
     final activity = widget.activity;
-    final page = PlayerModalBackHandler(
-      onBack: () => Navigator.of(context).maybePop(),
-      child: Shortcuts(
-        shortcuts: _remoteSelect,
-        child: PopScope(
-          canPop: !_saving,
-          child: Scaffold(
-            appBar: AppBar(
-              title: Text(activity == null
-                  ? _locals.instances
-                  : _activityLabel(activity)),
-            ),
-            body: SafeArea(
-              child: FutureBuilder<_Accounts>(
-                future: _accounts,
-                builder: (context, snapshot) {
-                  final data = snapshot.data;
-                  final content = switch (snapshot) {
+    final page = Shortcuts(
+      shortcuts: _remoteSelect,
+      child: Scaffold(
+        appBar: AppBar(
+          title: Text(
+              activity == null ? _locals.instances : _activityLabel(activity)),
+        ),
+        body: SafeArea(
+          child: FutureBuilder<_Accounts>(
+            future: _accounts,
+            builder: (context, snapshot) {
+              final data = snapshot.data;
+              final Widget content;
+              if (activity != null &&
+                  data != null &&
+                  _current &&
+                  !snapshot.hasError) {
+                content = _editor(data, activity);
+              } else {
+                content = UnsavedSettingsGuard(
+                  changed: _current && _changed,
+                  saving: _saving,
+                  onSave: null,
+                  child: switch (snapshot) {
                     _ when !_current || snapshot.hasError => Center(
                         child: FilledButton(
                           autofocus: widget.television,
@@ -650,16 +663,12 @@ class _InstancesPageState extends State<_InstancesPage> {
                     _ when data == null => const Center(
                         child: MotionLoadingIndicator(
                             child: CircularProgressIndicator())),
-                    _ => activity == null
-                        ? _overview(data)
-                        : _editor(data, activity),
-                  };
-                  return widget.television
-                      ? TvOverscan(child: content)
-                      : content;
-                },
-              ),
-            ),
+                    _ => _overview(data),
+                  },
+                );
+              }
+              return widget.television ? TvOverscan(child: content) : content;
+            },
           ),
         ),
       ),

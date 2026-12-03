@@ -465,6 +465,9 @@ class RecommendationCandidates {
         genre: video.genre,
         liveNow: video.liveNow,
         isUpcoming: video.isUpcoming,
+        isListed:
+            video.hasRestrictedDownloadVisibility ? false : video.isListed,
+        watchSource: video.watchSource,
         filtered: video.filtered,
         filterHide: video.filterHide,
         videoThumbnails: video.videoThumbnails,
@@ -494,6 +497,8 @@ class RecommendationCandidates {
       albumPlaylistId: metadata?.albumPlaylistId,
       durationSeconds: video.lengthSeconds,
       isArtTrack: metadata?.isArtTrack ?? false,
+      isListed: video.isListed,
+      watchSource: video.watchSource,
       thumbnails: savedCovers ?? covers,
       videoThumbnails: video.videoThumbnails,
     );

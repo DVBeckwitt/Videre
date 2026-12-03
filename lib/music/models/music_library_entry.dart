@@ -148,6 +148,7 @@ class MusicLibraryEntry {
           kind: album ? MusicLibraryKind.album : MusicLibraryKind.playlist,
           id: collection.id,
           title: collection.title,
+          isListed: collection.isListed,
           subtitle: collection.artists.join(', '),
           thumbnails: collection.thumbnails);
 
@@ -157,7 +158,14 @@ class MusicLibraryEntry {
       title: artist.name,
       thumbnails: artist.thumbnails);
 
-  MusicLibraryEntry withSavedTitle(String? savedTitle) => MusicLibraryEntry(
+  MusicLibraryEntry withSavedTitle(String? savedTitle) => _copy(savedTitle);
+
+  MusicLibraryEntry restrictedTo(WatchVideoAccount source) =>
+      _copy(savedTitle, restrictedSource: source);
+
+  MusicLibraryEntry _copy(String? savedTitle,
+          {WatchVideoAccount? restrictedSource}) =>
+      MusicLibraryEntry(
         kind: kind,
         id: id,
         title: title,
@@ -170,8 +178,8 @@ class MusicLibraryEntry {
         thumbnails: thumbnails,
         usesVideoThumbnails: usesVideoThumbnails,
         isArtTrack: isArtTrack,
-        isListed: isListed,
-        watchSource: watchSource,
+        isListed: restrictedSource == null ? isListed : false,
+        watchSource: restrictedSource ?? watchSource,
       );
 
   Video toVideo() {
@@ -218,9 +226,9 @@ class MusicLibraryEntry {
         'thumbnails': thumbnails.map((image) => image.toJson()).toList(),
         if (usesVideoThumbnails) 'usesVideoThumbnails': true,
         if (isArtTrack && kind == MusicLibraryKind.song) 'isArtTrack': true,
-        if (kind == MusicLibraryKind.song && isListed != null)
+        if (kind != MusicLibraryKind.artist && isListed != null)
           'isListed': isListed,
-        if (kind == MusicLibraryKind.song && watchSource != null)
+        if (kind != MusicLibraryKind.artist && watchSource != null)
           'watchSource': watchSource!.toJson(),
       };
 
@@ -276,7 +284,7 @@ class MusicLibraryEntry {
           durationSeconds: durationSeconds);
     }
     final hasSource =
-        kind == MusicLibraryKind.song && value.containsKey('watchSource');
+        kind != MusicLibraryKind.artist && value.containsKey('watchSource');
     final source =
         hasSource ? WatchVideoAccount.tryParse(value['watchSource']) : null;
     if (hasSource && source == null) return null;
@@ -312,7 +320,7 @@ class MusicLibraryEntry {
         isArtTrack:
             kind == MusicLibraryKind.song && value['isArtTrack'] == true,
         isListed:
-            kind == MusicLibraryKind.song && listed is bool ? listed : null,
+            kind != MusicLibraryKind.artist && listed is bool ? listed : null,
         watchSource: source,
         thumbnails: thumbnails);
   }

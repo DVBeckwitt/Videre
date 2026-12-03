@@ -9,6 +9,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -27,6 +28,15 @@ const _server = Server(url: 'https://instance.example');
 const _song = Video(videoId: 'song', lengthSeconds: 90);
 const _nextSong = Video(videoId: 'next');
 const _localUri = 'content://documents/document/clip.mp4';
+
+class _AudioClock extends Fake implements AudioPlayerCubit {
+  Duration nativePosition = Duration.zero;
+  Completer<Duration?>? pendingRead;
+
+  @override
+  Future<Duration?> sampleMusicVideoPosition() =>
+      pendingRead?.future ?? Future.value(nativePosition);
+}
 
 class _Database extends Fake implements IDbClient {
   Server selected = _server;
@@ -50,6 +60,9 @@ class _Database extends Fake implements IDbClient {
 // fake is an error, including while the video is starting or disappearing.
 class _SongPlayer extends Fake implements PlayerCubit {
   final _states = StreamController<PlayerState>.broadcast();
+
+  @override
+  AudioPlayerCubit? runtimeAudioDecoder;
 
   @override
   PlayerState state = PlayerState.init([_song, _nextSong]).copyWith(
@@ -403,6 +416,131 @@ void main() {
     await tester.pumpWidget(const SizedBox());
     await flushNativeShutdown(tester);
   });
+
+  testWidgets('video that becomes ready after a pause shows the paused frame',
+      (tester) async {
+    await mount(tester, offset: const Duration(milliseconds: 500));
+    await tester.pump(const Duration(seconds: 4));
+    player.update(player.state.copyWith(
+        position: const Duration(seconds: 16),
+        isPlaying: false,
+        mediaEvent: const MediaEvent(state: MediaState.pause)));
+    await tester.pump();
+    await initialize(tester);
+    expect(position, 16500);
+    expect(calls.where((call) => call.method == 'play'), isEmpty);
+    expect(calls.where((call) => call.method == 'seekTo'), hasLength(1));
+    await tester.pumpWidget(const SizedBox());
+    await flushNativeShutdown(tester);
+  });
+
+  testWidgets('opening mid-song starts the picture at the native audio clock',
+      (tester) async {
+    player.runtimeAudioDecoder = _AudioClock()
+      ..nativePosition = const Duration(milliseconds: 12800);
+    await mount(tester, offset: const Duration(milliseconds: 300));
+    expect(position, 13100);
+    await tester.pumpWidget(const SizedBox());
+    await flushNativeShutdown(tester);
+  });
+
+  testWidgets('a seek supersedes a pending opening clock sample',
+      (tester) async {
+    final read = Completer<Duration?>();
+    player.runtimeAudioDecoder = _AudioClock()..pendingRead = read;
+    await mount(tester);
+    const target = Duration(seconds: 36);
+    player.update(player.state.copyWith(
+        position: target,
+        mediaCommand:
+            const MediaCommand(MediaCommandType.seek, value: target)));
+    await tester.pump();
+    read.complete(const Duration(seconds: 12));
+    await tester.pump();
+    expect(position, target.inMilliseconds);
+    await tester.pumpWidget(const SizedBox());
+    await flushNativeShutdown(tester);
+  });
+
+  testWidgets('a slow audio clock does not block video startup',
+      (tester) async {
+    final read = Completer<Duration?>();
+    player.runtimeAudioDecoder = _AudioClock()..pendingRead = read;
+    await mount(tester);
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(calls.where((call) => call.method == 'setDataSource'), hasLength(1));
+    read.complete(const Duration(seconds: 30));
+    await tester.pump();
+    expect(position, closeTo(12000, 50));
+    await tester.pumpWidget(const SizedBox());
+    await flushNativeShutdown(tester);
+  });
+
+  for (final lagMs in [0, 250, -150]) {
+    testWidgets('video follows native audio with a ${lagMs}ms picture lag',
+        (tester) async {
+      final audio = _AudioClock()..nativePosition = player.state.position;
+      player.runtimeAudioDecoder = audio;
+      await mount(tester);
+      await initialize(tester);
+      calls.clear();
+      for (var second = 13; second <= 16; second++) {
+        await tester.pump(const Duration(seconds: 1));
+        audio.nativePosition = Duration(seconds: second);
+        position = audio.nativePosition.inMilliseconds - lagMs;
+        // The seek-bar update is late even when both decoders are in sync.
+        player.update(player.state.copyWith(
+            position:
+                audio.nativePosition - const Duration(milliseconds: 600)));
+        await tester.pump();
+      }
+      final speeds = calls.where((c) => c.method == 'setSpeed');
+      if (lagMs == 0) {
+        expect(speeds, isEmpty);
+      } else {
+        final speed = speeds.last.arguments['speed'] as double;
+        expect(speed, lagMs > 0 ? greaterThan(1) : lessThan(1));
+      }
+      expect(calls.where((call) => call.method == 'seekTo'), isEmpty);
+      await tester.pumpWidget(const SizedBox());
+      await flushNativeShutdown(tester);
+    });
+  }
+
+  for (final lag in [0, 5]) {
+    testWidgets('delayed native reads with a ${lag}s picture lag',
+        (tester) async {
+      await mount(tester);
+      await initialize(tester);
+      calls.clear();
+      var pending = pendingPosition = Completer<int>();
+      for (var second = 13; second <= 19; second++) {
+        await tester.pump(const Duration(seconds: 1));
+        player
+            .update(player.state.copyWith(position: Duration(seconds: second)));
+        await tester.pump();
+        if (second == 13) continue;
+        // Each native reply arrives after another ordinary audio progress sample.
+        final next = pendingPosition = Completer<int>();
+        pending.complete((second - 1 - lag) * 1000);
+        await tester.pump();
+        pending = next;
+        if (calls.any((call) => call.method == 'seekTo')) break;
+      }
+      // The final outstanding reply samples the current frame.
+      if (lag == 0) position = player.state.position.inMilliseconds;
+      pending.complete(position);
+      await tester.pump();
+      expect(calls.where((call) => call.method == 'seekTo'),
+          hasLength(lag == 0 ? 0 : 1));
+      if (lag == 0) {
+        expect(calls.where((call) => call.method == 'setSpeed'), isEmpty);
+      }
+      expect(position, player.state.position.inMilliseconds);
+      await tester.pumpWidget(const SizedBox());
+      await flushNativeShutdown(tester);
+    });
+  }
 
   testWidgets('local video opens muted at the adjusted song time',
       (tester) async {

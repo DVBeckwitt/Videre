@@ -182,6 +182,33 @@ class MediaRangeResponseGuardTest {
         }
     }
 
+    @Test fun rangedReadsOfAUrlSliceCannotReplayTheSameOffsetOfTheWholeRecording() {
+        val uri = "https://media.example/videoplayback?range=4-7"
+        for (offset in listOf(0, 1)) {
+            val subrange = request.newBuilder().url(uri).header("Range", "bytes=$offset-${offset + 1}").build()
+            for (correct in listOf("bytes $offset-${offset + 1}/4", "bytes ${4 + offset}-${5 + offset}/12")) {
+                val stale = "bytes $offset-${offset + 1}/12"
+                val fixture = Fixture(206 to stale, 206 to correct).apply {
+                    bodyFor = { index -> (if (index == 0) "aa" else "bb").toResponseBody() }
+                }
+                fixture.client.newCall(subrange).execute().use { assertEquals("bb", it.body!!.string()) }
+                assertTrue(fixture.requests.last().cacheControl.noCache)
+            }
+        }
+    }
+
+    @Test fun fullResponsesToARangedSliceMustFitTheSliceBeforeMedia3Skips() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .header("Range", "bytes=1-2").build()
+        for (headers in listOf(null to null, "bytes 0-11/12" to "bytes 0-3/4")) {
+            val fixture = Fixture(200 to headers.first, 200 to headers.second).apply {
+                bodyFor = { index -> (if (index == 0) "aaaabbbbcccc" else "bbbb").toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("bbbb", it.body!!.string()) }
+            assertTrue(fixture.requests.last().cacheControl.noCache)
+        }
+    }
+
     @Test fun exactAndShortFinalUrlSlicesRemainReadable() {
         val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
             .removeHeader("Range").build()

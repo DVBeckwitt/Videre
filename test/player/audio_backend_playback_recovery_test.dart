@@ -1763,6 +1763,22 @@ void main() {
     expect(player.recoveryProgress, isEmpty);
   });
 
+  test('a picture clock request does not suppress the audio stall watchdog',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    native.progressSamples.addAll([_progress(0, 10), _progress(2, 12)]);
+    native.progressGate = Completer<void>();
+    final picture = audio.sampleMusicVideoPosition();
+    final watchdog = audio.checkForStalledPlayback();
+    native.progressGate!.complete();
+    expect(await picture, const Duration(seconds: 10));
+    await watchdog;
+    expect(native.progressCalls, 2);
+    expect(player.backendProgress, [const Duration(seconds: 12)]);
+  });
+
   test('alternate recovery progress also requires actual native advancement',
       () async {
     final native = _NativeAudio();

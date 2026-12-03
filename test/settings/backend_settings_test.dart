@@ -493,7 +493,33 @@ void main() {
     expect(find.byType(BackendPicker), findsNothing);
   });
 
-  testWidgets('pending save disables controls and a failure can be retried',
+  testWidgets('Back leaves reverted choices and can discard a pending toggle',
+      (tester) async {
+    var saves = 0;
+    await pumpPicker(tester, onSave: (_, __) async => saves++);
+    await toggleAutomatic(tester);
+    await toggleAutomatic(tester);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byType(BackendPicker), findsNothing);
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    await toggleAutomatic(tester);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Save your changes?'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(automatic).value, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Discard'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BackendPicker), findsNothing);
+    expect(saves, 0);
+  });
+
+  testWidgets('pending save from Back disables controls and can be retried',
       (tester) async {
     final pending = Completer<void>();
     var calls = 0;
@@ -502,8 +528,11 @@ void main() {
       return calls == 1 ? pending.future : Future.value();
     });
     await selectChoice(tester, '0');
-    await tester.tap(save);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.widgetWithText(FilledButton, 'Save').last);
     await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
     expect(tester.widget<FilledButton>(save).onPressed, isNull);
     expect(tester.widget<TextButton>(cancel).onPressed, isNull);
     expect(tester.widget<ListTile>(choice('1')).enabled, isFalse);

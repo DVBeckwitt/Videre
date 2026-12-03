@@ -41,11 +41,8 @@ internal class MediaRangeResponseGuard : Interceptor {
         if (response.code !in 200..299) return response
         val headers = response.headers.values("Content-Range")
         if (response.code != 206 && headers.isEmpty()) {
-            if (response.code != 200 || request.header("Range") != null) return response
-            val slice = standalonePlaybackSlice(request.url) ?: return response
-            if (response.request.url != request.url && standalonePlaybackSlice(response.request.url) != slice) {
-                return response
-            }
+            if (response.code != 200) return response
+            val slice = samePlaybackSlice(request.url, response.request.url) ?: return response
             return validateHeaderlessSlice(response, slice)
         }
         val range = headers.singleOrNull()?.let(responseRange::matchEntire) ?: return null
@@ -61,8 +58,18 @@ internal class MediaRangeResponseGuard : Interceptor {
         val requested = ranges.singleOrNull()?.let(requestRange::matchEntire)
         val start = requested?.groupValues?.get(1)?.toLongOrNull()
         val end = requested?.groupValues?.get(2)?.toLongOrNull()
-        val urlSlice = if (ranges.isEmpty()) requestedUrlSlice(request.url, response.request.url) else null
-        if (urlSlice != null) {
+        val urlSlice = if (ranges.isEmpty()) requestedUrlSlice(request.url, response.request.url)
+            else if (start != null) samePlaybackSlice(request.url, response.request.url) else null
+        if (urlSlice != null && start != null && response.code == 206) {
+            // Media3 resumes within a URL-addressed slice. Frontends can describe the reply
+            // relative to that slice, or in the byte coordinates of the original recording.
+            val width = urlSlice.last - urlSlice.first
+            val relative = first == start && last <= width && (end == null || last <= end) &&
+                (total == null || total - 1 <= width)
+            val absolute = first >= urlSlice.first && first - urlSlice.first == start &&
+                last <= urlSlice.last && (end == null || last - urlSlice.first <= end)
+            if (!relative && !absolute) return null
+        } else if (urlSlice != null) {
             // A slice URL may describe a complete standalone resource in its own coordinates.
             val completeSlice = first == 0L && total == length && last == urlSlice.last - urlSlice.first
             val expectedLast = if (total == null) urlSlice.last else minOf(urlSlice.last, total - 1)
@@ -93,6 +100,9 @@ internal class MediaRangeResponseGuard : Interceptor {
         val fields = mediaSliceParameters(url)
         return if (fields.size == 1) parseUrlSlice(fields["range"]) else null
     }
+
+    private fun samePlaybackSlice(original: HttpUrl, destination: HttpUrl): LongRange? =
+        standalonePlaybackSlice(original)?.takeIf { original == destination || standalonePlaybackSlice(destination) == it }
 
     private fun parseUrlSlice(values: List<String>?): LongRange? {
         val match = values?.singleOrNull()?.let(urlRange::matchEntire) ?: return null

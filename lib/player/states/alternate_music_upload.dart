@@ -9,11 +9,6 @@ class _MusicUploadChoice {
   _MusicUploadChoice(this.original, this.choices, this.generation, this.staged);
 }
 
-String _musicTimelineId(Video video) => switch (video.playbackSourceId) {
-      MusicAlternateUpload(:final upload) => upload.videoId,
-      _ => video.videoId,
-    };
-
 PlaybackFailureReason? musicUploadFailureReasonFor(
         MusicAlternateUploadStatus status) =>
     switch (status) {

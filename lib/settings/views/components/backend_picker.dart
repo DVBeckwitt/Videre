@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'server_account_dialogs.dart';
+import 'unsaved_settings_guard.dart';
 
 Future<void> showAccountBackendPicker(
         BuildContext context, ServerSettingsCubit account,
@@ -238,10 +239,8 @@ class _BackendPickerState extends State<BackendPicker> {
     final locals = AppLocalizations.of(context)!;
     final selector = _server.backendSelector;
     final isCustom = !_knownValue(_value);
-    final canSave = selector != null &&
-        !isCustom &&
-        !_busy &&
-        (_value != _initialValue || _automatic != _initialAutomatic);
+    final changed = _value != _initialValue || _automatic != _initialAutomatic;
+    final canSave = selector != null && !isCustom && !_busy && changed;
     final error = _saveFailed
         ? locals.backendSaveFailed
         : switch (_discoveryFailure) {
@@ -251,8 +250,10 @@ class _BackendPickerState extends State<BackendPicker> {
               locals.backendBrowserProxyUnsupported,
             null => null,
           };
-    return PopScope(
-      canPop: !_saving,
+    return UnsavedSettingsGuard(
+      changed: changed,
+      saving: _saving,
+      onSave: canSave ? _save : null,
       child: Shortcuts(
         shortcuts: const {
           SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),

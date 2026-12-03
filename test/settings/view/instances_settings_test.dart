@@ -110,7 +110,7 @@ void main() {
   });
 
   testWidgets(
-      'remote menu moves an item, announces its position and Back cancels',
+      'remote menu moves an item and Back asks before discarding its order',
       (tester) async {
     await tester.runAsync(() => InstanceActivityPreferences.save(
           db,
@@ -141,6 +141,10 @@ void main() {
     }
     await tester.binding.handlePopRoute();
     await _settle(tester);
+    expect(find.text('Save your changes?'), findsOneWidget);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await _settle(tester);
     expect(find.text('Open settings'), findsOneWidget);
     expect(
       InstanceActivityPreferences.preference(db, InstanceActivity.video)
@@ -150,6 +154,35 @@ void main() {
         InstanceActivityPreferences.choiceId(_third)
       ],
     );
+  });
+
+  testWidgets('Music preserves the draft on Back and saves from the prompt',
+      (tester) async {
+    await _open(tester, activity: InstanceActivity.music);
+    await _tap(tester, 'First choice');
+    await _tap(tester, 'B · https://b.example');
+    await tester.pageBack();
+    await _settle(tester);
+    await _tap(tester, 'Keep editing');
+    expect(find.text('B · https://b.example'), findsOneWidget);
+    expect(
+        InstanceActivityPreferences.preference(db, InstanceActivity.music)
+            .primaryChoice,
+        isNull);
+    await _tap(tester, 'First choice');
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    expect(find.text('Save your changes?'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    expect(find.text('Save your changes?'), findsOneWidget);
+    await _tap(tester, 'Save');
+    expect(find.text('Open settings'), findsOneWidget);
+    await _tap(tester, 'Open settings');
+    expect(find.text('B · https://b.example'), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await _settle(tester);
+    expect(find.text('Open settings'), findsOneWidget);
   });
 
   testWidgets('a revoked shared backup stays visible and can be replaced',

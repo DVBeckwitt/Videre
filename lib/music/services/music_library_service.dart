@@ -10,6 +10,7 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
 
 const musicLibrarySettingName = 'music-library-v1';
@@ -19,6 +20,7 @@ const musicArtistAliasesSettingName = 'music-artist-aliases-v1';
 class _ProfileChanges extends ChangeNotifier {
   Future<void> writes = Future.value();
   final songMetadataRefreshes = <String, Object>{};
+  final restrictedPlaylists = <String, WatchVideoAccount>{};
   String? storedValue;
   Map<String, dynamic> data = {};
   List<MusicLibraryEntry>? entries;
@@ -274,6 +276,34 @@ class MusicLibraryService {
   bool contains(MusicLibraryKind kind, String id) =>
       entries.any((entry) => entry.kind == kind && entry.id == id);
 
+  WatchVideoAccount? restrictedPlaylistSource(String id) =>
+      _changes.restrictedPlaylists[id] ??
+      entries
+          .where((entry) =>
+              entry.kind == MusicLibraryKind.playlist &&
+              entry.id == id &&
+              entry.isListed == false)
+          .firstOrNull
+          ?.watchSource;
+
+  /// A matching private response invalidates earlier public listings. Preserve
+  /// the owner across restart only for IDs the person already bookmarked.
+  Future<void> restrictPlaylist(String id, WatchVideoAccount source) async {
+    if (source.profileId != profileId) return;
+    _changes.restrictedPlaylists[id] = source;
+    if (!contains(MusicLibraryKind.playlist, id)) return;
+    var changed = false;
+    await _write((entries, _) {
+      final index = entries.indexWhere(
+          (entry) => entry.kind == MusicLibraryKind.playlist && entry.id == id);
+      if (index < 0) return;
+      final entry = entries[index];
+      if (entry.isListed == false && entry.watchSource == source) return;
+      entries[index] = entry.restrictedTo(source);
+      changed = true;
+    }, shouldWrite: () => changed);
+  }
+
   /// Explicit Music playlist membership, including nonempty imported lists.
   Set<String> get localPlaylistIds => Set.unmodifiable(_playlists(_read()));
 
@@ -332,12 +362,15 @@ class MusicLibraryService {
       final index = entries
           .indexWhere((item) => item.kind == clean.kind && item.id == clean.id);
       if (index >= 0 && !replaceExisting) return;
+      final restricted = clean.kind == MusicLibraryKind.playlist
+          ? restrictedPlaylistSource(clean.id)
+          : null;
       final savedTitle = index < 0 ? null : entries.removeAt(index).savedTitle;
+      final updated = savedTitle == clean.savedTitle
+          ? clean
+          : clean.withSavedTitle(savedTitle);
       entries.insert(
-          0,
-          savedTitle == clean.savedTitle
-              ? clean
-              : clean.withSavedTitle(savedTitle));
+          0, restricted == null ? updated : updated.restrictedTo(restricted));
       changed = true;
     }, shouldWrite: () => changed, replacedSongIds: [
       if (clean.kind == MusicLibraryKind.song) clean.id,

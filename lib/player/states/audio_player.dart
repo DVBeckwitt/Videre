@@ -86,6 +86,7 @@ class _StandbyAudio {
   final IdedVideo entry;
   final AudioPlayer decoder;
   late Future<AudioPlaybackSources?> ready;
+  bool holdsAudiblePosition = false;
   bool failed = false;
   PlayerException? sourceFailure;
 
@@ -632,6 +633,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         startAt == Duration.zero &&
         adjacent != null &&
         !adjacent.failed &&
+        !adjacent.holdsAudiblePosition &&
         !adjacent.decoder.playing &&
         !identical(_transition.incoming, adjacent) &&
         adjacent.matches(entry);
@@ -805,6 +807,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         if (!active()) return null;
         // Queue traversal starts songs at zero even if they have watch history.
         if (!samePreparedAudioSource(previous, sources)) {
+          slot.holdsAudiblePosition = false;
           await slot.decoder.setAudioSource(sources.sources.first,
               initialPosition: Duration.zero);
         }
@@ -964,6 +967,33 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _stallDetector.reset(forgetProgress: forgetProgress);
   }
 
+  /// Native song time for the separate, silent Music video renderer.
+  Future<Duration?> sampleMusicVideoPosition() async {
+    final current = audioPlayer;
+    if (current == null || !_sourceAdmitted || !_ownsParentPlayback) {
+      return null;
+    }
+    // The stall watchdog keeps its own in-flight request. A picture sample
+    // has to be fresh relative to the concurrent read of the video decoder.
+    final revision = _sourceLoadRevision;
+    final sample = await current
+        .getNativePlaybackProgress()
+        .timeout(const Duration(milliseconds: 200), onTimeout: () => null)
+        .catchError((Object _) => null);
+    if (isClosed ||
+        !_ownsParentPlayback ||
+        !_sourceAdmitted ||
+        !identical(current, audioPlayer) ||
+        revision != _sourceLoadRevision ||
+        sample == null ||
+        sample.seekPending ||
+        sample.hasError ||
+        sample.processingState != ProcessingState.ready) {
+      return null;
+    }
+    return sample.position;
+  }
+
   bool _canWatchProgress(AudioPlayer current) =>
       !isClosed &&
       !_terminalErrorSent &&
@@ -1088,7 +1118,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         state.processingState != ProcessingState.completed &&
         (!state.playing || buffering)) {
       // Suspending preparation below can retire the audible standby.
-      _transition.suspend(outgoingBuffering: state.playing && buffering);
+      _transition.suspend(
+          interrupted: true, userPause: !state.playing && !buffering);
     }
     // EOF hands the prepared successor to the next foreground open. Dropping
     // its standby here would force a second network read on every transition.
@@ -1607,6 +1638,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       _StandbyAudio? standby,
       _ManualMusicDecoder? selection,
       bool continueOverlap = false,
+      bool resumePausedOverlap = false,
       Object? firstError,
       bool allowStreamRefresh = false}) async {
     _abRepeat.detach();
@@ -1872,6 +1904,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   !_focusInterrupted &&
                   !player.playbackInterrupted &&
                   _pendingSeek == null;
+              final resumeInPlace = resumePausedOverlap &&
+                  prepared &&
+                  index == 0 &&
+                  staged?.holdsAudiblePosition == true &&
+                  !current.playing;
+              resumePausedOverlap = false;
               continueOverlap = false;
               if (current.playing && !continuing) await current.pause();
               if (!active()) return false;
@@ -1897,6 +1935,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 final target = start ?? Duration.zero;
                 if (providerCanSeek != false &&
                     !continuing &&
+                    !(resumeInPlace && _pendingSeek == null) &&
                     current.position != target) {
                   await current.seek(target);
                 }
@@ -2280,7 +2319,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       _downloadReuseFailed = selection.skipDownload;
     }
     player.setMusicOpeningPlaybackReady(false);
-    final continueOverlap = _transition.switchTo(entry, standby);
+    final handoff = _transition.switchTo(entry, standby);
     _promoted = standby;
     if (standby != null) {
       final old = audioPlayer;
@@ -2357,23 +2396,29 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 seconds: offline
                     ? state.offlineVideo!.lengthSeconds
                     : (state.video!.lengthSeconds ?? 0));
-    if (!player.state.hasEditedDownloadTimeline) {
-      startAt ??= _resumePosition(videoId, audioLength.inSeconds);
-    }
     emit(state.copyWith(
         audioPosition: Duration.zero,
         audioLength: audioLength,
         loading: true,
         error: null));
     player.setEvent(const MediaEvent(state: MediaState.loading));
-    final confirmedOverlap = await continueOverlap;
+    final overlap = await handoff;
     if (isClosed || generation != _playbackGeneration) return;
+    // The parent may have selected an explicit intro skip even at automatic EOF.
+    final ordinaryStart = startAt == null || startAt == Duration.zero;
+    if (ordinaryStart && overlap.resumeAt != null) {
+      startAt = overlap.resumeAt;
+    }
+    if (!player.state.hasEditedDownloadTimeline) {
+      startAt ??= _resumePosition(videoId, audioLength.inSeconds);
+    }
     final loaded = await _loadAudioSource(current, generation,
         offline: offline,
         startAt: startAt,
         standby: standby,
         selection: selection,
-        continueOverlap: confirmedOverlap);
+        continueOverlap: ordinaryStart && overlap.continuing,
+        resumePausedOverlap: ordinaryStart && overlap.resumeAt != null);
     if (loaded && !isClosed && generation == _playbackGeneration) {
       super.playVideo(offline);
     }
@@ -2550,7 +2595,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   void seek(Duration position) {
     if (!_canSeekAudio) return;
     _abRepeat.handleSeek(position);
-    _transition.stop();
+    _transition.seek();
     _stopStallWatch(forgetProgress: true);
     if (_loadingGeneration == _playbackGeneration) {
       _pendingSeek = position;
@@ -2568,7 +2613,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
 
   @override
   void pause() {
-    _transition.suspend();
+    _transition.suspend(interrupted: true, userPause: true);
     _wantsToPlay = false;
     _resumeAfterFocus = false;
     _deferredFocusResume = false;

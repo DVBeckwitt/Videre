@@ -74,6 +74,7 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart' show RenderParagraph;
 import 'package:flutter/semantics.dart' show CustomSemanticsAction;
@@ -166,7 +167,7 @@ class _Catalog extends MusicCatalogService {
   @override
   Future<List<MusicPlaylist>> findPlaylistsWithSongsInCommon(
       String playlistId, List<String> savedPlaylistIds,
-      {required bool Function() isCurrent}) {
+      {WatchVideoAccount? catalogAccount, required bool Function() isCurrent}) {
     playlistOverlapRequests.add((
       playlistId: playlistId,
       savedIds: List.of(savedPlaylistIds),
@@ -259,6 +260,7 @@ class _Catalog extends MusicCatalogService {
   final uploadPages = <String?, MusicArtistUploads>{};
   final uploadPageRequests = <String?>[];
   final playlistRequests = <String>[];
+  final publicPlaylistRequests = <String>[];
   Completer<MusicArtistPage>? pendingArtist;
   Completer<MusicCollection>? pendingPlaylist;
   void Function(MusicCollection)? playlistProgress;
@@ -313,6 +315,15 @@ class _Catalog extends MusicCatalogService {
   Future<MusicCollection> getPlaylist(String id) {
     playlistRequests.add(id);
     return pendingPlaylist?.future ?? Future.value(collection);
+  }
+
+  @override
+  Future<MusicCollection> getPublicPlaylistProgressively(String id,
+      {required void Function(MusicCollection) onProgress,
+      required bool Function() isCurrent}) {
+    publicPlaylistRequests.add(id);
+    return getPlaylistProgressively(id,
+        onProgress: onProgress, isCurrent: isCurrent);
   }
 
   @override
@@ -2746,6 +2757,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Opened saved playlist'), findsOneWidget);
       expect(catalog.playlistRequests, ['PLpublic', related.id]);
+      expect(catalog.publicPlaylistRequests, ['PLpublic', related.id]);
 
       await tester.tap(find.byKey(const ValueKey('music-browser-up')));
       await tester.pumpAndSettle();
@@ -4879,7 +4891,9 @@ void main() {
       'public playlist Find stays active through partial load and Retry',
       (tester) async {
     final request = catalog.pendingPlaylist = Completer<MusicCollection>();
-    await show(tester, screen: const MusicScreen(playlistId: 'PLpublic'));
+    await show(tester,
+        screen:
+            const MusicScreen(playlistId: 'PLpublic', publicPlaylist: true));
     await tester.pump();
     catalog.playlistProgress!(const MusicCollection(
         id: 'PLpublic',
@@ -4931,6 +4945,7 @@ void main() {
     expect(query, findsNothing);
     expect(find.text('Public playlist'), findsOneWidget);
     expect(catalog.playlistRequests, ['PLpublic', 'PLpublic']);
+    expect(catalog.publicPlaylistRequests, catalog.playlistRequests);
   });
 
   List<TextBox> biographyLinkBoxes(

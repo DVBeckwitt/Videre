@@ -16,6 +16,7 @@ import 'package:clipious/service.dart' show VideoLoadObserver;
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 
 MusicCatalogService musicCatalogService = InvidiousMusicCatalogService();
 
@@ -186,6 +187,11 @@ abstract class MusicCatalogService {
           {bool Function()? isCurrent}) async =>
       throw const MusicCatalogUnsupported();
 
+  /// Keeps the playback origin of each seed from a Music shelf or playlist.
+  Future<List<MusicTrack>> getRelatedToSongs(Iterable<Video> seeds,
+          {required bool Function() isCurrent}) =>
+      getRelatedSongs(seeds.map((song) => song.videoId), isCurrent: isCurrent);
+
   /// Song radio can keep a partial related batch when an instance rejects a
   /// request. Report that rejection so it cannot start a supplemental batch.
   Future<List<MusicTrack>> getSongRadioRelatedSongs(String seedId,
@@ -296,7 +302,8 @@ abstract class MusicCatalogService {
   /// that cannot verify public track membership can leave the shelf empty.
   Future<List<MusicPlaylist>> findPlaylistsWithSongsInCommon(
           String playlistId, List<String> savedPlaylistIds,
-          {required bool Function() isCurrent}) async =>
+          {WatchVideoAccount? catalogAccount,
+          required bool Function() isCurrent}) async =>
       const [];
 
   /// Reads the first page of a known regional or worldwide Music chart.

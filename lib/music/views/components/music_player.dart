@@ -2459,6 +2459,9 @@ String? _preparationLabel(
       MusicPreparationStatus.buffered => locals.musicQueuePreparationBuffered,
       MusicPreparationStatus.offline => locals.musicQueuePreparationOffline,
       MusicPreparationStatus.failed => locals.musicQueuePreparationFailed,
+      MusicPreparationStatus.openingFailed => locals.musicQueueOpeningFailed,
+      MusicPreparationStatus.waitingForInstance =>
+        locals.musicQueueWaitingForInstance,
       MusicPreparationStatus.deferred => locals.musicQueuePreparationDeferred,
       MusicPreparationStatus.waitingForWifi => locals.downloadsWaitingForWifi,
       MusicPreparationStatus.notPrepared => locals.musicQueueNotPrepared,
@@ -3012,8 +3015,8 @@ class _MusicQueueState extends State<MusicQueue> {
           if (identical(rowsById[id], item) &&
               settings.state.musicQueuePrefetchCount > 0 &&
               player.state.playQueue.contains(id) &&
-              player.musicQueuePreparationStatuses.value[id] ==
-                  MusicPreparationStatus.failed) {
+              player.musicQueuePreparationStatuses.value[id]?.canRetry ==
+                  true) {
             player.retryMusicPreparation(id);
           }
         case _QueueRowAction.select:
@@ -3349,8 +3352,8 @@ class _MusicQueueState extends State<MusicQueue> {
                                     settings.state.musicQueuePrefetchCount >
                                         0 &&
                                     player.musicQueuePreparationStatuses
-                                            .value[id] ==
-                                        MusicPreparationStatus.failed)
+                                            .value[id]?.canRetry ==
+                                        true)
                                   _QueueRowAction.retryPreparation:
                                       locals.musicQueuePrepareRetry,
                                 _QueueRowAction.select: locals.musicSelectSong,

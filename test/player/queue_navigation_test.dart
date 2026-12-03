@@ -9,6 +9,7 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/services/download_playback_source.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/services/cached_music.dart';
@@ -2454,10 +2455,10 @@ void main() {
           await open(['a', 'b', 'c', 'd']);
           player.setMusicOpeningPlaybackReady(true);
           final status = player.musicQueuePreparationStatuses;
-          await until(
-              () => status.value['d'] == MusicPreparationStatus.deferred);
-          expect(status.value['b'], MusicPreparationStatus.deferred);
-          expect(status.value['c'], MusicPreparationStatus.deferred);
+          await until(() =>
+              status.value['d'] == MusicPreparationStatus.waitingForInstance);
+          expect(status.value['b'], MusicPreparationStatus.waitingForInstance);
+          expect(status.value['c'], MusicPreparationStatus.waitingForInstance);
           expect(catalog.requests, ['b']);
           expect(accountReads, deadline == 'error' ? 0 : 1);
           player.prepareUpcomingMusic();
@@ -2672,6 +2673,91 @@ void main() {
         messenger.setMockMethodCallHandler(channel, null);
         debugDefaultTargetPlatformOverride = oldPlatform;
       }
+    });
+
+    test('retry admits only the download owned by the chosen Music account',
+        () async {
+      final platform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+      final defaultAccount = await db.getCurrentlySelectedServer();
+      const music = Server(id: 'music', url: 'https://music.example');
+      await db.upsertServer(music);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(music)));
+      final digest = 'a' * 64;
+      Future<void> saveFor(Server server) async {
+        final audio = AdaptiveFormat.fromJson({
+          'url': '${server.url}/videoplayback?itag=140',
+          'itag': '140',
+          'type': 'audio/mp4; codecs="mp4a.40.2"',
+          'encoding': 'mp4a.40.2',
+          'clen': '4096',
+          'lmt': '1',
+          'projectionType': 'RECTANGULAR',
+        });
+        final provenance = DownloadPlaybackProvenance.create(
+            video: Video(videoId: 'b', adaptiveFormats: [audio]),
+            server: server,
+            audioOnly: true,
+            container: DownloadContainer.mp4,
+            audio: audio,
+            byteLength: 4096,
+            sha256: digest)!;
+        await db.upsertDownload(offlineSongs.last.copyWith(
+            videoId: 'b',
+            accountId: server.accountId,
+            folderUri: 'content://files/tree/music',
+            storageUri: 'content://files/document/${server.accountId}',
+            container: DownloadContainer.mp4,
+            playbackProvenance: provenance));
+      }
+
+      const storage = MethodChannel('videre/download_storage');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final probed = <String>[];
+      messenger.setMockMethodCallHandler(storage, (call) async {
+        if (call.method != 'probeMusicFiles') throw MissingPluginException();
+        final file = (call.arguments['files'] as List).single as Map;
+        expect(file['expectedSha256'], digest);
+        probed.add(file['uri'] as String);
+        return {
+          'b': {'identity': 'b' * 64, 'byteLength': 4096}
+        };
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+      policy.value = MusicPrefetchAdmission.waitingForWifi;
+      player.awaitMusicStandby = (_) async => false;
+      await saveFor(defaultAccount);
+      await open(['a', 'b'], publicIds: {'b'});
+      player.setMusicOpeningPlaybackReady(true);
+      final statuses = player.musicQueuePreparationStatuses;
+      await until(
+          () => statuses.value['b'] == MusicPreparationStatus.waitingForWifi);
+      expect(probed, isEmpty);
+
+      await saveFor(music);
+      player.prepareUpcomingMusic();
+      await until(() => statuses.value['b'] == MusicPreparationStatus.offline);
+      final staged = ready.whereType<Video>().single;
+      final record = admittedMusicDownload(staged)!;
+      expect(jsonEncode(record), jsonEncode(db.getDownloadByVideoId('b')));
+      expect(probed, [record.storageUri]);
+      final plan = await resolveAudioPlaybackSources(
+          video: staged,
+          offlineVideo: null,
+          sessionId: 'standby',
+          isCurrent: () => true);
+      final source = plan!.sources.single as ProgressiveAudioSource;
+      expect(source.uri.toString(), record.storageUri);
+      expect(source.playbackCache?['accountId'], music.accountId);
+      expect((await db.getCurrentlySelectedServer()).accountId,
+          defaultAccount.accountId);
+      expect(catalog.requests, isEmpty);
     });
 
     test(
