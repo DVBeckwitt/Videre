@@ -163,3 +163,40 @@ change the x86_64 profile APK had SHA-256
 `9b6933fed468a82834cb4fb08c8243b5dc1e0dcbce49f26a70d1baaf5ea13e2d`.
 All three rebuilt profile APKs contained the final release notes and the
 native application library for their target architecture.
+
+### Playlist version selection
+
+Later beta builds used a three-song Music playlist and a fourth fixture for
+a matching upload. Each playable recording had distinct audio markers. The
+middle song returned HTTP 410 with a short JSON response identifying the video
+as unavailable. The first build stopped at that song because the Android
+media error classifier recognized only the plain-text form of this response.
+
+With the corrected classifier and **Skip to the next song**, captured audio
+went from the first song to the third while the screen was off. The first
+song's final marker ended at 33.51 seconds and the third song became audible
+at 42.08 seconds. The server received no audio-version search until the tester
+returned to the middle song and tapped **Find another version**.
+
+With **Find and play another version**, the server received a recording search
+for the unavailable song and served the matching upload. Captured audio
+contained the first song, the replacement, and then the third song. Automated
+regressions additionally covered an all-unavailable queue, duplicates,
+explicit row selection, profile or account changes during a write, and a
+candidate that reported ready without actually advancing.
+
+On the final APK, a playlist with three unavailable songs tried each in order
+and stopped on the last. It made no further fixture requests during a
+59-second observation. Tapping **Retry** requested only the last song.
+
+After an in-place update and a process restart, the test selected the same
+entry in the saved playlist with new matching results disabled. Videre
+requested the replacement's details directly and its distinctive audio was
+recorded. The original media URL received no retry. The installed final
+x86_64 profile APK had SHA-256
+`4926d0ff6a4149f299967ef480718a42b3eb2dfe5fb234a2c1022c10219ce837`.
+
+The final pinned Flutter validator passed formatting, configured analysis
+and 6,725 offline tests, with six skipped. The four Android JVM targets passed
+467 tests. The feedback service passed 52 tests under the repository's
+pinned Node version.
