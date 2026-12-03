@@ -5,7 +5,6 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
-import 'package:clipious/music/views/components/music_player.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/states/player.dart';
@@ -20,12 +19,8 @@ import 'package:just_audio/just_audio.dart' as audio;
 class MusicSongOperation extends StatefulWidget {
   final Video song;
   final PlayerCubit player;
-  final bool preview;
   final bool Function() isSessionCurrent;
-  final bool Function() isCurrent;
   final Stream<Object?> sessionChanges;
-  final Future<MusicSongRadioResult> Function(bool Function() isCurrent)?
-      startCurrentRadio;
   final Widget Function(Video song, bool Function() isCurrent)?
       previewSaveAction;
   final void Function(Video song, bool Function() isCurrent)? onPlayFullSong;
@@ -34,11 +29,8 @@ class MusicSongOperation extends StatefulWidget {
     super.key,
     required this.song,
     required this.player,
-    required this.preview,
     required this.isSessionCurrent,
-    required this.isCurrent,
     required this.sessionChanges,
-    this.startCurrentRadio,
     this.previewSaveAction,
     this.onPlayFullSong,
   });
@@ -79,8 +71,6 @@ class _MusicSongOperationState extends State<MusicSongOperation>
   bool _dismissRequested = false;
   bool _cancelled = false;
   bool _started = false;
-  bool _failed = false;
-  bool _empty = false;
 
   Video get _currentSong => _songs[_songIndex];
 
@@ -99,16 +89,13 @@ class _MusicSongOperationState extends State<MusicSongOperation>
       !_proxy.isChanging &&
       identical(_initialProxy, _proxy.config) &&
       widget.isSessionCurrent() &&
-      (widget.startCurrentRadio != null ? _sameOccurrence : _sameTransport);
-
-  // A save can remove the originating discovery row while its preview is open.
-  bool get _sessionCurrent =>
-      _playbackContextCurrent && (widget.preview || widget.isCurrent());
+      _sameTransport;
 
   bool get _presentationCurrent =>
       mounted && !_dismissRequested && _route?.isCurrent == true;
 
-  bool get _current => _presentationCurrent && !_cancelled && _sessionCurrent;
+  bool get _current =>
+      _presentationCurrent && !_cancelled && _playbackContextCurrent;
 
   @override
   void initState() {
@@ -145,15 +132,15 @@ class _MusicSongOperationState extends State<MusicSongOperation>
   }
 
   void _checkCurrent(Object? _) {
-    if (mounted && !_dismissRequested && !_sessionCurrent) {
+    if (mounted && !_dismissRequested && !_playbackContextCurrent) {
       unawaited(_close());
     }
   }
 
-  void _finish([List<Video>? result]) {
+  void _finish() {
     final route = _route;
     if (route?.isCurrent == true) {
-      route!.navigator!.pop(result);
+      route!.navigator!.pop();
     } else if (route?.isActive == true) {
       route!.navigator!.removeRoute(route);
     }
@@ -186,8 +173,8 @@ class _MusicSongOperationState extends State<MusicSongOperation>
       }
       return;
     }
-    if (!_presentationCurrent || !_sessionCurrent) return _invalidate();
-    onPlay(song, () => _sessionCurrent);
+    if (!_presentationCurrent || !_playbackContextCurrent) return _invalidate();
+    onPlay(song, () => _playbackContextCurrent);
     _finish();
   }
 
@@ -245,43 +232,21 @@ class _MusicSongOperationState extends State<MusicSongOperation>
 
   Future<void> _run() async {
     if (!_continueOperation()) return;
-    if (widget.preview && !widget.player.canPreviewMusic) {
+    if (!widget.player.canPreviewMusic) {
       setState(() => _previewState = _PreviewState.failed);
       return;
     }
-    if (widget.preview) _startSample();
+    _startSample();
     try {
-      if (widget.startCurrentRadio case final start?) {
-        final result = await start(() => _current);
-        if (!mounted) return;
-        switch (result) {
-          case MusicSongRadioResult.started:
-            _finish();
-          case MusicSongRadioResult.superseded:
-            unawaited(_close());
-          case MusicSongRadioResult.empty:
-            if (_continueOperation()) setState(() => _empty = true);
-          case MusicSongRadioResult.unavailable:
-            if (_continueOperation()) setState(() => _failed = true);
-        }
-        return;
-      }
       final recommendations =
           RecommendationService.forProfile(db, db.profileId);
       final songs = await loadMusicSongRadio(widget.song,
           isCurrent: () => _current, eligible: recommendations.eligibleMusic);
-      if (!_continueOperation()) return;
-      if (widget.preview) {
-        if (songs.isNotEmpty) setState(() => _songs = songs);
-      } else if (songs.isEmpty) {
-        setState(() => _empty = true);
-      } else {
-        _finish(songs);
+      if (_continueOperation() && songs.isNotEmpty) {
+        setState(() => _songs = songs);
       }
     } catch (_) {
-      if (_continueOperation() && !widget.preview) {
-        setState(() => _failed = true);
-      }
+      _continueOperation(); // A related lookup is optional for previewing.
     }
   }
 
@@ -290,15 +255,6 @@ class _MusicSongOperationState extends State<MusicSongOperation>
     // An opening row can become stale without an AppCubit or PlayerCubit event.
     if (mounted && !_cancelled) unawaited(_close());
     return false;
-  }
-
-  void _retryRadio() {
-    if ((!_failed && !_empty) || !_continueOperation()) return;
-    setState(() {
-      _failed = false;
-      _empty = false;
-    });
-    unawaited(_run());
   }
 
   void _movePreview(int offset) {
@@ -472,81 +428,63 @@ class _MusicSongOperationState extends State<MusicSongOperation>
     final material = MaterialLocalizations.of(context);
     final song = _currentSong;
     final selection = _previewSelectionRevision;
-    final saveAction = widget.preview ? widget.previewSaveAction : null;
+    final saveAction = widget.previewSaveAction;
     return PlayerModalBackHandler(
       priority: 5,
       onBack: () => unawaited(_close()),
-      child: PopScope<List<Video>>(
-        canPop: !widget.preview,
+      child: PopScope<void>(
+        canPop: false,
         onPopInvokedWithResult: (didPop, _) {
           if (didPop) {
             unawaited(_stop());
-          } else if (widget.preview) {
+          } else {
             unawaited(_close());
           }
         },
-        child: !widget.preview
-            ? _radioPlayer(locals)
-            : AlertDialog(
-                title: Text(locals.musicPreviewSong),
-                content: _previewContent(context, locals),
-                actions: [
-                  if (_songs.length > 1) ...[
-                    IconButton(
-                      tooltip: locals.musicPreviewPrevious,
-                      onPressed: _songIndex > 0 ? () => _movePreview(-1) : null,
-                      icon: const BackButtonIcon(),
-                    ),
-                    IconButton(
-                      tooltip: locals.musicPreviewNext,
-                      onPressed: _songIndex < _songs.length - 1
-                          ? () => _movePreview(1)
-                          : null,
-                      icon: Icon(
-                        Directionality.of(context) == TextDirection.ltr
-                            ? Icons.arrow_forward
-                            : Icons.arrow_back,
-                      ),
-                    ),
-                  ],
-                  if (saveAction != null)
-                    saveAction(
-                        song,
-                        () =>
-                            _current &&
-                            _previewSelectionRevision == selection &&
-                            identical(_currentSong, song)),
-                  if (widget.onPlayFullSong != null)
-                    TextButton(
-                      onPressed: _cancelled ? null : _playFullSong,
-                      child: Text(locals.musicPlayFullSong),
-                    ),
-                  TextButton(
-                    autofocus: true,
-                    onPressed: () => unawaited(_close()),
-                    child: Text(_previewState != _PreviewState.loading
-                        ? material.closeButtonLabel
-                        : material.cancelButtonLabel),
-                  ),
-                ],
+        child: AlertDialog(
+          title: Text(locals.musicPreviewSong),
+          content: _previewContent(context, locals),
+          actions: [
+            if (_songs.length > 1) ...[
+              IconButton(
+                tooltip: locals.musicPreviewPrevious,
+                onPressed: _songIndex > 0 ? () => _movePreview(-1) : null,
+                icon: const BackButtonIcon(),
               ),
+              IconButton(
+                tooltip: locals.musicPreviewNext,
+                onPressed: _songIndex < _songs.length - 1
+                    ? () => _movePreview(1)
+                    : null,
+                icon: Icon(
+                  Directionality.of(context) == TextDirection.ltr
+                      ? Icons.arrow_forward
+                      : Icons.arrow_back,
+                ),
+              ),
+            ],
+            if (saveAction != null)
+              saveAction(
+                  song,
+                  () =>
+                      _current &&
+                      _previewSelectionRevision == selection &&
+                      identical(_currentSong, song)),
+            if (widget.onPlayFullSong != null)
+              TextButton(
+                onPressed: _cancelled ? null : _playFullSong,
+                child: Text(locals.musicPlayFullSong),
+              ),
+            TextButton(
+              autofocus: true,
+              onPressed: () => unawaited(_close()),
+              child: Text(_previewState != _PreviewState.loading
+                  ? material.closeButtonLabel
+                  : material.cancelButtonLabel),
+            ),
+          ],
+        ),
       ),
-    );
-  }
-
-  Widget _radioPlayer(AppLocalizations locals) {
-    void back() => unawaited(_close());
-    if (!_failed && !_empty) {
-      return MusicPlayerOpening.loading(entry: widget.song, onBack: back);
-    }
-    return MusicPlayerOpening(
-      onBack: back,
-      showSelectionNotice: false,
-      child: Column(mainAxisSize: MainAxisSize.min, children: [
-        Text(widget.song.musicMetadata!.title),
-        Text(_failed ? locals.musicRadioUnavailable : locals.musicRadioEmpty),
-        TextButton(onPressed: _retryRadio, child: Text(locals.retry)),
-      ]),
     );
   }
 }

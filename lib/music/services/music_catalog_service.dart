@@ -12,6 +12,7 @@ import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/service.dart' show VideoLoadObserver;
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
@@ -37,6 +38,11 @@ bool musicDiscoveryMustStop(Object error) =>
         (error.retryAfter ?? Duration.zero) > Duration.zero ||
         error.isAuthenticationFailure ||
         error.isGatewayAccessFailure);
+
+bool isMusicGatewayAccessFailure(Object error) =>
+    error is NerdVpnAccessRequired ||
+    error is GatewayAuthenticationRequired ||
+    error is GatewayTransportUnavailable;
 
 bool isMusicBrowseConnectionFailure(Object? error) =>
     error is MusicCatalogConnectionFailure ||
@@ -201,6 +207,7 @@ abstract class MusicCatalogService {
 
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
           {required bool Function() isCurrent,
+          Set<String> excludeVideoIds = const {},
           void Function()? onInstanceFailure}) =>
       onInstanceFailure == null
           ? getRelatedSongs([seed.videoId], isCurrent: isCurrent)
@@ -262,6 +269,15 @@ abstract class MusicCatalogService {
   Future<List<MusicTrack>> getArtistMixSongs(Iterable<String> artistIds,
           {bool Function()? isCurrent}) async =>
       throw const MusicCatalogUnsupported();
+
+  /// A radio refill keeps the seed's origin and skips queued recordings before
+  /// spending the adapter's metadata inspection budget.
+  Future<List<MusicTrack>> getSongRadioArtistSongs(String artistId,
+          {required Video seed,
+          required Set<String> excludeVideoIds,
+          required bool Function() isCurrent,
+          required void Function() onInstanceFailure}) =>
+      getArtistMixSongs([artistId], isCurrent: isCurrent);
 
   Future<MusicArtistPage> getArtist(String id) async =>
       throw const MusicCatalogUnsupported();

@@ -801,12 +801,26 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
           {required bool Function() isCurrent,
+          Set<String> excludeVideoIds = const {},
           void Function()? onInstanceFailure}) =>
       _getRelatedSongs([seed],
-          isCurrent: isCurrent, onAccessRejection: onInstanceFailure);
+          isCurrent: isCurrent,
+          excludeVideoIds: excludeVideoIds,
+          onAccessRejection: onInstanceFailure);
+
+  Server? _seedAccount(Video seed) {
+    final source = seed.watchSource;
+    final account = source?.resolve(db);
+    if (source != null && account == null) {
+      throw const MusicCatalogException('The music source is unavailable.');
+    }
+    return account;
+  }
 
   Future<List<MusicTrack>> _getRelatedSongs(Iterable<Video> seeds,
-      {bool Function()? isCurrent, void Function()? onAccessRejection}) async {
+      {bool Function()? isCurrent,
+      Set<String> excludeVideoIds = const {},
+      void Function()? onAccessRejection}) async {
     final recordings = <String, Video>{};
     for (final seed in seeds) {
       if (_videoId.hasMatch(seed.videoId)) {
@@ -820,11 +834,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     // Music primary. An account-bound seed may only accompany its own group.
     final first = recordings.values.firstWhere((song) => song.canRoutePublicly,
         orElse: () => recordings.values.first);
-    final source = first.watchSource;
-    final account = source?.resolve(db);
-    if (source != null && account == null) {
-      throw const MusicCatalogException('The music source is unavailable.');
-    }
+    final account = _seedAccount(first);
     return _inSession((api, server, checkSession) async {
       final destination = WatchVideoAccount.fromServer(server);
       bool admitted(Video song) =>
@@ -841,7 +851,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
 
-      final excluded = recordings.keys.toSet();
+      final excluded = {...recordings.keys, ...excludeVideoIds};
       final lanes = <List<String>>[];
       var seedFailures = 0;
       for (final song in batch) {
@@ -853,7 +863,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         } catch (error) {
           await check();
           if (musicDiscoveryMustStop(error) ||
-              onAccessRejection != null && _protectedAccessFailure(error)) {
+              onAccessRejection != null && isMusicGatewayAccessFailure(error)) {
+            onAccessRejection?.call();
             rethrow;
           }
           seedFailures++;
@@ -869,7 +880,26 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   @override
   Future<List<MusicTrack>> getArtistMixSongs(Iterable<String> artistIds,
-      {bool Function()? isCurrent}) async {
+          {bool Function()? isCurrent}) =>
+      _getArtistMixSongs(artistIds, isCurrent: isCurrent);
+
+  @override
+  Future<List<MusicTrack>> getSongRadioArtistSongs(String artistId,
+          {required Video seed,
+          required Set<String> excludeVideoIds,
+          required bool Function() isCurrent,
+          required void Function() onInstanceFailure}) =>
+      _getArtistMixSongs([artistId],
+          isCurrent: isCurrent,
+          radioSeed: seed,
+          excludeVideoIds: {seed.videoId, ...excludeVideoIds},
+          onAccessRejection: onInstanceFailure);
+
+  Future<List<MusicTrack>> _getArtistMixSongs(Iterable<String> artistIds,
+      {bool Function()? isCurrent,
+      Video? radioSeed,
+      Set<String> excludeVideoIds = const {},
+      void Function()? onAccessRejection}) async {
     final seeds = <String>{};
     for (final artistId in artistIds) {
       final id = normalizeChannelId(artistId);
@@ -878,6 +908,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
     if (seeds.isEmpty) return const [];
     _requireCurrentDiscovery(isCurrent);
+    final account = radioSeed == null ? null : _seedAccount(radioSeed);
     return _inSession((api, server, checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
       final lanes = <List<String>>[];
@@ -893,6 +924,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           final lane = {
             for (final row in uploads.videos)
               if (_videoId.hasMatch(row.videoId) &&
+                  !excludeVideoIds.contains(row.videoId) &&
                   !row.filtered &&
                   !row.filterHide &&
                   (row.authorId == null || row.authorId == id))
@@ -904,7 +936,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           }
         } catch (error) {
           await check();
-          if (musicDiscoveryMustStop(error) || _protectedAccessFailure(error)) {
+          if (musicDiscoveryMustStop(error) ||
+              isMusicGatewayAccessFailure(error)) {
+            onAccessRejection?.call();
             rethrow;
           }
         }
@@ -917,7 +951,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           api, server, directIds, check, isCurrent,
           accept: (video) =>
               expectedAuthors[video.videoId]?.contains(video.authorId) == true,
-          onAccessRejection: () => instanceRejected = true,
+          onAccessRejection: () {
+            instanceRejected = true;
+            onAccessRejection?.call();
+          },
           onVerified: (video) {
             if (video.authorId case final id?) {
               anchors.putIfAbsent(id, () => video);
@@ -927,7 +964,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
       // Keep one related lane per verified artist. Seed tracks win duplicate
       // IDs, and a failure in related lookup leaves the verified tracks usable.
-      final seen = directIds.toSet();
+      final seen = {...directIds, ...excludeVideoIds};
       final relatedIds = _interleaveDiscoveryLanes([
         for (final id in seeds)
           if (anchors[id] case final video?)
@@ -939,13 +976,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             accept: (video) =>
                 !seeds.contains(video.authorId) ||
                 anchors.containsKey(video.authorId),
-            onAccessRejection: () {});
+            onAccessRejection: onAccessRejection ?? () {});
         return [...direct, ...related];
       } catch (_) {
         await check();
         return direct;
       }
-    });
+    },
+        sourceBound: radioSeed?.canRoutePublicly == false,
+        originatingAccount: account);
   }
 
   static List<String> _relatedLane(Video video,
@@ -989,11 +1028,6 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       (error.isRateLimited ||
           error.retryAfterIsInvalid ||
           (error.retryAfter ?? Duration.zero) > Duration.zero);
-
-  static bool _protectedAccessFailure(Object error) =>
-      error is NerdVpnAccessRequired ||
-      error is GatewayAuthenticationRequired ||
-      error is GatewayTransportUnavailable;
 
   static Future<Video> _discoveryVideo(Service api, Server server, String id,
       bool Function()? isCurrent, Future<void> Function() check) async {
@@ -1094,7 +1128,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             onInstanceFailure != null && musicDiscoveryMustStop(error) ||
             onAccessRejection != null &&
                 (musicDiscoveryMustStop(error) ||
-                    _protectedAccessFailure(error))) {
+                    isMusicGatewayAccessFailure(error))) {
           rejection = error;
         }
       }

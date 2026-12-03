@@ -2,10 +2,10 @@ import 'package:clipious/content_filter/community_models.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/videos/models/video.dart';
-import 'package:clipious/utils/video_post_processing.dart'
-    show privateVideoString;
 
 final _onlineSongId = RegExp(r'^[a-zA-Z0-9_-]{11}$');
 const _relatedSongLimit = 6;
@@ -21,12 +21,8 @@ bool canUseOnlineMusicSong(Video song) =>
     !song.downloadPlaybackOnly &&
     !song.filtered &&
     !song.filterHide &&
-    song.title != privateVideoString &&
-    song.liveNow != true &&
-    song.isUpcoming != true &&
     song.paid != true &&
-    (song.premiereTimestamp ?? 0) <=
-        DateTime.now().millisecondsSinceEpoch ~/ 1000;
+    musicVideoAvailable(song);
 
 String? _publicArtistId(Video song) => [
       for (final credit in song.musicMetadata!.artistCredits)
@@ -41,6 +37,24 @@ Future<List<Video>> loadMusicSongRadio(
   required Iterable<MusicTrack> Function(Iterable<MusicTrack>) eligible,
   MusicCatalogService? catalog,
 }) async {
+  final songs = await loadMusicSongRadioCandidates(seed,
+      excludeVideoIds: const {},
+      isCurrent: isCurrent,
+      eligible: eligible,
+      catalog: catalog);
+  return songs.isEmpty || !isCurrent() ? const [] : [seed, ...songs];
+}
+
+/// A bounded, verified batch to append after [seed]. Queue occurrence IDs
+/// may differ for two copies of the same recording; exclude its video ID.
+Future<List<Video>> loadMusicSongRadioCandidates(
+  Video seed, {
+  required Set<String> excludeVideoIds,
+  required bool Function() isCurrent,
+  required Iterable<MusicTrack> Function(Iterable<MusicTrack>) eligible,
+  MusicCatalogService? catalog,
+  void Function()? onInstanceFailure,
+}) async {
   if (!isCurrent() || !canUseOnlineMusicSong(seed)) return const [];
   final source = catalog ?? musicCatalogService;
   final database = db;
@@ -49,6 +63,9 @@ Future<List<Video>> loadMusicSongRadio(
   final session = api.sessionRevision;
   final proxy = NetworkProxy.instance;
   final revision = proxy.revision;
+  final routeRevision = InstanceActivityPreferences.revision.value;
+  bool accountAvailable(Video song) =>
+      song.watchSource == null || song.watchSource!.resolve(database) != null;
   bool current() =>
       isCurrent() &&
       identical(db, database) &&
@@ -56,40 +73,76 @@ Future<List<Video>> loadMusicSongRadio(
       identical(service, api) &&
       api.sessionRevision == session &&
       !proxy.isChanging &&
-      proxy.revision == revision;
+      proxy.revision == revision &&
+      InstanceActivityPreferences.revision.value == routeRevision &&
+      musicVideoAllowed(seed) &&
+      accountAvailable(seed);
   if (!current()) return const [];
 
+  final excluded = {seed.videoId, ...excludeVideoIds};
   List<Video> admit(Iterable<MusicTrack> tracks) {
-    final seen = {seed.videoId};
-    return eligible(tracks)
+    final seen = <String>{};
+    return eligible(tracks.where((track) => !excluded.contains(track.videoId)))
         .map((track) => track.toVideo())
-        .where((song) => canUseOnlineMusicSong(song) && seen.add(song.videoId))
+        .where((song) =>
+            canUseOnlineMusicSong(song) &&
+            accountAvailable(song) &&
+            seen.add(song.videoId))
         .take(_relatedSongLimit)
         .toList();
   }
 
   var instanceRejected = false;
-  final related = await source.getRelatedToSong(seed,
-      isCurrent: current, onInstanceFailure: () => instanceRejected = true);
-  if (!current()) return const [];
-  var songs = admit(related);
-  if (!instanceRejected && songs.length < _minimumRelatedSongs) {
-    final artist = _publicArtistId(seed) ??
-        songs.map(_publicArtistId).nonNulls.firstOrNull;
-    if (artist != null && current()) {
-      try {
-        final supplemental =
-            await source.getArtistMixSongs([artist], isCurrent: current);
-        if (!current()) return const [];
-        songs = admit([...related, ...supplemental]);
-      } on MusicCatalogUnsupported {
-        // The adapter can still return the related songs it supports.
-      } catch (_) {
-        if (!current()) return const [];
-        if (songs.isEmpty) rethrow;
-      }
+  void rejected() {
+    if (instanceRejected) return;
+    instanceRejected = true;
+    if (current()) onInstanceFailure?.call();
+  }
+
+  void checkRefusal(Object error) {
+    if (musicDiscoveryMustStop(error) || isMusicGatewayAccessFailure(error)) {
+      rejected();
     }
   }
-  if (!current() || songs.isEmpty) return const [];
-  return [seed, ...songs];
+
+  final List<MusicTrack> related;
+  try {
+    related = await source.getRelatedToSong(seed,
+        excludeVideoIds: excluded,
+        isCurrent: current,
+        onInstanceFailure: rejected);
+  } catch (error) {
+    if (!current()) return const [];
+    checkRefusal(error);
+    rethrow;
+  }
+  if (!current()) return const [];
+  final songs = admit(related);
+  if (instanceRejected || songs.length >= _minimumRelatedSongs) return songs;
+  final seedArtist = _publicArtistId(seed);
+  final artist = seedArtist ?? songs.map(_publicArtistId).nonNulls.firstOrNull;
+  if (artist == null) return songs;
+  bool artistCurrent() =>
+      current() &&
+      (seedArtist != null ||
+          admit(related).any((song) => _publicArtistId(song) == artist));
+  try {
+    final supplemental = await source.getSongRadioArtistSongs(artist,
+        seed: seed,
+        excludeVideoIds: {...excluded, ...songs.map((song) => song.videoId)},
+        isCurrent: artistCurrent,
+        onInstanceFailure: rejected);
+    if (!current()) return const [];
+    return artistCurrent()
+        ? admit([...related, ...supplemental])
+        : admit(related);
+  } on MusicCatalogUnsupported {
+    return current() ? admit(related) : const [];
+  } catch (error) {
+    if (!current()) return const [];
+    checkRefusal(error);
+    final remaining = admit(related);
+    if (!artistCurrent() || remaining.isNotEmpty) return remaining;
+    rethrow;
+  }
 }

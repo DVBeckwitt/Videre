@@ -144,6 +144,7 @@ part 'adjacent_music.dart';
 part 'rolling_music.dart';
 part 'alternate_music_upload.dart';
 part 'music_requests.dart';
+part 'music_song_radio.dart';
 part 'music_selection.dart';
 part 'android_music_resumption.dart';
 part 'suspended_music.dart';
@@ -640,6 +641,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   final _musicMixRemoved = <String>{};
   MusicCardOrigin? _musicCardOrigin;
   PlaylistLoadSession? _playlistLoader;
+  _MusicSongRadio? _songRadio;
   StreamSubscription<PlaylistLoadSnapshot>? _playlistLoadSubscription;
   final _playlistEntries = LinkedHashMap<String, Video>();
   final _musicShuffleAnchors = <String>{};
@@ -711,7 +713,6 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   final _previousMusicQueue = ValueNotifier<_PreviousMusicQueue?>(null);
   ValueListenable<Object?> get previousMusicQueueOffer => _previousMusicQueue;
   int _previousMusicQueueRevision = 0;
-  int _musicSongRadioRequest = 0;
 
   int get playlistGeneration => _playlistGeneration;
   int get playbackOccurrenceRevision => _videoSwitchGeneration;
@@ -749,11 +750,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     return entry;
   }
 
-  bool get isPlaylistLoading => _playlistLoader?.loading ?? false;
+  bool get isPlaylistLoading => _songRadio != null
+      ? !_songRadio!.complete && _songRadio!.loading
+      : _playlistLoader?.loading ?? false;
   bool get playlistComplete =>
-      _playlistReference == null ||
-      (_playlistLoader?.complete ?? _playlistSourceComplete);
-  Object? get playlistLoadingError => _playlistLoader?.error;
+      _songRadio?.complete ??
+      (_playlistReference == null ||
+          (_playlistLoader?.complete ?? _playlistSourceComplete));
+  Object? get playlistLoadingError => _songRadio != null
+      ? (_songRadio!.complete ? null : _songRadio!.error)
+      : _playlistLoader?.error;
   late IDbClient _profileDatabase;
   WatchRepository? _watchRepository;
   Server? _watchAccount;
@@ -2155,54 +2161,58 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         appendPlaylistVideos(snapshot.playlist.videos,
             reference: reference, generation: generation);
         if (snapshot.complete) unawaited(_saveSession(state));
-        playlistLoadingRevision.value++;
-        final handoff = _musicHandoff;
-        if (handoff != null &&
-            handoff.to == null &&
-            snapshot.error != null &&
-            state.playQueue.isEmpty) {
-          _clearMusicHandoff(endAudioWait: true);
-          _waitingForPlaylist = true;
-        }
-        if (_waitingForUnavailableSong) {
-          if (!canSkipUnavailablePlaylistOccurrence || !intendsPlayback) {
-            _waitingForUnavailableSong = false;
-          } else if (_nextPlayableQueueId(state, automatic: true) != null) {
-            _waitingForUnavailableSong = false;
-            if (_hasAutomaticAudioIntent && !playbackInterrupted) {
-              unawaited(_playNextNow(skipUnavailable: true));
-            }
-          } else if (snapshot.complete || snapshot.error != null) {
-            _waitingForUnavailableSong = false;
-            pause();
-            setEvent(const MediaEvent(
-                state: MediaState.error,
-                value: PlaybackFailureReason.uploadUnavailable));
-          }
-          return;
-        }
-        if (_waitingForPlaylist &&
-            (state.playQueue.isNotEmpty || snapshot.complete)) {
-          _waitingForPlaylist = false;
-          if (_waitingForPlaylistUserSkip) {
-            unawaited(_playNextNow(userInitiated: true));
-          } else if (!_inMusicQueue) {
-            if (settings.state.autoplayQueue &&
-                !_maybeStartVideoAutoplayCountdown()) {
-              unawaited(_playNextNow());
-            }
-          } else if (_musicHandoff != null || _mayAdvanceMusic) {
-            // Receiving a retried page does not restore playback permission
-            // lost to a pause, focus change, or disabled queue autoplay.
-            _advanceAfterSongEnd();
-          }
-        }
+        _onQueuePageChanged(complete: snapshot.complete, error: snapshot.error);
       });
     }
     if (!_isDisposing) playlistLoadingRevision.value++;
   }
 
+  void _onQueuePageChanged({required bool complete, Object? error}) {
+    playlistLoadingRevision.value++;
+    final handoff = _musicHandoff;
+    if (handoff != null &&
+        handoff.to == null &&
+        error != null &&
+        state.playQueue.isEmpty) {
+      _clearMusicHandoff(endAudioWait: true);
+      _waitingForPlaylist = true;
+    }
+    if (_waitingForUnavailableSong) {
+      if (!canSkipUnavailablePlaylistOccurrence || !intendsPlayback) {
+        _waitingForUnavailableSong = false;
+      } else if (_nextPlayableQueueId(state, automatic: true) != null) {
+        _waitingForUnavailableSong = false;
+        if (_hasAutomaticAudioIntent && !playbackInterrupted) {
+          unawaited(_playNextNow(skipUnavailable: true));
+        }
+      } else if (complete || error != null) {
+        _waitingForUnavailableSong = false;
+        pause();
+        setEvent(const MediaEvent(
+            state: MediaState.error,
+            value: PlaybackFailureReason.uploadUnavailable));
+      }
+      return;
+    }
+    if (_waitingForPlaylist && (state.playQueue.isNotEmpty || complete)) {
+      _waitingForPlaylist = false;
+      if (_waitingForPlaylistUserSkip) {
+        unawaited(_playNextNow(userInitiated: true));
+      } else if (!_inMusicQueue) {
+        if (settings.state.autoplayQueue &&
+            !_maybeStartVideoAutoplayCountdown()) {
+          unawaited(_playNextNow());
+        }
+      } else if (_musicHandoff != null || _mayAdvanceMusic) {
+        // Receiving a retried page does not restore playback permission
+        // lost to a pause, focus change, or disabled queue autoplay.
+        _advanceAfterSongEnd();
+      }
+    }
+  }
+
   void _releasePlaylistLoader() {
+    _songRadio = null;
     _playlistGeneration++;
     _musicShuffleAnchors.clear();
     _waitingForPlaylist = false;
@@ -2289,8 +2299,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void retryPlaylistLoading() {
+    _songRadio?.retry();
     final loader = _playlistLoader;
     if (loader != null) unawaited(loader.retry());
+  }
+
+  void _appendRadioSongs(List<Video> additions) {
+    final ids = additions.map(playbackQueueId).toList();
+    _musicHistoryEntries.addAll(ids);
+    emit(state.copyWith(
+      videos: [...state.videos, ...additions],
+      playQueue: ListQueue.of([...state.playQueue, ...ids]),
+    ));
   }
 
   Future<void> _savePlaylistCheckpoint(Video entry,
@@ -2449,6 +2469,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       // Cancel speculative reads even on edits beyond the visible window.
       // The decoder may still claim an already prepared adjacent source.
       _adjacentMusic.rolling.reset();
+    }
+    if (queueChanged ||
+        before.currentQueueId != after.currentQueueId ||
+        before.isHidden != after.isHidden ||
+        before.isAudio != after.isAudio) {
+      _songRadio?.observe(after);
     }
     if (queueChanged ||
         before.currentQueueId != after.currentQueueId ||
@@ -4197,7 +4223,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       owner.musicMediaSave.request(target.request, control.label);
     } else if (control == target.controls.radio) {
       final radio = target.radio!;
-      await owner.startCurrentMusicSongRadio(radio.seed,
+      await owner.playMusicSongRadio(radio.seed,
           queueTitle: radio.title, isCurrent: current);
     } else {
       final like = target.controls.like;
@@ -4610,7 +4636,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                 _hasAutomaticMusicIntent &&
                 state.playQueue.isEmpty &&
                 !playlistComplete &&
-                _playlistLoader?.error == null)) {
+                playlistLoadingError == null)) {
           _musicHandoff = (
             generation: _videoSwitchGeneration,
             intentRevision: _transportIntentRevision,
@@ -6314,8 +6340,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (_nextPlayableQueueId(state, automatic: true) == null &&
         !hasMusicRequestSuccessor) {
       if (playlistComplete ||
-          _playlistLoader == null ||
-          _playlistLoader!.error != null) {
+          (_songRadio == null && _playlistLoader == null) ||
+          playlistLoadingError != null) {
         return false;
       }
       _waitingForUnavailableSong = true;
@@ -9083,8 +9109,60 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         playbackQueueId(mounted) == playbackQueueId(seed);
   }
 
-  /// Replaces the current Music queue with the mounted seed and its radio tail.
-  /// The caller can additionally guard a row, route, or external action token.
+  bool canKeepMountedMusicSongRadioSeed(Video seed) {
+    if (activePodcast != null || !isCurrentMusicSongRadioSeed(seed))
+      return false;
+    final account = settings.appCubit.state.server;
+    final selected =
+        WatchVideoSelection.fromVideo(seed, originatingAccount: account);
+    final mounted = WatchVideoSelection.fromVideo(state.currentlyPlaying!,
+        originatingAccount: account);
+    return selected.source == mounted.source &&
+        selected.publicContent == mounted.publicContent &&
+        switch (playbackStatus) {
+          MediaState.ready ||
+          MediaState.playing ||
+          MediaState.pause ||
+          MediaState.buffering =>
+            true,
+          _ => false,
+        };
+  }
+
+  /// Starts the seed independently of the catalog request for its successors.
+  Future<void> playMusicSongRadio(Video seed,
+      {required String queueTitle,
+      bool Function()? isCurrent,
+      MusicCatalogService? catalog}) async {
+    final scope = _playbackSessionScope;
+    bool current() =>
+        scope != null &&
+        scope == _playbackSessionScope &&
+        isCurrent?.call() != false;
+    if (!current() || !canUseOnlineMusicSong(seed)) return;
+    if (canKeepMountedMusicSongRadioSeed(seed)) {
+      await startCurrentMusicSongRadio(seed,
+          queueTitle: queueTitle, isCurrent: current, catalog: catalog);
+      return;
+    }
+    _invalidatePreviousMusicQueue();
+    await _playVideos([seed],
+        fromMusic: true,
+        selectedByUser: true,
+        audio: true,
+        retainQueueOrder: true,
+        startAt: Duration.zero,
+        canCommit: current, bindQueue: () {
+      _selectedWatchVideoId = null;
+      _sessionTransitionPending = true;
+      _requestedPlaying = null;
+      _queuedDeviceSelectionId = null;
+      _bindPlaylist(null, [], queueTitle: queueTitle);
+      _songRadio = _MusicSongRadio(this, seed, scope!, catalog);
+    });
+  }
+
+  /// Keeps the mounted occurrence, decoder and transport intent intact.
   Future<MusicSongRadioResult> startCurrentMusicSongRadio(
     Video seed, {
     required String queueTitle,
@@ -9095,90 +9173,44 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final mounted = state.currentlyPlaying;
     if (session == null ||
         mounted == null ||
-        !isCurrentMusicSongRadioSeed(seed) ||
+        !canKeepMountedMusicSongRadioSeed(seed) ||
         !canUseOnlineMusicSong(seed) ||
         !canUseOnlineMusicSong(mounted) ||
+        (_sessionOwner != null && _sessionOwner != this) ||
+        activePodcast != null ||
+        _sessionTransitionPending ||
+        _backendSwitchPending ||
+        _preparingSelectedSong ||
+        _manualSelectionPending ||
+        _hasPendingMusicHandoff ||
+        hasOpeningMusicCrossfade?.call() == true ||
+        state.isHidden ||
+        state.isClosing ||
         isCurrent?.call() == false) {
       return MusicSongRadioResult.superseded;
     }
-    final request = ++_musicSongRadioRequest;
-    final occurrence = playbackOccurrenceRevision;
-    final selection = musicSelectionRequestRevision;
-    final playlist = playlistGeneration;
-    final queue = musicQueueRevision;
-    final recommendations =
-        RecommendationService.forProfile(db, _profileDatabase.profileId);
-    final eligibility = recommendations.generation(RecommendationDomain.music);
-
-    bool current() =>
-        request == _musicSongRadioRequest &&
-        session == _playbackSessionScope &&
-        (_sessionOwner == null || _sessionOwner == this) &&
-        activePodcast == null &&
-        occurrence == playbackOccurrenceRevision &&
-        selection == musicSelectionRequestRevision &&
-        playlist == playlistGeneration &&
-        queue == musicQueueRevision &&
-        eligibility == recommendations.generation(RecommendationDomain.music) &&
-        !_sessionTransitionPending &&
-        !_backendSwitchPending &&
-        !_preparingSelectedSong &&
-        !_manualSelectionPending &&
-        !_hasPendingMusicHandoff &&
-        hasOpeningMusicCrossfade?.call() != true &&
-        !state.isHidden &&
-        !state.isClosing &&
-        isCurrentMusicSongRadioSeed(seed) &&
-        _samePlaybackSource(mounted, state.currentlyPlaying!) &&
-        switch (state.mediaEvent.state) {
-          MediaState.idle ||
-          MediaState.loading ||
-          MediaState.error ||
-          MediaState.completed =>
-            false,
-          _ => isCurrent?.call() != false,
-        };
-
-    if (!current()) return MusicSongRadioResult.superseded;
-    final List<Video> songs;
-    try {
-      songs = await loadMusicSongRadio(seed,
-          isCurrent: current,
-          eligible: recommendations.eligibleMusic,
-          catalog: catalog);
-    } catch (_) {
-      return current()
-          ? MusicSongRadioResult.unavailable
-          : MusicSongRadioResult.superseded;
-    }
-    if (!current()) return MusicSongRadioResult.superseded;
-    if (songs.isEmpty) return MusicSongRadioResult.empty;
-
-    final queuedSeed = _queueEntry(playbackQueueId(mounted));
-    final entries = assignPlaybackQueueIds([
-      queuedSeed is Video ? queuedSeed : mounted,
-      ...songs.skip(1),
-    ]);
-    final ids = entries.map(playbackQueueId);
+    final queued = _queueEntry(playbackQueueId(mounted));
+    final entry = queued is Video ? queued : mounted;
     if (_activeNamedMusicQueueId != null) {
       unawaited(_saveSession(state));
       _setActiveNamedMusicQueue(null);
     }
     _queuedDeviceSelectionId = null;
     _bindPlaylist(null, [], queueTitle: queueTitle, retainSleepFade: true);
+    final radio = _songRadio = _MusicSongRadio(this, seed, session, catalog);
     _musicHistoryEntries
       ..clear()
-      ..addAll(ids);
+      ..add(playbackQueueId(entry));
     _musicHistoryPlaylist = false;
     _musicRecommendationSources.clear();
-    // Only change queue fields so the active source and transport stay mounted.
     emit(state.copyWith(
-      videos: entries,
+      videos: [entry],
       offlineVideos: [],
       playedVideos: [],
-      playQueue: ListQueue.of(ids.skip(1)),
+      playQueue: ListQueue(),
       musicQueueShuffled: false,
     ));
+    radio.observe(state);
     return MusicSongRadioResult.started;
   }
 

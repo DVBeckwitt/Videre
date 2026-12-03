@@ -2703,6 +2703,108 @@ void main() {
     ]);
   });
 
+  for (final byArtist in [false, true]) {
+    test(
+        'song radio excludes queued rows before catalog limits (artist=$byArtist)',
+        () async {
+      await setMusicSource();
+      final seed = Video(
+          videoId: _discoveryId(0),
+          watchSource: WatchVideoAccount.fromServer(musicBackup));
+      final queued = {for (var i = 1; i <= 8; i++) _discoveryId(i)};
+      final lane = [for (var i = 1; i <= 9; i++) _discoveryVideo(i)];
+      respond = (request) async {
+        expect(request.url.origin, musicBackup.url);
+        final path = request.url.path;
+        if (path == '/api/v1/channels/$_channelId') {
+          return _json(_channel(), request);
+        }
+        if (path == '/api/v1/channels/$_channelId/videos') {
+          return _json({'videos': lane}, request);
+        }
+        if (path.endsWith(seed.videoId)) {
+          return _json(
+              {..._discoveryVideo(0), 'recommendedVideos': lane}, request);
+        }
+        if (path.endsWith(_discoveryId(9))) {
+          return _json({
+            ..._discoveryVideo(9),
+            if (byArtist)
+              'recommendedVideos': [
+                ...lane,
+                _discoveryVideo(10),
+              ],
+          }, request);
+        }
+        expect(path, '/api/v1/videos/${_discoveryId(10)}');
+        return _json(_discoveryVideo(10), request);
+      };
+
+      final songs = byArtist
+          ? await catalog.getSongRadioArtistSongs(_channelId,
+              seed: seed,
+              excludeVideoIds: queued,
+              isCurrent: () => true,
+              onInstanceFailure: () => fail('Unexpected refusal'))
+          : await catalog.getRelatedToSong(seed,
+              excludeVideoIds: queued, isCurrent: () => true);
+      expect(songs.map((song) => song.videoId), [
+        _discoveryId(9),
+        if (byArtist) _discoveryId(10),
+      ]);
+      expect(requests.map((request) => request.url.path), [
+        if (byArtist) ...[
+          '/api/v1/channels/$_channelId',
+          '/api/v1/channels/$_channelId/videos',
+        ] else
+          '/api/v1/videos/${seed.videoId}',
+        '/api/v1/videos/${_discoveryId(9)}',
+        if (byArtist) '/api/v1/videos/${_discoveryId(10)}',
+      ]);
+    });
+  }
+
+  test(
+      'catalog radio artist fallback reports access refusal after partial work',
+      () async {
+    respond = (request) async {
+      final path = request.url.path;
+      if (path == '/api/v1/channels/$_channelId') {
+        return _json(_channel(), request);
+      }
+      if (path == '/api/v1/channels/$_channelId/videos') {
+        return _json({
+          'videos': [_discoveryVideo(1)]
+        }, request);
+      }
+      if (path.endsWith(_discoveryId(1))) {
+        return _json({
+          ..._discoveryVideo(1),
+          'recommendedVideos': [
+            _discoveryVideo(2),
+            _discoveryVideo(3),
+            _discoveryVideo(4),
+          ],
+        }, request);
+      }
+      if (path.endsWith(_discoveryId(2))) {
+        return _json(_discoveryVideo(2), request);
+      }
+      expect(path, '/api/v1/videos/${_discoveryId(3)}');
+      throw const NerdVpnAccessRequired('rateLimited');
+    };
+    var refusals = 0;
+    final tracks = await catalog.getSongRadioArtistSongs(_channelId,
+        seed: Video(videoId: _discoveryId(0)),
+        excludeVideoIds: const {},
+        isCurrent: () => true,
+        onInstanceFailure: () => refusals++);
+    expect(tracks.map((track) => track.videoId),
+        [_discoveryId(1), _discoveryId(2)]);
+    expect(refusals, 1);
+    expect(requests.last.url.path, '/api/v1/videos/${_discoveryId(3)}');
+  });
+
   test('related music shares the verification budget across learned seeds',
       () async {
     final lanes = [

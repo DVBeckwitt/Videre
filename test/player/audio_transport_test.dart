@@ -33,6 +33,7 @@ import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -64,15 +65,30 @@ class _SessionPlayer extends PlayerCubit {
 }
 
 class _RadioCatalog extends MusicCatalogService {
-  final related = Completer<List<MusicTrack>>();
-  List<String>? seeds;
+  final requests = <({String seed, Completer<List<MusicTrack>> result})>[];
+  void Function()? refuse;
 
   @override
-  Future<List<MusicTrack>> getRelatedSongs(Iterable<String> seedIds,
-      {bool Function()? isCurrent}) {
-    seeds = seedIds.toList();
-    return related.future;
+  Future<List<MusicTrack>> getRelatedToSong(Video seed,
+      {Set<String> excludeVideoIds = const {},
+      required bool Function() isCurrent,
+      void Function()? onInstanceFailure}) {
+    final result = Completer<List<MusicTrack>>();
+    refuse = onInstanceFailure;
+    requests.add((seed: seed.videoId, result: result));
+    return result.future;
   }
+}
+
+class _PlayableRadioTrack extends MusicTrack {
+  final Video video;
+
+  _PlayableRadioTrack(this.video)
+      : super(
+            videoId: video.videoId, title: video.videoId, artists: ['Artist']);
+
+  @override
+  Video toVideo() => video;
 }
 
 class _TransportPlatform extends JustAudioPlatform {
@@ -261,6 +277,48 @@ void _mockIdleMusicOutput(WidgetTester tester) {
     return null;
   });
   addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+}
+
+Future<void> _withRadioPlayer(
+    WidgetTester tester,
+    Future<void> Function(_SessionPlayer player, _TransportPlatform platform,
+            MediaHandler handler, Server server)
+        exercise) async {
+  _mockIdleMusicOutput(tester);
+  await tester.runAsync(() async {
+    final originalPlatform = JustAudioPlatform.instance;
+    final platform = _TransportPlatform();
+    JustAudioPlatform.instance = platform;
+    addTearDown(() => JustAudioPlatform.instance = originalPlatform);
+    db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const server = Server(url: 'https://instance.example');
+    await db.upsertServer(server);
+    await db.useServer(server);
+    await db.saveSetting(
+        SettingsValue(SponsorSegmentType.sponsor.settingsName(), 'false'));
+    final app = TestAppCubit(AppState(0, server, HomeLayout()));
+    await app.initState();
+    app.intentDataStreamSubscription =
+        const Stream<void>.empty().listen((_) {});
+    addTearDown(app.close);
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    addTearDown(settings.close);
+    final player =
+        _SessionPlayer(PlayerState.init(null), settings, ownAudioDecoder: true);
+    player.audioSession = await AudioSession.instance;
+    final handler = app_main.mediaHandler = MediaHandler(player);
+    addTearDown(player.close);
+    await exercise(player, platform, handler, server);
+  });
+}
+
+Future<void> _waitForRadio(bool Function() ready, String reason) async {
+  final deadline = Stopwatch()..start();
+  while (!ready() && deadline.elapsed < const Duration(seconds: 3)) {
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+  expect(ready(), isTrue, reason: reason);
 }
 
 void main() {
@@ -1354,65 +1412,38 @@ void main() {
     });
   });
 
-  for (final (description, playing, skipBeforeLookupReturns) in [
-    ('keeps the playing native decoder', true, false),
-    ('keeps the paused native decoder', false, false),
-    ('ignores the lookup after skipping the seed', true, true),
-  ]) {
-    testWidgets('Music radio $description', (tester) async {
-      _mockIdleMusicOutput(tester);
-      await tester.runAsync(() async {
-        final originalPlatform = JustAudioPlatform.instance;
-        final platform = _TransportPlatform();
-        JustAudioPlatform.instance = platform;
-        addTearDown(() => JustAudioPlatform.instance = originalPlatform);
-        db = await SembastSqfDb.createInMemory();
-        addTearDown(db.close);
-        const server = Server(url: 'https://instance.example');
-        await db.upsertServer(server);
-        await db.useServer(server);
-        await db.saveSetting(
-            SettingsValue(SponsorSegmentType.sponsor.settingsName(), 'false'));
-        final app = TestAppCubit(AppState(0, server, HomeLayout()));
-        await app.initState();
-        app.intentDataStreamSubscription =
-            const Stream<void>.empty().listen((_) {});
-        addTearDown(app.close);
-        final settings = TestSettingsCubit(SettingsState.init(), app);
-        addTearDown(settings.close);
-        final player = _SessionPlayer(PlayerState.init(null), settings,
-            ownAudioDecoder: true);
-        player.audioSession = await AudioSession.instance;
-        final handler = app_main.mediaHandler = MediaHandler(player);
-        addTearDown(player.close);
-
-        Future<void> waitFor(bool Function() ready) async {
-          final deadline = Stopwatch()..start();
-          while (!ready() && deadline.elapsed < const Duration(seconds: 3)) {
-            await Future<void>.delayed(const Duration(milliseconds: 5));
-          }
-          expect(ready(), isTrue);
-        }
-
+  for (final playing in [true, false]) {
+    testWidgets(
+        'Music radio keeps the ${playing ? 'playing' : 'paused'} native decoder',
+        (tester) async {
+      await _withRadioPlayer(tester, (player, platform, handler, server) async {
         final seed = _playableVideo('radioSeed01', server, music: true)
             .copyWith(queueEntryId: 'radioSeed01#2');
         final oldTail = _playableVideo('radioOld001', server, music: true);
         await player.playVideo([seed, oldTail], audio: true, fromMusic: true);
-        await waitFor(() =>
-            platform.loaded(seed.videoId).any((native) => native.plays == 1) &&
-            player.state.isPlaying);
+        await _waitForRadio(
+            () =>
+                platform
+                    .loaded(seed.videoId)
+                    .any((native) => native.plays == 1) &&
+                player.state.isPlaying,
+            'The original queue is playing.');
         final native = platform.loaded(seed.videoId).single;
         final decoder = player.runtimeAudioDecoder!.audioPlayer!;
         if (!playing) {
           await handler.pause();
-          await waitFor(() => native.pauses > 0 && !player.state.isPlaying);
+          await _waitForRadio(
+              () => native.pauses > 0 && !player.state.isPlaying,
+              'The native decoder has paused.');
         }
         const midway = Duration(seconds: 12);
         player.seek(midway);
-        await waitFor(() =>
-            native.seeks.lastOrNull == midway &&
-            player.state.position >= midway &&
-            decoder.position >= midway);
+        await _waitForRadio(
+            () =>
+                native.seeks.lastOrNull == midway &&
+                player.state.position >= midway &&
+                decoder.position >= midway,
+            'The seed has reached its seek position.');
         final mounted = player.state.currentlyPlaying;
         final command = player.state.mediaCommand;
         final generation = player.backendPlaybackGeneration;
@@ -1423,41 +1454,38 @@ void main() {
               native.pauses
             ];
         final callsBeforeRadio = nativeCalls();
-        await waitFor(() =>
-            player.savedSession?.androidResumption?.occurrence ==
-            seed.queueEntryId);
+        await _waitForRadio(
+            () =>
+                player.savedSession?.androidResumption?.occurrence ==
+                seed.queueEntryId,
+            'The active occurrence has a saved resume source.');
         final resumeSource = player.savedSession!.androidResumption!.toJson();
 
         final catalog = _RadioCatalog();
         final request = player.startCurrentMusicSongRadio(seed,
             queueTitle: 'Related radio', catalog: catalog);
-        await waitFor(() => catalog.seeds != null);
-        expect(catalog.seeds, [seed.videoId]);
-        expect(player.state.playQueue, [oldTail.videoId]);
-        if (skipBeforeLookupReturns) {
-          player.playNext();
-          await waitFor(() => player.state.currentQueueId == oldTail.videoId);
-        }
-        catalog.related.complete(const [
-          MusicTrack(
-              videoId: 'radioNext01',
-              title: 'Related song',
-              artists: ['Artist']),
-        ]);
-        if (skipBeforeLookupReturns) {
-          expect(await request, MusicSongRadioResult.superseded);
-          expect(player.state.currentQueueId, oldTail.videoId);
-          expect(player.state.playQueue, isEmpty);
-          return;
-        }
-        expect(await request, MusicSongRadioResult.started);
-        await waitFor(() => player.savedSession?.queueTitle == 'Related radio');
-        expect(player.savedSession!.androidResumption?.toJson(), resumeSource);
-
-        expect(player.state.playQueue, ['radioNext01']);
-        expect(player.state.videos.map((video) => video.videoId),
-            [seed.videoId, 'radioNext01']);
+        await _waitForRadio(() => catalog.requests.isNotEmpty,
+            'Radio requests the first batch from the selected song.');
+        expect(catalog.requests.single.seed, seed.videoId);
         expect(player.musicQueueTitle, 'Related radio');
+        expect(player.state.playQueue, isEmpty);
+        expect(player.state.videos.map((v) => v.videoId), [seed.videoId]);
+        expect(await request.timeout(const Duration(seconds: 2)),
+            MusicSongRadioResult.started);
+        final next = ['radioNext01', 'radioNext02', 'radioNext03'];
+        catalog.requests.single.result.complete([
+          for (final id in next)
+            _PlayableRadioTrack(_playableVideo(id, server, music: true)),
+        ]);
+        await _waitForRadio(() => player.state.playQueue.isNotEmpty,
+            'The first batch appends behind the mounted seed.');
+        expect(player.state.playQueue, next);
+        expect(player.state.videos.map((video) => video.videoId),
+            [seed.videoId, ...next]);
+        await _waitForRadio(
+            () => player.savedSession?.queueTitle == 'Related radio',
+            'The radio queue has been saved.');
+        expect(player.savedSession!.androidResumption?.toJson(), resumeSource);
         expect(player.state.currentQueueId, seed.queueEntryId);
         expect(player.state.currentlyPlaying, same(mounted));
         expect(player.state.mediaCommand, same(command));
@@ -1473,6 +1501,302 @@ void main() {
       });
     }, variant: TargetPlatformVariant.only(TargetPlatform.android));
   }
+
+  testWidgets('Music radio ignores a pending batch after queue replacement',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      final replacement = _playableVideo('replacement', server, music: true);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(() => catalog.requests.isNotEmpty,
+          'The seed has an outstanding radio request.');
+      await player.playVideo([replacement], audio: true, fromMusic: true);
+      await _waitForRadio(
+          () => player.state.currentQueueId == replacement.videoId,
+          'The replacement queue owns the player.');
+      catalog.requests.single.result.complete([
+        _PlayableRadioTrack(_playableVideo('radioNext01', server, music: true)),
+      ]);
+      await Future<void>.delayed(Duration.zero);
+      expect(player.state.playQueue, isEmpty);
+      expect(player.state.videos.map((v) => v.videoId), [replacement.videoId]);
+      expect(catalog.requests, hasLength(1));
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets(
+      'Music radio advances a cold seed at EOF and refills the edited queue',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      Video song(String id) => _playableVideo(id, server, music: true);
+      final seed = song('radioSeed01');
+      final catalog = _RadioCatalog();
+      final start = player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () =>
+              catalog.requests.isNotEmpty &&
+              platform.loaded(seed.videoId).any((p) => p.plays == 1) &&
+              player.state.isPlaying,
+          'The selected seed plays before its related lookup completes.');
+      await start.timeout(const Duration(seconds: 2));
+      expect(player.state.playQueue, isEmpty);
+      final seedNative = platform.loaded(seed.videoId).single;
+      seedNative.report(
+          ProcessingStateMessage.completed, const Duration(seconds: 30));
+      await _waitForRadio(() => player.playbackStatus == MediaState.completed,
+          'The cold seed has ended with its batch still pending.');
+      final initial = [
+        'radioTail01',
+        'radioTail02',
+        'radioTail03',
+        'radioTail04',
+        'radioTail05'
+      ];
+      catalog.requests.single.result.complete([
+        for (final id in initial) _PlayableRadioTrack(song(id)),
+      ]);
+      await _waitForRadio(
+          () =>
+              player.state.currentQueueId == initial.first &&
+              player.state.isPlaying,
+          'Arrival of the batch advances exactly once after EOF.');
+      expect(player.state.playQueue, initial.skip(1));
+      expect(catalog.requests, hasLength(1));
+      player.removeVideoFromQueue(initial.last);
+      player.playNext();
+      await _waitForRadio(
+          () =>
+              player.state.currentQueueId == initial[1] &&
+              catalog.requests.length == 2,
+          'A nearly exhausted queue starts a second batch.');
+      expect(player.state.playQueue, [initial[2], initial[3]]);
+      final manual = song('radioManual');
+      player.enqueueQueueCopies([manual], next: true);
+      player.removeVideoFromQueue(initial[3]);
+      expect(player.state.playQueue, [manual.videoId, initial[2]]);
+      final fresh = ['radioNew001', 'radioNew002', 'radioNew003'];
+      catalog.requests[1].result.complete([
+        for (final id in [
+          seed.videoId,
+          initial[0],
+          initial[3],
+          initial[4],
+          manual.videoId,
+          ...fresh
+        ])
+          _PlayableRadioTrack(song(id)),
+      ]);
+      await _waitForRadio(() => player.state.playQueue.contains(fresh.last),
+          'Radio appends unheard recommendations after the user-edited tail.');
+      expect(player.state.playQueue, [manual.videoId, initial[2], ...fresh]);
+      expect(player.state.videos.map((v) => v.videoId).toSet().length,
+          player.state.videos.length);
+      expect(catalog.requests, hasLength(2));
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio respects a pause while waiting at EOF',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () =>
+              catalog.requests.isNotEmpty &&
+              platform.loaded(seed.videoId).any((p) => p.plays == 1) &&
+              player.state.isPlaying,
+          'The active seed has a pending batch.');
+      final decoder = platform.loaded(seed.videoId).single;
+      decoder.report(
+          ProcessingStateMessage.completed, const Duration(seconds: 30));
+      await _waitForRadio(() => player.playbackStatus == MediaState.completed,
+          'The seed waits at EOF.');
+      await handler.pause();
+      final tail = ['radioNext01', 'radioNext02', 'radioNext03'];
+      catalog.requests.single.result.complete([
+        for (final id in tail)
+          _PlayableRadioTrack(_playableVideo(id, server, music: true)),
+      ]);
+      await _waitForRadio(() => player.state.playQueue.isNotEmpty,
+          'Suggestions still populate the paused queue.');
+      expect(player.state.currentQueueId, seed.videoId);
+      expect(player.state.playQueue, tail);
+      expect(player.state.isPlaying, isFalse);
+      expect(platform.loaded(tail.first).every((p) => p.plays == 0), isTrue);
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio stops requesting an exhausted catalog',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () => catalog.requests.isNotEmpty, 'The seed requests suggestions.');
+      catalog.requests.single.result.complete([_PlayableRadioTrack(seed)]);
+      await _waitForRadio(() => player.playlistComplete,
+          'Only the original seed was returned, so the radio source is exhausted.');
+      player.playNext();
+      await Future<void>.delayed(Duration.zero);
+      expect(catalog.requests, hasLength(1));
+      expect(player.state.currentQueueId, seed.videoId);
+      expect(player.state.playQueue, isEmpty);
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio restarts an already completed seed', (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      await player.playVideo([seed], audio: true, fromMusic: true);
+      await _waitForRadio(
+          () => player.state.isPlaying, 'The original recording started.');
+      expect(player.canKeepMountedMusicSongRadioSeed(seed), isTrue);
+      final other = WatchVideoSelection.bind(
+          seed, const Server(url: 'https://other-instance.example'));
+      expect(player.canKeepMountedMusicSongRadioSeed(other), isFalse);
+      final native = platform.loaded(seed.videoId).single;
+      native.report(
+          ProcessingStateMessage.completed, const Duration(seconds: 30));
+      await _waitForRadio(() => player.playbackStatus == MediaState.completed,
+          'The original recording reached EOF.');
+      expect(player.canKeepMountedMusicSongRadioSeed(seed), isFalse);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () => player.state.isPlaying && catalog.requests.isNotEmpty,
+          'The completed recording plays again while radio loads.');
+      expect(player.runtimeAudioDecoder!.audioPlayer!.position,
+          lessThan(const Duration(seconds: 30)));
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio waits for explicit retry after a partial refusal',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      final next = _playableVideo('radioNext01', server, music: true);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () => catalog.requests.isNotEmpty, 'The radio lookup started.');
+      catalog.refuse!();
+      catalog.requests.single.result.complete([_PlayableRadioTrack(next)]);
+      await _waitForRadio(
+          () =>
+              player.playlistLoadingError != null &&
+              player.state.playQueue.isNotEmpty,
+          'The verified first result survives the instance refusal.');
+      expect(player.state.playQueue, [next.videoId]);
+      player.playNext();
+      await _waitForRadio(() => player.state.currentQueueId == next.videoId,
+          'The verified result can play.');
+      expect(catalog.requests, hasLength(1));
+      expect(player.playlistLoadingError, isNotNull);
+      player.retryPlaylistLoading();
+      await _waitForRadio(() => catalog.requests.length == 2,
+          'Explicit Retry requests another batch.');
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio plays a manual successor while EOF awaits a page',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      final manual = _playableVideo('radioManual', server, music: true);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () => player.state.isPlaying && catalog.requests.isNotEmpty,
+          'The seed plays with a pending radio request.');
+      platform.loaded(seed.videoId).single.report(
+          ProcessingStateMessage.completed, const Duration(seconds: 30));
+      await _waitForRadio(() => player.playbackStatus == MediaState.completed,
+          'The seed ends before the page arrives.');
+      player.enqueueQueueCopies([manual], next: true);
+      await _waitForRadio(
+          () =>
+              player.state.currentQueueId == manual.videoId &&
+              player.state.isPlaying,
+          'The manually queued song satisfies the pending handoff.');
+      final related = _playableVideo('radioNext01', server, music: true);
+      catalog.requests.single.result.complete([_PlayableRadioTrack(related)]);
+      await _waitForRadio(
+          () => player.state.playQueue.contains(related.videoId),
+          'Radio still appends to the current queue.');
+      expect(player.state.currentQueueId, manual.videoId);
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio retires when its service revision changes',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      final related = _playableVideo('radioNext01', server, music: true);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () => player.state.isPlaying && catalog.requests.isNotEmpty,
+          'The seed plays with a pending radio request.');
+      expect(player.playlistComplete, isFalse);
+      service.clearSessionCaches();
+      expect(player.playlistComplete, isTrue);
+      expect(player.isPlaylistLoading, isFalse);
+      catalog.requests.single.result.complete([_PlayableRadioTrack(related)]);
+      await Future<void>.delayed(Duration.zero);
+      expect(player.state.playQueue, isEmpty);
+      expect(player.state.currentQueueId, seed.videoId);
+      expect(catalog.requests, hasLength(1));
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio retries a failed batch without restarting its seed',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () =>
+              catalog.requests.isNotEmpty &&
+              platform.loaded(seed.videoId).any((p) => p.plays == 1),
+          'The seed plays while radio is pending.');
+      final decoder = platform.loaded(seed.videoId).single;
+      catalog.requests.single.result
+          .completeError(StateError('temporary failure'));
+      await _waitForRadio(() => player.playlistLoadingError != null,
+          'The catalog error is available for retry.');
+      expect(player.state.playQueue, isEmpty);
+      expect(catalog.requests, hasLength(1));
+      player.retryPlaylistLoading();
+      await _waitForRadio(() => catalog.requests.length == 2,
+          'An explicit retry makes a fresh lookup.');
+      final tail = ['radioNext01', 'radioNext02', 'radioNext03'];
+      catalog.requests.last.result.complete([
+        for (final id in tail)
+          _PlayableRadioTrack(_playableVideo(id, server, music: true)),
+      ]);
+      await _waitForRadio(() => player.state.playQueue.isNotEmpty,
+          'The successful retry appends to the original seed.');
+      expect(player.state.currentQueueId, seed.videoId);
+      expect(player.state.playQueue, tail);
+      expect(player.playlistLoadingError, isNull);
+      expect(platform.loaded(seed.videoId).single, same(decoder));
+      expect(decoder.loads, hasLength(1));
+      expect(decoder.plays, 1);
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   test('Android audio retains instance URI and headers at the native boundary',
       () async {

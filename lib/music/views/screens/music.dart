@@ -758,6 +758,63 @@ class MusicScreen extends StatefulWidget {
                 ))));
   }
 
+  static Future<void> playSongRadio(BuildContext context, Video seed,
+      {required bool inPlayer, required bool Function() isCurrent}) async {
+    final route = ModalRoute.of(context);
+    bool current() =>
+        context.mounted && route?.isActive != false && isCurrent();
+    if (!current()) return;
+    final queueTitle = AppLocalizations.of(context)!
+        .musicRadioTitle(seed.musicMetadata!.title);
+
+    if (isTv && !inPlayer && route is! _PlayingMusicSourceRoute) {
+      return _openTvPlayer(
+          context,
+          _MusicTvPlayer(
+            videos: [seed],
+            queueTitle: queueTitle,
+            songTap: true,
+            resultSong: true,
+            resultSongIsCurrent: current,
+            songRadio: true,
+          ));
+    }
+
+    final player = context.read<PlayerCubit>();
+    final generation = player.playlistGeneration;
+    if (player.canKeepMountedMusicSongRadioSeed(seed)) {
+      await player.playMusicSongRadio(seed,
+          queueTitle: queueTitle, isCurrent: current);
+      if (!isTv &&
+          current() &&
+          player.playlistGeneration != generation &&
+          player.state.isMini) {
+        player.showBigPlayer();
+      }
+    } else {
+      await selectMusicRow(
+        context,
+        MusicSelectionOccurrence(
+          source: ('song-radio', route),
+          id: playbackQueueId(seed),
+          title: seed.musicMetadata!.title,
+          entry: seed,
+        ),
+        (ownsRequest) => player.playMusicSongRadio(seed,
+            queueTitle: queueTitle, isCurrent: ownsRequest),
+        isCurrent: current,
+      );
+    }
+    if (route is _PlayingMusicSourceRoute &&
+        current() &&
+        route.isCurrent &&
+        !player.isClosed &&
+        player.playlistGeneration != generation &&
+        player.isCurrentMusicSongRadioSeed(seed)) {
+      route.navigator?.pop();
+    }
+  }
+
   static Future<void> playSeededMix(BuildContext context, Video seed,
       {required bool inPlayer, required bool Function() isCurrent}) async {
     final locals = AppLocalizations.of(context)!;
@@ -5076,6 +5133,7 @@ class _MusicTvPlayer extends StatelessWidget {
   final bool collectionDetail;
   final bool resultSong;
   final bool Function()? resultSongIsCurrent;
+  final bool songRadio;
   final Future<bool?> Function(PlayerCubit)? startMix;
 
   const _MusicTvPlayer(
@@ -5098,6 +5156,7 @@ class _MusicTvPlayer extends StatelessWidget {
       this.collectionDetail = false,
       this.resultSong = false,
       this.resultSongIsCurrent,
+      this.songRadio = false,
       this.startMix});
 
   @override
@@ -5105,14 +5164,21 @@ class _MusicTvPlayer extends StatelessWidget {
       MusicScreenPrivacySurface(child: _buildPlayer(context));
 
   Widget _buildPlayer(BuildContext context) {
-    Future<void> playResult(PlayerCubit player) => onDeviceTracks != null
-        ? player.playOnDeviceResultSong(onDeviceTracks!.single,
-            queueTitle: queueTitle, isCurrent: onDeviceMusicIsCurrent)
-        : player.playMusicResultSong(videos.single,
-            queueTitle: queueTitle,
-            cardOrigin: cardOrigin,
-            startAt: startAt,
-            isCurrent: resultSongIsCurrent);
+    Future<void> playResult(PlayerCubit player) {
+      if (songRadio) {
+        return player.playMusicSongRadio(videos.single,
+            queueTitle: queueTitle!, isCurrent: resultSongIsCurrent);
+      }
+      return onDeviceTracks != null
+          ? player.playOnDeviceResultSong(onDeviceTracks!.single,
+              queueTitle: queueTitle, isCurrent: onDeviceMusicIsCurrent)
+          : player.playMusicResultSong(videos.single,
+              queueTitle: queueTitle,
+              cardOrigin: cardOrigin,
+              startAt: startAt,
+              isCurrent: resultSongIsCurrent);
+    }
+
     final suspended = resumeSuspended;
     Future<void> playSuspended(PlayerCubit player) async {
       player.setEvent(const MediaEvent(state: MediaState.loading));

@@ -234,14 +234,9 @@ class MusicPlayerOpening extends StatelessWidget {
   final String? title;
   final String? artist;
   final bool showHeader;
-  final bool showSelectionNotice;
 
   const MusicPlayerOpening(
-      {super.key,
-      required Widget this.child,
-      this.onBack,
-      this.backFocus,
-      this.showSelectionNotice = true})
+      {super.key, required Widget this.child, this.onBack, this.backFocus})
       : entry = null,
         title = null,
         artist = null,
@@ -255,8 +250,7 @@ class MusicPlayerOpening extends StatelessWidget {
     this.onBack,
     this.backFocus,
     this.showHeader = true,
-  })  : child = null,
-        showSelectionNotice = false;
+  }) : child = null;
 
   @override
   Widget build(BuildContext context) {
@@ -285,9 +279,7 @@ class MusicPlayerOpening extends StatelessWidget {
                 child: Center(
                     child: Padding(
               padding: const EdgeInsets.all(24),
-              child: showSelectionNotice
-                  ? MusicSelectionNotice(fallback: child)
-                  : child,
+              child: MusicSelectionNotice(fallback: child),
             ))),
           ]));
         }

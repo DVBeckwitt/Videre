@@ -65,7 +65,6 @@ import 'music_track_details.dart';
 import 'music_file_sharing.dart';
 import 'music_passage_bookmarks_sheet.dart';
 import 'music_song_operation.dart';
-import 'music_selection_row.dart';
 import 'music_ringtone.dart';
 
 final _catalogSongId = RegExp(r'^[A-Za-z0-9_-]{11}$');
@@ -1144,15 +1143,15 @@ class MusicLibraryActions extends StatefulWidget {
               key: const ValueKey('music-song-add-to-requests'),
               value: _LibraryAction.request,
               child: Text(locals.musicAddToRequests)),
-        if (player != null &&
-            downloads == null &&
-            canUseOnlineMusicSong(videos.single)) ...[
-          if (!nowPlaying)
+        if (downloads == null && canUseOnlineMusicSong(videos.single)) ...[
+          if (!nowPlaying && player != null)
             PopupMenuItem(
                 value: _LibraryAction.preview,
                 child: Text(locals.musicPreviewSong)),
-          PopupMenuItem(
-              value: _LibraryAction.radio, child: Text(locals.musicRadioStart)),
+          if (player != null || isTv)
+            PopupMenuItem(
+                value: _LibraryAction.radio,
+                child: Text(locals.musicRadioStart)),
         ],
         const PopupMenuDivider(),
         PopupMenuItem(
@@ -1283,83 +1282,42 @@ class MusicLibraryActions extends StatefulWidget {
     if (action == _LibraryAction.preview || action == _LibraryAction.radio) {
       final player = context.read<PlayerCubit?>();
       final song = videos.singleOrNull;
-      if (player == null ||
-          song == null ||
-          downloads != null ||
-          !canUseOnlineMusicSong(song)) {
+      if (song == null || downloads != null || !canUseOnlineMusicSong(song)) {
         return;
       }
       bool current() =>
           context.mounted &&
           session.isCurrent &&
-          !player.isClosed &&
+          player?.isClosed != true &&
           isCurrent?.call() != false;
       if (!current()) return;
-      final locals = AppLocalizations.of(context)!;
+      if (action == _LibraryAction.radio) {
+        if (player == null && (!isTv || inPlayer)) return;
+        await MusicScreen.playSongRadio(context, song,
+            inPlayer: inPlayer, isCurrent: current);
+        return;
+      }
+      if (player == null) return;
+
       final navigator = Navigator.of(context);
       final source = ModalRoute.of(context);
-      final occurrence = player.playbackOccurrenceRevision;
-      final selection = player.musicSelectionRequestRevision;
-      final transport = player.transportIntentRevision;
-      final preview = action == _LibraryAction.preview;
-      final playlist = player.playlistGeneration;
-      final queue = player.musicQueueRevision;
-      bool operationCurrent() =>
-          current() &&
-          (preview ||
-              (playlist == player.playlistGeneration &&
-                  queue == player.musicQueueRevision));
-      final radioTitle =
-          preview ? null : locals.musicRadioTitle(song.musicMetadata!.title);
-      final keepMounted = !preview && player.isCurrentMusicSongRadioSeed(song);
       ({Video song, bool Function() isCurrent})? fullSong;
-      final operation = MusicSongOperation(
-          song: song,
-          player: player,
-          preview: preview,
-          isSessionCurrent: () => session.isCurrent,
-          isCurrent: operationCurrent,
-          sessionChanges: session.app.stream,
-          startCurrentRadio: keepMounted
-              ? (isCurrent) async {
-                  final result = await player.startCurrentMusicSongRadio(song,
-                      queueTitle: radioTitle!, isCurrent: isCurrent);
-                  if (result == MusicSongRadioResult.started &&
-                      session.isCurrent &&
-                      !player.isClosed &&
-                      player.isCurrentMusicSongRadioSeed(song) &&
-                      player.state.isMini) {
-                    player.showBigPlayer();
-                  }
-                  return result;
-                }
-              : null,
-          previewSaveAction: (song, isCurrent) => _PreviewSaveAction(
-              key: ObjectKey(song),
-              session: session,
-              entry: MusicLibraryEntry.song(song),
-              isCurrent: isCurrent),
-          onPlayFullSong: preview
-              ? (selected, isCurrent) {
-                  fullSong = (song: selected, isCurrent: isCurrent);
-                }
-              : null);
-      final result = preview
-          ? showDialog<List<Video>>(
-              context: context,
-              useRootNavigator: false,
-              builder: (_) => operation)
-          : Navigator.of(context, rootNavigator: !isTv)
-              .push(MaterialPageRoute<List<Video>>(
-                  builder: (_) => MultiBlocProvider(
-                        providers: [
-                          BlocProvider.value(value: session.app),
-                          BlocProvider.value(value: player.settings),
-                          BlocProvider.value(value: player),
-                        ],
-                        child: operation,
-                      )));
-      final songs = await result;
+      await showDialog<void>(
+          context: context,
+          useRootNavigator: false,
+          builder: (_) => MusicSongOperation(
+              song: song,
+              player: player,
+              isSessionCurrent: () => session.isCurrent,
+              sessionChanges: session.app.stream,
+              previewSaveAction: (song, isCurrent) => _PreviewSaveAction(
+                  key: ObjectKey(song),
+                  session: session,
+                  entry: MusicLibraryEntry.song(song),
+                  isCurrent: isCurrent),
+              onPlayFullSong: (selected, isCurrent) {
+                fullSong = (song: selected, isCurrent: isCurrent);
+              }));
       if (fullSong case final request?) {
         if (!navigator.mounted ||
             source?.isCurrent == false ||
@@ -1384,33 +1342,6 @@ class MusicLibraryActions extends StatefulWidget {
           await MusicScreen.playTracks(
               context.mounted ? context : navigator.context, [selected]);
         }
-        return;
-      }
-      if (!context.mounted ||
-          songs == null ||
-          !operationCurrent() ||
-          source?.isCurrent == false ||
-          player.playbackOccurrenceRevision != occurrence ||
-          player.musicSelectionRequestRevision != selection ||
-          player.transportIntentRevision != transport) {
-        return;
-      }
-      if (inPlayer && isTv) {
-        await player.playVideo(songs,
-            queueTitle: radioTitle, audio: true, fromMusic: true);
-      } else if (isTv) {
-        await MusicScreen.playTracks(context, songs, queueTitle: radioTitle);
-      } else {
-        await selectMusicRow(
-            context,
-            MusicSelectionOccurrence(
-                source: _LibraryAction.radio,
-                id: playbackQueueId(song),
-                title: song.musicMetadata!.title,
-                entry: song),
-            (_) =>
-                MusicScreen.playTracks(context, songs, queueTitle: radioTitle),
-            isCurrent: () => session.isCurrent);
       }
     } else if (action == _LibraryAction.startMix) {
       await MusicScreen.playSeededMix(context, videos.single,

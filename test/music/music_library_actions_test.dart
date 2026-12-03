@@ -31,11 +31,12 @@ import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
 import 'package:clipious/player/models/media_event.dart';
-import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/models/named_music_queue.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
@@ -97,6 +98,20 @@ class _PausedLibrary extends Service {
       database: database,
       isCurrent: isCurrent,
     );
+  }
+}
+
+class _RadioSeedService extends Service {
+  final requested = <String>[];
+  final source = Completer<Video>();
+
+  @override
+  Future<Video> getMusicVideo(String id,
+      {Server? serverOverride,
+      void Function(BackendPlayback request)? onBackendRequest,
+      VideoLoadObserver? loadObserver}) {
+    requested.add(id);
+    return source.future;
   }
 }
 
@@ -547,8 +562,12 @@ void main() {
 
   Future<void> show(WidgetTester tester,
       {bool compact = false, Widget? body}) async {
-    await tester.pumpWidget(BlocProvider<AppCubit>.value(
-      value: app,
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<AppCubit>.value(value: app),
+        if (settings != null)
+          BlocProvider<SettingsCubit>.value(value: settings!),
+      ],
       child: MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
@@ -828,10 +847,6 @@ void main() {
     await tester.tap(find.text('Start related radio'));
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 300));
-    final opening = find.byType(MusicPlayerOpening);
-    expect(opening, findsOneWidget);
-    expect(tester.widget<MusicPlayerOpening>(opening).entry?.videoId,
-        first.videoId);
     expect(find.byType(AlertDialog), findsNothing);
   }
 
@@ -1081,59 +1096,69 @@ void main() {
     expect(current.state.playQueue.toList(), [second.videoId]);
   });
 
-  testWidgets('related radio starts a different occurrence of the same song',
+  testWidgets(
+      'Back while a different radio seed occurrence loads preserves playback',
       (tester) async {
     final catalog = useSongOperationCatalog();
-    final initial = mountedRadioPlaylist();
-    final current = await showSongActions(tester, initial: initial);
+    final seedService = _RadioSeedService();
+    service = seedService;
+    app_globals.darkColorScheme = ColorScheme.fromSeed(
+        seedColor: Colors.blue, brightness: Brightness.dark);
+    await tester.runAsync(
+        () => db.useServer(const Server(url: 'https://music.example')));
+    final initial = mountedRadioPlaylist().copyWith(isMini: true, top: 500);
+    final current = await showSongActions(tester,
+        initial: initial,
+        body: (_) => Stack(fit: StackFit.expand, children: [
+              Align(alignment: Alignment.topCenter, child: songRow(first)),
+              const Player(600),
+            ]));
     await openRadio(tester);
-    expect(catalog.seeds, [first.videoId]);
-    expect(catalog.radioIsCurrent!(), isTrue);
-    final matches = List.generate(
-        9,
-        (index) => MusicTrack(
-            videoId: 'related000$index',
-            title: 'Related $index',
-            artists: const ['Artist']));
-    catalog.related.complete([
-      const MusicTrack(videoId: 'firstsong01', title: 'Seed'),
-      matches.first,
-      ...matches,
-    ]);
+    await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+    await tester.pump();
+    final opening = find.byType(MusicPlayerOpening);
+    expect(tester.widget<MusicPlayerOpening>(opening).entry?.videoId,
+        first.videoId);
+    expect(seedService.requested, [first.videoId]);
+    expect(catalog.seeds, isNull);
+    await tester
+        .tap(find.descendant(of: opening, matching: find.byTooltip('Back')));
+    await tester.pump();
+    seedService.source.complete(first);
     await tester.pumpAndSettle();
-    expect(current.calls.single.audio, isTrue);
-    expect(current.calls.single.fromMusic, isTrue);
-    expect(current.calls.single.startAt, Duration.zero);
-    expect(playbackQueueId(current.calls.single.videos.first),
-        playbackQueueId(first));
-    expect(current.calls.single.videos.map((video) => video.videoId),
-        [first.videoId, ...matches.take(6).map((track) => track.videoId)]);
+    expect(opening, findsNothing);
+    expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+    expect(current.state.position, initial.position);
+    expect(current.state.playQueue, initial.playQueue);
+    expect(catalog.seeds, isNull);
   });
 
-  testWidgets('radio from a nested music page opens above the mini player',
+  testWidgets(
+      'radio from a nested music page expands its mounted seed before related tracks arrive',
       (tester) async {
     final catalog = useSongOperationCatalog();
     final initial = mountedRadioPlaylist(playing: false).copyWith(isMini: true);
     final nested = GlobalKey<NavigatorState>();
     final current = await showSongActions(tester,
         initial: initial,
-        body: (_) => Stack(children: [
-              Navigator(
-                  key: nested,
-                  onGenerateRoute: (_) => MaterialPageRoute<void>(
-                      builder: (_) =>
-                          Scaffold(body: songRow(initial.currentlyPlaying!)))),
-              const Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Text('Mini player')),
-            ]));
+        body: (_) => Navigator(
+            key: nested,
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+                builder: (_) =>
+                    Scaffold(body: songRow(initial.currentlyPlaying!)))));
+    final row = find.byKey(const ValueKey('song-long-press-row'));
+    final source = ModalRoute.of(tester.element(row));
     await openRadio(tester);
-    final opening = tester.element(find.byType(MusicPlayerOpening));
-    expect(ModalRoute.of(opening)?.navigator,
-        same(Navigator.of(opening, rootNavigator: true)));
-    expect(ModalRoute.of(opening)?.navigator, isNot(same(nested.currentState)));
-    expect(find.text('Mini player').hitTestable(), findsNothing);
-    expect(current.state, same(initial));
+    expect(find.byType(MusicPlayerOpening), findsNothing);
+    expect(ModalRoute.of(tester.element(row)), same(source));
+    expect(source!.isCurrent, isTrue);
+    expect(nested.currentState!.canPop(), isFalse);
+    expect(Navigator.of(tester.element(row), rootNavigator: true).canPop(),
+        isFalse);
+    expect(current.state.isMini, isFalse);
+    expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+    expect(current.state.videos, [initial.currentlyPlaying]);
+    expect(current.isPlaylistLoading, isTrue);
 
     catalog.related
         .complete(const [MusicTrack(videoId: 'related0001', title: 'Related')]);
@@ -1144,6 +1169,40 @@ void main() {
     expect(current.state.isPlaying, isFalse);
     expect(current.state.position, initial.position);
     expect(current.state.playQueue, ['related0001']);
+  });
+
+  testWidgets('TV can start radio from a browser without a mounted player',
+      (tester) async {
+    app_globals.isTv = true;
+    app_globals.darkColorScheme = ColorScheme.fromSeed(
+        seedColor: Colors.blue, brightness: Brightness.dark);
+    settings = TestSettingsCubit(SettingsState.init(), app);
+    const channel = MethodChannel('com.ryanheise.audio_session');
+    final configuration = Completer<void>();
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (_) => configuration.future);
+    addTearDown(() {
+      configuration.complete();
+      messenger.setMockMethodCallHandler(channel, null);
+    });
+    await show(tester, body: songRow(first));
+    await openSongMenu(tester);
+    final radio = find.text('Start related radio');
+    expect(radio, findsOneWidget);
+    await tester.tap(radio);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 350));
+    final opening = find.byType(MusicPlayerOpening);
+    expect(tester.widget<MusicPlayerOpening>(opening).entry?.videoId,
+        first.videoId);
+    expect(
+        find.descendant(
+            of: opening,
+            matching: find.byKey(const ValueKey('music-player-loading-ring'))),
+        findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('song-long-press-row')), findsOneWidget);
   });
 
   for (final playing in [true, false]) {
@@ -1162,26 +1221,37 @@ void main() {
                   child: const Text('Now Playing actions'))));
       final occurrence = current.playbackOccurrenceRevision;
       final positionGeneration = current.playbackPositionGeneration;
+      void expectMountedSeed() {
+        expect(current.calls, isEmpty);
+        expect(current.state.currentlyPlaying, same(mounted));
+        expect(current.state.currentQueueId, playbackQueueId(mounted));
+        expect(current.playbackOccurrenceRevision, occurrence);
+        expect(current.playbackPositionGeneration, positionGeneration);
+        expect(current.state.position, initial.position);
+        expect(current.state.isPlaying, playing);
+        expect(current.requestedPlaying, playing);
+        expect(current.state.mediaCommand, same(initial.mediaCommand));
+      }
+
       await tester.tap(find.text('Now Playing actions'));
       await tester.pumpAndSettle();
       await openRadio(tester, menuOpen: true);
       expect(catalog.seeds, [mounted.videoId]);
-      expect(current.state, same(initial));
+      expectMountedSeed();
+      expect(current.musicQueueTitle, 'Radio · First song');
+      expect(current.state.videos.map(playbackQueueId),
+          [playbackQueueId(mounted)]);
+      expect(current.state.playedVideos, isEmpty);
+      expect(current.state.playQueue, isEmpty);
+      expect(current.isPlaylistLoading, isTrue);
+      expect(find.byType(MusicPlayerOpening), findsNothing);
 
       const related = MusicTrack(videoId: 'related0001', title: 'Related');
       catalog.related.complete(const [related]);
       await tester.pumpAndSettle();
 
       expect(find.byType(AlertDialog), findsNothing);
-      expect(current.calls, isEmpty);
-      expect(current.state.currentlyPlaying, same(mounted));
-      expect(current.state.currentQueueId, playbackQueueId(mounted));
-      expect(current.playbackOccurrenceRevision, occurrence);
-      expect(current.playbackPositionGeneration, positionGeneration);
-      expect(current.state.position, initial.position);
-      expect(current.state.isPlaying, playing);
-      expect(current.requestedPlaying, playing);
-      expect(current.state.mediaCommand, same(initial.mediaCommand));
+      expectMountedSeed();
       expect(current.state.videos.map(playbackQueueId),
           [playbackQueueId(mounted), related.videoId]);
       expect(current.state.playedVideos, isEmpty);
@@ -1190,24 +1260,43 @@ void main() {
     });
   }
 
-  testWidgets('cancelling related lookup leaves the queue intact',
+  testWidgets(
+      'leaving the radio source page does not cancel the mounted station',
       (tester) async {
     final catalog = useSongOperationCatalog();
     final initial = mountedRadioPlaylist();
     final current = await showSongActions(tester,
-        initial: initial, body: (_) => songRow(initial.currentlyPlaying!));
-    await openRadio(tester);
-    await tester.tap(find.byTooltip('Back'));
+        initial: initial, body: (_) => const Text('Music library'));
+    final navigator = Navigator.of(tester.element(find.text('Music library')));
+    unawaited(navigator.push<void>(MaterialPageRoute(
+        builder: (_) => BlocProvider<PlayerCubit>.value(
+            value: current,
+            child: Scaffold(body: songRow(initial.currentlyPlaying!))))));
     await tester.pumpAndSettle();
-    expect(catalog.radioIsCurrent!(), isFalse);
-    catalog.related
-        .complete(const [MusicTrack(videoId: 'secondsong2', title: 'Related')]);
+    await openRadio(tester);
+    expect(catalog.seeds, [first.videoId]);
+    expect(find.byType(MusicPlayerOpening), findsNothing);
+    navigator.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Music library'), findsOneWidget);
+    expect(catalog.radioIsCurrent!(), isTrue);
+    final matches = List.generate(
+        9,
+        (index) =>
+            MusicTrack(videoId: 'related000$index', title: 'Related $index'));
+    catalog.related.complete([
+      const MusicTrack(videoId: 'firstsong01', title: 'Seed'),
+      matches.first,
+      ...matches,
+    ]);
     await tester.pumpAndSettle();
     expect(current.calls, isEmpty);
-    expect(current.state, same(initial));
+    expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+    expect(
+        current.state.playQueue, matches.take(6).map((track) => track.videoId));
   });
 
-  testWidgets('a queue edit prevents the current radio lookup from applying',
+  testWidgets('radio keeps manual Play Next entries and skips duplicates',
       (tester) async {
     final catalog = useSongOperationCatalog();
     final initial = mountedRadioPlaylist();
@@ -1215,18 +1304,25 @@ void main() {
         initial: initial, body: (_) => songRow(initial.currentlyPlaying!));
     await openRadio(tester);
     expect(catalog.radioIsCurrent!(), isTrue);
+    expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+    expect(current.state.playQueue, isEmpty);
     final playlistGeneration = current.playlistGeneration;
-    current.playVideoNext(const Video(videoId: 'queuedafter', title: 'Queued'));
+    current.playVideoNext(second);
     final edited = current.state;
-    expect(edited.playQueue, ['queuedafter', second.videoId]);
+    expect(edited.playQueue, [second.videoId]);
     expect(current.playlistGeneration, playlistGeneration);
+    expect(catalog.radioIsCurrent!(), isTrue);
 
-    catalog.related
-        .complete(const [MusicTrack(videoId: 'related0001', title: 'Related')]);
+    catalog.related.complete(const [
+      MusicTrack(videoId: 'secondsong2', title: 'Already queued'),
+      MusicTrack(videoId: 'related0001', title: 'Related'),
+    ]);
     await tester.pumpAndSettle();
-    expect(catalog.radioIsCurrent!(), isFalse);
     expect(current.calls, isEmpty);
-    expect(current.state, same(edited));
+    expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+    expect(current.state.playQueue, [second.videoId, 'related0001']);
+    expect(current.state.videos.map((video) => video.videoId),
+        [first.videoId, second.videoId, 'related0001']);
   });
 
   testWidgets(
@@ -1240,33 +1336,59 @@ void main() {
         initial: initial, body: (_) => songRow(initial.currentlyPlaying!));
     await openRadio(tester);
     expect(catalog.radioIsCurrent!(), isTrue);
+    expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+    expect(current.state.playQueue, isEmpty);
 
     await tester.runAsync(() async {
       await db.useProfile(next.id);
       app.profileChanged(next.id);
     });
+    await tester.pump();
+    final switched = current.state;
+    expect(catalog.radioIsCurrent!(), isFalse);
     catalog.related
         .complete(const [MusicTrack(videoId: 'related0001', title: 'Related')]);
     await tester.pumpAndSettle();
     expect(catalog.radioIsCurrent!(), isFalse);
     expect(find.byType(AlertDialog), findsNothing);
     expect(current.calls, isEmpty);
-    expect(current.state, same(initial));
+    expect(current.state, same(switched));
   });
 
   for (final failed in [false, true]) {
     testWidgets(
-        'an ${failed ? 'unsuccessful' : 'empty'} current radio lookup '
-        'leaves playback alone', (tester) async {
+        failed
+            ? 'the radio queue retries a failed lookup while its seed keeps playing'
+            : 'the radio queue completes an empty lookup while its seed keeps playing',
+        (tester) async {
       final catalog = useSongOperationCatalog();
-      final initial = mountedRadioPlaylist(playing: false);
+      final initial = mountedRadioPlaylist();
       final current = await showSongActions(tester,
-          initial: initial, body: (_) => songRow(initial.currentlyPlaying!));
-      current.musicSelectionFeedback.value = const MusicSelectionStatus(
-          MusicSelectionOccurrence(
-              source: 'other', id: 'earlier', title: 'Earlier song'),
-          failed: true);
+          initial: initial,
+          body: (_) => Column(children: [
+                songRow(initial.currentlyPlaying!),
+                const Expanded(child: MusicQueue()),
+              ]));
+      Finder queueText(String label) => find.descendant(
+          of: find.byType(MusicQueue), matching: find.text(label));
+      final loading = queueText('Loading more playlist videos…');
+      final error = queueText('Could not load the rest of this playlist.');
+      final retry = queueText('Retry');
+      void expectSeedPlaying() {
+        expect(current.calls, isEmpty);
+        expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
+        expect(current.state.isPlaying, isTrue);
+        expect(current.state.position, initial.position);
+        expect(find.byType(MusicPlayerOpening), findsNothing);
+        expect(find.byType(AlertDialog), findsNothing);
+      }
+
       await openRadio(tester);
+      expectSeedPlaying();
+      expect(current.isPlaylistLoading, isTrue);
+      expect(current.playlistComplete, isFalse);
+      expect(loading, findsOneWidget);
+      expect(retry, findsNothing);
 
       if (failed) {
         catalog.related.completeError(StateError('Lookup unavailable'));
@@ -1274,30 +1396,40 @@ void main() {
         catalog.related.complete(const []);
       }
       await tester.pumpAndSettle();
-      expect(
-          find.text(failed
-              ? 'Related songs couldn’t be loaded.'
-              : 'No related songs are available for this song.'),
-          findsOneWidget);
-      expect(current.calls, isEmpty);
-      expect(current.state, same(initial));
-      catalog.related = Completer<List<MusicTrack>>();
-      await tester.tap(find.text('Retry'));
-      await tester.pump();
-      expect(
-          tester
-              .widget<MusicPlayerOpening>(find.byType(MusicPlayerOpening))
-              .entry
-              ?.videoId,
-          first.videoId);
-      catalog.related.complete(
-          const [MusicTrack(videoId: 'related0001', title: 'Related')]);
-      await tester.pumpAndSettle();
-      expect(find.byType(MusicPlayerOpening), findsNothing);
-      expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
-      expect(current.state.isPlaying, isFalse);
-      expect(current.state.position, initial.position);
-      expect(current.state.playQueue, ['related0001']);
+      expectSeedPlaying();
+      expect(current.state.videos, [same(initial.currentlyPlaying)]);
+      expect(current.state.playQueue, isEmpty);
+      expect(current.isPlaylistLoading, isFalse);
+      expect(loading, findsNothing);
+      expect(catalog.seeds, [first.videoId]);
+
+      if (failed) {
+        expect(current.playlistLoadingError, isNotNull);
+        expect(current.playlistComplete, isFalse);
+        expect(error, findsOneWidget);
+        expect(retry, findsOneWidget);
+        catalog.related = Completer<List<MusicTrack>>();
+        catalog.seeds = null;
+        await tester.tap(retry);
+        await tester.pump();
+        expectSeedPlaying();
+        expect(current.isPlaylistLoading, isTrue);
+        expect(loading, findsOneWidget);
+        expect(retry, findsNothing);
+        expect(catalog.seeds, [first.videoId]);
+        const related = MusicTrack(videoId: 'related0001', title: 'Related');
+        catalog.related.complete(const [related]);
+        await tester.pumpAndSettle();
+        expectSeedPlaying();
+        expect(current.state.playQueue, [related.videoId]);
+        expect(queueText(related.title), findsOneWidget);
+        expect(loading, findsNothing);
+      } else {
+        expect(current.playlistComplete, isTrue);
+      }
+      expect(current.playlistLoadingError, isNull);
+      expect(error, findsNothing);
+      expect(retry, findsNothing);
     });
   }
 

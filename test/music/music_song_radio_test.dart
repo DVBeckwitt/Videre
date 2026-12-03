@@ -4,6 +4,8 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/errors/no_server_selected.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -74,6 +76,89 @@ void main() {
       videos.map((video) => video.videoId).toList();
   List<String> trackIds(Iterable<int> indices) =>
       [for (final index in indices) _track(index).videoId];
+
+  Future<List<Video>> refill({
+    Set<String> excluded = const {},
+    Video? seed,
+    Iterable<MusicTrack> Function(Iterable<MusicTrack>)? eligible,
+    void Function()? onInstanceFailure,
+  }) =>
+      loadMusicSongRadioCandidates(seed ?? _track(0, artist: _artist).toVideo(),
+          catalog: catalog,
+          excludeVideoIds: excluded,
+          isCurrent: () => true,
+          eligible: eligible ?? (tracks) => tracks,
+          onInstanceFailure: onInstanceFailure);
+
+  test('a refill excludes the entire queue before its admission budget',
+      () async {
+    catalog.related.addAll([for (var i = 0; i <= 18; i++) _track(i)]);
+    final excluded = trackIds(List.generate(10, (i) => i + 1)).toSet();
+    final songs =
+        await refill(excluded: excluded, eligible: (rows) => rows.take(6));
+    expect(ids(songs), trackIds([11, 12, 13, 14, 15, 16]));
+    expect(catalog.artistRequests, isEmpty);
+  });
+
+  test('queued rows leave room for the artist fallback', () async {
+    catalog.related.addAll([_track(1), _track(2), _track(3)]);
+    catalog.artistSongs.addAll([_track(0), _track(1), _track(3), _track(4)]);
+    expect(ids(await refill(excluded: trackIds([1, 2]).toSet())),
+        trackIds([3, 4]));
+    expect(catalog.artistRequests, [
+      [_artist]
+    ]);
+  });
+
+  for (final filterSeed in [true, false]) {
+    test(
+        'a pending refill is retired on ${filterSeed ? 'seed filtering' : 'route change'}',
+        () async {
+      catalog.related.add(_track(1));
+      final started = catalog.artistStarted = Completer<void>();
+      final pending =
+          catalog.pendingArtistSongs = Completer<List<MusicTrack>>();
+      final request = refill();
+      await started.future;
+      if (filterSeed) {
+        await db.saveFilter(VideoFilter(value: 'Song 0')..hideFromFeed = true);
+      } else {
+        PlaybackInstanceFallback.notifyChanged();
+      }
+      expect(catalog.artistRequestIsCurrent?.call(), isFalse);
+      pending.complete([_track(2)]);
+      expect(await request, isEmpty);
+    });
+  }
+
+  test('hiding the related artist anchor cancels its pending supplement',
+      () async {
+    var admitted = true;
+    catalog.related.addAll([_track(1, artist: _relatedArtist), _track(2)]);
+    final started = catalog.artistStarted = Completer<void>();
+    final pending = catalog.pendingArtistSongs = Completer<List<MusicTrack>>();
+    final request = refill(
+        seed: _track(0).toVideo(),
+        eligible: (tracks) => tracks
+            .where((row) => admitted || row.videoId != _track(1).videoId));
+    await started.future;
+    admitted = false;
+    expect(catalog.artistRequestIsCurrent?.call(), isFalse);
+    pending.complete([_track(3)]);
+    expect(ids(await request), trackIds([2]));
+  });
+
+  test(
+      'an instance refusal during supplementation keeps partial songs and signals the caller',
+      () async {
+    var refusals = 0;
+    catalog.related.add(_track(1));
+    catalog.artistError =
+        InvidiousServiceError('Rate limited', statusCode: 429);
+    expect(
+        ids(await refill(onInstanceFailure: () => refusals++)), trackIds([1]));
+    expect(refusals, 1);
+  });
 
   test('a sparse radio adds one bounded batch of eligible artist tracks',
       () async {
