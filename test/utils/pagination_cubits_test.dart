@@ -186,6 +186,39 @@ void main() {
     expect(cubit.state.error, isEmpty);
   });
 
+  test('changing playlist accounts releases active and queued refreshes',
+      () async {
+    final list = _DeferredList<Playlist>();
+    final account = ValueNotifier(0);
+    addTearDown(account.dispose);
+    final cubit = PlaylistListCubit(PlaylistListState(paginatedList: list),
+        accountChanges: account);
+    addTearDown(cubit.close);
+    list.requests.single.complete([_first]);
+    await _flush();
+
+    var finished = 0;
+    unawaited(cubit.refreshPlaylists().then((_) {
+      finished++;
+    }));
+    await _flush();
+    final retired = list.requests.last;
+    unawaited(cubit.refreshPlaylists().then((_) {
+      finished++;
+    }));
+    account.value++;
+    expect(list.requests, hasLength(3));
+    list.requests.last.complete([_second]);
+    await _flush();
+    expect(finished, 2);
+    expect(cubit.state.playlists, [_second]);
+    retired.completeError(AccountPlaylistAccessDenied([_first]));
+    await _flush();
+    expect(list.requests, hasLength(3));
+    expect(cubit.state.error, isEmpty);
+    expect(cubit.state.playlists, [_second]);
+  });
+
   test('generic pagination serializes loads and retains items on failure',
       () async {
     final list = _DeferredList<int>();

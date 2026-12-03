@@ -25,6 +25,19 @@ class ManageSubscriptionsScreen extends StatelessWidget {
     }
   }
 
+  void _confirmAccountUnsubscribe(
+      BuildContext context, ManageSubscriptionCubit cubit, String channelId) {
+    final locals = AppLocalizations.of(context)!;
+    final selection = SubscriptionAccount.currentSelection;
+    okCancelDialog(
+        context, locals.unSubscribeQuestion, locals.youCanSubscribeAgainLater,
+        () {
+      if (selection == SubscriptionAccount.currentSelection) {
+        _changeSubscription(cubit.unsubscribe(channelId));
+      }
+    });
+  }
+
   @override
   Widget build(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
@@ -129,17 +142,11 @@ class ManageSubscriptionsScreen extends StatelessWidget {
                                                             visualDensity:
                                                                 VisualDensity
                                                                     .compact,
-                                                            onPressed: () {
-                                                              okCancelDialog(
-                                                                  context,
-                                                                  locals
-                                                                      .unSubscribeQuestion,
-                                                                  locals
-                                                                      .youCanSubscribeAgainLater,
-                                                                  () => _changeSubscription(
-                                                                      cubit.unsubscribe(
-                                                                          sub.authorId)));
-                                                            },
+                                                            onPressed: () =>
+                                                                _confirmAccountUnsubscribe(
+                                                                    context,
+                                                                    cubit,
+                                                                    sub.authorId),
                                                             icon: const Icon(
                                                               Icons.clear,
                                                               size: 15,

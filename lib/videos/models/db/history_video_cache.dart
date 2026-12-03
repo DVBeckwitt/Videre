@@ -182,6 +182,11 @@ class HistoryVideoCache {
     if (source != null && cachedVideo?.publicRecording == false) {
       cachedVideo = null;
     }
+    if (historyAccount != null &&
+        cachedVideo != null &&
+        !service.isCurrentServerHistoryAccount(historyAccount)) {
+      throw StateError('The selected history account changed.');
+    }
     if (cachedVideo == null) {
       final vid = historyAccount != null
           ? await service.getServerHistoryVideo(e, historyAccount)

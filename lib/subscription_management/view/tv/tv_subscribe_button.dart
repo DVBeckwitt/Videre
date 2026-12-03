@@ -35,13 +35,15 @@ class TvSubscribeButton extends StatelessWidget {
             autofocus: autoFocus,
             onFocusChanged: onFocusChanged,
             unfocusedColor: colors.surface.withValues(alpha: 0.0),
-            onPressed: (context) {
-              if (state.isSubscribed) {
-                cubit.unsubscribe();
-              } else {
-                SubscribeButton.showSubscriptionSheet(context);
-              }
-            },
+            onPressed: state.loading
+                ? null
+                : (context) {
+                    if (state.isSubscribed) {
+                      cubit.unsubscribe();
+                    } else {
+                      SubscribeButton.showSubscriptionSheet(context);
+                    }
+                  },
             child: Padding(
               padding:
                   const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),

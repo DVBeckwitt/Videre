@@ -128,7 +128,7 @@ class ManageSingleServerScreen extends StatelessWidget {
                               authenticating: state.authenticating,
                               onCheck: cubit.checkApiAccess,
                               onSaveKey: cubit.setApiKey,
-                              onLibrarySignIn: state.usesNerdVpnAccountSignIn
+                              onSignIn: state.usesNerdVpnAccountSignIn
                                   ? () => runServerAccountAction(
                                       context, cubit.logInWithToken)
                                   : null,

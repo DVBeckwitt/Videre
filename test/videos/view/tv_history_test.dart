@@ -400,6 +400,53 @@ void main() {
     });
   }
 
+  for (final tv in [false, true]) {
+    testWidgets(
+        '${tv ? "TV" : "phone"} cannot open a row from a retired history grant',
+        (tester) async {
+      const original = Server(
+          url: 'https://instance.example', authToken: 'first', inUse: true);
+      await tester.runAsync(() => db.upsertServer(original));
+      app.setServer(original);
+      history.serverPages[1] = ['old-user-video'];
+      final router = _Router();
+      addTearDown(router.dispose);
+      final selected = <String>[];
+      if (tv) {
+        await mount(tester,
+            onOpenVideo: (_, video) async => selected.add(video.videoId));
+      } else {
+        await tester.pumpWidget(BlocProvider<AppCubit>.value(
+            value: app,
+            child: MaterialApp(
+                localizationsDelegates: AppLocalizations.localizationsDelegates,
+                supportedLocales: AppLocalizations.supportedLocales,
+                home: StackRouterScope(
+                    controller: router,
+                    stateHash: 0,
+                    child: const Scaffold(body: HistoryView())))));
+        await settle(tester);
+      }
+      expect(find.text('Video old-user-video'), findsOneWidget);
+      // Credentials have committed; AppCubit has not published its new state yet.
+      await tester.runAsync(
+          () => db.upsertServer(original.copyWith(authToken: 'second')));
+      if (tv) {
+        await focusCard(tester, 'old-user-video');
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      } else {
+        await tester.longPress(find.byKey(const ValueKey('old-user-video')));
+        await settle(tester);
+        expect(find.byType(AlertDialog), findsNothing);
+        await tester.tap(find.text('Video old-user-video'));
+      }
+      await settle(tester);
+      expect(selected, isEmpty);
+      expect(router.pushed, isEmpty);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets('the server history tab cannot display local fallback records',
       (tester) async {
     await tester.runAsync(() => db.upsertHistoryVideo(HistoryVideoCache(

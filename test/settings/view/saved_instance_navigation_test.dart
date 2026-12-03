@@ -15,6 +15,7 @@ import 'package:clipious/settings/states/add_server.dart';
 import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/file_db.dart';
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -46,25 +47,26 @@ class _NavigationApp extends AppCubit {
   void onReady() {}
 }
 
-class _LibraryLoginService extends Service {
-  final calls = <(String, String?)>[];
-  String? grant;
+class _SetupService extends Service {
+  int signInCalls = 0;
+  final historySyncAccounts = <Server>[];
 
   @override
   Future<void> validateCurrentSessionSafely() async {}
 
   @override
-  Future<void> syncHistory() async {}
+  Future<void> syncAccountHistory(Server account,
+      {IDbClient? database,
+      bool force = false,
+      bool pull = true,
+      bool retryKey = false}) async {
+    historySyncAccounts.add(account);
+  }
 
   @override
   Future<String?> logIn(String accountId, {String? profileId}) async {
-    calls.add((accountId, profileId));
-    final owner = db.forProfile(profileId!);
-    final saved = owner.getAccount(accountId)!;
-    if (grant != null) {
-      await owner.upsertServer(saved.copyWith(authToken: grant));
-    }
-    return grant;
+    signInCalls++;
+    return null;
   }
 }
 
@@ -200,18 +202,17 @@ void main() {
     });
   }
 
-  group('NerdVPN library linking after setup', () {
+  group('saved NerdVPN account navigation', () {
     const keyOnly = Server(
         id: 'new-account',
         name: 'NerdVPN',
         url: 'https://invidious.nerdvpn.de');
-    const prompt = 'Link your NerdVPN library?';
-    late _LibraryLoginService login;
+    late _SetupService login;
     late Service previous;
 
     setUp(() {
       previous = service;
-      service = login = _LibraryLoginService();
+      service = login = _SetupService();
     });
     tearDown(() => service = previous);
 
@@ -263,66 +264,16 @@ void main() {
       return router;
     }
 
-    Future<void> expectManaged(
-        WidgetTester tester, RootStackRouter router, Server account) async {
-      expect(find.text(prompt), findsNothing);
-      expect(find.text('Manage account').hitTestable(), findsOneWidget);
-      expect(
-          router.current.argsAs<ManageSingleServerRouteArgs>().server, account);
-      expect(db.getAccount(account.accountId), account);
-      expect(app.state.server?.accountId, primary.accountId);
-      final active = await tester.runAsync(db.getCurrentlySelectedServer);
-      expect(active?.accountId, primary.accountId);
-    }
-
-    for (final dismiss in [false, true]) {
-      testWidgets(
-          dismiss
-              ? 'Back keeps the key-only account'
-              : 'Keep browsing keeps the key-only account', (tester) async {
-        final router = await save(tester, keyOnly);
-        expect(find.text(prompt), findsOneWidget);
-        if (dismiss) {
-          await tester.binding.handlePopRoute();
-        } else {
-          await tester.tap(find.text('Keep browsing'));
-        }
-        await settle(tester);
-        expect(login.calls, isEmpty);
-        await expectManaged(tester, router, keyOnly);
-      });
-    }
-
-    for (final grant in [null, 'fixture-library-token']) {
-      testWidgets(
-          grant == null
-              ? 'canceling browser sign-in keeps the key-only account'
-              : 'sign-in links the just-saved account', (tester) async {
-        login.grant = grant;
-        final router = await save(tester, keyOnly);
-        expect(find.text(prompt), findsOneWidget);
-        await tester
-            .runAsync(() => tester.tap(find.text('Sign in to link library')));
-        await settle(tester);
-        expect(login.calls, [(keyOnly.accountId, keyOnly.profileId)]);
-        await expectManaged(tester, router, keyOnly.copyWith(authToken: grant));
-      });
-    }
-
-    group('first account', () {
-      for (final television in [false, true]) {
-        testWidgets(
-            'links before Welcome is replaced by Home (TV: $television)',
+    for (final television in [false, true]) {
+      for (final (method, account) in [
+        ('regular sign-in', keyOnly.copyWith(authToken: 'fixture-first-token')),
+        ('manual key', keyOnly),
+      ]) {
+        testWidgets('first $method returns to Home (TV: $television)',
             (tester) async {
-          expect(await tester.runAsync(db.getServers), isEmpty);
-          login.grant = 'fixture-first-account-token';
           final finished = Completer<void>();
-          final router = await save(tester, keyOnly,
+          final router = await save(tester, account,
               television: television, firstSetup: finished);
-          expect(find.text(prompt), findsOneWidget);
-          expect(app.state.server, isNull);
-          await tester
-              .runAsync(() => tester.tap(find.text('Sign in to link library')));
           for (var attempt = 0;
               !finished.isCompleted && attempt < 150;
               attempt++) {
@@ -331,31 +282,41 @@ void main() {
             await tester.pump(const Duration(milliseconds: 50));
           }
           await settle(tester);
-          final expected =
-              keyOnly.copyWith(inUse: true, authToken: login.grant);
-          expect(login.calls, [(keyOnly.accountId, keyOnly.profileId)]);
+          final expected = account.copyWith(inUse: true);
+          expect(finished.isCompleted, isTrue);
           expect(router.stack.map((page) => page.name),
               [television ? TvHomeRoute.name : MainRoute.name]);
           expect(find.text('Home').hitTestable(), findsOneWidget);
-          expect(finished.isCompleted, isTrue);
           expect(app.state.server, expected);
           expect(mirror.selected, expected);
           expect(
               await tester.runAsync(db.getCurrentlySelectedServer), expected);
+          expect(login.signInCalls, 0);
+          expect(login.historySyncAccounts, [expected]);
         });
       }
-    });
 
-    for (final (name, account) in [
-      ('token', keyOnly.copyWith(authToken: 'existing-test-token')),
-      ('cookie', keyOnly.copyWith(sidCookie: 'existing-test-cookie')),
-      ('onion', keyOnly.copyWith(url: 'http://$nerdVpnOnionHost')),
-    ]) {
-      testWidgets('$name account goes straight to management', (tester) async {
-        final router = await save(tester, account);
-        expect(login.calls, isEmpty);
-        await expectManaged(tester, router, account);
-      });
+      for (final (method, account) in [
+        ('regular sign-in', keyOnly.copyWith(authToken: 'fixture-added-token')),
+        ('manual key', keyOnly),
+        ('cookie', keyOnly.copyWith(sidCookie: 'fixture-cookie')),
+        ('onion', keyOnly.copyWith(url: 'http://$nerdVpnOnionHost')),
+      ]) {
+        testWidgets(
+            'adding a $method opens its saved settings (TV: $television)',
+            (tester) async {
+          final router = await save(tester, account, television: television);
+          expect(find.text('Manage account').hitTestable(), findsOneWidget);
+          final saved = television
+              ? router.current.argsAs<TvManageSingleServerRouteArgs>().server
+              : router.current.argsAs<ManageSingleServerRouteArgs>().server;
+          expect(saved, account);
+          expect(app.state.server?.accountId, primary.accountId);
+          final active = await tester.runAsync(db.getCurrentlySelectedServer);
+          expect(active?.accountId, primary.accountId);
+          expect(login.signInCalls, 0);
+        });
+      }
     }
   });
 }

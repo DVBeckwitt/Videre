@@ -184,6 +184,73 @@ void main() {
     });
   }
 
+  test(
+      'old subscription requests cannot replace a new login on the same account',
+      () async {
+    final selected = await database.getCurrentlySelectedServer();
+    await database.upsertServer(selected.copyWith(authToken: 'old-fixture'));
+    final oldStarted = {
+      urlGetSubscriptions: Completer<void>(),
+      urlGetUserFeed: Completer<void>(),
+    };
+    final releaseOld = Completer<void>();
+    final reads = <(String, String)>[];
+    final feedClient = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/api/v1/auth/history') return http.Response('[]', 200);
+      final identity = switch (request.headers['authorization']) {
+        'Bearer old-fixture' => 'old',
+        'Bearer new-fixture' => 'new',
+        _ => throw StateError('Unexpected authentication for $path'),
+      };
+      reads.add((identity, path));
+      if (identity == 'old') {
+        oldStarted[path]!.complete();
+        await releaseOld.future;
+      }
+      final body = switch (path) {
+        urlGetSubscriptions => '[{"author":"Channel","authorId":"$identity"}]',
+        urlGetUserFeed =>
+          '{"videos":[{"videoId":"$identity","title":"Upload"}]}',
+        _ => throw StateError('Unexpected request to $path'),
+      };
+      return http.Response(body, 200,
+          headers: {'content-type': 'application/json'});
+    });
+    addTearDown(feedClient.close);
+    service = api = Service(httpClient: feedClient);
+    final manager = ManageSubscriptionCubit(const ManageSubscriptionsState());
+    final feed =
+        ItemListCubit<Video>(ItemListState(itemList: SubscriptionVideoList()));
+    addTearDown(manager.close);
+    addTearDown(feed.close);
+    try {
+      await Future.wait(oldStarted.values.map((started) => started.future));
+      final newSubs = manager.stream.firstWhere((state) => !state.loading);
+      final newFeed = feed.stream.firstWhere((state) => !state.loading);
+      browser((_) => 'new-fixture');
+      await api.logIn(account.accountId);
+      expect((await newSubs).subs.map((sub) => sub.authorId), ['new']);
+      expect((await newFeed).items.map((video) => video.videoId), ['new']);
+      expect(
+          reads,
+          unorderedEquals([
+            ('old', urlGetSubscriptions),
+            ('old', urlGetUserFeed),
+            ('new', urlGetSubscriptions),
+            ('new', urlGetUserFeed),
+          ]));
+    } finally {
+      releaseOld.complete();
+      await pumpEventQueue();
+    }
+    expect(manager.state.subs.map((sub) => sub.authorId), ['new']);
+    expect(feed.state.items.map((video) => video.videoId), ['new']);
+    final cursor =
+        await fileDb.forAccount(selected).getLastSubscriptionNotification();
+    expect(cursor?.lastSeenVideoId, 'new');
+  });
+
   test('credentials reload only the explicit subscription source', () async {
     const source = Server(
         id: 'subscriptions',

@@ -206,7 +206,11 @@ Existing clearnet accounts can sign in again to grant this scope, or enter a
 manual key in account settings.
 
 For an ordinary HTTPS NerdVPN account, open **Settings → Instances →
-Manage saved accounts**, select the account, and choose **Sign in to link library**. An already linked account offers **Sign in to NerdVPN** to renew its authorization. With Videre's network
+Manage saved accounts**, select the account, and choose **Sign in to NerdVPN**.
+The same sign-in grants playback access and automatically syncs subscriptions,
+watch history, and owned playlists. Reuse the same login to sync pending watch
+history changes. Add a separate saved account for a different NerdVPN login.
+With Videre's network
 proxy off, the sign-in dialog offers **Sign in with browser**. This opens Android's default browser, or its
 browser chooser when no default is set, so NerdVPN's JavaScript check can run.
 The browser uses its own cookies, network settings, and destination policy;
@@ -239,11 +243,9 @@ A 503 from the key service can pause key checks until its retry time. If a conte
 The HTTPS add-server screen also offers manual API-key setup. Copy the
 preferences address and open it yourself in a browser, sign in, enable API
 access, and paste the key into Videre. This preferences action remains copy-only.
-Manual setup validates the key before saving the new entry. Once saved, choose
-**Sign in to link library** and authorize the same NerdVPN account to see its
-subscriptions, watch history, and owned playlists. **Keep browsing** leaves the
-key available for playback. You can link the account later from its settings.
-Canceling library sign-in also keeps the saved instance. Other
+Manual setup validates and saves the key for browsing and playback. To sync
+the library later, choose **Sign in to NerdVPN** in the saved account’s
+settings. Canceling that sign-in keeps the saved instance and key. Other
 protected-browser sessions keep page scripts disabled.
 
 The supported onion host is

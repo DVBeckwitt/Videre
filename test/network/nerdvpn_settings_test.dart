@@ -501,18 +501,21 @@ void main() {
           tester.element(find.byType(NerdVpnAccessSettings)))!;
       expect(find.text(locals.protectedServerSignIn), findsNothing);
       expect(find.text(locals.nerdVpnAccountSignIn), findsNothing);
-      expect(find.text(locals.nerdVpnLibrarySignIn), findsNothing);
       expect(find.text(locals.logout), findsOneWidget);
       expect(tester.takeException(), isNull);
     });
 
     testWidgets(
-        '${television ? 'TV' : 'phone'} manual-key account can cancel then link its private library',
+        '${television ? 'TV' : 'phone'} regular sign-in syncs a saved key-only account',
         (tester) async {
       nativeStatus['intent'] = 1;
       final original = service;
+      var historyReads = 0;
       final client = MockClient((request) async {
         expect(request.url.path, '/api/v1/auth/history');
+        expect(
+            request.headers['Authorization'], 'Bearer fixture-library-grant');
+        historyReads++;
         return http.Response('[]', 200);
       });
       service = Service(httpClient: client);
@@ -524,35 +527,37 @@ void main() {
       final panel = find.byType(NerdVpnAccessSettings);
       final locals = AppLocalizations.of(tester.element(panel))!;
       final primary = find.descendant(
-          of: panel, matching: find.text(locals.nerdVpnLibrarySignIn));
+          of: panel, matching: find.text(locals.nerdVpnAccountSignIn));
       void expectDisconnected() {
         expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
-        expect(find.text(locals.nerdVpnLibraryDisconnected), findsOneWidget);
+        expect(find.text(locals.nerdVpnAccountSignInHelp), findsOneWidget);
         expect(primary, findsOneWidget);
-        expect(find.text(locals.nerdVpnAccountSignIn), findsNothing);
         expect(db.getAccount(_account.accountId)?.authToken, isNull);
       }
 
       expectDisconnected();
       final cancel = await openSignIn(tester,
-          television: television, label: locals.nerdVpnLibrarySignIn);
+          television: television, label: locals.nerdVpnAccountSignIn);
       expect(cancel.arguments['serverUrl'], _account.url);
       expect(cancel.arguments['persistSession'], isFalse);
       expectDisconnected();
       expect(calls, isNot(contains('authorize')));
+      expect(historyReads, 0);
 
       const grant = 'fixture-library-grant';
       final accepted = await openSignIn(tester,
           television: television,
-          label: locals.nerdVpnLibrarySignIn,
+          label: locals.nerdVpnAccountSignIn,
           grant: grant);
       expect(accepted.arguments['context'], cancel.arguments['context']);
       expect(calls.where((method) => method == 'authorize'), hasLength(1));
       expect(calls, isNot(contains('clear')));
       expect(db.getAccount(_account.accountId)?.authToken, grant);
-      expect(find.text(locals.nerdVpnLibraryConnected), findsOneWidget);
+      expect(find.descendant(of: panel, matching: find.text(locals.loggedIn)),
+          findsOneWidget);
+      expect(historyReads, 1);
       expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
-      expect(primary, findsNothing);
+      expect(primary, findsOneWidget);
       expect(find.text(grant), findsNothing);
       expect(tester.takeException(), isNull);
     });
@@ -834,9 +839,6 @@ void main() {
                 : locals.protectedServerSignIn),
             findsNothing);
         if (!gateway) expect(find.text(locals.cookieLogin), findsNothing);
-        if (gateway) {
-          expect(find.text(locals.nerdVpnLibrarySignIn), findsNothing);
-        }
         expect(find.text(_manualKey), findsNothing);
         expect(find.text('········'), findsOneWidget);
         final signIn =

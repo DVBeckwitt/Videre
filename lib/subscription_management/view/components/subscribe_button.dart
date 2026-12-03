@@ -6,6 +6,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/subscription_management/states/subscribe_button.dart';
 
 import '../../../notifications/views/components/bell_icon.dart';
+import '../../services/subscription_account.dart';
 
 class SubscribeButton extends StatelessWidget {
   final String channelId;
@@ -18,11 +19,23 @@ class SubscribeButton extends StatelessWidget {
       required this.subCount,
       this.watchStyle = false});
 
-  static showSubscriptionSheet(BuildContext context) {
+  static void showSubscriptionSheet(BuildContext context) {
     final cubit = context.read<SubscribeButtonCubit>();
+    if (cubit.state.loading) return;
     final locals = AppLocalizations.of(context)!;
 
     if (cubit.state.isLoggedIn) {
+      final selection = SubscriptionAccount.currentSelection;
+      Future<void> apply(
+          BuildContext sheet, Future<void> Function() change) async {
+        if (context.mounted &&
+            !cubit.isClosed &&
+            selection == SubscriptionAccount.currentSelection) {
+          await change();
+        }
+        if (sheet.mounted) Navigator.of(sheet).pop();
+      }
+
       showSafeModalBottomSheet(
         context: context,
         builder: (context) {
@@ -32,32 +45,21 @@ class SubscribeButton extends StatelessWidget {
             children: [
               if (cubit.state.isLoggedIn)
                 TextButton(
-                    onPressed: () async {
-                      await cubit.setAccountSubscription(true);
-                      if (context.mounted) {
-                        Navigator.of(context).pop();
-                      }
-                    },
+                    onPressed: () => apply(
+                        context, () => cubit.setAccountSubscription(true)),
                     child: Text(locals.invidiousAccount)),
               TextButton(
-                  onPressed: () async {
-                    await cubit.setOfflineSubscription(true);
-                    if (context.mounted) {
-                      Navigator.of(context).pop();
-                    }
-                  },
+                  onPressed: () =>
+                      apply(context, () => cubit.setOfflineSubscription(true)),
                   child: Text(locals.onDeviceSubscriptions)),
               if (cubit.state.isLoggedIn)
                 TextButton(
-                    onPressed: () async {
-                      await Future.wait<void>([
-                        cubit.setOfflineSubscription(true),
-                        cubit.setAccountSubscription(true)
-                      ]);
-                      if (context.mounted) {
-                        Navigator.of(context).pop();
-                      }
-                    },
+                    onPressed: () => apply(context, () async {
+                          await Future.wait([
+                            cubit.setOfflineSubscription(true),
+                            cubit.setAccountSubscription(true)
+                          ]);
+                        }),
                     child: Text(locals.both)),
             ],
           );
@@ -96,13 +98,15 @@ class SubscribeButton extends StatelessWidget {
                             padding: const EdgeInsets.symmetric(horizontal: 12),
                           )
                         : null,
-                    onPressed: () {
-                      if (state.isSubscribed) {
-                        cubit.unsubscribe();
-                      } else {
-                        showSubscriptionSheet(context);
-                      }
-                    },
+                    onPressed: state.loading
+                        ? null
+                        : () {
+                            if (state.isSubscribed) {
+                              cubit.unsubscribe();
+                            } else {
+                              showSubscriptionSheet(context);
+                            }
+                          },
                     child: Row(
                       children: [
                         state.loading

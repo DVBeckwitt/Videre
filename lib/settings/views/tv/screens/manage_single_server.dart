@@ -195,7 +195,7 @@ class TvManageSingleServerScreen extends StatelessWidget {
                     authenticating: state.authenticating,
                     onCheck: cubit.checkApiAccess,
                     onSaveKey: cubit.setApiKey,
-                    onLibrarySignIn: state.usesNerdVpnAccountSignIn
+                    onSignIn: state.usesNerdVpnAccountSignIn
                         ? () => _accountAction(context, cubit.logInWithToken)
                         : null,
                   ),

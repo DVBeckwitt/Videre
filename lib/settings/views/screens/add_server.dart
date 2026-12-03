@@ -19,19 +19,16 @@ import 'package:clipious/settings/models/errors/server_already_exists.dart';
 import 'package:clipious/settings/models/errors/wrong_thumbnail_url.dart';
 import 'package:clipious/settings/states/add_server.dart';
 import 'package:clipious/settings/states/server_list_settings.dart';
-import 'package:clipious/settings/states/server_settings.dart';
 import 'package:clipious/settings/views/components/community_filter_choice.dart';
 import 'package:clipious/settings/views/components/media_companion_dialog.dart';
 import 'package:clipious/settings/views/components/public_instances.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
-import 'package:clipious/settings/views/components/server_account_dialogs.dart';
 import 'package:clipious/settings/views/components/add_server_options.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/settings/views/screens/network_proxy.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/views/components/conditional_wrap.dart';
 import 'package:clipious/utils/views/components/external_link.dart';
-import 'package:clipious/videos/services/watch_history.dart';
 
 import '../../../network/nerdvpn_access.dart';
 import '../../services/gateway_auth.dart';
@@ -201,44 +198,6 @@ class AddServerScreen extends StatelessWidget {
     }
   }
 
-  static Future<void> _offerLibrarySignIn(
-      BuildContext context, Server saved, AppCubit app, bool Function() current,
-      {required bool television}) async {
-    final locals = AppLocalizations.of(context)!;
-    final link = await showDialog<bool>(
-      context: context,
-      animationStyle: AppMotion.dialogStyle(context),
-      builder: (dialogContext) => AlertDialog(
-        title: Text(locals.nerdVpnLinkLibraryTitle),
-        content: Text(locals.nerdVpnLinkLibraryHelp),
-        actions: [
-          TextButton(
-              onPressed: () => Navigator.pop(dialogContext, false),
-              child: Text(locals.nerdVpnKeepBrowsing)),
-          FilledButton(
-              onPressed: () => Navigator.pop(dialogContext, true),
-              child: Text(locals.nerdVpnLibrarySignIn)),
-        ],
-      ),
-    );
-    if (link != true || !context.mounted || !current()) return;
-    final account = db.getAccount(saved.accountId);
-    if (account == null ||
-        account.url != saved.url ||
-        hasHistoryAccount(account)) {
-      return;
-    }
-    final settings = ServerSettingsState(server: account);
-    if (!settings.usesNerdVpnAccountSignIn) return;
-    final cubit = ServerSettingsCubit(settings, app);
-    try {
-      await runServerAccountAction(context, cubit.logInWithToken,
-          television: television);
-    } finally {
-      await cubit.close();
-    }
-  }
-
   /// Both Settings and first-instance onboarding save the validated account
   /// on the route that opened setup, after the form returns successfully.
   static Future<Server?> openSetup(BuildContext context,
@@ -258,19 +217,11 @@ class AddServerScreen extends StatelessWidget {
       final result = await router.push<ValidatedSetupAccount>(
           television ? const TvAddServerRoute() : const AddServerRoute());
       if (result == null) return null;
-      final offerLibrarySignIn =
-          ServerSettingsState(server: result.server).usesNerdVpnAccountSignIn &&
-              !hasHistoryAccount(result.server);
       final Server? saved;
       try {
         saved = await cubit.saveServer(result.server,
             isRouteCurrent: current,
-            setupDecision: result.mediaCompanionDecision,
-            onSaved: offerLibrarySignIn
-                ? (account) => _offerLibrarySignIn(
-                    context, account, cubit.appCubit, current,
-                    television: television)
-                : null);
+            setupDecision: result.mediaCompanionDecision);
       } catch (error) {
         if (context.mounted && (route?.isCurrent ?? true)) {
           handleError(context, error);
@@ -280,7 +231,7 @@ class AddServerScreen extends StatelessWidget {
       // The first instance activates Home and retires Welcome. Its route can
       // still report isCurrent during the replacement animation.
       if (saved != null &&
-          !(saved.inUse && offerLibrarySignIn) &&
+          !saved.inUse &&
           current() &&
           NerdVpnAccess.supports(saved)) {
         if (television) {

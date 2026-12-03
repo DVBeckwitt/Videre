@@ -2,7 +2,7 @@ import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 
-import '../../globals.dart' show fileDb;
+import '../../globals.dart' show db, fileDb, service;
 import '../../recommendations/subscription_revision.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/db/settings.dart';
@@ -13,6 +13,13 @@ import '../../videos/services/watch_history.dart';
 /// The account used for subscriptions, scoped to one Videre profile.
 abstract final class SubscriptionAccount {
   static final revision = ValueNotifier<int>(0);
+
+  /// Identifies the subscription source presented by an open confirmation.
+  static ({String profile, int session, int revision}) get currentSelection => (
+        profile: db.profileId,
+        session: service.sessionRevision,
+        revision: revision.value
+      );
 
   /// Null follows the playback account. A saved ID remains explicit even if
   /// the account was removed or signed out.

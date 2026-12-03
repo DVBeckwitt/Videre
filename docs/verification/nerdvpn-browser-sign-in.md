@@ -185,3 +185,29 @@ The retained NerdVPN account showed **Private library is linked**. On a fresh
 visit, server history was selected automatically and six rows rendered within
 17 seconds. An earlier visit briefly showed Retry alongside loaded rows;
 the message did not recur on reopening. The existing grant was preserved.
+
+### Regular sign-in and automatic library sync
+
+The subsequent revision removed the separate library-link prompt. Phone and TV
+tests confirmed that canceling regular sign-in on a saved key-only account
+preserves playback access. Completing that same action obtained one grant and
+sent an authenticated history request. First-time sign-in returned to Home and
+started history sync. Choosing manual key setup saved the instance without
+opening a browser.
+
+The pinned offline suite passed 6,777 tests with six skipped. The signed-in
+Android emulator received the x86_64 profile APK with SHA-256
+`80550590beaacd9f249b0d3735047f172fd81d6a25164310c929c918c57b9482`.
+An isolated authenticated fixture returned HTTP 403 for its owned playlists.
+Videre showed Retry. After the fixture restored access, Retry displayed its one
+owned playlist. Both requests used the signed-in session and no content writes
+were observed.
+
+The retained NerdVPN account displayed six history rows on both the server and
+device views, with different contents. Leaving the tab and returning preserved
+the explicit device view. Restarting the app opened server history again.
+
+The final copy-only APK (`fa24eb442e487cdbd4c00264ac37852ff791f4d97955b5c13d8fe554910c0078`)
+matched the installed bytes. The saved account showed **Logged in**, a single
+**Sign in to NerdVPN** action and the automatic-sync explanation. Verification
+reused its existing grant and returned the emulator to Home.

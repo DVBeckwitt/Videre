@@ -127,6 +127,27 @@ void main() {
         (await fileDb.getCurrentlySelectedServer()).accountId, first.accountId);
   });
 
+  test(
+      'setup does not open an endpoint that replaced the saved ID during refresh',
+      () async {
+    const active = Server(url: 'https://active.example');
+    const added = Server(id: 'new-slot', url: 'https://invidious.nerdvpn.de');
+    final replacement = added.copyWith(url: 'https://replacement.example');
+    await db.upsertServer(active);
+    await app.initState();
+    final servers =
+        _PausedListRefresh(ServerListSettingsState(dbServers: []), app);
+    addTearDown(servers.close);
+    servers.holdRefresh = true;
+    final result = servers.saveServer(added);
+    await servers.refreshStarted.future;
+    await db.upsertServer(replacement);
+    servers.resumeRefresh.complete();
+    expect(await result, isNull);
+    expect(app.state.server?.accountId, active.accountId);
+    expect(db.getAccount(added.accountId), replacement);
+  });
+
   test('editing a sibling refreshes the selected account without switching',
       () async {
     mockMediaCompanionTransport();
@@ -365,6 +386,23 @@ void main() {
     expect(app.state.server?.url, first.url);
     expect((await fileDb.getCurrentlySelectedServer()).url, first.url);
   });
+}
+
+class _PausedListRefresh extends ServerListSettingsCubit {
+  _PausedListRefresh(super.initialState, super.appCubit);
+
+  bool holdRefresh = false;
+  final refreshStarted = Completer<void>();
+  final resumeRefresh = Completer<void>();
+
+  @override
+  Future<void> refreshServers() async {
+    if (holdRefresh) {
+      refreshStarted.complete();
+      await resumeRefresh.future;
+    }
+    await super.refreshServers();
+  }
 }
 
 class _PendingSessionService extends Service {

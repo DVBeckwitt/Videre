@@ -145,7 +145,7 @@ void main() {
           findsOneWidget);
       expect(
           find.textContaining(
-              'link your NerdVPN library with a separate sign-in'),
+              'To sync your library later, choose Sign in to NerdVPN'),
           findsOneWidget);
       expect(calls, isEmpty);
       expect(clipboardText, isNull);

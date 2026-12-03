@@ -2912,12 +2912,17 @@ class Service {
   Future<List<Video>> _postProcessFeedVideos(
       List<Video> rows, IDbClient owner) async {
     final filtered = await postProcessVideos(rows, enrichResults: false);
+    return _enrichDisplayRows(filtered, owner);
+  }
+
+  Future<List<Video>> _enrichDisplayRows(
+      List<Video> rows, IDbClient owner) async {
     try {
       // Optional title and thumbnail metadata must not hide usable uploads.
-      return await DeArrow.processVideos(filtered,
+      return await DeArrow.processVideos(rows,
           owner: owner, timeout: const Duration(seconds: 4));
     } catch (_) {
-      return filtered;
+      return rows;
     }
   }
 
@@ -3759,25 +3764,54 @@ class Service {
     try {
       final account = await pendingAccount;
       if (account == null) return local;
-      var req = await buildRequest(urlGetUserPlaylists,
+      final req = await buildRequest(urlGetUserPlaylists,
           authenticated: true, serverOverride: account);
-
-      final response = await _get(req);
-      Iterable i = handleResponse(response);
-      var list = List<Playlist>.from(
-          i.map((e) => Playlist.fromJson(e).copyWith(type: invidiousPlaylist)));
-      if (postProcessing) {
-        for (int i = 0; i < list.length; i++) {
-          var pl = list[i];
-          pl = pl.copyWith(videos: await postProcessVideos(pl.videos));
-          list[i] = pl;
+      final requestAccount = req.server ?? account;
+      final connection = BackendPlayback(requestAccount);
+      void requireAccount() {
+        final saved = owner.getAccount(account.accountId);
+        if (saved == null ||
+            saved.gatewayEnabled != requestAccount.gatewayEnabled ||
+            !connection.matchesConnection(saved)) {
+          throw StateError('The playlist account changed.');
         }
       }
-      return [...local, ...list.sortByReversed((e) => e.updated ?? 0)];
+
+      try {
+        final response =
+            await _sendGet(req, beforeRequest: () async => requireAccount());
+        final rows = handleResponse(response) as Iterable;
+        final list = <Playlist>[];
+        for (final row in rows) {
+          var playlist =
+              Playlist.fromJson(row).copyWith(type: invidiousPlaylist);
+          if (postProcessing) {
+            requireAccount();
+            playlist = playlist.copyWith(
+                videos: await postProcessVideos(playlist.videos));
+          }
+          list.add(playlist);
+        }
+        return [...local, ...list.sortByReversed((e) => e.updated ?? 0)];
+      } finally {
+        // A queued request may outlive a logout or a new sign-in in the same slot.
+        requireAccount();
+      }
     } catch (error) {
-      if (postProcessing &&
-          error is InvidiousServiceError &&
-          (error.statusCode == 401 || error.statusCode == 403)) {
+      // The native transport can reject a missing grant before sending HTTP.
+      final accessDenied = switch (error) {
+        InvidiousServiceError(statusCode: 401 || 403) => true,
+        GatewayAuthenticationRequired() => true,
+        NerdVpnAccessRequired(:final state) => const {
+            'missing',
+            'signInRequired',
+            'waiting',
+            'disabled',
+            'denied'
+          }.contains(state),
+        _ => false,
+      };
+      if (postProcessing && accessDenied) {
         throw AccountPlaylistAccessDenied(local);
       }
       return local;
@@ -4716,10 +4750,17 @@ class Service {
         requireCurrent: _serverHistoryGuard(owner, account));
   }
 
-  Future<Video> getServerHistoryVideo(String videoId, Server account) {
-    final current = _serverHistoryGuard(db.forProfile(db.profileId), account);
-    return _getScopedVideoMetadata(videoId, account, () => current(account),
+  Future<Video> getServerHistoryVideo(String videoId, Server account) async {
+    final owner = db.forProfile(db.profileId);
+    final current = _serverHistoryGuard(owner, account);
+    final video = await _getScopedVideoMetadata(
+        videoId, account, () => current(account),
         authenticated: true);
+    current(account);
+    if (!video.canRoutePublicly) return video;
+    final display = await _enrichDisplayRows([video], owner);
+    current(account);
+    return display.single;
   }
 
   Future<List<String>> _getHistoryPageFromServer(
@@ -4892,23 +4933,31 @@ class Service {
         videoId: videoId, requireCurrent: _serverHistoryGuard(owner, expected));
   }
 
+  bool isCurrentServerHistoryAccount(Server? account) {
+    if (account == null ||
+        account.profileId != db.profileId ||
+        NetworkProxy.instance.isChanging) {
+      return false;
+    }
+    final selected = db.getAccount(account.accountId);
+    return selected != null &&
+        selected.inUse &&
+        hasHistoryAccount(selected) &&
+        account.gatewayEnabled == selected.gatewayEnabled &&
+        BackendPlayback(account).matches(selected);
+  }
+
   void Function(Server?) _serverHistoryGuard(IDbClient owner, Server expected) {
     final currentDatabase = db;
     final revision = _sessionRevision;
     final proxy = NetworkProxy.instance.config;
     void requireCurrent(Server? used) {
-      final selected = owner.getAccount(expected.accountId);
       if (!identical(db, currentDatabase) ||
           currentDatabase.profileId != owner.profileId ||
           _sessionRevision != revision ||
           !identical(proxy, NetworkProxy.instance.config) ||
-          NetworkProxy.instance.isChanging ||
-          used == null ||
-          selected == null ||
-          !selected.inUse ||
-          !hasHistoryAccount(selected) ||
-          used.gatewayEnabled != selected.gatewayEnabled ||
-          !BackendPlayback(used).matches(selected)) {
+          used?.accountId != expected.accountId ||
+          !isCurrentServerHistoryAccount(used)) {
         throw StateError('The selected history account changed.');
       }
     }

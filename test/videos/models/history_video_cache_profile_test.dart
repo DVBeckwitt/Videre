@@ -5,6 +5,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/network/origin_scoped_http_client.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
@@ -97,6 +98,87 @@ void main() {
     expect(database.getLocalHistory().length, 1);
   });
 
+  test('server history applies DeArrow only to verified public recordings',
+      () async {
+    const account =
+        Server(url: 'https://instance.example', authToken: 'fixture-grant');
+    await database.upsertServer(account);
+    await database.useServer(account);
+    await database.saveSetting(SettingsValue(dearrowSettingName, 'true'));
+    final selected = await database.getCurrentlySelectedServer();
+    final records = {
+      'public00001': {'isListed': true},
+      'private0001': {'isListed': false},
+      'unknown0001': <String, bool>{},
+      'premium0001': {'isListed': true, 'premium': true},
+    };
+    final lookups = <http.Request>[];
+    final client = MockClient((request) async {
+      if (request.url.host == 'instance.example') {
+        final id = request.url.pathSegments.last;
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': 'Original',
+              ...records[id]!,
+            }),
+            200);
+      }
+      lookups.add(request);
+      return http.Response(
+          jsonEncode({
+            'titles': [
+              {'title': 'Community'}
+            ],
+            'thumbnails': []
+          }),
+          200);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    for (final id in records.keys) {
+      final video = await service.getServerHistoryVideo(id, selected);
+      expect(video.title, id == 'public00001' ? 'Community' : 'Original');
+    }
+    expect(lookups.map((request) => request.url.queryParameters['videoID']),
+        ['public00001']);
+    expect(lookups.single.headers.containsKey('Authorization'), isFalse);
+    expect(database.getLocalHistory(), isEmpty);
+  });
+
+  test('server history discards a public title completed after reauthorization',
+      () async {
+    const account =
+        Server(url: 'https://instance.example', authToken: 'first-grant');
+    await database.upsertServer(account);
+    await database.useServer(account);
+    await database.saveSetting(SettingsValue(dearrowSettingName, 'true'));
+    final selected = await database.getCurrentlySelectedServer();
+    final decorating = Completer<void>();
+    final response = Completer<http.Response>();
+    final client = MockClient((request) async {
+      if (request.url.host == 'instance.example') {
+        return http.Response(
+            jsonEncode({
+              'videoId': 'public00001',
+              'title': 'Original',
+              'isListed': true,
+            }),
+            200);
+      }
+      decorating.complete();
+      return response.future;
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    final pending = service.getServerHistoryVideo('public00001', selected);
+    await decorating.future.timeout(const Duration(seconds: 2));
+    await database.upsertServer(selected.copyWith(authToken: 'second-grant'));
+    response.complete(http.Response('{"titles":[],"thumbnails":[]}', 200));
+    await expectLater(pending, throwsStateError);
+    expect(database.getLocalHistory(), isEmpty);
+  });
+
   for (final sameSlot in [false, true]) {
     test(
         'server history hydrates a private raw ID with the current grant, same slot: $sameSlot',
@@ -184,6 +266,30 @@ void main() {
       expect(database.getLocalHistory(), isEmpty);
     });
   }
+
+  test('a retired grant cannot reveal a server row from public cache',
+      () async {
+    const original =
+        Server(url: 'https://instance.example', authToken: 'first');
+    await database.upsertServer(original);
+    await database.useServer(original);
+    final captured = await database.getCurrentlySelectedServer();
+    final local = HistoryVideoCache('public-only', 'A public title', '', '')
+      ..rememberPlaybackSource(
+          const Video(videoId: 'public-only', isListed: true),
+          profileId: database.profileId);
+    await database.upsertHistoryVideo(local);
+    expect(
+        (await HistoryVideoCache.fromVideoIdToVideo('public-only',
+                historyAccount: captured))
+            .title,
+        local.title);
+    await database.upsertServer(captured.copyWith(authToken: 'second'));
+    await expectLater(
+        HistoryVideoCache.fromVideoIdToVideo('public-only',
+            historyAccount: captured),
+        throwsStateError);
+  });
 
   test('device history protects private provenance without exporting it',
       () async {

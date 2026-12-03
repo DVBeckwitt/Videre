@@ -15,7 +15,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   final ScrollController scrollController = ScrollController();
   Timer? _loadMoreTimer;
   final Listenable? accountChanges;
-  Completer<void>? _loadComplete;
+  Completer<bool>? _loadComplete;
   bool get _loading => _loadComplete != null;
   Future<List<Playlist>> Function()? _failedLoad;
   PlaylistListCubit(super.initialState, {this.accountChanges}) {
@@ -26,7 +26,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   void _accountChanged() {
     if (isClosed) return;
     // A response holding the previous login may still be in flight.
-    _loadComplete = null;
+    _retireLoad();
     emit(state.copyWith(
         playlists:
             state.playlists.where((playlist) => playlist.isLocal).toList(),
@@ -67,7 +67,8 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   }
 
   Future<void> refreshPlaylists() async {
-    await _loadComplete?.future;
+    final loading = _loadComplete;
+    if (loading != null && !await loading.future) return;
     await loadPlaylist(state.paginatedList.refresh);
   }
 
@@ -80,14 +81,19 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
     if (request != null) await loadPlaylist(request);
   }
 
-  Future<void> loadPlaylist(
-      Future<List<Playlist>> Function() refreshFunction) async {
-    if (_loading || isClosed) return;
+  Future<void> loadPlaylist(Future<List<Playlist>> Function() refreshFunction) {
+    if (_loading || isClosed) return Future.value();
     _failedLoad = null;
-    final completed = _loadComplete = Completer<void>();
-    bool current() => !isClosed && identical(_loadComplete, completed);
+    final completed = _loadComplete = Completer<bool>();
     _loadMoreTimer?.cancel();
     emit(state.copyWith(error: '', loading: true));
+    unawaited(_readPlaylists(refreshFunction, completed));
+    return completed.future;
+  }
+
+  Future<void> _readPlaylists(Future<List<Playlist>> Function() refreshFunction,
+      Completer<bool> completed) async {
+    bool current() => !isClosed && identical(_loadComplete, completed);
     try {
       final playlists = await refreshFunction();
       if (current()) {
@@ -104,14 +110,22 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
             loading: false));
       }
     } finally {
-      if (identical(_loadComplete, completed)) _loadComplete = null;
-      completed.complete();
+      if (identical(_loadComplete, completed)) {
+        _loadComplete = null;
+        completed.complete(true);
+      }
     }
+  }
+
+  void _retireLoad() {
+    _loadComplete?.complete(false);
+    _loadComplete = null;
   }
 
   @override
   Future<void> close() {
     accountChanges?.removeListener(_accountChanged);
+    _retireLoad();
     _loadMoreTimer?.cancel();
     _failedLoad = null;
     scrollController.dispose();

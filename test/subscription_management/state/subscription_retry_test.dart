@@ -11,9 +11,11 @@ import 'package:clipious/subscription_management/models/subscription.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
 import 'package:clipious/subscription_management/states/manage_subscriptions.dart';
 import 'package:clipious/subscription_management/states/subscribe_button.dart';
+import 'package:clipious/subscription_management/view/components/subscribe_button.dart';
 import 'package:clipious/subscription_management/view/screens/manage_subscriptions.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _RetryDetectingService extends Service {
@@ -25,15 +27,17 @@ class _RetryDetectingService extends Service {
   Completer<bool>? login;
   Completer<bool>? subscription;
   Completer<Channel>? channel;
+  int channelReads = 0;
   bool failSubscriptions = false;
   bool unsubscribeAccepted = true;
+  List<Subscription> accountRows = [];
 
   @override
   Future<List<Subscription>> getSubscriptions() {
     if (failSubscriptions) {
       return Future.error(StateError('Instance unavailable'));
     }
-    return Future.value([]);
+    return Future.value(accountRows);
   }
 
   @override
@@ -64,8 +68,10 @@ class _RetryDetectingService extends Service {
 
   @override
   Future<Channel> getChannel(String channelId,
-          {bool saveLastSeen = true, Server? serverOverride}) =>
-      channel?.future ?? Future.error(StateError('Channel unavailable'));
+      {bool saveLastSeen = true, Server? serverOverride}) {
+    channelReads++;
+    return channel?.future ?? Future.error(StateError('Channel unavailable'));
+  }
 }
 
 class _ManualSubscribeButton extends SubscribeButtonCubit {
@@ -253,6 +259,74 @@ void main() {
         (await db.getCurrentlySelectedServer()).accountId, playback.accountId);
     expect(
         find.text('Follows · https://subscriptions.example'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'a pending unsubscribe confirmation cannot cross account credentials',
+      (tester) async {
+    fakeService.loggedIn = true;
+    fakeService.accountRows = [Subscription('Followed channel', 'channel')];
+    await tester.pumpWidget(const MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: ManageSubscriptionsScreen(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.clear));
+    await tester.pumpAndSettle();
+    SubscriptionAccount.revision.value++;
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(fakeService.unsubscribeCalls, 0);
+    await tester.tap(find.byIcon(Icons.clear));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    expect(fakeService.unsubscribeCalls, 1);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('an open subscribe chooser cannot cross account credentials',
+      (tester) async {
+    fakeService.loggedIn = true;
+    fakeService.login = Completer<bool>();
+    fakeService.channel = Completer<Channel>();
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: BlocProvider(
+        lazy: false,
+        create: (_) => SubscribeButtonCubit(SubscribeButtonState.init('UC123')),
+        child: Builder(
+            builder: (context) => Scaffold(
+                  body: TextButton(
+                      onPressed: () =>
+                          SubscribeButton.showSubscriptionSheet(context),
+                      child: const Text('Open subscription options')),
+                )),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open subscription options'));
+    await tester.pump();
+    expect(fakeService.channelReads, 0);
+    fakeService.login!.complete(true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Open subscription options'));
+    await tester.pumpAndSettle();
+    SubscriptionAccount.revision.value++;
+    await tester.pumpAndSettle();
+    fakeService.subscribed = true;
+    await tester.tap(find.text('Invidious account'));
+    await tester.pumpAndSettle();
+    expect(fakeService.subscribeCalls, 0);
+    await tester.tap(find.text('Open subscription options'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Invidious account'));
+    await tester.pumpAndSettle();
+    expect(fakeService.subscribeCalls, 1);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

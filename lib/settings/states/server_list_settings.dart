@@ -29,9 +29,7 @@ class ServerListSettingsCubit extends Cubit<ServerListSettingsState> {
   }
 
   Future<Server?> saveServer(Server server,
-      {bool Function()? isRouteCurrent,
-      Set<String>? setupDecision,
-      Future<void> Function(Server)? onSaved}) async {
+      {bool Function()? isRouteCurrent, Set<String>? setupDecision}) async {
     bool current() =>
         !isClosed &&
         db.profileId == server.profileId &&
@@ -57,14 +55,8 @@ class ServerListSettingsCubit extends Cubit<ServerListSettingsState> {
       return null;
     }
     if (!current()) return null;
-    // First-account activation replaces the Welcome route. Complete any
-    // optional account grant while its owner is saved and that route is live.
-    if (onSaved != null) {
-      await onSaved(saved);
-      if (!current()) return null;
-    }
     final latest = _profileDb.getAccount(saved.accountId);
-    if (latest == null) return null;
+    if (latest == null || latest.url != saved.url) return null;
     // The database knows whether this was the first account. The on-screen
     // list may still be refreshing when setup is opened.
     if (saved.inUse && latest.inUse) {
@@ -83,7 +75,8 @@ class ServerListSettingsCubit extends Cubit<ServerListSettingsState> {
         if (latest != null && latest.inUse) appCubit.setServer(latest);
       }
     }
-    return latest;
+    final account = _profileDb.getAccount(saved.accountId);
+    return account?.url == saved.url ? account : null;
   }
 
   Future<void> switchServer(Server s) async {

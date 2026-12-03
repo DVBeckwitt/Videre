@@ -95,8 +95,15 @@ class HistoryVideoView extends StatelessWidget {
                     video: video,
                     child: CompactVideo(
                       musicArtwork: source == HistorySource.music,
-                      onTap: () => openHistoryEntry(context, source, video,
-                          television: false),
+                      onTap: () {
+                        if (source == HistorySource.server &&
+                            !service.isCurrentServerHistoryAccount(
+                                historyAccount)) {
+                          return;
+                        }
+                        openHistoryEntry(context, source, video,
+                            television: false);
+                      },
                       video: video,
                     ),
                   )

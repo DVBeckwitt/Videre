@@ -175,6 +175,46 @@ void main() {
       ? database.useProfile(otherProfileId)
       : database.useServer(nextAccount);
 
+  for (final rateLimited in [false, true]) {
+    test('owned playlist read drops a revoked login, rateLimited=$rateLimited',
+        () async {
+      gate.pending = false;
+      final held = Completer<void>();
+      final release = Completer<void>();
+      var reads = 0;
+      final server = MockClient((request) async {
+        expect(request.url.path, urlGetUserPlaylists);
+        reads++;
+        if (rateLimited && reads == 1) {
+          return http.Response('', 429, headers: {'retry-after': '1'});
+        }
+        if (!rateLimited) {
+          held.complete();
+          await release.future;
+        }
+        return http.Response(
+            '[{"playlistId":"IVPold","title":"Private","author":"Owner","videoCount":0}]',
+            200);
+      });
+      addTearDown(server.close);
+      final scoped = Service(
+          httpClient: server,
+          wait: (_) {
+            held.complete();
+            return release.future;
+          });
+      final pending = scoped.getUserPlaylists();
+      await held.future;
+      final saved = origin.getAccount(first.accountId)!;
+      await origin.upsertServer(saved.copyWith(authToken: null));
+      release.complete();
+      final rows = await pending;
+      expect(reads, 1);
+      expect(rows.map((row) => row.playlistId),
+          [localWatchLaterId, 'local:first']);
+    });
+  }
+
   test('recommendation follows read the pinned authenticated instance',
       () async {
     final previous = recommendationSubscriptionRevision.value;

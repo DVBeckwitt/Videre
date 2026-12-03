@@ -43,6 +43,11 @@ class _HistoryViewState extends State<HistoryView> {
         app.state.server == server &&
         !app.state.globalLoading &&
         !app.state.sessionRecoveryRequired;
+    if (!current() ||
+        history.source == HistorySource.server &&
+            !service.isCurrentServerHistoryAccount(server)) {
+      return;
+    }
     final confirmed = await showDialog<bool>(
       context: context,
       useRootNavigator: false,

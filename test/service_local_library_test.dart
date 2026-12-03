@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/states/playlist.dart';
@@ -381,7 +383,22 @@ void main() {
         unorderedEquals(['first', 'second']));
   });
 
-  for (final rejection in [401, 403]) {
+  for (final (rejection, reject) in <(String, http.Response Function())>[
+    for (final status in [401, 403])
+      ('$status', () => http.Response('{"error":"Access denied"}', status)),
+    (
+      'expired gateway session',
+      () => throw const GatewayAuthenticationRequired()
+    ),
+    for (final state in [
+      'missing',
+      'signInRequired',
+      'waiting',
+      'disabled',
+      'denied'
+    ])
+      (state, () => throw NerdVpnAccessRequired(state)),
+  ]) {
     test('account playlist rejection $rejection keeps local rows with Retry',
         () async {
       final localId = await library.createPlayList('On device', 'local');
@@ -390,16 +407,16 @@ void main() {
           url: 'https://instance.invalid',
           authToken: 'fixture-account-grant');
       await db.useServer(account);
-      int status = rejection;
+      var authorized = false;
       final accountRequests = <http.Request>[];
       final transport = MockClient((request) async {
         accountRequests.add(request);
-        return status == 200
+        return authorized
             ? http.Response(
                 '[{"playlistId":"IVPowned","title":"My private playlist",'
                 '"author":"Owner","videoCount":0}]',
                 200)
-            : http.Response('{"error":"Access denied"}', status);
+            : reject();
       });
       addTearDown(transport.close);
       final api = Service(httpClient: transport);
@@ -417,7 +434,7 @@ void main() {
               .map((p) => p.playlistId),
           [localWatchLaterId, localId]);
 
-      status = 200;
+      authorized = true;
       await cubit.retry();
       expect(cubit.state.error, isEmpty);
       expect(cubit.state.playlists.map((p) => p.playlistId),
@@ -431,6 +448,19 @@ void main() {
           isTrue);
     });
   }
+
+  test('temporary key-service failures keep the offline playlist fallback',
+      () async {
+    await db.useServer(const Server(
+        id: 'account', url: 'https://instance.invalid', authToken: 'fixture'));
+    for (final state in ['unavailable', 'rateLimited', 'superseded']) {
+      final transport =
+          MockClient((_) async => throw NerdVpnAccessRequired(state));
+      addTearDown(transport.close);
+      final rows = await Service(httpClient: transport).getUserPlaylists();
+      expect(rows.single.playlistId, localWatchLaterId, reason: state);
+    }
+  });
 
   test('Watch Later is always available, including after deletion', () async {
     expect((await library.getUserPlaylists()).map((p) => p.playlistId),

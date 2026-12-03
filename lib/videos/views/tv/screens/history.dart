@@ -139,6 +139,11 @@ class _TvHistoryScreenState extends State<TvHistoryScreen> {
                               source: source,
                               historyAccount: server,
                               onOpen: (cardContext, video) async {
+                                if (source == HistorySource.server &&
+                                    !service.isCurrentServerHistoryAccount(
+                                        server)) {
+                                  return;
+                                }
                                 final oldIndex =
                                     list.state.items.indexOf(video.videoId);
                                 final rowHeight = cardContext.size?.height;
@@ -266,6 +271,10 @@ class _HistoryVideoState extends State<_HistoryVideo> {
       throw StateError('The history account is unavailable.');
     }
     final cached = widget.source.cached(widget.videoId);
+    if (cached != null &&
+        !service.isCurrentServerHistoryAccount(widget.historyAccount)) {
+      throw StateError('The selected history account changed.');
+    }
     final video = cached?.toVideo() ??
         await service.getServerHistoryVideo(
             widget.videoId, widget.historyAccount!);
