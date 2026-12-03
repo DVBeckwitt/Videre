@@ -945,6 +945,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   bool get canSeekCurrentMedia {
     final entry = state.offlineCurrentlyPlaying ?? state.currentlyPlaying;
+    if (entry != null &&
+        !state.isAudio &&
+        (_observedDecoderDuration == Duration.zero ||
+            duration <= Duration.zero)) {
+      return false;
+    }
     if (entry == null || !isLocalMusicPlaybackId(entry.videoId)) return true;
     final track = _authorizedLocalTrack(entry.videoId);
     if (track == null) return false;
@@ -12184,32 +12190,61 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             muted ? MediaCommandType.mute : MediaCommandType.unmute)));
   }
 
-  ({String occurrence, int generation, Duration value})? _musicDecoderDuration;
+  ({
+    String occurrence,
+    int generation,
+    bool audio,
+    Duration value
+  })? _decoderDuration;
 
   void reportMusicDecoderDuration(
-      String occurrence, int generation, Duration? value) {
+          String occurrence, int generation, Duration? value) =>
+      _reportDecoderDuration(occurrence, generation, value, audio: true);
+
+  void reportVideoDecoderDuration(
+          String occurrence, int generation, Duration? value) =>
+      _reportDecoderDuration(occurrence, generation, value, audio: false);
+
+  void _reportDecoderDuration(
+      String occurrence, int generation, Duration? value,
+      {required bool audio}) {
     final current = state.currentlyPlaying ?? state.offlineCurrentlyPlaying;
     if (isClosed ||
         _switchingProfile ||
         state.isClosing ||
-        !state.isAudio ||
+        state.isAudio != audio ||
         generation != _progressGeneration ||
         occurrence != state.currentQueueId ||
         current == null ||
-        !_isMusicEntry(current) ||
-        (current is Video && current.liveNow == true)) {
+        (audio && !_isMusicEntry(current)) ||
+        (current is Video &&
+            current.liveNow == true &&
+            (audio || (value != null && value > Duration.zero)))) {
       return;
     }
-    _musicDecoderDuration = value == null || value <= Duration.zero
+    final previous = duration;
+    _decoderDuration = value == null || (audio && value <= Duration.zero)
         ? null
-        : (occurrence: occurrence, generation: generation, value: value);
+        : (
+            occurrence: occurrence,
+            generation: generation,
+            audio: audio,
+            value: value.isNegative ? Duration.zero : value
+          );
+    final effective = duration;
+    if (!audio && previous != effective) {
+      setEvent(MediaEvent<Duration>(
+          state:
+              effective > Duration.zero ? MediaState.ready : MediaState.loading,
+          type: MediaEventType.durationChanged,
+          value: effective));
+    }
     final skipped = _sponsorSkipNotice.value ?? _replayingSponsor;
     if (skipped != null && !_canSeekSponsor(skipped.endMs)) {
       invalidateSponsorReplay();
     }
     final handler = _mediaSessionHandler;
     final item = handler?.mediaItem.value;
-    final effective = duration;
     if (handler != null &&
         _sessionOwner == this &&
         item != null &&
@@ -12221,13 +12256,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   Duration? _decoderDurationFor(IdedVideo entry) =>
       playbackQueueId(entry) == state.currentQueueId
-          ? observedMusicDuration
+          ? state.isAudio
+              ? observedMusicDuration
+              : duration
           : null;
 
-  Duration? get observedMusicDuration {
-    final observed = _musicDecoderDuration;
-    if (state.isAudio &&
-        observed != null &&
+  Duration? get observedMusicDuration =>
+      state.isAudio ? _observedDecoderDuration : null;
+
+  Duration? get _observedDecoderDuration {
+    final observed = _decoderDuration;
+    if (observed != null &&
+        observed.audio == state.isAudio &&
         observed.generation == _progressGeneration &&
         observed.occurrence == state.currentQueueId) {
       return observed.value;
@@ -12236,17 +12276,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   Duration get duration {
-    final observed = observedMusicDuration;
-    if (observed != null) return observed;
+    final observed = _observedDecoderDuration;
+    if (state.isAudio && observed != null) return observed;
     final entry = state.currentlyPlaying ?? state.offlineCurrentlyPlaying;
     if (entry != null && isLocalMusicPlaybackId(entry.videoId)) {
       return _musicPassageDuration(entry);
     }
-    return Duration(
-      seconds: state.currentlyPlaying?.lengthSeconds ??
-          state.offlineCurrentlyPlaying?.lengthSeconds ??
-          1,
-    );
+    final seconds = state.currentlyPlaying?.lengthSeconds ??
+        state.offlineCurrentlyPlaying?.lengthSeconds;
+    if (!state.isAudio && entry != null && (seconds == null || seconds <= 0)) {
+      return observed ?? Duration.zero;
+    }
+    return Duration(seconds: seconds ?? 1);
   }
 
   double get progress {

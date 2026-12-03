@@ -787,16 +787,18 @@ class BetterPlayerController {
 
   ///Move player to specific position/moment of the video.
   Future<void> seekTo(Duration moment) async {
-    if (videoPlayerController == null) {
+    final controller = videoPlayerController;
+    if (controller == null) {
       throw StateError("The data source has not been initialized");
     }
-    if (videoPlayerController?.value.duration == null) {
+    final duration = controller.value.duration;
+    if (duration == null) {
       throw StateError("The video has not been initialized yet.");
     }
+    if (duration <= Duration.zero) return;
 
     final sourceGeneration = _sourceGeneration;
     final seekRevision = ++_seekRevision;
-    final controller = videoPlayerController!;
     await controller.seekTo(moment);
     if (_disposed ||
         sourceGeneration != _sourceGeneration ||

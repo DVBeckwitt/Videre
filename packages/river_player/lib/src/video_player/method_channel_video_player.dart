@@ -384,11 +384,15 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
           }
 
           final Size size = Size(width, height);
+          final durationMs = map['duration'] as int;
 
           return VideoEvent(
             eventType: VideoEventType.initialized,
             key: key,
-            duration: Duration(milliseconds: map['duration'] as int),
+            // Media3 TIME_UNSET overflows to +1ms when converted to microseconds.
+            duration: durationMs > 0
+                ? Duration(milliseconds: durationMs)
+                : Duration.zero,
             size: size,
             isLiveStream: map['isLiveStream'] as bool,
             position: map['position'] is int

@@ -21,10 +21,18 @@ import '../test_settings_cubit.dart';
 class _QueuePlayer extends TestPlayerCubit {
   _QueuePlayer(super.initialState, super.settings);
 
-  void seedProgress(int lengthSeconds, Duration position) {
-    final video = Video(videoId: 'progress', lengthSeconds: lengthSeconds);
+  void seedProgress(int? lengthSeconds, Duration position,
+      {String? occurrence, bool live = false}) {
+    final video = Video(
+        videoId: 'progress',
+        queueEntryId: occurrence,
+        lengthSeconds: lengthSeconds,
+        liveNow: live);
     emit(state.copyWith(
-        videos: [video], currentlyPlaying: video, position: position));
+        videos: [video],
+        currentlyPlaying: video,
+        isPlaying: true,
+        position: position));
   }
 
   void seedQueue({bool offline = false, List<Video> unscheduled = const []}) {
@@ -330,6 +338,110 @@ void main() {
     player.seek(const Duration(milliseconds: 60250));
     expect(player.state.position, const Duration(minutes: 1));
     expect(player.state.mediaCommand?.value, const Duration(minutes: 1));
+  });
+
+  for (final length in <int?>[0, null]) {
+    test('forward seek with catalog length $length never rewinds playback', () {
+      const position = Duration(seconds: 42);
+      player.seedProgress(length, position);
+
+      player.fastForward();
+
+      expect(player.duration, Duration.zero);
+      expect(player.state.position, position);
+      expect(player.state.mediaCommand, isNull);
+    });
+  }
+
+  test(
+      'forward seek uses the current decoder duration when the catalog omits it',
+      () {
+    const start = Duration(seconds: 42);
+    const end = Duration(milliseconds: 62450);
+    player.seedProgress(null, start);
+    final step = Duration(seconds: player.state.forwardStep);
+    player.reportVideoDecoderDuration(
+        player.state.currentQueueId!, player.playbackPositionGeneration, end);
+
+    expect(player.duration, end);
+    player.fastForward();
+    expect(player.state.position, start + step);
+    expect(player.state.mediaCommand?.value, start + step);
+
+    player.seek(end - const Duration(milliseconds: 100));
+    player.fastForward();
+    expect(player.state.position, end);
+    expect(player.state.mediaCommand?.value, end);
+  });
+
+  test('known catalog duration still limits forward seeks', () {
+    player.seedProgress(45, const Duration(seconds: 44));
+    player.reportVideoDecoderDuration(player.state.currentQueueId!,
+        player.playbackPositionGeneration, const Duration(minutes: 2));
+
+    player.fastForward();
+
+    expect(player.duration, const Duration(seconds: 45));
+    expect(player.state.mediaCommand?.value, const Duration(seconds: 45));
+  });
+
+  test(
+      'a decoder without a finite timeline retains the catalog duration and disables seek',
+      () {
+    const position = Duration(seconds: 42);
+    player.seedProgress(60, position);
+    final occurrence = player.state.currentQueueId!;
+    final generation = player.playbackPositionGeneration;
+    player.reportVideoDecoderDuration(occurrence, generation, null);
+    expect(player.canSeekCurrentMedia, isTrue);
+
+    for (final end in [Duration.zero, const Duration(milliseconds: -1)]) {
+      player.reportVideoDecoderDuration(occurrence, generation, end);
+      expect(player.duration, const Duration(minutes: 1));
+      expect(player.canSeekCurrentMedia, isFalse);
+      player.fastForward();
+      expect(player.state.position, position);
+      expect(player.state.mediaCommand, isNull);
+    }
+  });
+
+  test(
+      'Watch ignores stale decoder callbacks and scopes duration to the occurrence',
+      () {
+    const end = Duration(minutes: 2);
+    player.seedProgress(0, Duration.zero, occurrence: 'first');
+    final generation = player.playbackPositionGeneration;
+    player.reportVideoDecoderDuration('first', generation, end);
+    expect(player.duration, end);
+
+    player.seedProgress(0, Duration.zero, occurrence: 'repeat');
+    expect(player.duration, Duration.zero);
+    player.reportVideoDecoderDuration('first', generation, end);
+    player.reportVideoDecoderDuration('repeat', generation - 1, end);
+    expect(player.duration, Duration.zero);
+  });
+
+  test('live video and audio playback ignore the Watch decoder duration', () {
+    const end = Duration(minutes: 2);
+    player.seedProgress(0, Duration.zero, live: true);
+    final occurrence = player.state.currentQueueId!;
+    final generation = player.playbackPositionGeneration;
+    player.reportVideoDecoderDuration(occurrence, generation, end);
+    expect(player.duration, Duration.zero);
+
+    const position = Duration(seconds: 42);
+    player.seedProgress(60, position, live: true);
+    player.reportVideoDecoderDuration(occurrence, generation, Duration.zero);
+    player.fastForward();
+    expect(player.canSeekCurrentMedia, isFalse);
+    expect(player.state.position, position);
+    expect(player.state.mediaCommand, isNull);
+
+    player.seedProgress(0, Duration.zero);
+    player.reportVideoDecoderDuration(occurrence, generation, end);
+    expect(player.duration, end);
+    player.setAudio(true);
+    expect(player.duration, Duration.zero);
   });
 
   testWidgets('players keep independent sleep deadlines', (tester) async {

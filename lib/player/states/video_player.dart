@@ -693,6 +693,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       // changes, while keeping it unchanged for the current video.
       final decoder = videoController?.videoPlayerController;
       if (decoder != null) {
+        // An unseekable source cannot acknowledge a saved resume position.
+        if ((decoder.value.duration ?? Duration.zero) <= Duration.zero) {
+          _waitingForInitialSeek = false;
+        }
         // Restore the decoder without emitting a user speed/pitch selection.
         decoder.setSpeed(_playbackSpeed);
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
@@ -790,13 +794,25 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
   }
 
-  void _listenForPlaybackEvents(int generation) {
+  void _listenForPlaybackEvents(int generation, int positionGeneration) {
     if (_videoListener != null) {
       videoController?.removeEventsListener(_videoListener!);
     }
     final sourceIndex = _playbackSourceIndex;
+    final occurrence = player.state.currentQueueId;
     _videoListener = (event) {
       if (_isCurrentAttempt(generation, sourceIndex)) {
+        if (event.betterPlayerEventType == BetterPlayerEventType.initialized &&
+            occurrence != null) {
+          final value = videoController?.videoPlayerController?.value;
+          final duration = value?.duration;
+          // A live DVR window is not the video's total length.
+          final liveWindow = value?.isLiveStream == true &&
+              duration != null &&
+              duration > Duration.zero;
+          player.reportVideoDecoderDuration(
+              occurrence, positionGeneration, liveWindow ? null : duration);
+        }
         onVideoListener(event);
       }
     };
@@ -1152,6 +1168,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     final generation = _playbackGeneration;
     final sourceIndex = _playbackSourceIndex;
     final parentPositionGeneration = player.playbackPositionGeneration;
+    final occurrence = player.state.currentQueueId;
+    if (occurrence != null) {
+      player.reportVideoDecoderDuration(
+          occurrence, parentPositionGeneration, null);
+    }
     var source = _playbackSources[sourceIndex];
     final cancelled = _setupCancellation.future;
     final previousSetup = _controllerSetup;
@@ -1287,7 +1308,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       _playbackSources[sourceIndex] = source;
     }
 
-    _listenForPlaybackEvents(generation);
+    _listenForPlaybackEvents(generation, parentPositionGeneration);
     final selectedTrack = _selectedResolution(source);
     if (selectedTrack != null) {
       emit(state.copyWith(selectedNonDashTrack: selectedTrack));
@@ -1973,15 +1994,20 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   @override
   Future<void> seek(Duration position) async {
     final controller = videoController;
+    final nativeDuration = controller?.videoPlayerController?.value.duration;
     final generation = _playbackGeneration;
     final revision = ++_seekRevision;
     _pendingSeek = position;
     if (_backendRecoveryPending ||
         !_playbackInitialized ||
         _controllerSetupAttempt != null ||
-        controller?.videoPlayerController?.value.duration == null) {
+        nativeDuration == null) {
       // TV remote input can arrive before native source initialization. Apply
       // only the latest position once that source is ready.
+      return;
+    }
+    if (nativeDuration <= Duration.zero) {
+      _pendingSeek = null;
       return;
     }
     await controller?.seekTo(position);
@@ -2689,6 +2715,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     if (format == BetterPlayerVideoFormat.other) return false;
     return settings.state.useDash;
   }
+
+  @override
+  Duration? get mountedDuration => player.duration;
 
   @override
   Duration duration() {

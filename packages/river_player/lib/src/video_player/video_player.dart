@@ -659,22 +659,23 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   /// If [moment] is outside of the video's full range it will be automatically
   /// and silently clamped.
   Future<void> seekTo(Duration? position) async {
-    if (_isDisposed) {
+    final duration = value.duration;
+    if (_isDisposed ||
+        position == null ||
+        duration == null ||
+        duration <= Duration.zero) {
       return;
     }
     final sourceGeneration = _sourceGeneration;
     final seekRevision = ++_seekRevision;
     _timer?.cancel();
-    final int positionInMs = value.position.inMilliseconds;
-    final int durationInMs = value.duration?.inMilliseconds ?? 0;
-
-    final shouldReplay =
-        positionInMs >= durationInMs && position?.inMilliseconds == 0;
+    final shouldReplay = value.position.inMilliseconds >= duration.inMilliseconds &&
+        position.inMilliseconds == 0;
     final playPauseGeneration = _playPauseGeneration;
 
-    Duration? positionToSeek = position;
-    if (position! > value.duration!) {
-      positionToSeek = value.duration;
+    Duration positionToSeek = position;
+    if (position > duration) {
+      positionToSeek = duration;
     } else if (position < const Duration()) {
       positionToSeek = const Duration();
     }

@@ -1,8 +1,10 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:river_player/river_player.dart';
+import 'package:river_player/src/video_player/method_channel_video_player.dart';
 
 class _DelayedSeekPlatform extends VideoPlayerPlatform {
   final streams = <int, StreamController<VideoEvent>>{};
@@ -107,6 +109,95 @@ void main() {
   final platform = _DelayedSeekPlatform();
   VideoPlayerPlatform.instance = platform;
   setUp(platform.reset);
+
+  test('unknown duration from Media3 stays unknown on the Dart timeline',
+      () async {
+    const channel = EventChannel('better_player_channel/videoEvents42');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockStreamHandler(
+      channel,
+      MockStreamHandler.inline(onListen: (_, events) {
+        events.success(<String, Object>{
+          'event': 'initialized',
+          'duration': -9223372036854775807, // Media3 C.TIME_UNSET
+          'isLiveStream': false,
+        });
+      }),
+    );
+    addTearDown(() => messenger.setMockStreamHandler(channel, null));
+    final initialized =
+        await MethodChannelVideoPlayer().videoEventsFor(42).first;
+    expect(initialized.duration, Duration.zero);
+  });
+
+  for (final target in [Duration.zero, const Duration(seconds: 50)]) {
+    test('unknown duration ignores seek to ${target.inSeconds}s', () async {
+      const current = Duration(seconds: 40);
+      platform.duration = Duration.zero;
+      platform.reportedInitialPosition = current;
+      platform.seekReleased.complete();
+      final controller = BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay: false,
+        handleLifecycle: false,
+        allowedScreenSleep: true,
+      ));
+      final events = <BetterPlayerEventType>[];
+      controller.addEventsListener((e) => events.add(e.betterPlayerEventType));
+      try {
+        await controller.setupDataSource(BetterPlayerDataSource(
+          BetterPlayerDataSourceType.network,
+          'https://example.com/video.mp4',
+          videoFormat: BetterPlayerVideoFormat.other,
+        ));
+        final native = controller.videoPlayerController!;
+        expect(native.value.position, current);
+        platform.commands.clear();
+        events.clear();
+        await controller.seekTo(target);
+        expect(platform.commands, isEmpty);
+        expect(events, isNot(contains(BetterPlayerEventType.seekTo)));
+        expect(events, isNot(contains(BetterPlayerEventType.finished)));
+        expect(native.value.position, current);
+        expect(native.value.isPlaying, isFalse);
+
+        await native.seekTo(target);
+        expect(platform.commands, isEmpty);
+        expect(native.value.position, current);
+        expect(native.value.isPlaying, isFalse);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+  }
+
+  test('a seek past a known end clamps and emits completion', () async {
+    platform.duration = const Duration(seconds: 40);
+    platform.seekReleased.complete();
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+      autoPlay: false,
+      handleLifecycle: false,
+      allowedScreenSleep: true,
+    ));
+    final events = <BetterPlayerEventType>[];
+    controller.addEventsListener((e) => events.add(e.betterPlayerEventType));
+    try {
+      await controller.setupDataSource(BetterPlayerDataSource(
+        BetterPlayerDataSourceType.network,
+        'https://example.com/video.mp4',
+        videoFormat: BetterPlayerVideoFormat.other,
+      ));
+      await controller.seekTo(const Duration(seconds: 50));
+      expect(platform.commands, contains('seek:40'));
+      expect(
+          controller.videoPlayerController!.value.position, platform.duration);
+      expect(events, contains(BetterPlayerEventType.finished));
+    } finally {
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
 
   group('explicit initial position', () {
     setUp(() {

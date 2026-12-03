@@ -89,6 +89,7 @@ void main() {
   late TestSettingsCubit settings;
   late TestPlayerCubit player;
   late List<String> sources;
+  late int nativeDurationMs;
   late List<Map<dynamic, dynamic>> nativeSources;
   late List<int?> initialDashHeights;
   late List<int> trackHeights;
@@ -114,6 +115,7 @@ void main() {
     await settings.setUseDash(false);
     player = TestPlayerCubit(PlayerState.init(null), settings);
     sources = [];
+    nativeDurationMs = 60000;
     nativeSources = [];
     initialDashHeights = [];
     trackHeights = [];
@@ -154,7 +156,7 @@ void main() {
             events.name,
             const StandardMethodCodec().encodeSuccessEnvelope({
               'event': 'initialized',
-              'duration': 60000,
+              'duration': nativeDurationMs,
               'width': 640,
               'height': 360,
               'isLiveStream': false,
@@ -186,6 +188,17 @@ void main() {
           key: GlobalKey()),
       player,
       settings);
+
+  Future<_VideoPlayer> createWatch(Video entry) async {
+    await player.close();
+    player = TestPlayerCubit(
+        PlayerState.init([entry])
+            .copyWith(currentlyPlaying: entry, isHidden: false),
+        settings);
+    final video = create(entry);
+    addTearDown(video.close);
+    return video;
+  }
 
   for (final outcome in [
     'transient',
@@ -447,6 +460,57 @@ void main() {
       messenger.setMockMethodCallHandler(pathProvider, null);
       await directory.delete(recursive: true);
     }
+  });
+
+  test('Watch startup exposes the native duration for a video with no length',
+      () async {
+    final entry = _video('untimed', heights: [360]).copyWith(lengthSeconds: 0);
+    final video = await createWatch(entry);
+
+    expect(player.duration, Duration.zero);
+    await video.playVideo(false);
+    expect(player.duration, const Duration(minutes: 1));
+
+    await player.onProgress(const Duration(seconds: 42));
+    final target =
+        player.state.position + Duration(seconds: player.state.forwardStep);
+    player.fastForward();
+    expect(player.state.mediaCommand?.value, target);
+    expect(player.state.position, target);
+  });
+
+  test('unknown native duration allows progress after a saved resume position',
+      () async {
+    nativeDurationMs = 0;
+    final entry = _video('resume', heights: [360]).copyWith(lengthSeconds: 0);
+    final video = await createWatch(entry);
+    await video.playVideo(false, startAt: const Duration(seconds: 42));
+    final progress = player.stream.firstWhere((state) =>
+        state.mediaEvent.type == MediaEventType.progress &&
+        state.mediaEvent.value == const Duration(seconds: 12));
+    await video.videoController!.play();
+    await progress.timeout(const Duration(seconds: 5));
+    expect(player.duration, Duration.zero);
+  });
+
+  test(
+      'a late native initialization after switching modes leaves Watch untimed',
+      () async {
+    final entry = _video('pending', heights: [360]).copyWith(lengthSeconds: 0);
+    final video = await createWatch(entry);
+    final pendingSource = Completer<void>();
+    heldSources[entry.formatStreams!.single.url] = pendingSource;
+    final start = video.playVideo(false);
+    try {
+      await _flush();
+      expect(sources, [entry.formatStreams!.single.url]);
+      player.switchAudio(true);
+      player.switchAudio(false);
+    } finally {
+      pendingSource.complete();
+      await start;
+    }
+    expect(player.duration, Duration.zero);
   });
 
   test('resolution matching ignores Auto, stream IDs, and bitrate labels', () {
