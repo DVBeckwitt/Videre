@@ -187,20 +187,22 @@ class MusicStarterArtists {
     try {
       final marked = library.localPlaylistIds;
       final playlists = service.getLocalPlaylists(database: _database);
-      var examined = 0;
-      for (final playlist
-          in playlists.where((p) => p.isLocal).take(_rowsPerSource)) {
-        for (final video in playlist.videos.take(_rowsPerSource)) {
-          if (++examined > _maxPlaylistTracks) return;
-          final metadata = video.musicMetadata;
-          if (metadata != null) {
-            yield* metadata.artistNavigationCredits;
-          } else if (marked.contains(playlist.playlistId) &&
-              video.author != null) {
-            yield MusicArtistCredit.forAuthor(
-                    video.author, video.authorId, video.authorUrl) ??
-                MusicArtistCredit(name: video.author!);
-          }
+      final tracks = playlists.where((p) => p.isLocal).expand((playlist) {
+        final isMusicPlaylist = marked.contains(playlist.playlistId);
+        return playlist.videos
+            .where((video) =>
+                video.musicMetadata != null ||
+                (isMusicPlaylist && video.author != null))
+            .take(_rowsPerSource);
+      }).take(_maxPlaylistTracks);
+      for (final video in tracks) {
+        final metadata = video.musicMetadata;
+        if (metadata != null) {
+          yield* metadata.artistNavigationCredits;
+        } else {
+          yield MusicArtistCredit.forAuthor(
+                  video.author, video.authorId, video.authorUrl) ??
+              MusicArtistCredit(name: video.author!);
         }
       }
     } on FormatException {

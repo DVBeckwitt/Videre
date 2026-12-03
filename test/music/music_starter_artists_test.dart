@@ -157,6 +157,55 @@ void main() {
         MusicStarterArtists(database, other.id).librarySuggestions(), isEmpty);
   });
 
+  test('ordinary video rows do not consume the playlist artist budget',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    addTearDown(database.close);
+    final library =
+        MusicLibraryService.forProfile(database, database.profileId);
+    await library.markLocalPlaylist('local:music');
+    final ordinaryVideos = [
+      for (var i = 0; i < 100; i++)
+        Video(
+            videoId: 'video${i.toString().padLeft(6, '0')}',
+            author: 'Uploader'),
+    ];
+    final playlists = [
+      for (var i = 0; i < 3; i++)
+        Playlist(
+            playlistId: 'local:video$i',
+            title: 'Video playlist',
+            author: '',
+            videoCount: 100,
+            videos: ordinaryVideos),
+      Playlist(
+          playlistId: 'local:mixed',
+          title: 'Mixed',
+          author: '',
+          videoCount: 101,
+          videos: [
+            ...ordinaryVideos,
+            const Video(
+                videoId: 'recording01',
+                musicMetadata: MusicMetadata(
+                    title: 'Song', artist: 'Mixed playlist artist')),
+          ]),
+      const Playlist(
+          playlistId: 'local:music',
+          title: 'Music',
+          author: '',
+          videoCount: 1,
+          videos: [
+            Video(videoId: 'recording02', author: 'Music playlist artist'),
+          ]),
+    ];
+    await database.saveSetting(SettingsValue(localPlaylistsSetting,
+        jsonEncode(playlists.map((playlist) => playlist.toJson()).toList())));
+    final starter = MusicStarterArtists(database, database.profileId);
+    expect(starter.librarySuggestions().map((pick) => pick.name),
+        ['Mixed playlist artist', 'Music playlist artist']);
+  });
+
   test('suggestions stay bounded and survive unreadable saved playlists',
       () async {
     final database = await SembastSqfDb.createInMemory();
