@@ -15,6 +15,7 @@ const playlistLibrarySettingName = 'saved-playlists-v1';
 
 class _PlaylistLibraryChanges extends ChangeNotifier {
   Future<void> writes = Future.value();
+  final accountRevision = ValueNotifier<int>(0);
 
   void changed() => notifyListeners();
 }
@@ -50,8 +51,21 @@ class PlaylistLibraryService {
   static void notifyProfileChanged(IDbClient database, String profileId) =>
       _owners[_registryKey(database)]?[profileId]?.changed();
 
+  static void credentialsChanged(
+      IDbClient database, Server before, Server after) {
+    if (!after.inUse ||
+        after.profileId != database.profileId ||
+        (before.authToken == after.authToken &&
+            before.sidCookie == after.sidCookie)) {
+      return;
+    }
+    final changes = _owners[_registryKey(database)]?[after.profileId];
+    if (changes != null) changes.accountRevision.value++;
+  }
+
   String get profileId => _database.profileId;
   Listenable get changes => _changes;
+  Listenable get accountChanges => _changes.accountRevision;
 
   List<SavedPlaylist> get entries => SavedPlaylist.decodeLibrary(
       _database.getSettings(playlistLibrarySettingName)?.value, profileId);

@@ -392,6 +392,65 @@ void main() {
   });
 
   for (final tv in [false, true]) {
+    testWidgets(
+        '${tv ? 'TV' : 'phone'} library drops stale account rows and keeps local and saved playlists',
+        (tester) async {
+      tester.view.physicalSize = const Size(1280, 720);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      const guest =
+          Server(url: 'https://instance.example', id: 'owner', inUse: true);
+      final signedIn = guest.copyWith(authToken: 'fixture');
+      app.setServer(guest);
+      final library =
+          PlaylistLibraryService.forProfile(database, database.profileId);
+      await tester.runAsync(
+          () => library.save(SavedPlaylist.fromPlaylist(source, reference)));
+      final local = source.copyWith(playlistId: 'local:device', title: 'Local');
+      final owned = source.copyWith(
+          playlistId: 'IVPowned', title: 'Owned', type: invidiousPlaylist);
+      final pending = Completer<List<Playlist>>();
+      var calls = 0;
+      final endpoint = SingleEndpointList<Playlist>(() async {
+        switch (++calls) {
+          case 2:
+            return [local, owned];
+          case 3:
+            return pending.future;
+          default:
+            return [local];
+        }
+      });
+      await tester.pumpWidget(host(tv
+          ? TvPlaylistGridScreen(
+              playlistList: endpoint, includeSavedPlaylists: true)
+          : PlaylistList(
+              paginatedList: endpoint,
+              includeSavedPlaylists: true,
+              canDeleteVideos: true)));
+      await tester.pumpAndSettle();
+      expect(find.text('Owned'), findsNothing);
+      PlaylistLibraryService.credentialsChanged(database, guest, signedIn);
+      await tester.pumpAndSettle();
+      expect(find.text('Owned'), findsOneWidget);
+      final renewed = signedIn.copyWith(authToken: 'renewed-fixture');
+      PlaylistLibraryService.credentialsChanged(database, signedIn, renewed);
+      await tester.pump();
+      await tester.pump();
+      expect(find.text('Local'), findsOneWidget);
+      expect(find.text(source.title), findsOneWidget);
+      expect(find.text('Owned'), findsNothing);
+      PlaylistLibraryService.credentialsChanged(database, renewed, guest);
+      await tester.pumpAndSettle();
+      pending.complete([local, owned]);
+      await tester.pumpAndSettle();
+      expect(calls, 4);
+      expect(find.text('Owned'), findsNothing);
+      expect(find.text('Local'), findsOneWidget);
+      expect(find.text(source.title), findsOneWidget);
+    });
+
     testWidgets('${tv ? 'TV' : 'phone'} library refreshes after detail returns',
         (tester) async {
       tester.view.physicalSize = const Size(1280, 720);

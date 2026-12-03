@@ -29,6 +29,17 @@ enum HistorySource {
   final PlaybackHistoryOrigin? origin;
   const HistorySource(this.origin);
 
+  /// Prefer account history when it becomes available, until the viewer picks
+  /// another source. A gateway key by itself grants no account history.
+  static HistorySource forView(HistorySource? selection,
+      {required bool music, required bool signedIn}) {
+    if (music) return HistorySource.music;
+    if (selection == null || selection == HistorySource.server) {
+      return signedIn ? HistorySource.server : HistorySource.video;
+    }
+    return selection;
+  }
+
   String label(AppLocalizations locals) => switch (this) {
         video => locals.videoPlaybackHistory,
         music => locals.musicPlaybackHistory,
@@ -46,9 +57,12 @@ enum HistorySource {
         _ => service.getPlaybackHistoryPage(origin!, page, maxResults),
       };
 
-  HistoryVideoCache? cached(String id) => origin == null
-      ? db.getHistoryVideoByVideoId(id)
-      : db.getPlaybackHistoryVideo(origin!, id);
+  HistoryVideoCache? cached(String id) {
+    final row = origin == null
+        ? db.getHistoryVideoByVideoId(id)
+        : db.getPlaybackHistoryVideo(origin!, id);
+    return this == server && row?.publicRecording == false ? null : row;
+  }
 
   bool opensMusic(Video entry, HistoryVideoCache? cached) {
     final section = origin ?? (this == device ? cached?.origin : null);
@@ -110,8 +124,10 @@ class HistoryItemCubit extends Cubit<HistoryItemState> {
       final cachedVid = origin == null
           ? await HistoryVideoCache.fromVideoIdToVideo(state.videoId,
               cacheFetched: false,
-              historyAccount:
-                  source == HistorySource.server ? historyAccount : null)
+              historyAccount: source == HistorySource.server
+                  ? historyAccount ??
+                      (throw StateError('No server history account'))
+                  : null)
           : db.getPlaybackHistoryVideo(origin, state.videoId);
       if (!isClosed) emit(state.copyWith(cachedVid: cachedVid, loading: false));
     } catch (_) {

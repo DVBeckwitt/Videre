@@ -295,9 +295,10 @@ okCancelDialog(
   );
 }
 
-showTvAlertdialog(BuildContext context, String title, List<Widget> body) {
+Future<void> showTvAlertdialog(
+    BuildContext context, String title, List<Widget> body) {
   var locals = AppLocalizations.of(context)!;
-  showTvDialog(context: context, builder: (context) => body, actions: [
+  return showTvDialog(context: context, builder: (context) => body, actions: [
     TvButton(
       autofocus: true,
       child: Padding(
@@ -311,14 +312,14 @@ showTvAlertdialog(BuildContext context, String title, List<Widget> body) {
   ]);
 }
 
-showTvDialog(
+Future<void> showTvDialog(
     {required BuildContext context,
     String? title,
     required List<Widget> Function(BuildContext context) builder,
     required List<Widget> actions}) {
   var textTheme = Theme.of(context).textTheme;
 
-  Navigator.of(context).push(MaterialPageRoute(
+  return Navigator.of(context).push<void>(MaterialPageRoute<void>(
     builder: (context) {
       ColorScheme colors = Theme.of(context).colorScheme;
       return Scaffold(

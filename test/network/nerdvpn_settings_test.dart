@@ -8,6 +8,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app;
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/add_server.dart';
 import 'package:clipious/settings/states/server_settings.dart';
@@ -24,6 +25,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:intl/intl.dart';
 import 'package:settings_ui/settings_ui.dart' as phone;
 // ignore: depend_on_referenced_packages
@@ -168,22 +171,47 @@ void main() {
   }
 
   Future<MethodCall> openSignIn(WidgetTester tester,
-      {required bool television, required String label}) async {
+      {required bool television, required String label, String? grant}) async {
     const browser = MethodChannel('videre/gateway_auth');
     final signIns = <MethodCall>[];
     messenger.setMockMethodCallHandler(browser, (call) async {
       if (call.method == 'signIn') signIns.add(call);
-      return null; // Cancel without submitting an account grant.
+      return call.method == 'signIn' ? grant : null;
     });
     addTearDown(() => messenger.setMockMethodCallHandler(browser, null));
-    final tile = find.ancestor(
-        of: find.text(label),
-        matching:
-            find.byType(television ? tv.SettingsTile : phone.SettingsTile));
-    final action = television
-        ? tester.widget<tv.SettingsTile>(tile).onSelected!
-        : tester.widget<phone.SettingsTile>(tile).onPressed!;
-    await tester.runAsync(() async => await action(tester.element(tile)));
+    final button = find.text(label);
+    expect(button, findsOneWidget);
+    await tester.ensureVisible(button);
+    if (find
+        .ancestor(of: button, matching: find.byType(NerdVpnAccessSettings))
+        .evaluate()
+        .isNotEmpty) {
+      final cubit = tester.element(button).read<ServerSettingsCubit>();
+      if (television) {
+        Focus.of(tester.element(button)).requestFocus();
+        await tester.pump();
+      }
+      await tester.runAsync(() async {
+        final finished = cubit.stream
+            .skipWhile((state) => !state.authenticating)
+            .firstWhere((state) => !state.authenticating);
+        if (television) {
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        } else {
+          await tester.tap(button);
+        }
+        await finished.timeout(const Duration(seconds: 5));
+      });
+    } else {
+      final tile = find.ancestor(
+          of: button,
+          matching:
+              find.byType(television ? tv.SettingsTile : phone.SettingsTile));
+      final action = television
+          ? tester.widget<tv.SettingsTile>(tile).onSelected!
+          : tester.widget<phone.SettingsTile>(tile).onPressed!;
+      await tester.runAsync(() async => await action(tester.element(tile)));
+    }
     await tester.pumpAndSettle();
     return signIns.single;
   }
@@ -473,7 +501,59 @@ void main() {
           tester.element(find.byType(NerdVpnAccessSettings)))!;
       expect(find.text(locals.protectedServerSignIn), findsNothing);
       expect(find.text(locals.nerdVpnAccountSignIn), findsNothing);
+      expect(find.text(locals.nerdVpnLibrarySignIn), findsNothing);
       expect(find.text(locals.logout), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+
+    testWidgets(
+        '${television ? 'TV' : 'phone'} manual-key account can cancel then link its private library',
+        (tester) async {
+      nativeStatus['intent'] = 1;
+      final original = service;
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/v1/auth/history');
+        return http.Response('[]', 200);
+      });
+      service = Service(httpClient: client);
+      addTearDown(() {
+        service = original;
+        client.close();
+      });
+      await showManager(tester, television: television);
+      final panel = find.byType(NerdVpnAccessSettings);
+      final locals = AppLocalizations.of(tester.element(panel))!;
+      final primary = find.descendant(
+          of: panel, matching: find.text(locals.nerdVpnLibrarySignIn));
+      void expectDisconnected() {
+        expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
+        expect(find.text(locals.nerdVpnLibraryDisconnected), findsOneWidget);
+        expect(primary, findsOneWidget);
+        expect(find.text(locals.nerdVpnAccountSignIn), findsNothing);
+        expect(db.getAccount(_account.accountId)?.authToken, isNull);
+      }
+
+      expectDisconnected();
+      final cancel = await openSignIn(tester,
+          television: television, label: locals.nerdVpnLibrarySignIn);
+      expect(cancel.arguments['serverUrl'], _account.url);
+      expect(cancel.arguments['persistSession'], isFalse);
+      expectDisconnected();
+      expect(calls, isNot(contains('authorize')));
+
+      const grant = 'fixture-library-grant';
+      final accepted = await openSignIn(tester,
+          television: television,
+          label: locals.nerdVpnLibrarySignIn,
+          grant: grant);
+      expect(accepted.arguments['context'], cancel.arguments['context']);
+      expect(calls.where((method) => method == 'authorize'), hasLength(1));
+      expect(calls, isNot(contains('clear')));
+      expect(db.getAccount(_account.accountId)?.authToken, grant);
+      expect(find.text(locals.nerdVpnLibraryConnected), findsOneWidget);
+      expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
+      expect(primary, findsNothing);
+      expect(find.text(grant), findsNothing);
       expect(tester.takeException(), isNull);
     });
 
@@ -754,6 +834,9 @@ void main() {
                 : locals.protectedServerSignIn),
             findsNothing);
         if (!gateway) expect(find.text(locals.cookieLogin), findsNothing);
+        if (gateway) {
+          expect(find.text(locals.nerdVpnLibrarySignIn), findsNothing);
+        }
         expect(find.text(_manualKey), findsNothing);
         expect(find.text('········'), findsOneWidget);
         final signIn =

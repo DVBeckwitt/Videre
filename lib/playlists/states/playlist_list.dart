@@ -14,11 +14,25 @@ const couldNotGetPlaylits = 'could-not-get-playlists';
 class PlaylistListCubit extends Cubit<PlaylistListState> {
   final ScrollController scrollController = ScrollController();
   Timer? _loadMoreTimer;
-  bool _loading = false;
+  final Listenable? accountChanges;
   Completer<void>? _loadComplete;
+  bool get _loading => _loadComplete != null;
   Future<List<Playlist>> Function()? _failedLoad;
-  PlaylistListCubit(super.initialState) {
+  PlaylistListCubit(super.initialState, {this.accountChanges}) {
+    accountChanges?.addListener(_accountChanged);
     onReady();
+  }
+
+  void _accountChanged() {
+    if (isClosed) return;
+    // A response holding the previous login may still be in flight.
+    _loadComplete = null;
+    emit(state.copyWith(
+        playlists:
+            state.playlists.where((playlist) => playlist.isLocal).toList(),
+        loading: true,
+        error: ''));
+    unawaited(getPlaylists());
   }
 
   void onReady() {
@@ -69,30 +83,35 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   Future<void> loadPlaylist(
       Future<List<Playlist>> Function() refreshFunction) async {
     if (_loading || isClosed) return;
-    _loading = true;
     _failedLoad = null;
     final completed = _loadComplete = Completer<void>();
+    bool current() => !isClosed && identical(_loadComplete, completed);
     _loadMoreTimer?.cancel();
     emit(state.copyWith(error: '', loading: true));
     try {
       final playlists = await refreshFunction();
-      if (!isClosed) {
+      if (current()) {
         emit(state.copyWith(playlists: playlists, loading: false));
       }
-    } catch (_) {
-      if (!isClosed) {
+    } catch (error) {
+      if (current()) {
         _failedLoad = refreshFunction;
-        emit(state.copyWith(error: couldNotGetPlaylits, loading: false));
+        emit(state.copyWith(
+            playlists: error is AccountPlaylistAccessDenied
+                ? error.localPlaylists
+                : state.playlists,
+            error: couldNotGetPlaylits,
+            loading: false));
       }
     } finally {
-      _loading = false;
-      _loadComplete = null;
+      if (identical(_loadComplete, completed)) _loadComplete = null;
       completed.complete();
     }
   }
 
   @override
   Future<void> close() {
+    accountChanges?.removeListener(_accountChanged);
     _loadMoreTimer?.cancel();
     _failedLoad = null;
     scrollController.dispose();

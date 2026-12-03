@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/network/origin_scoped_http_client.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -95,6 +96,94 @@ void main() {
     expect(loaded.toJson(), cached.toJson());
     expect(database.getLocalHistory().length, 1);
   });
+
+  for (final sameSlot in [false, true]) {
+    test(
+        'server history hydrates a private raw ID with the current grant, same slot: $sameSlot',
+        () async {
+      const a =
+          Server(url: 'https://a.example', id: 'a', authToken: 'fixture-a');
+      final b = sameSlot
+          ? a.copyWith(authToken: 'fixture-b')
+          : const Server(
+              url: 'https://b.example', id: 'b', authToken: 'fixture-b');
+      await database.upsertServer(a);
+      await database.upsertServer(b);
+      const id = 'abcdefghijk';
+      final local = HistoryVideoCache(id, 'Private title on A', 'A', '')
+        ..rememberPlaybackSource(
+            WatchVideoSelection.bind(const Video(videoId: id), a),
+            profileId: database.profileId);
+      await database.upsertHistoryVideo(local);
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        expect(request.url.host, Uri.parse(b.url).host);
+        expect(request.headers['Authorization'], 'Bearer fixture-b');
+        if (request.url.path == '/api/v1/auth/history') {
+          return http.Response(jsonEncode([id]), 200);
+        }
+        expect(request.url.path, '/api/v1/videos/$id');
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': 'History on B',
+              'videoThumbnails': [],
+              'author': 'B',
+              'lengthSeconds': 100
+            }),
+            200);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      await database.useServer(b);
+      final account = await database.getCurrentlySelectedServer();
+      final ids = await service.getServerHistoryPage(account, 1, 20);
+      final loaded = await HistoryVideoCache.fromVideoIdToVideo(ids.single,
+          historyAccount: account);
+      expect(loaded.title, 'History on B');
+      expect(requests.map((uri) => uri.path),
+          ['/api/v1/auth/history', '/api/v1/videos/$id']);
+      expect(database.getLocalHistory().single.title, 'Private title on A');
+    });
+  }
+
+  for (final rotate in [false, true]) {
+    test(
+        'server history refuses ${rotate ? "a response after grant rotation" : "a cross-origin redirect"}',
+        () async {
+      const account =
+          Server(url: 'https://instance.example', authToken: 'first-grant');
+      await database.upsertServer(account);
+      await database.useServer(account);
+      final selected = await database.getCurrentlySelectedServer();
+      final requested = Completer<void>();
+      final response = Completer<http.Response>();
+      final client = MockClient((request) {
+        expect(request.url.origin, account.url);
+        expect(request.headers['Authorization'], 'Bearer first-grant');
+        requested.complete();
+        return response.future;
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      final pending = HistoryVideoCache.fromVideoIdToVideo('private-id',
+          historyAccount: selected);
+      await requested.future;
+      if (rotate) {
+        await database.upsertServer(selected.copyWith(authToken: 'next-grant'));
+        response.complete(http.Response(
+            jsonEncode({'videoId': 'private-id', 'title': 'Old private title'}),
+            200));
+        await expectLater(pending, throwsStateError);
+      } else {
+        response.complete(http.Response('', 302,
+            headers: {'location': 'https://other.example/private-id'}));
+        await expectLater(pending, throwsA(isA<InstanceRedirectRefused>()));
+      }
+      expect(database.getLocalHistory(), isEmpty);
+    });
+  }
 
   test('device history protects private provenance without exporting it',
       () async {

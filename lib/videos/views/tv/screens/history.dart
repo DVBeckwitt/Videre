@@ -31,18 +31,15 @@ class TvHistoryScreen extends StatefulWidget {
 }
 
 class _TvHistoryScreenState extends State<TvHistoryScreen> {
-  HistorySource selected = HistorySource.video;
+  HistorySource? selected;
 
   @override
   Widget build(BuildContext context) {
     final loggedIn = context.select((AppCubit app) => app.isLoggedIn);
     final (sessionRevision, server) = context.select(
         (AppCubit app) => (app.state.sessionRevision, app.state.server));
-    final source = widget.music
-        ? HistorySource.music
-        : !loggedIn && selected == HistorySource.server
-            ? HistorySource.video
-            : selected;
+    final source = HistorySource.forView(selected,
+        music: widget.music, signedIn: loggedIn);
     final locals = AppLocalizations.of(context)!;
     return BlocProvider(
       // Discard in-flight account requests when changing source or account.
@@ -256,20 +253,22 @@ class _HistoryVideoState extends State<_HistoryVideo> {
   late Future<Video> _video = _loadVideo();
 
   Future<Video> _loadVideo() async {
-    final cached = widget.source.cached(widget.videoId);
     // Viewing server history must not mark its entries watched on this device.
     if (widget.source != HistorySource.server) {
-      return cached?.toVideo() ?? await service.getVideo(widget.videoId);
+      return widget.source.cached(widget.videoId)?.toVideo() ??
+          await service.getVideo(widget.videoId);
     }
-    final captured = widget.historyAccount;
-    final account = captured == null
+    final source = widget.historyAccount == null
         ? null
-        : WatchVideoAccount.fromServer(captured).resolve(db);
+        : WatchVideoAccount.fromServer(widget.historyAccount!);
+    final account = source?.resolve(db);
     if (account == null) {
       throw StateError('The history account is unavailable.');
     }
+    final cached = widget.source.cached(widget.videoId);
     final video = cached?.toVideo() ??
-        await service.getVideo(widget.videoId, serverOverride: account);
+        await service.getServerHistoryVideo(
+            widget.videoId, widget.historyAccount!);
     return WatchVideoSelection.bind(video, account);
   }
 

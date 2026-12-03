@@ -160,3 +160,28 @@ also required block syntax because the VM adapter joins expression lines.
 
 No GitHub release has been published from these changes. Physical phone/TV,
 ARM, and the full live Invidious integration suite remain unverified here.
+
+## December 3, 2026 library linking regression
+
+On the Android 16 `Videre_NerdVPN_Test` emulator, the published
+`1.22.61-beta.1+60983` opened Video history on this device even with an
+authorized NerdVPN account. Selecting server history explicitly displayed six
+entries. An isolated test account with two subscriptions, two history entries,
+and one owned private playlist reproduced the initial history-source problem.
+
+Phone and TV widget tests exercise the separate library grant after key setup,
+including empty-profile onboarding, browser cancellation, and an existing active
+instance. Controlled HTTP tests cover account changes while subscriptions,
+playlists, and history are already on screen. The offline validation helper
+passed 6,755 tests with six skipped.
+
+After a data-preserving installation of the fixed Android x86_64 profile APK
+(`bd730f8500ceb1613aeee1dbb088a486f6f7cdd7141cc27f655ed5054ba9d058`),
+the isolated account displayed both subscriptions and its owned playlist.
+Watch History opened directly on the server and displayed both expected entries.
+The fixture recorded authenticated reads for all three lists and no content writes.
+
+The retained NerdVPN account showed **Private library is linked**. On a fresh
+visit, server history was selected automatically and six rows rendered within
+17 seconds. An earlier visit briefly showed Retry alongside loaded rows;
+the message did not recur on reopening. The existing grant was preserved.

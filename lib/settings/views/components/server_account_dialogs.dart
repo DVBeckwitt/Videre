@@ -186,7 +186,7 @@ Future<void> runServerAccountAction(
                 ? error.toString()
                 : locals.accountActionFailed);
     if (television) {
-      showTvAlertdialog(context, title, [message]);
+      await showTvAlertdialog(context, title, [message]);
     } else {
       await showAlertDialog(context, title, [message]);
     }

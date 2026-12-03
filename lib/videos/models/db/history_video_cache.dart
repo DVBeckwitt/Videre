@@ -165,25 +165,37 @@ class HistoryVideoCache {
         videoThumbnails: [ImageObject("high", thumbnail, 1280, 720)]);
   }
 
+  /// A saved account slot can be authorized as a different server user.
+  bool get publicRecording => _publicRecording;
+
   static Future<HistoryVideoCache> fromVideoIdToVideo(String e,
       {bool cacheFetched = true, Server? historyAccount}) async {
     final owner = db.forProfile(db.profileId);
     var cachedVideo = owner.getHistoryVideoByVideoId(e);
+    final source = historyAccount == null
+        ? null
+        : WatchVideoAccount.fromServer(historyAccount);
+    final savedAccount = source?.resolve(owner);
+    if (source != null && savedAccount == null) {
+      throw StateError('The history account is unavailable.');
+    }
+    if (source != null && cachedVideo?.publicRecording == false) {
+      cachedVideo = null;
+    }
     if (cachedVideo == null) {
-      final account = historyAccount == null
-          ? await owner.getCurrentlySelectedServer()
-          : WatchVideoAccount.fromServer(historyAccount).resolve(owner);
-      if (account == null) {
-        throw StateError('The history account is unavailable.');
-      }
-      final vid = await service.getVideo(e, serverOverride: account);
+      final vid = historyAccount != null
+          ? await service.getServerHistoryVideo(e, historyAccount)
+          : await service.getVideo(e,
+              serverOverride: await owner.getCurrentlySelectedServer());
       cachedVideo = HistoryVideoCache(vid.videoId, vid.title ?? '', vid.author,
           ImageObject.getBestThumbnail(vid.videoThumbnails)?.url ?? '',
           authorId: vid.authorId,
           lengthSeconds: vid.lengthSeconds,
           musicMetadata: vid.musicMetadata)
         ..rememberPlaybackSource(vid, profileId: owner.profileId);
-      if (cacheFetched) await owner.upsertHistoryVideo(cachedVideo);
+      if (cacheFetched && historyAccount == null) {
+        await owner.upsertHistoryVideo(cachedVideo);
+      }
     }
     return cachedVideo;
   }

@@ -5,11 +5,18 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/network/gateway_context.dart';
+import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
+import 'package:clipious/playlists/services/playlist_library_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/server_settings.dart';
+import 'package:clipious/subscription_management/services/subscription_account.dart';
+import 'package:clipious/subscription_management/states/manage_subscriptions.dart';
+import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/utils/states/item_list.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -103,6 +110,154 @@ void main() {
     }
     debugDefaultTargetPlatformOverride = null;
     await documents.delete(recursive: true);
+  });
+
+  for (final login in ['token', 'cookie']) {
+    test('mounted subscriptions follow $login sign-in and logout', () async {
+      const local =
+          OfflineSubscription(channelId: 'local', channelName: 'Local channel');
+      await database.addOfflineSubscription(local);
+      final accountPaths = <String>[];
+      final feedClient = MockClient((request) async {
+        expect(request.url.origin, account.url);
+        final path = request.url.path;
+        if (path == '/login') {
+          return http.Response('', 302,
+              headers: {'set-cookie': 'SID=fixture; HttpOnly'});
+        }
+        if (path == urlGetSubscriptions || path == urlGetUserFeed) {
+          expect(request.headers[login == 'token' ? 'authorization' : 'cookie'],
+              login == 'token' ? 'Bearer fixture' : contains('SID=fixture'));
+          accountPaths.add(path);
+        }
+        final body = switch (path) {
+          '/api/v1/auth/history' => '[]',
+          urlGetSubscriptions =>
+            '[{"author":"Account channel","authorId":"remote"}]',
+          urlGetUserFeed =>
+            '{"videos":[{"videoId":"remote-item01","title":"Account upload"}]}',
+          '/api/v1/channels/local/videos' =>
+            '{"videos":[{"videoId":"local-item01","title":"Local upload"}]}',
+          _ => throw StateError('Unexpected request to $path'),
+        };
+        return http.Response(body, 200,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(feedClient.close);
+      service = api = Service(httpClient: feedClient);
+      browser((_) => 'fixture');
+
+      final manager = ManageSubscriptionCubit(const ManageSubscriptionsState());
+      final feed = ItemListCubit<Video>(
+          ItemListState(itemList: SubscriptionVideoList()));
+      addTearDown(manager.close);
+      addTearDown(feed.close);
+      Future<void> expectDisplayed(bool signedIn) async {
+        if (manager.state.loading) {
+          await manager.stream.firstWhere((value) => !value.loading);
+        }
+        if (feed.state.loading) {
+          await feed.stream.firstWhere((value) => !value.loading);
+        }
+        expect(manager.state.isLoggedIn, signedIn);
+        expect(manager.state.subs.map((sub) => sub.authorId),
+            signedIn ? ['remote'] : isEmpty);
+        expect(manager.state.offlineSubs, [local]);
+        expect(feed.state.items.map((item) => item.videoId),
+            unorderedEquals(['local-item01', if (signedIn) 'remote-item01']));
+      }
+
+      await expectDisplayed(false);
+      expect(accountPaths, isEmpty);
+      if (login == 'token') {
+        await api.logIn(account.accountId);
+      } else {
+        await api.logInAccountWithCookie(account, 'person', 'password');
+      }
+      await expectDisplayed(true);
+      expect(
+          accountPaths, unorderedEquals([urlGetSubscriptions, urlGetUserFeed]));
+      accountPaths.clear();
+      await api.logOutProtected(database.getAccount(account.accountId)!);
+      await expectDisplayed(false);
+      expect(accountPaths, isEmpty);
+    });
+  }
+
+  test('credentials reload only the explicit subscription source', () async {
+    const source = Server(
+        id: 'subscriptions',
+        url: 'https://subscriptions.example',
+        authToken: 'existing-fixture');
+    await database.upsertServer(source);
+    await SubscriptionAccount.save(database, source.accountId);
+    final reads = <String>[];
+    final client = MockClient((request) async {
+      final path = request.url.path;
+      if (path == '/login') {
+        return http.Response('', 302,
+            headers: {'set-cookie': 'SID=new-fixture; HttpOnly'});
+      }
+      if (path == '/api/v1/auth/history') return http.Response('[]', 200);
+      expect(path, urlGetSubscriptions);
+      expect(request.url.origin, source.url);
+      final identity =
+          request.headers['cookie']?.contains('SID=new-fixture') == true
+              ? 'new'
+              : 'existing';
+      reads.add(identity);
+      return http.Response('[{"author":"Channel","authorId":"$identity"}]', 200,
+          headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    service = api = Service(httpClient: client);
+    final manager = ManageSubscriptionCubit(const ManageSubscriptionsState());
+    addTearDown(manager.close);
+    await manager.stream.firstWhere((state) => !state.loading);
+    browser((_) => 'playback-fixture');
+    await api.logIn(account.accountId);
+    await api.logOutProtected(database.getAccount(account.accountId)!);
+    expect(reads, ['existing']);
+    expect(manager.state.subs.single.authorId, 'existing');
+
+    await api.logOutProtected(database.getAccount(source.accountId)!);
+    if (manager.state.loading) {
+      await manager.stream.firstWhere((state) => !state.loading);
+    }
+    expect(manager.state.isLoggedIn, isFalse);
+    expect(manager.state.subs, isEmpty);
+    await api.logInAccountWithCookie(
+        database.getAccount(source.accountId)!, 'person', 'password');
+    if (manager.state.loading) {
+      await manager.stream.firstWhere((state) => !state.loading);
+    }
+    expect(manager.state.subs.single.authorId, 'new');
+    expect(reads, ['existing', 'new']);
+    expect((await database.getCurrentlySelectedServer()).accountId,
+        account.accountId);
+  });
+
+  test(
+      'owned playlists follow the playback account when subscriptions use another',
+      () async {
+    const other =
+        Server(id: 'other', url: 'https://other.example', authToken: 'fixture');
+    await database.upsertServer(other);
+    await SubscriptionAccount.save(database, other.accountId);
+    final changes =
+        PlaylistLibraryService.forProfile(database, database.profileId)
+            .accountChanges;
+    var reloads = 0;
+    void record() => reloads++;
+    changes.addListener(record);
+    addTearDown(() => changes.removeListener(record));
+    browser((_) => 'playback-fixture');
+    await api.logIn(account.accountId);
+    expect(reloads, 1);
+    await api.logOutProtected(database.getAccount(other.accountId)!);
+    expect(reloads, 1);
+    await api.logOutProtected(database.getAccount(account.accountId)!);
+    expect(reloads, 2);
   });
 
   test('logout cancels an older pending token callback', () async {

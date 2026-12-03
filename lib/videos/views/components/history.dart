@@ -24,10 +24,11 @@ class HistoryView extends StatefulWidget {
 }
 
 class _HistoryViewState extends State<HistoryView> {
-  HistorySource selected = HistorySource.video;
+  HistorySource? selected;
 
   Future<void> _confirmRemoval(
-      BuildContext context, HistoryCubit history, String? videoId) async {
+      BuildContext context, HistoryCubit history, String? videoId,
+      {String? displayedTitle}) async {
     final locals = AppLocalizations.of(context)!;
     final profile = db.profileId;
     final app = context.read<AppCubit>();
@@ -56,7 +57,7 @@ class _HistoryViewState extends State<HistoryView> {
                 HistorySource.device => locals.localHistoryClearDescription,
                 HistorySource.server => locals.clearHistoryQuestionExplanation,
               }
-            : history.source.cached(videoId)?.title ?? videoId),
+            : displayedTitle ?? videoId),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(context, false),
@@ -85,11 +86,8 @@ class _HistoryViewState extends State<HistoryView> {
   Widget build(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
     final loggedIn = context.select((AppCubit app) => app.isLoggedIn);
-    final source = widget.music
-        ? HistorySource.music
-        : !loggedIn && selected == HistorySource.server
-            ? HistorySource.video
-            : selected;
+    final source = HistorySource.forView(selected,
+        music: widget.music, signedIn: loggedIn);
     final session = context.select((AppCubit app) =>
         (app.state.profileId, app.state.sessionRevision, app.state.server));
     return MultiBlocProvider(
@@ -185,8 +183,9 @@ class _HistoryViewState extends State<HistoryView> {
                             videoId: id,
                             source: source,
                             historyAccount: session.$3,
-                            onLongPress: () =>
-                                _confirmRemoval(context, historyCubit, id),
+                            onLongPress: (title) => _confirmRemoval(
+                                context, historyCubit, id,
+                                displayedTitle: title),
                           );
                         }
                         if (state.loading) {

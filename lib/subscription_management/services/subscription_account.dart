@@ -19,6 +19,21 @@ abstract final class SubscriptionAccount {
   static Future<String?> preference(IDbClient owner) async =>
       owner.getSettings(subscriptionAccountSetting)?.value;
 
+  /// A login or logout can replace the identity behind the same saved account.
+  /// Reload mounted subscription views only for the profile's selected source.
+  static void credentialsChanged(
+      IDbClient database, Server before, Server after) {
+    if (database.profileId != after.profileId ||
+        (before.authToken == after.authToken &&
+            before.sidCookie == after.sidCookie)) {
+      return;
+    }
+    final source = database.getSettings(subscriptionAccountSetting)?.value;
+    if (source == null ? after.inUse : source == after.accountId) {
+      revision.value++;
+    }
+  }
+
   static Future<List<Server>> choices(IDbClient owner) async => (await owner
           .getServers())
       .where((account) =>

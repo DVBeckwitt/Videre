@@ -16,6 +16,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/playlists/models/local_playlist_entries.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
+import 'package:clipious/playlists/services/playlist_library_service.dart';
 import 'package:clipious/search/models/search_date.dart';
 import 'package:clipious/search/models/search_duration.dart';
 import 'package:clipious/search/models/search_results.dart';
@@ -195,7 +196,8 @@ class Service {
       String? sidCookie,
       bool? gatewayEnabled,
       bool clearApiKeyHeader = false}) async {
-    final owner = db.forProfile(original.profileId);
+    final database = db;
+    final owner = database.forProfile(original.profileId);
     bool unchanged(Server? saved) =>
         saved != null &&
         saved.url == original.url &&
@@ -210,8 +212,9 @@ class Service {
             ? (Map<String, String>.from(saved.customHeaders)
               ..removeWhere((name, _) => NerdVpnAccess.isKeyHeader(name)))
             : saved.customHeaders);
+    final Server? result;
     if (owner is SembastSqfDb) {
-      return owner.db.transaction((txn) async {
+      result = await owner.db.transaction((txn) async {
         final record = owner.serversStore.record(original.accountId);
         final data = await record.get(txn);
         final saved = data == null ? null : Server.fromJson(data);
@@ -220,11 +223,16 @@ class Service {
         await record.put(txn, result.toJson());
         return result;
       });
+    } else {
+      final saved = owner.getAccount(original.accountId);
+      if (!unchanged(saved)) return null;
+      result = updated(saved!);
+      await owner.upsertServer(result);
     }
-    final saved = owner.getAccount(original.accountId);
-    if (!unchanged(saved)) return null;
-    final result = updated(saved!);
-    await owner.upsertServer(result);
+    if (result != null && identical(database, db)) {
+      SubscriptionAccount.credentialsChanged(database, original, result);
+      PlaylistLibraryService.credentialsChanged(database, original, result);
+    }
     return result;
   }
 
@@ -799,7 +807,8 @@ class Service {
       _getScopedVideoMetadata(videoId, route.server, checkCurrent);
 
   Future<Video> _getScopedVideoMetadata(
-      String videoId, Server server, void Function() checkCurrent) async {
+      String videoId, Server server, void Function() checkCurrent,
+      {bool authenticated = false}) async {
     final revision = _sessionRevision;
     var expired = false;
     void check() {
@@ -811,7 +820,9 @@ class Service {
 
     check();
     final request = await buildRequest(urlGetVideo,
-        pathParams: {':id': videoId}, serverOverride: server);
+        pathParams: {':id': videoId},
+        serverOverride: server,
+        authenticated: authenticated);
     check();
     final response = await _instanceReader(() async => check())
         .get(request.uri, headers: request.headers)
@@ -3763,7 +3774,12 @@ class Service {
         }
       }
       return [...local, ...list.sortByReversed((e) => e.updated ?? 0)];
-    } catch (e) {
+    } catch (error) {
+      if (postProcessing &&
+          error is InvidiousServiceError &&
+          (error.statusCode == 401 || error.statusCode == 403)) {
+        throw AccountPlaylistAccessDenied(local);
+      }
       return local;
     }
   }
@@ -4698,6 +4714,12 @@ class Service {
     final owner = db.forProfile(db.profileId);
     return _getHistoryPageFromServer(account, page, maxResults,
         requireCurrent: _serverHistoryGuard(owner, account));
+  }
+
+  Future<Video> getServerHistoryVideo(String videoId, Server account) {
+    final current = _serverHistoryGuard(db.forProfile(db.profileId), account);
+    return _getScopedVideoMetadata(videoId, account, () => current(account),
+        authenticated: true);
   }
 
   Future<List<String>> _getHistoryPageFromServer(

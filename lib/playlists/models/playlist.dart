@@ -12,6 +12,13 @@ const invidiousPlaylist = "invidiousPlaylist";
 const localPlaylistsSetting = 'local-playlists';
 const localWatchLaterId = 'local:watch-later';
 
+/// The server declined access to the owned playlists. Device rows still load.
+class AccountPlaylistAccessDenied implements Exception {
+  final List<Playlist> localPlaylists;
+
+  const AccountPlaylistAccessDenied(this.localPlaylists);
+}
+
 extension LocalPlaylist on Playlist {
   bool get isLocal => playlistId.startsWith('local:');
   bool get isEditLocked =>

@@ -139,10 +139,14 @@ void main() {
         (tester) async {
       const origin = 'https://invidious.nerdvpn.de';
       await showSetup(tester, television: television, serverUrl: origin);
-      await tester.tap(find.text('Sign-in not loading? Use an API key'));
+      await tester.tap(find.text('Use an API key for browsing and playback'));
       await tester.pumpAndSettle();
-      expect(find.textContaining('JavaScript check'), findsOneWidget);
-      expect(find.textContaining('does not sign in to sync'), findsOneWidget);
+      expect(find.textContaining('enable API access in preferences'),
+          findsOneWidget);
+      expect(
+          find.textContaining(
+              'link your NerdVPN library with a separate sign-in'),
+          findsOneWidget);
       expect(calls, isEmpty);
       expect(clipboardText, isNull);
 

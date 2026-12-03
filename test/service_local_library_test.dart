@@ -5,6 +5,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/states/playlist.dart';
+import 'package:clipious/playlists/states/playlist_list.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
@@ -379,6 +380,57 @@ void main() {
     expect(playlist.videos.map((v) => v.videoId),
         unorderedEquals(['first', 'second']));
   });
+
+  for (final rejection in [401, 403]) {
+    test('account playlist rejection $rejection keeps local rows with Retry',
+        () async {
+      final localId = await library.createPlayList('On device', 'local');
+      const account = Server(
+          id: 'account',
+          url: 'https://instance.invalid',
+          authToken: 'fixture-account-grant');
+      await db.useServer(account);
+      int status = rejection;
+      final accountRequests = <http.Request>[];
+      final transport = MockClient((request) async {
+        accountRequests.add(request);
+        return status == 200
+            ? http.Response(
+                '[{"playlistId":"IVPowned","title":"My private playlist",'
+                '"author":"Owner","videoCount":0}]',
+                200)
+            : http.Response('{"error":"Access denied"}', status);
+      });
+      addTearDown(transport.close);
+      final api = Service(httpClient: transport);
+      final cubit = PlaylistListCubit(PlaylistListState(
+          paginatedList: SingleEndpointList(api.getUserPlaylists)));
+      addTearDown(cubit.close);
+      await cubit.stream.firstWhere((state) => !state.loading);
+
+      expect(cubit.state.error, isNotEmpty);
+      expect(cubit.state.playlists.map((p) => p.playlistId),
+          [localWatchLaterId, localId]);
+      // The editing picker remains available for local saves.
+      expect(
+          (await api.getUserPlaylists(postProcessing: false))
+              .map((p) => p.playlistId),
+          [localWatchLaterId, localId]);
+
+      status = 200;
+      await cubit.retry();
+      expect(cubit.state.error, isEmpty);
+      expect(cubit.state.playlists.map((p) => p.playlistId),
+          [localWatchLaterId, localId, 'IVPowned']);
+      expect(accountRequests, hasLength(3));
+      expect(
+          accountRequests.every((request) =>
+              request.url.path == '/api/v1/auth/playlists' &&
+              request.headers['Authorization'] ==
+                  'Bearer fixture-account-grant'),
+          isTrue);
+    });
+  }
 
   test('Watch Later is always available, including after deletion', () async {
     expect((await library.getUserPlaylists()).map((p) => p.playlistId),

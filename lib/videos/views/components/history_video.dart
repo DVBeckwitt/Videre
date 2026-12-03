@@ -61,7 +61,7 @@ Future<void> openHistoryEntry(
 
 class HistoryVideoView extends StatelessWidget {
   final String videoId;
-  final VoidCallback? onLongPress;
+  final ValueChanged<String?>? onLongPress;
   final HistorySource source;
   final Server? historyAccount;
 
@@ -86,7 +86,8 @@ class HistoryVideoView extends StatelessWidget {
             : WatchVideoSelection.bind(cached, historyAccount);
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
-          onLongPress: onLongPress,
+          onLongPress:
+              onLongPress == null ? null : () => onLongPress!(video?.title),
           child: AnimatedCrossFade(
             firstChild: const CompactVideoPlaceHolder(),
             secondChild: video != null

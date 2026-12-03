@@ -39,8 +39,9 @@ class TvPlaylistGridScreen extends StatelessWidget {
       key: includeSavedPlaylists
           ? ValueKey((db.profileId, appState?.sessionRevision))
           : null,
-      create: (context) =>
-          PlaylistListCubit(PlaylistListState(paginatedList: playlistList)),
+      create: (context) => PlaylistListCubit(
+          PlaylistListState(paginatedList: playlistList),
+          accountChanges: library?.accountChanges),
       child: Scaffold(
         body: TvOverscan(
           child: BlocBuilder<PlaylistListCubit, PlaylistListState>(

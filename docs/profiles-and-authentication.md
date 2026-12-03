@@ -137,8 +137,10 @@ on this device**.
 Each person has separate **Video history** and **Music history** lists. Removing
 an entry or clearing one of these lists affects only that list. **All history on
 this device** provides the combined view. Deleting from that view also clears
-the corresponding local progress and playlist checkpoint. The signed-in
-Invidious account has a single history list for both sections.
+the corresponding local progress and playlist checkpoint. A signed-in
+Invidious account has one history list for both sections. Video history opens
+that server list by default and keeps a device view you select during the
+visit. Music history continues to open the device's Music list.
 
 Manual watched state is separate from playback position. Marking a video watched
 does not replace its saved resume position; marking it unwatched resets resume
@@ -204,7 +206,7 @@ Existing clearnet accounts can sign in again to grant this scope, or enter a
 manual key in account settings.
 
 For an ordinary HTTPS NerdVPN account, open **Settings → Instances →
-Manage saved accounts**, select the account, and choose **Sign in to NerdVPN**. With Videre's network
+Manage saved accounts**, select the account, and choose **Sign in to link library**. An already linked account offers **Sign in to NerdVPN** to renew its authorization. With Videre's network
 proxy off, the sign-in dialog offers **Sign in with browser**. This opens Android's default browser, or its
 browser chooser when no default is set, so NerdVPN's JavaScript check can run.
 The browser uses its own cookies, network settings, and destination policy;
@@ -237,10 +239,11 @@ A 503 from the key service can pause key checks until its retry time. If a conte
 The HTTPS add-server screen also offers manual API-key setup. Copy the
 preferences address and open it yourself in a browser, sign in, enable API
 access, and paste the key into Videre. This preferences action remains copy-only.
-Manual setup
-validates the key with the instance before saving the new entry; failure or
-cancellation removes only its provisional credentials. A key provides API and
-playback access, without signing into server history or subscriptions. Other
+Manual setup validates the key before saving the new entry. Once saved, choose
+**Sign in to link library** and authorize the same NerdVPN account to see its
+subscriptions, watch history, and owned playlists. **Keep browsing** leaves the
+key available for playback. You can link the account later from its settings.
+Canceling library sign-in also keeps the saved instance. Other
 protected-browser sessions keep page scripts disabled.
 
 The supported onion host is

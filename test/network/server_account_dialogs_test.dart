@@ -88,6 +88,32 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  testWidgets(
+      'TV account setup resumes on the saved account after a sign-in error',
+      (tester) async {
+    await tester.pumpWidget(MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: const Scaffold(body: Text('Saved account')),
+    ));
+    final host = tester.element(find.text('Saved account'));
+    final route = ModalRoute.of(host)!;
+    final locals = AppLocalizations.of(host)!;
+    bool? returnedOnAccount;
+    final action = runServerAccountAction(
+            host, () => Future<void>.error(StateError('Sign-in failed')),
+            television: true)
+        .then((_) => returnedOnAccount = route.isCurrent);
+    await tester.pumpAndSettle();
+    expect(find.text(locals.accountActionFailed), findsOneWidget);
+    expect(returnedOnAccount, isNull);
+    await selectAction(tester, locals.ok, true);
+    await tester.pumpAndSettle();
+    await action;
+    expect(returnedOnAccount, isTrue);
+    expect(find.text('Saved account'), findsOneWidget);
+  });
+
   Future<void> enterCredentials(WidgetTester tester, bool television) async {
     const username = 'test-person';
     const password = 'test-päss:word';

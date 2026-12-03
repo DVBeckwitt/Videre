@@ -189,6 +189,16 @@ class TvManageSingleServerScreen extends StatelessWidget {
                       onChanged: server.inUse ? null : (value) {},
                       value: server.inUse),
                 ),
+                if (NerdVpnAccess.supports(server))
+                  NerdVpnAccessSettings(
+                    account: server,
+                    authenticating: state.authenticating,
+                    onCheck: cubit.checkApiAccess,
+                    onSaveKey: cubit.setApiKey,
+                    onLibrarySignIn: state.usesNerdVpnAccountSignIn
+                        ? () => _accountAction(context, cubit.logInWithToken)
+                        : null,
+                  ),
                 SettingsTitle(title: locals.backend),
                 SettingsTile(
                   key: const ValueKey('backend-setting'),
@@ -202,26 +212,9 @@ class TvManageSingleServerScreen extends StatelessWidget {
                 ),
                 SettingsTitle(title: locals.authentication),
                 WatchSyncStatus(account: server),
-                if (NerdVpnAccess.supports(server))
-                  NerdVpnAccessSettings(
-                    account: server,
-                    authenticating: state.authenticating,
-                    onCheck: cubit.checkApiAccess,
-                    onSaveKey: cubit.setApiKey,
-                  ),
-                if (state.usesNerdVpnAccountSignIn)
-                  SettingsTile(
-                    title: locals.nerdVpnAccountSignIn,
-                    enabled: !state.authenticating,
-                    description: isLoggedIn
-                        ? locals.loggedIn
-                        : locals.nerdVpnAccountSignInHelp,
-                    leading: const Icon(Icons.login),
-                    onSelected: (context) =>
-                        _accountAction(context, cubit.logInWithToken),
-                  )
-                else if (!(NerdVpnAccess.supports(server) &&
-                    isNerdVpnOnionUrl(server.url))) ...[
+                if (!state.usesNerdVpnAccountSignIn &&
+                    !(NerdVpnAccess.supports(server) &&
+                        isNerdVpnOnionUrl(server.url))) ...[
                   SettingsTile(
                     title: locals.protectedServerSignIn,
                     enabled: !state.authenticating,

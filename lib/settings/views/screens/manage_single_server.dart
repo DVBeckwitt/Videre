@@ -120,6 +120,21 @@ class ManageSingleServerScreen extends StatelessWidget {
                           enabled: !server.inUse,
                         )
                       ]),
+                      if (NerdVpnAccess.supports(server))
+                        SettingsSection(tiles: [
+                          CustomSettingsTile(
+                            child: NerdVpnAccessSettings(
+                              account: server,
+                              authenticating: state.authenticating,
+                              onCheck: cubit.checkApiAccess,
+                              onSaveKey: cubit.setApiKey,
+                              onLibrarySignIn: state.usesNerdVpnAccountSignIn
+                                  ? () => runServerAccountAction(
+                                      context, cubit.logInWithToken)
+                                  : null,
+                            ),
+                          ),
+                        ]),
                       SettingsSection(
                         title: Text(locals.backend),
                         tiles: [
@@ -138,28 +153,9 @@ class ManageSingleServerScreen extends StatelessWidget {
                           tiles: [
                             CustomSettingsTile(
                                 child: WatchSyncStatus(account: server)),
-                            if (NerdVpnAccess.supports(server))
-                              CustomSettingsTile(
-                                child: NerdVpnAccessSettings(
-                                  account: server,
-                                  authenticating: state.authenticating,
-                                  onCheck: cubit.checkApiAccess,
-                                  onSaveKey: cubit.setApiKey,
-                                ),
-                              ),
-                            if (state.usesNerdVpnAccountSignIn)
-                              SettingsTile.navigation(
-                                leading: const Icon(Icons.login),
-                                enabled: !state.authenticating,
-                                title: Text(locals.nerdVpnAccountSignIn),
-                                description: Text(isLoggedIn
-                                    ? locals.loggedIn
-                                    : locals.nerdVpnAccountSignInHelp),
-                                onPressed: (context) => runServerAccountAction(
-                                    context, cubit.logInWithToken),
-                              )
-                            else if (!(NerdVpnAccess.supports(server) &&
-                                isNerdVpnOnionUrl(server.url))) ...[
+                            if (!state.usesNerdVpnAccountSignIn &&
+                                !(NerdVpnAccess.supports(server) &&
+                                    isNerdVpnOnionUrl(server.url))) ...[
                               SettingsTile.navigation(
                                 leading: const Icon(Icons.shield_outlined),
                                 enabled: !state.authenticating,

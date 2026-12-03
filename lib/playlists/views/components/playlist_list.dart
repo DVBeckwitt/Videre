@@ -44,8 +44,9 @@ class PlaylistList extends StatelessWidget {
       key: includeSavedPlaylists
           ? ValueKey((db.profileId, appState?.sessionRevision))
           : null,
-      create: (BuildContext context) =>
-          PlaylistListCubit(PlaylistListState(paginatedList: paginatedList)),
+      create: (BuildContext context) => PlaylistListCubit(
+          PlaylistListState(paginatedList: paginatedList),
+          accountChanges: library?.accountChanges),
       child: BlocBuilder<PlaylistListCubit, PlaylistListState>(
         builder: (context, state) {
           final cubit = context.read<PlaylistListCubit>();

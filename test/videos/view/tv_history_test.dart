@@ -91,6 +91,10 @@ class _HistoryService extends Service {
       getUserHistory(page, maxResults);
 
   @override
+  Future<Video> getServerHistoryVideo(String videoId, Server account) =>
+      getVideo(videoId, serverOverride: account);
+
+  @override
   Future<void> deleteServerHistory(Server expected, {String? videoId}) =>
       videoId == null ? clearUserHistory() : deleteFromUserHistory(videoId);
 
@@ -270,6 +274,61 @@ void main() {
     await tester.pump();
   }
 
+  for (final tv in [false, true]) {
+    for (final chooseDevice in [false, true]) {
+      testWidgets(
+          '${tv ? "TV" : "phone"} account grant refreshes history, explicit device source: $chooseDevice',
+          (tester) async {
+        const keyOnly = Server(
+            url: 'https://invidious.nerdvpn.de',
+            id: 'managed-key-account',
+            inUse: true);
+        await tester.runAsync(() async {
+          await db.upsertServer(keyOnly);
+          await seed('local');
+        });
+        app.setServer(keyOnly);
+        history.serverPages[1] = ['remote'];
+        if (tv) {
+          await mount(tester);
+        } else {
+          await tester.pumpWidget(BlocProvider<AppCubit>.value(
+              value: app,
+              child: const MaterialApp(
+                  localizationsDelegates:
+                      AppLocalizations.localizationsDelegates,
+                  supportedLocales: AppLocalizations.supportedLocales,
+                  home: Scaffold(body: HistoryView()))));
+          await settle(tester);
+        }
+        expect(find.text('Video local'), findsOneWidget);
+        expect(history.historyRequests, isEmpty);
+        if (chooseDevice) {
+          if (tv) {
+            await selectControl(tester, 'tv-history-device');
+          } else {
+            await tester.tap(find.byKey(const ValueKey('history-source')));
+            await settle(tester);
+            await tester.tap(find
+                .text(HistorySource.device.label(AppLocalizations.of(
+                    tester.element(find.byType(HistoryView)))!))
+                .last);
+            await settle(tester);
+          }
+        }
+        final granted = keyOnly.copyWith(authToken: 'fixture-account-grant');
+        await tester.runAsync(() => db.upsertServer(granted));
+        app.setServer(granted);
+        await settle(tester);
+        expect(find.text(chooseDevice ? 'Video local' : 'Video remote'),
+            findsOneWidget);
+        expect(history.historyRequests, chooseDevice ? isEmpty : [1]);
+        expect(history.metadataRequests, chooseDevice ? isEmpty : ['remote']);
+        expect(db.getLocalHistory().map((row) => row.videoId), ['local']);
+      });
+    }
+  }
+
   testWidgets('an empty phone history can refresh after a new play',
       (tester) async {
     await tester.pumpWidget(BlocProvider<AppCubit>.value(
@@ -293,6 +352,7 @@ void main() {
         url: 'https://instance.example', authToken: 'test-token', inUse: true);
     await tester.runAsync(() => db.upsertServer(server));
     app.setServer(server);
+    await beforeOpen?.call();
     await tester.pumpWidget(BlocProvider<AppCubit>.value(
       value: app,
       child: const MaterialApp(
@@ -302,11 +362,42 @@ void main() {
       ),
     ));
     await settle(tester);
-    await beforeOpen?.call();
-    await tester.tap(find.byType(DropdownButton<HistorySource>));
-    await settle(tester);
-    await tester.tap(find.text('All history on your server').last);
-    await settle(tester);
+  }
+
+  for (final tv in [false, true]) {
+    testWidgets(
+        '${tv ? "TV" : "phone"} reauthorization does not disclose the old private title',
+        (tester) async {
+      const old = Server(
+          url: 'https://instance.example', authToken: 'old-fixture-token');
+      final record =
+          HistoryVideoCache('remote', 'Former user private title', 'Owner', '')
+            ..rememberPlaybackSource(
+                WatchVideoSelection.bind(const Video(videoId: 'remote'), old),
+                profileId: db.profileId);
+      await tester.runAsync(() => db.upsertHistoryVideo(record));
+      history.serverPages[1] = ['remote'];
+      if (tv) {
+        app.setServer(old.copyWith(authToken: 'test-token'));
+        await mount(tester);
+      } else {
+        await mountPhoneServerHistory(tester);
+      }
+      expect(find.text('Former user private title'), findsNothing);
+      expect(find.text('Video remote'), findsOneWidget);
+      expect(history.metadataRequests, ['remote']);
+      if (!tv) {
+        await tester.longPress(find.byKey(const ValueKey('remote')));
+        await settle(tester);
+        expect(
+            find.descendant(
+                of: find.byType(AlertDialog),
+                matching: find.text('Video remote')),
+            findsOneWidget);
+        expect(find.text('Former user private title'), findsNothing);
+      }
+      expect(db.getLocalHistory().single.title, 'Former user private title');
+    });
   }
 
   testWidgets('the server history tab cannot display local fallback records',

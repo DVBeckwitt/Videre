@@ -9,6 +9,7 @@ import '../../../network/nerdvpn_access.dart';
 import '../../../router.dart';
 import '../../../utils/motion.dart';
 import '../../../utils/views/components/external_link.dart';
+import '../../../videos/services/watch_history.dart' show hasHistoryAccount;
 import '../../models/db/server.dart';
 import 'nerdvpn_api_key_setup.dart';
 
@@ -17,6 +18,7 @@ class NerdVpnAccessSettings extends StatefulWidget {
   final bool authenticating;
   final Future<void> Function() onCheck;
   final Future<void> Function(String key) onSaveKey;
+  final Future<void> Function()? onLibrarySignIn;
 
   const NerdVpnAccessSettings({
     super.key,
@@ -24,6 +26,7 @@ class NerdVpnAccessSettings extends StatefulWidget {
     required this.authenticating,
     required this.onCheck,
     required this.onSaveKey,
+    this.onLibrarySignIn,
   });
 
   @override
@@ -178,6 +181,7 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     final busy = _busy || widget.authenticating;
+    final linked = hasHistoryAccount(widget.account);
     return Shortcuts(
       shortcuts: {
         LogicalKeySet(LogicalKeyboardKey.select): const ActivateIntent(),
@@ -207,6 +211,29 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
                   Text(_description(status, locals)),
                 if (status?.retryAt != null)
                   Text(locals.nerdVpnAccessRetryAt(_date(status!.retryAt!))),
+                if (widget.onLibrarySignIn case final signIn?) ...[
+                  const SizedBox(height: 12),
+                  Text(
+                      linked
+                          ? locals.nerdVpnLibraryConnected
+                          : locals.nerdVpnLibraryDisconnected,
+                      style: Theme.of(context).textTheme.titleSmall),
+                  if (linked)
+                    TextButton.icon(
+                      onPressed: busy ? null : signIn,
+                      icon: const Icon(Icons.login),
+                      label: Text(locals.nerdVpnAccountSignIn),
+                    )
+                  else ...[
+                    Text(locals.nerdVpnAccountSignInHelp),
+                    const SizedBox(height: 8),
+                    FilledButton.icon(
+                      onPressed: busy ? null : signIn,
+                      icon: const Icon(Icons.login),
+                      label: Text(locals.nerdVpnLibrarySignIn),
+                    ),
+                  ],
+                ],
                 if (busy || snapshot.connectionState == ConnectionState.waiting)
                   const LinearProgressIndicator(),
                 Wrap(
