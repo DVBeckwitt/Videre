@@ -9,6 +9,7 @@ import 'package:clipious/music/models/music_song_row_swipe_action.dart';
 import 'package:clipious/music/models/music_song_tap_queue_scope.dart';
 import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/music_provider_settings.dart';
 import 'package:clipious/utils/backup.dart';
@@ -459,11 +460,20 @@ void main() {
     expect(settings.state.musicPauseAtZeroVolume, isTrue);
     expect(settings.state.musicAutoReconnect, isFalse);
     final skip = find.byKey(const ValueKey('music-skip-unavailable-setting'));
-    expect(tester.widget<SwitchListTile>(skip).value, isFalse);
+    expect(
+        find.descendant(
+            of: skip, matching: find.text('Find and play another version')),
+        findsOneWidget);
     await tester.ensureVisible(skip);
     await tester.tap(skip);
     await tester.pumpAndSettle();
-    expect(settings.state.skipUnavailableSongsDuringAutoplay, isTrue);
+    await tester.tap(find.byKey(const ValueKey('music-unavailable-song-skip')));
+    await tester.pumpAndSettle();
+    expect(settings.state.musicUnavailableSongAction,
+        MusicUnavailableSongAction.skip);
+    expect(
+        find.descendant(of: skip, matching: find.text('Skip to the next song')),
+        findsOneWidget);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets('selects independent Android background playback choices',

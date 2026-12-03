@@ -158,6 +158,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   double _playbackSpeed = 1;
   int _playbackPitchSemitones = 0;
   int? _loadingGeneration;
+  Object? _setupPlaybackError;
   int? _backendMetadataGeneration;
   Duration? _pendingSeek;
   bool _playbackOffline = false;
@@ -1100,7 +1101,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     player.reportBackendPlaybackProgress(
         video.videoId, video.backendPlayback, sample.position,
         playing: playing);
-    if (_stallDetector.observe(sample, eligible: true)) {
+    final stalled = _stallDetector.observe(sample, eligible: true);
+    if (video.playbackSourceId case MusicAlternateUpload(confident: true)
+        when playing && _stallDetector.confirmsPlayback(sample)) {
+      player.reportMusicUploadProgress(video);
+    }
+    if (stalled) {
       _beginPlaybackRecovery(current, const _AudioPlaybackStall(),
           resumeAt: sample.position);
     }
@@ -1303,26 +1309,36 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         !_ownsParentPlayback ||
         !player.state.isAudio ||
         current == null ||
-        _terminalErrorSent ||
-        _loadingGeneration == _playbackGeneration) {
-      // Source-load errors also complete setAudioSource with an error. The
-      // source loop owns those failures, so a native event cannot retry twice.
+        _terminalErrorSent) {
       return;
     }
-    final missingMusicUpload = error is PlayerException &&
-        error.uploadUnavailable &&
-        player.isMusicAudio &&
-        !_usingDownloadedSource;
+    if (_loadingGeneration == _playbackGeneration) {
+      // If prepare fails its future owns recovery. A failure after native
+      // READY can instead arrive while speed, pitch or admission is pending.
+      _setupPlaybackError ??= error;
+      return;
+    }
+    final unplayableMusicRendition = error is PlayerException &&
+        _selectedSourceIsMusic &&
+        (error.renditionUnplayable ||
+            error.uploadUnavailable && !_usingDownloadedSource);
     final hasRemainingFormat = error is PlayerException &&
         error.mediaOriginBlocked &&
         _remainingFormats.isNotEmpty;
     if (_playbackOffline ||
         !_sourceAdmitted ||
-        (!missingMusicUpload &&
+        (!unplayableMusicRendition &&
             !hasRemainingFormat &&
             !_retryableAudioFailure(error)) ||
         state.video == null) {
-      _failPlayback(error);
+      final entry = state.offlineVideo ?? state.video;
+      _failPlayback(error,
+          unavailableOccurrence: _playbackOffline &&
+                  unplayableMusicRendition &&
+                  _sourceAdmitted &&
+                  entry != null
+              ? playbackQueueId(entry)
+              : null);
       return;
     }
     if (_usingDownloadedSource) _downloadReuseFailed = true;
@@ -1397,7 +1413,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         _ownsParentPlayback &&
         _wantsToPlay &&
         player.shouldStartPlayback &&
-        settings.state.skipUnavailableSongsDuringAutoplay) {
+        player.canSkipUnavailablePlaylistOccurrence) {
       // Keep the parent's Play intent for the successor, while stopping the
       // failed decoder before the queue switch can start another one.
       unawaited(audioPlayer?.pause());
@@ -1654,10 +1670,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         !player.state.isHidden &&
         !player.state.isClosing;
     var captureCurrentPosition = selectionRoute != null && startAt == null;
-    // A missing or blocked segment can surface after native ready. Re-admit
+    // A rendition can disappear or fail to decode after native ready. Re-admit
     // only still-untried renditions before considering a different upload.
     Set<Uri>? remainingAfterError = firstError is PlayerException &&
-            (firstError.mediaOriginBlocked || firstError.uploadUnavailable)
+            (firstError.mediaOriginBlocked ||
+                firstError.uploadUnavailable ||
+                firstError.renditionUnplayable)
         ? _remainingFormats
         : null;
     final queueId = player.state.currentQueueId;
@@ -1887,6 +1905,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               throw const _AudioPlaybackStall();
             }
             if (blockedMediaOrigin) throw const _NoAdmittedAudioOrigin();
+            if (!_playbackOffline && video?.musicMetadata != null) {
+              throw const NoPlayableMusicRendition();
+            }
             throw StateError('No supported audio source');
           }
           for (var index = firstIndex; index < sources.length; index++) {
@@ -1924,6 +1945,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 captureCurrentPosition = false;
               }
               _sourceLoadRevision++;
+              _setupPlaybackError = null;
               final start =
                   providerCanSeek == false ? null : _pendingSeek ?? startAt;
               checkFallbackRoute();
@@ -1984,12 +2006,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               // An unavailable audio track need not make the whole backend
               // unusable. Try its remaining admitted formats first. Access
               // refusals and other terminal errors stop this attempt.
-              final missingMusicRendition = openingSource &&
-                  _remoteAudioSource(sources[index]) &&
-                  player.isMusicAudio &&
+              final unplayableMusicRendition = openingSource &&
+                  _selectedSourceIsMusic &&
                   error is PlayerException &&
-                  error.uploadUnavailable;
-              if (missingMusicRendition &&
+                  (error.renditionUnplayable ||
+                      error.uploadUnavailable &&
+                          _remoteAudioSource(sources[index]));
+              if (unplayableMusicRendition &&
                   index == sources.length - 1 &&
                   otherRenditionFailure != null) {
                 // A dead rendition does not prove an upload is unavailable
@@ -2000,14 +2023,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   error is! PlayerException ||
                   (!error.backendRetryable &&
                       !error.mediaOriginBlocked &&
-                      !missingMusicRendition)) {
+                      !unplayableMusicRendition)) {
                 rethrow;
               }
-              if (!missingMusicRendition &&
+              if (!unplayableMusicRendition &&
                   _remoteAudioSource(sources[index])) {
                 otherRenditionFailure = error;
               }
-              if (error.mediaOriginBlocked || missingMusicRendition) {
+              if (error.mediaOriginBlocked || unplayableMusicRendition) {
                 originFallbackRoute = playbackRoute;
               }
             }
@@ -2079,18 +2102,23 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 editedPin == null ? readyMusicDownload : readyAudioDownload;
             final saved =
                 lookup(database, entry.videoId, fingerprint: selectedPin);
-            if (!identical(database, db) || saved == null) {
-              throw StateError('Saved Music download changed');
+            if (!identical(database, db)) return false;
+            if (saved == null) {
+              throw UnavailableLocalMusicSource('Saved Music download changed');
             }
             if (pinnedMusicDownloadFileProof(selectedPin) case final proof?) {
               // Native setup may outlast a delete, replacement, or grant.
               final available = await DownloadStorage().audioFileProof(saved);
               if (!active()) return false;
-              if (!identical(database, db) ||
-                  available != proof ||
+              if (!identical(database, db)) return false;
+              if (available == null) {
+                throw StateError(
+                    'Saved Music file is unavailable or was replaced');
+              }
+              if (available != proof ||
                   lookup(database, entry.videoId, fingerprint: selectedPin) ==
                       null) {
-                throw StateError(
+                throw UnavailableLocalMusicSource(
                     'Saved Music file is unavailable or was replaced');
               }
             }
@@ -2119,6 +2147,16 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           _reportPitch(_playbackPitchSemitones);
           _loadingGeneration = null;
           _sourceAdmitted = true;
+          if (_setupPlaybackError case final error?) {
+            _setupPlaybackError = null;
+            final revision = _sourceLoadRevision;
+            scheduleMicrotask(() {
+              if (active() && revision == _sourceLoadRevision) {
+                onPlaybackError(error);
+              }
+            });
+            return false;
+          }
           player.setMusicOpeningPlaybackReady(
               current.processingState == ProcessingState.ready);
           if (video != null &&
@@ -2213,40 +2251,45 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       if (active()) {
         PlaybackFailureReason? musicFailure;
         final source = video;
-        if (source != null &&
+        final exhaustedSong = entry != null &&
+            _selectedSourceIsMusic &&
+            selectionRoute == null &&
+            requestedWatchTrack == null &&
+            (_playbackOffline && error is UnavailableLocalMusicSource ||
+                classifyMusicAlternateFailure(error) ==
+                    MusicAlternateUploadStatus.exhausted);
+        final canFindAlternate = exhaustedSong &&
+            source != null &&
             source.musicMetadata != null &&
             source.playbackSourceId is! MusicAlternateUpload &&
             !_playbackOffline &&
             !failureFromDownload &&
             !source.downloadPlaybackOnly &&
-            selectionRoute == null &&
-            requestedWatchTrack == null &&
             instanceFallback == null &&
-            (!allowStreamRefresh || settings.state.musicAutoReconnect) &&
-            classifyMusicAlternateFailure(error) ==
-                MusicAlternateUploadStatus.exhausted) {
+            (!allowStreamRefresh ||
+                (player.intendsPlayback && !player.playbackInterrupted));
+        if (canFindAlternate && !player.skipAlternateMusicUpload) {
           if (await player.recoverMusicUpload(source, error,
                   isCurrent: active, position: _pendingSeek ?? startAt) ||
               !active()) {
             return false;
           }
           musicFailure = player.musicUploadFailureReason;
+        } else if (exhaustedSong && !_playbackOffline) {
+          musicFailure = PlaybackFailureReason.uploadUnavailable;
         }
+        // A manual choice can remain available after the queue advances.
+        // A refusal, instance failure or cooldown still stops recovery.
+        final skipUnavailable = exhaustedSong &&
+            (musicFailure == null ||
+                musicFailure == PlaybackFailureReason.chooseMusicUpload ||
+                musicFailure == PlaybackFailureReason.uploadUnavailable);
         _failPlayback(error,
             failedBackup: failedBackup,
             position: reconnectDisabled ? _pendingSeek ?? startAt : null,
             musicUploadFailure: musicFailure,
-            unavailableOccurrence: !offline &&
-                    entry is Video &&
-                    entry.musicMetadata != null &&
-                    selectionRoute == null &&
-                    requestedWatchTrack == null &&
-                    (musicFailure == PlaybackFailureReason.uploadUnavailable ||
-                        source?.playbackSourceId is MusicAlternateUpload &&
-                            classifyMusicAlternateFailure(error) ==
-                                MusicAlternateUploadStatus.exhausted)
-                ? playbackQueueId(entry)
-                : null,
+            unavailableOccurrence:
+                skipUnavailable ? playbackQueueId(entry) : null,
             temporaryStreamFailure: !failureFromDownload &&
                 (isBackendRetryable(error) ||
                     eligibleBackupFailure &&

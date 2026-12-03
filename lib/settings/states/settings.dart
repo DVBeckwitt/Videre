@@ -44,6 +44,7 @@ import '../../utils/backup.dart';
 import '../../utils/interfaces/db.dart';
 import '../../utils/models/country.dart';
 import '../models/db/settings.dart';
+import '../models/music_unavailable_song_action.dart';
 import '../models/theme_palette.dart';
 
 part 'settings.freezed.dart';
@@ -608,9 +609,10 @@ class SettingsCubit extends Cubit<SettingsState> {
       _saveSettingInOrder(
           musicResumeOnBluetoothReconnectSettingName, enabled.toString);
 
-  Future<void> setSkipUnavailableSongsDuringAutoplay(bool enabled) =>
-      _saveSettingInOrder(
-          skipUnavailableSongsDuringAutoplaySettingName, enabled.toString);
+  Future<void> setMusicUnavailableSongAction(
+          MusicUnavailableSongAction action) =>
+      _saveSettingInOrder(skipUnavailableSongsDuringAutoplaySettingName,
+          () => (action == MusicUnavailableSongAction.skip).toString());
 
   Future<void> setMusicRememberQueueAfterRestart(bool enabled) =>
       _saveSettingInOrder(
@@ -1014,8 +1016,10 @@ sealed class SettingsState with _$SettingsState {
   bool get musicResumeOnBluetoothReconnect =>
       _get(musicResumeOnBluetoothReconnectSettingName)?.value == 'true';
 
-  bool get skipUnavailableSongsDuringAutoplay =>
-      _get(skipUnavailableSongsDuringAutoplaySettingName)?.value == 'true';
+  MusicUnavailableSongAction get musicUnavailableSongAction =>
+      _get(skipUnavailableSongsDuringAutoplaySettingName)?.value == 'true'
+          ? MusicUnavailableSongAction.skip
+          : MusicUnavailableSongAction.findAnotherVersion;
 
   bool get musicRememberQueueAfterRestart =>
       _get(musicRememberQueueAfterRestartSettingName)?.value != 'false';

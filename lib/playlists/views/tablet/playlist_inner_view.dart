@@ -9,6 +9,7 @@ import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
 
 import '../../../globals.dart';
+import '../../../music/views/components/music_alternate_upload_button.dart';
 import '../../states/playlist.dart';
 import '../components/flow_playlist_header.dart';
 import '../components/playlist_playback_actions.dart';
@@ -84,24 +85,50 @@ class TabletPlaylistInnerView extends StatelessWidget {
                     ),
                     child: Semantics(
                       selected: playing,
-                      child: VideoListItem(
-                        key: ValueKey('video-$entryId'),
-                        video: video,
-                        showMetrics: false,
-                        showVideoModalSheet: showVideoModalSheet,
-                        allowModalSheet: true,
-                        openVideoOverride: (context, video) {
-                          final row = context.read<VideoInListCubit>();
-                          final selected = row.state.video;
-                          if (!cubit.canPlayEntries || selected == null) return;
-                          if (selected.filtered) {
-                            row.showVideoDetails();
-                          } else if (!selected.filterHide &&
-                              selected.isUpcoming != true) {
-                            openVideo(context, selected);
-                          }
-                        },
-                      ),
+                      child: Stack(children: [
+                        Positioned.fill(
+                            child: VideoListItem(
+                          key: ValueKey('video-$entryId'),
+                          video: video,
+                          showMetrics: false,
+                          showVideoModalSheet: showVideoModalSheet,
+                          allowModalSheet: true,
+                          openVideoOverride: (context, video) {
+                            final row = context.read<VideoInListCubit>();
+                            final selected = row.state.video;
+                            if (!cubit.canPlayEntries || selected == null) {
+                              return;
+                            }
+                            if (selected.filtered) {
+                              row.showVideoDetails();
+                            } else if (!selected.filterHide &&
+                                selected.isUpcoming != true) {
+                              openVideo(context, selected);
+                            }
+                          },
+                        )),
+                        if (cubit.reference case final source?
+                            when cubit.canPlayEntries &&
+                                !video.filtered &&
+                                video.isUpcoming != true)
+                          Positioned(
+                            top: 4,
+                            left: 4,
+                            right: 4,
+                            child: Align(
+                              alignment: AlignmentDirectional.topStart,
+                              child: Material(
+                                color: colors.surface,
+                                shape: const StadiumBorder(),
+                                child: SkippedMusicVersionButton(
+                                  occurrenceId: entryId,
+                                  videoId: video.videoId,
+                                  playlist: source,
+                                ),
+                              ),
+                            ),
+                          ),
+                      ]),
                     ),
                   );
                 },

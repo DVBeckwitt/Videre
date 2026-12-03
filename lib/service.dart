@@ -52,6 +52,7 @@ import 'channels/models/channel_playlists.dart';
 import 'channels/models/channel_videos.dart';
 import 'comments/models/video_comments.dart';
 import 'music/models/deleted_music_playlist.dart';
+import 'music/models/music_recording_replacement.dart';
 import 'music/services/music_library_service.dart';
 import 'music/services/music_playlist_covers.dart';
 import 'music/models/device_playlist_track.dart';
@@ -4550,6 +4551,51 @@ class Service {
             id, video, entry.videoId, entry.queueEntryId))
         .singleOrNull;
     return saved == null ? null : (playlist, saved);
+  }
+
+  /// Update existing editable local Music memberships without changing their order.
+  Future<bool> replaceLocalMusicRecording(MusicRecordingReplacement match,
+      {required IDbClient database,
+      PlaylistReference? playingPlaylist,
+      Video? playingEntry,
+      required bool Function() isCurrent}) async {
+    var changed = false;
+    await _updateLocalPlaylists((playlists) {
+      if (!isCurrent() || !match.admittedBy(database)) return false;
+      for (final (i, playlist) in playlists.indexed) {
+        if (!playlist.isLocal || playlist.isEditLocked) continue;
+        List<Video>? updated;
+        for (final (j, row) in playlist.videos.indexed) {
+          if (!match.matches(row)) continue;
+          // An ordinary playlist row only becomes a Music song when Listen
+          // explicitly admitted this occurrence into the current Music queue.
+          if (row.musicMetadata == null &&
+              !(playingPlaylist?.kind == PlaylistSourceKind.local &&
+                  playingPlaylist?.profileId == database.profileId &&
+                  playingPlaylist?.playlistId == playlist.playlistId &&
+                  playingEntry != null &&
+                  matchesLocalPlaylistEntryKey(playlist.playlistId, row,
+                      playingEntry.videoId, playingEntry.queueEntryId))) {
+            continue;
+          }
+          updated ??= List.of(playlist.videos);
+          updated[j] = _newLocalPlaylistEntry(match.entryFor(row).toVideo(),
+              indexId:
+                  row.indexId == match.upload.videoId ? null : row.indexId);
+        }
+        if (updated != null) {
+          playlists[i] = playlist.copyWith(
+              videos: updated, updated: _now().millisecondsSinceEpoch ~/ 1000);
+          changed = true;
+        }
+      }
+      return changed;
+    }, database: database);
+    if (changed) {
+      MusicLibraryService.forProfile(database, database.profileId)
+          .notifyChanged();
+    }
+    return changed;
   }
 
   /// Replaces the reviewed recording in its current source occurrence.

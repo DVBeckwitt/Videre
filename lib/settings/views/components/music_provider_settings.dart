@@ -24,6 +24,7 @@ import '../../../music/views/components/music_screen_privacy.dart';
 import '../../../music/views/components/music_starter_artists.dart';
 import '../../../player/models/music_audio_quality.dart';
 import '../../../player/states/player.dart';
+import '../../models/music_unavailable_song_action.dart';
 import '../../../utils.dart' show selectKeys;
 import '../../models/db/settings.dart' show musicQueuePrefetchCounts;
 import '../../models/music_settings_group.dart';
@@ -79,14 +80,14 @@ class MusicProviderSettings extends StatelessWidget {
       resumeOnVolumeRise,
       autoReconnect,
       resumeOnBluetoothReconnect,
-      skipUnavailable,
+      unavailableSongAction,
     ) = context.select((SettingsCubit settings) => (
           settings.state.musicResumeAfterAudioFocusLoss,
           settings.state.musicPauseAtZeroVolume,
           settings.state.musicResumeOnVolumeRise,
           settings.state.musicAutoReconnect,
           settings.state.musicResumeOnBluetoothReconnect,
-          settings.state.skipUnavailableSongsDuringAutoplay,
+          settings.state.musicUnavailableSongAction,
         ));
     final (rememberQueueAfterRestart, taskRemoval, audioOffload) =
         context.select((SettingsCubit settings) => (
@@ -439,21 +440,22 @@ class MusicProviderSettings extends StatelessWidget {
                 onPreferenceChanged(settings.setMusicRetainShuffleOnSongTap),
           ),
         ),
-        Shortcuts(
-          shortcuts: {
-            for (final key in selectKeys)
-              SingleActivator(key): const ActivateIntent()
+        _MusicChoice<MusicUnavailableSongAction>(
+          tileKey: const ValueKey('music-skip-unavailable-setting'),
+          focusNode: _focusFor('music-skip-unavailable-setting'),
+          icon: Icons.playlist_play,
+          title: locals.musicUnavailableSongSetting,
+          values: MusicUnavailableSongAction.values,
+          read: () => unavailableSongAction,
+          label: (action) => switch (action) {
+            MusicUnavailableSongAction.findAnotherVersion =>
+              locals.musicFindAndPlayAnotherVersion,
+            MusicUnavailableSongAction.skip => locals.musicSkipToNextSong,
           },
-          child: SwitchListTile(
-            key: const ValueKey('music-skip-unavailable-setting'),
-            focusNode: _focusFor('music-skip-unavailable-setting'),
-            secondary: const Icon(Icons.playlist_play),
-            title: Text(locals.skipUnavailableSongsDuringAutoplay),
-            subtitle: Text(locals.skipUnavailableSongsDuringAutoplayHelp),
-            value: skipUnavailable,
-            onChanged: onPreferenceChanged(
-                settings.setSkipUnavailableSongsDuringAutoplay),
-          ),
+          dialogHelp: locals.musicUnavailableSongHelp,
+          optionKey: (action) =>
+              ValueKey('music-unavailable-song-${action.name}'),
+          save: settings.setMusicUnavailableSongAction,
         ),
         _MusicChoice<int>(
           tileKey: const ValueKey('music-queue-prefetch-setting'),

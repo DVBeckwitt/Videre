@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/models/music_recording_replacement.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
@@ -49,6 +50,80 @@ void main() {
 
   List<String> ids(Playlist playlist) =>
       [for (final video in playlist.videos) video.indexId!];
+
+  test('durable Music match preserves duplicate slots and locked playlists',
+      () async {
+    final original = read();
+    final progress = PlaylistProgressService.forProfile(db, db.profileId);
+    await progress.save(reference, original.videos.last,
+        entries: original.videos);
+    final locked =
+        original.copyWith(playlistId: 'local:locked', localEditLocked: true);
+    final nonMusic = original.copyWith(playlistId: 'local:watch', videos: [
+      repeated.copyWith(musicMetadata: null),
+    ]);
+    final otherProfile = await db.createProfile('Other');
+    final second = db.forProfile(otherProfile.id);
+    final seed = SettingsValue(localPlaylistsSetting,
+        jsonEncode([original.toJson(), locked.toJson(), nonMusic.toJson()]));
+    await db.saveSetting(seed);
+    await second.saveSetting(seed);
+    final match = MusicRecordingReplacement(
+        repeated,
+        other.copyWith(
+            isListed: true, dashUrl: 'https://media.example/temporary'));
+    expect(
+        await api.replaceLocalMusicRecording(match,
+            database: db, isCurrent: () => false),
+        isFalse);
+    expect(
+        await api.replaceLocalMusicRecording(match,
+            database: db, isCurrent: () => true),
+        isTrue);
+    final reopened = Service().getLocalPlaylists();
+    final result =
+        reopened.singleWhere((p) => p.playlistId == initial.playlistId);
+    expect(ids(result), ids(original));
+    expect(result.videos.map((v) => v.videoId), [
+      other.videoId,
+      ordinary.videoId,
+      other.videoId,
+      other.videoId,
+    ]);
+    expect(result.videos.first.musicMetadata!.title,
+        repeated.musicMetadata!.title);
+    expect(result.videos.first.dashUrl, isNull);
+    expect(result.videoCount, original.videoCount);
+    final cursor = progress.get(reference)!.resolve(result.videos)!;
+    expect(cursor.index, 3);
+    expect(cursor.missing, isFalse);
+    expect(
+        reopened
+            .singleWhere((p) => p.playlistId == locked.playlistId)
+            .videos
+            .first
+            .videoId,
+        repeated.videoId);
+    expect(
+        reopened
+            .singleWhere((p) => p.playlistId == nonMusic.playlistId)
+            .videos
+            .first
+            .videoId,
+        repeated.videoId);
+    expect(
+        api
+            .getLocalPlaylists(database: second)
+            .singleWhere((p) => p.playlistId == initial.playlistId)
+            .videos
+            .first
+            .videoId,
+        repeated.videoId);
+    expect(
+        await api.replaceLocalMusicRecording(match,
+            database: db, isCurrent: () => true),
+        isFalse);
+  });
 
   test('moving one copy persists its ID and preserves the resume target',
       () async {

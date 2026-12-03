@@ -55,6 +55,21 @@ const _playlist = Playlist(
     videoCount: 2,
     videos: [_first, _second]);
 
+class _SkippedSongPlayer extends TestPlayerCubit {
+  _SkippedSongPlayer(super.initialState, super.settings);
+
+  void markSecondOccurrenceSkipped() =>
+      emit(PlayerState.init(_playlist.videos));
+
+  @override
+  bool isSkippedMusicVersionTarget(String occurrenceId, String videoId,
+          {PlaylistReference? playlist}) =>
+      state.videos.isNotEmpty &&
+      playlist == _reference &&
+      occurrenceId == _second.queueEntryId &&
+      videoId == _second.videoId;
+}
+
 class _Playlist extends PlaylistCubit {
   final PlaylistResumeTarget? target;
   bool readyToPlay;
@@ -141,7 +156,7 @@ void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late TestAppCubit app;
   late TestSettingsCubit settings;
-  late TestPlayerCubit player;
+  late _SkippedSongPlayer player;
   late _Downloads downloads;
   _Playlist? playlist;
 
@@ -153,7 +168,7 @@ void main() {
     app.intentDataStreamSubscription =
         const Stream<void>.empty().listen((_) {});
     settings = TestSettingsCubit(SettingsState.init(), app);
-    player = TestPlayerCubit(PlayerState.init(null), settings);
+    player = _SkippedSongPlayer(PlayerState.init(null), settings);
     downloads = _Downloads();
   });
 
@@ -388,6 +403,43 @@ void main() {
     expect(removed, ['occurrence-2']);
     expect(tester.takeException(), isNull);
   });
+
+  for (final tablet in [false, true]) {
+    testWidgets(
+        'the ${tablet ? 'tablet' : 'phone'} finder belongs to the skipped occurrence',
+        (tester) async {
+      player.markSecondOccurrenceSkipped();
+      const screen =
+          PlaylistViewScreen(playlist: _playlist, canDeleteVideos: false);
+      await pump(
+          tester,
+          tablet
+              ? TabletPlaylistInnerView(
+                  canDeleteVideos: false,
+                  openVideo: screen.openVideo,
+                  removeVideoFromPlaylist: (_, __) {})
+              : PlaylistInnerView(
+                  canDeleteVideos: false,
+                  openVideo: screen.openVideo,
+                  removeVideoFromPlaylist: (_, __) {}),
+          size: tablet ? const Size(1024, 500) : const Size(390, 650));
+      final row = find.byKey(
+          ValueKey(tablet ? 'occurrence-2' : 'playlist-entry-occurrence-2'));
+      if (!tablet) await tester.scrollUntilVisible(row, 100);
+      expect(
+          find.descendant(of: row, matching: find.text('Find another version')),
+          findsOneWidget);
+      expect(find.text('Find another version'), findsOneWidget);
+      await tester.tap(find.text('Second occurrence'));
+      await tester.pumpAndSettle();
+      expect(
+          find.descendant(
+              of: find.byType(BottomSheet),
+              matching: find.text('Find another version')),
+          findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('tablet keeps duplicate occurrences independently selectable',
       (tester) async {

@@ -26,6 +26,64 @@ PlaybackFailureReason? musicUploadFailureReasonFor(
     };
 
 extension _MusicUploadRecovery on PlayerCubit {
+  Future<MusicAlternateUploadStatus> _findSkippedMusicVersion(
+      String id, String videoId,
+      {PlaylistReference? playlist,
+      required Future<Video?> Function(List<Video>) choose,
+      required bool Function() isCurrent}) async {
+    const cancelled = MusicAlternateUploadStatus.cancelled;
+    bool target() =>
+        isCurrent() &&
+        isSkippedMusicVersionTarget(id, videoId, playlist: playlist);
+    if (!target() || _sessionTransitionPending) return cancelled;
+    _cancelMusicSelection();
+    final entry = _queueEntry(id) as Video;
+    final request = _musicSelectionRequestRevision;
+    final generation = _videoSwitchGeneration;
+    final proxy = NetworkProxy.instance.revision;
+    bool current() =>
+        target() &&
+        request == _musicSelectionRequestRevision &&
+        generation == _videoSwitchGeneration &&
+        identical(entry, _queueEntry(id)) &&
+        !NetworkProxy.instance.isChanging &&
+        proxy == NetworkProxy.instance.revision;
+    try {
+      final result = await musicCatalogService.findAlternateUploads(entry,
+          isCurrent: current);
+      if (!current()) return cancelled;
+      final choices = switch (result.status) {
+        MusicAlternateUploadStatus.ready when result.automatic != null => [
+            result.automatic!
+          ],
+        MusicAlternateUploadStatus.choose => result.choices,
+        _ => null,
+      };
+      if (choices == null) return result.status;
+      if (choices.isEmpty) return MusicAlternateUploadStatus.exhausted;
+      final choice = await choose(choices);
+      if (!current() ||
+          choice == null ||
+          !choices.any((offered) => identical(offered, choice)) ||
+          choice.playbackConnection?.isAdmitted(db) != true ||
+          !musicVideoAllowed(entry) ||
+          !musicVideoAllowed(choice)) {
+        return cancelled;
+      }
+      final alternate = MusicAlternateUpload(choice,
+              confident: result.status == MusicAlternateUploadStatus.ready)
+          .playbackFor(entry);
+      final played = state.currentQueueId == id
+          ? await _switchMusicUpload(entry, alternate,
+              active: current, position: () => Duration.zero, play: () => true)
+          : await _selectQueueOccurrence(id,
+              alternate: (video: alternate, current: current));
+      return played ? MusicAlternateUploadStatus.ready : cancelled;
+    } catch (error) {
+      return current() ? classifyMusicAlternateFailure(error) : cancelled;
+    }
+  }
+
   void _clearMusicUploadChoice() {
     final staged = _alternateChoice?.staged;
     _alternateChoice = null;
@@ -153,6 +211,7 @@ extension _MusicUploadRecovery on PlayerCubit {
   }) async {
     final route = original.playbackConnection ?? original.backendPlayback;
     if (!active() ||
+        skipAlternateMusicUpload ||
         !PlayerCubit.supportsPlaybackBackup(original) ||
         original.musicMetadata == null ||
         route?.isInstanceFallback == true ||
@@ -162,11 +221,13 @@ extension _MusicUploadRecovery on PlayerCubit {
     }
     final result = await musicCatalogService.prepareAlternateUpload(original,
         expectedServer: expectedServer ?? route?.preferredServer,
-        isCurrent: active);
+        isCurrent: () => active() && !skipAlternateMusicUpload);
     if (!active()) return null;
+    if (skipAlternateMusicUpload) throw error;
     if (result.status == MusicAlternateUploadStatus.ready &&
         result.automatic != null) {
-      return MusicAlternateUpload(result.automatic!).playbackFor(original);
+      return MusicAlternateUpload(result.automatic!, confident: true)
+          .playbackFor(original);
     }
     if (stagedChoice &&
         result.status == MusicAlternateUploadStatus.choose &&
@@ -191,8 +252,13 @@ extension _MusicUploadRecovery on PlayerCubit {
       {required bool Function() isCurrent, Duration? position}) async {
     final before = state.position;
     final selection = _musicSelectionRequestRevision;
+    final traversing = canSkipUnavailablePlaylistOccurrence;
     bool active() =>
         isCurrent() &&
+        (!traversing ||
+            (canSkipUnavailablePlaylistOccurrence &&
+                intendsPlayback &&
+                !playbackInterrupted)) &&
         _currentPlaybackSource(source) &&
         state.isAudio &&
         selection == _musicSelectionRequestRevision &&
@@ -230,6 +296,8 @@ extension _MusicUploadRecovery on PlayerCubit {
       required bool Function() active,
       bool retainOnFailure = false,
       bool stagedChoice = false,
+      bool queueTraversal = false,
+      bool Function()? canFindAlternate,
       BackendPlayback? backendRequest,
       bool Function(Video)? reserveInstanceFallback,
       void Function(DownloadPlaybackSource)? onPrepared,
@@ -308,10 +376,21 @@ extension _MusicUploadRecovery on PlayerCubit {
           }
         }
       }
-      return _alternateAfterFailure(video, error,
-          active: active,
+      bool maySearch() =>
+          active() &&
+          (canFindAlternate?.call() ?? true) &&
+          (!queueTraversal ||
+              (canSkipUnavailablePlaylistOccurrence &&
+                  intendsPlayback &&
+                  !playbackInterrupted &&
+                  !skipAlternateMusicUpload));
+      if (!maySearch()) rethrow;
+      final alternate = await _alternateAfterFailure(video, error,
+          active: maySearch,
           stagedChoice: stagedChoice,
           expectedServer: attempt?.preferredServer);
+      if (alternate == null && active()) rethrow;
+      return alternate;
     }
   }
 }

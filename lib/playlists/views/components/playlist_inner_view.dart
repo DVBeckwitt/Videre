@@ -9,6 +9,7 @@ import 'package:clipious/utils/views/components/placeholders.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 
 import '../../../globals.dart';
+import '../../../music/views/components/music_alternate_upload_button.dart';
 import '../../states/playlist.dart';
 import 'flow_playlist_header.dart';
 import 'playlist_playback_actions.dart';
@@ -55,28 +56,43 @@ class PlaylistInnerView extends StatelessWidget {
               key: ValueKey('playlist-entry-$entryId'),
               selected: playing,
               label: playing ? locals.musicNowPlaying : null,
-              child: CompactVideo(
-                key: ValueKey(entryId),
-                video: video,
-                highlighted: playing,
-                onTap: !cubit.canPlayEntries ||
-                        video.filtered ||
-                        video.isUpcoming == true
-                    ? null
-                    : () => openVideo(context, video),
-                onLongPress: () => showPlaylistEntryActions(context, video,
-                    onRemove: canDeleteVideos
-                        ? () async => removeVideoFromPlaylist(context, video)
-                        : null),
-                trailing: [
-                  PlaylistEntryMenu(
-                    video: video,
-                    onRemove: canDeleteVideos
-                        ? () async => removeVideoFromPlaylist(context, video)
-                        : null,
-                  ),
-                ],
-              ),
+              child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    CompactVideo(
+                      key: ValueKey(entryId),
+                      video: video,
+                      highlighted: playing,
+                      onTap: !cubit.canPlayEntries ||
+                              video.filtered ||
+                              video.isUpcoming == true
+                          ? null
+                          : () => openVideo(context, video),
+                      onLongPress: () => showPlaylistEntryActions(
+                          context, video,
+                          onRemove: canDeleteVideos
+                              ? () async =>
+                                  removeVideoFromPlaylist(context, video)
+                              : null),
+                      trailing: [
+                        PlaylistEntryMenu(
+                          video: video,
+                          onRemove: canDeleteVideos
+                              ? () async =>
+                                  removeVideoFromPlaylist(context, video)
+                              : null,
+                        ),
+                      ],
+                    ),
+                    if (cubit.reference case final source?
+                        when cubit.canPlayEntries &&
+                            !video.filtered &&
+                            video.isUpcoming != true)
+                      SkippedMusicVersionButton(
+                          occurrenceId: entryId,
+                          videoId: video.videoId,
+                          playlist: source)
+                  ]),
             );
           },
         ),

@@ -55,6 +55,7 @@ class _Player extends Cubit<PlayerState>
       PlaylistLoadSession? playlistLoader,
       bool fromMusic = false,
       bool songTap = false,
+      bool skipUnavailableOnStart = true,
       bool collectionDetail = false}) async {
     source = reference;
     queue = entries;

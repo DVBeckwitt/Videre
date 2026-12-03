@@ -43,11 +43,7 @@ class MusicPlaylistResume extends StatelessWidget {
                 ? const SizedBox.shrink()
                 : Text(locals.playlistResumeUnavailable);
           }
-          final position = target.missing || checkpoint.completed
-              ? Duration.zero
-              : database
-                  .getVideoPlaybackProgress(target.video.videoId)
-                  .resumePosition(durationSeconds: target.video.lengthSeconds);
+          final position = progress.resumePosition(checkpoint, target);
           return Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               mainAxisSize: MainAxisSize.min,

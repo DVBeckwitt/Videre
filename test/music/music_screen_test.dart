@@ -44,6 +44,7 @@ import 'package:clipious/music/views/components/music_playlist_recommendation_to
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
+import 'package:clipious/music/views/components/music_alternate_upload_button.dart';
 import 'package:clipious/music/views/components/music_collection_sort_menu.dart';
 import 'package:clipious/player/models/named_music_queue.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
@@ -662,6 +663,7 @@ class _Player extends TestPlayerCubit {
       bool? audio,
       bool? playing,
       bool shuffleOnce = false,
+      bool skipUnavailableOnStart = true,
       PlaylistLoadSession? playlistLoader,
       bool fromMusic = false,
       bool songTap = false,
@@ -4846,6 +4848,14 @@ void main() {
     expect(find.text(duplicate.title), findsNWidgets(2));
     final early = find.byKey(const ValueKey('music-song-1-duplicates1'));
     final later = find.byKey(const ValueKey('music-song-3-duplicates1'));
+    final versionActions = [early, later]
+        .map((row) => tester.widget<SkippedMusicVersionButton>(find.descendant(
+            of: row, matching: find.byType(SkippedMusicVersionButton))))
+        .toList();
+    expect(versionActions.map((button) => button.playlist?.playlistId),
+        ['PLpublic', 'PLpublic']);
+    expect(versionActions.map((button) => button.videoId),
+        [duplicate.videoId, duplicate.videoId]);
     expect(
         find.descendant(of: later, matching: find.text('6')), findsOneWidget);
 
@@ -4876,6 +4886,8 @@ void main() {
         [first.videoId, duplicate.videoId, second.videoId, duplicate.videoId]);
     expect(call.videos.map((video) => video.indexId),
         [null, 'early', null, 'late']);
+    expect(versionActions.map((button) => button.occurrenceId),
+        [call.videos[1].queueEntryId, call.videos[3].queueEntryId]);
 
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();

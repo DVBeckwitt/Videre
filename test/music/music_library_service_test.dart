@@ -1,7 +1,9 @@
 import 'dart:convert';
 
 import 'package:clipious/music/models/local_music_track.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_recording_replacement.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_collection.dart';
@@ -39,6 +41,124 @@ void main() {
   });
 
   tearDown(() async => database.close());
+
+  test('matched upload keeps saved title, album, Likes and order on reopen',
+      () async {
+    final factory = newDatabaseFactoryMemory();
+    var store = SembastSqfDb(await factory.openDatabase('matched-recording'));
+    await store.getProfiles();
+    final profile = store.profileId;
+    final other = await store.createProfile('Other listener');
+    var saved = MusicLibraryService.forProfile(store, profile);
+    final otherLibrary = MusicLibraryService.forProfile(store, other.id);
+    const upload = Video(
+        videoId: 'alternate01',
+        isListed: true,
+        lengthSeconds: 181,
+        dashUrl: 'https://media.example/temporary');
+    final match = MusicRecordingReplacement(song.toVideo(), upload);
+    const artist = MusicLibraryEntry(
+        kind: MusicLibraryKind.artist, id: 'channel', title: 'Artist');
+    await saved.save(song);
+    await saved.setSavedSongTitle(song.id, 'My title', isCurrent: () => true);
+    await saved.save(artist);
+    await saved.setSongLiked(song, liked: true);
+    await otherLibrary.save(song);
+    expect(await saved.replaceSongRecording(match, isCurrent: () => false),
+        isFalse);
+    expect(
+        await saved.replaceSongRecording(match, isCurrent: () => true), isTrue);
+    expect(await saved.replaceSongRecording(match, isCurrent: () => true),
+        isFalse);
+    await store.close();
+    store = SembastSqfDb(await factory.openDatabase('matched-recording'));
+    await store.getProfiles();
+    saved = MusicLibraryService.forProfile(store, profile);
+    expect(saved.entries.map((entry) => entry.id), [artist.id, upload.videoId]);
+    final replacement = saved.savedSong(upload.videoId)!;
+    expect(replacement.toVideo().videoId, upload.videoId);
+    expect(replacement.savedTitle, 'My title');
+    expect(replacement.title, song.title);
+    expect(replacement.albumPlaylistId, song.albumPlaylistId);
+    expect(replacement.durationSeconds, 181);
+    expect(saved.likedSongs.single.id, upload.videoId);
+    expect(
+        store.forProfile(profile).getSettings(musicLibrarySettingName)?.value,
+        isNot(contains('temporary')));
+    expect(MusicLibraryService.forProfile(store, other.id).savedSong(song.id),
+        isNotNull);
+    await store.close();
+  });
+
+  test('matched uploads respect source identity and existing saved membership',
+      () async {
+    final account = Server(
+        url: 'https://a.example', id: 'a', profileId: database.profileId);
+    await database.upsertServer(account);
+    final a = WatchVideoAccount.fromServer(account);
+    final b = WatchVideoAccount.fromServer(Server(
+        url: 'https://b.example', id: 'b', profileId: database.profileId));
+    final original = song.toVideo().copyWith(watchSource: a);
+    final upload = original.copyWith(videoId: 'alternate01');
+    final match = MusicRecordingReplacement(original, upload);
+    await library.save(song.restrictedTo(b));
+    expect(await library.replaceSongRecording(match, isCurrent: () => true),
+        isFalse);
+    await library.save(song.restrictedTo(a));
+    await library.setSavedSongTitle(song.id, 'Original name',
+        isCurrent: () => true);
+    await library.save(MusicLibraryEntry.song(upload.copyWith(watchSource: b)));
+    expect(await library.replaceSongRecording(match, isCurrent: () => true),
+        isFalse);
+    await library.save(MusicLibraryEntry.song(upload));
+    await library.setSavedSongTitle(upload.videoId, 'Existing name',
+        isCurrent: () => true);
+    await library.setSongLiked(song.restrictedTo(a), liked: true);
+    expect(await library.replaceSongRecording(match, isCurrent: () => true),
+        isTrue);
+    expect(library.entries.single.displayTitle, 'Existing name');
+    expect(library.likedSongs.single.watchSource, a);
+    expect(library.likedSongs.single.toVideo().canRoutePublicly, isFalse);
+    expect(library.savedSong(song.id), isNull);
+  });
+
+  test('public upload on a backup preserves the failed recording account',
+      () async {
+    final account = Server(
+        url: 'https://library.example',
+        id: 'library',
+        profileId: database.profileId);
+    final backup = Server(
+        url: 'https://backup.example',
+        id: 'backup',
+        profileId: database.profileId);
+    final owner = WatchVideoAccount.fromServer(account);
+    final original = song.toVideo().copyWith(
+        isListed: false, playbackConnection: BackendPlayback(account));
+    final upload = const Video(videoId: 'alternate01', isListed: true)
+        .copyWith(playbackConnection: BackendPlayback(backup));
+    final playback =
+        MusicAlternateUpload(upload, confident: true).playbackFor(original);
+    final tag = playback.playbackSourceId as MusicAlternateUpload;
+    expect(playback.playbackConnection!.server, backup);
+    final match = MusicRecordingReplacement(tag.original!, tag.upload);
+    await library.save(song.restrictedTo(owner));
+    await database
+        .upsertServer(account.copyWith(url: 'https://changed.example'));
+    expect(await library.replaceSongRecording(match, isCurrent: () => true),
+        isFalse);
+    expect(library.savedSong(song.id)!.watchSource, owner);
+    await database.upsertServer(account);
+    expect(await library.replaceSongRecording(match, isCurrent: () => true),
+        isTrue);
+    expect(library.entries.single.watchSource, owner);
+    expect(library.entries.single.toVideo().canRoutePublicly, isFalse);
+    expect(
+        match.matches(
+            song.restrictedTo(WatchVideoAccount.fromServer(backup)).toVideo()),
+        isFalse);
+    expect(match.matches(song.toVideo().copyWith(isListed: true)), isFalse);
+  });
 
   test('playlist hides and Discovery snoozes keep their scope after reopen',
       () async {

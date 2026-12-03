@@ -244,6 +244,12 @@ abstract class MusicCatalogService {
           {required bool Function() isCurrent, Server? expectedServer}) async =>
       const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted);
 
+  /// Explicit request from a skipped playlist row. A user may compare possible
+  /// recordings even when the playlist omitted the original duration.
+  Future<MusicAlternateUploadResult> findAlternateUploads(Video original,
+          {required bool Function() isCurrent}) =>
+      prepareAlternateUpload(original, isCurrent: isCurrent);
+
   /// Loads display details for explicitly selected saved IDs. Reports null
   /// for an unavailable recording and stops on connection-wide failures.
   Future<void> loadSavedSongDetails(Iterable<String> ids,

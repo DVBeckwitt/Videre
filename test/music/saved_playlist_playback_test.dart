@@ -27,6 +27,11 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
   @override
+  bool isSkippedMusicVersionTarget(String occurrenceId, String videoId,
+          {PlaylistReference? playlist}) =>
+      false;
+
+  @override
   Future<void> playPlaylist(List<Video> entries,
       {required PlaylistReference reference,
       int startIndex = 0,
@@ -37,6 +42,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
       PlaylistLoadSession? playlistLoader,
       bool fromMusic = false,
       bool songTap = false,
+      bool skipUnavailableOnStart = true,
       bool collectionDetail = false}) async {
     calls.add((
       videos: entries,

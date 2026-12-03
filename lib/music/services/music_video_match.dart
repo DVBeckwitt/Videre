@@ -1,6 +1,4 @@
 import '../../content_filter/community_filter.dart';
-import '../../content_filter/community_models.dart'
-    show channelIdFromAuthorUrl, normalizeChannelId;
 import '../../globals.dart' show db;
 import '../../utils/video_post_processing.dart' show privateVideoString;
 import '../../videos/models/video.dart';
@@ -106,10 +104,13 @@ class MusicVideoRecording {
   MusicVideoRecording._(
       this.title, this.artist, this._artistNames, this._channelIds, this._song);
 
-  static MusicVideoRecording? fromSong(Video song) {
+  static MusicVideoRecording? fromSong(Video song,
+      {bool allowMissingDuration = false}) {
     final music = song.musicMetadata;
     final seconds = song.lengthSeconds;
-    if (music == null || seconds == null || seconds <= 0) return null;
+    if (music == null || (!allowMissingDuration && (seconds ?? 0) <= 0)) {
+      return null;
+    }
     final artist = music.artist.trim().replaceFirst(_channelSuffix, '').trim();
     if (artist.isEmpty ||
         artist.length > 240 ||
@@ -139,12 +140,15 @@ class MusicVideoRecording {
   bool matches(Video candidate, {required bool fullMetadata}) {
     final label = candidate.title?.trim() ?? '';
     final seconds = candidate.lengthSeconds;
-    if (label.isEmpty ||
+    final originalSeconds = _song.lengthSeconds;
+    if (originalSeconds == null ||
+        originalSeconds <= 0 ||
+        label.isEmpty ||
         (candidate.author ?? '').trim().toLowerCase().endsWith(' - topic') ||
         _audioLabel.hasMatch(label) ||
         (seconds == null
             ? fullMetadata
-            : (seconds - _song.lengthSeconds!).abs() > 2)) {
+            : (seconds - originalSeconds).abs() > 2)) {
       return false;
     }
     final uploader = _artistKey(candidate.author);
@@ -162,8 +166,11 @@ class MusicVideoRecording {
   AudioUploadMatch matchAudio(Video candidate, {required bool fullMetadata}) {
     final label = candidate.title?.trim() ?? '';
     final seconds = candidate.lengthSeconds;
-    final difference =
-        seconds == null ? null : (seconds - _song.lengthSeconds!).abs();
+    final originalSeconds = _song.lengthSeconds;
+    final knownDuration = originalSeconds != null && originalSeconds > 0;
+    final difference = seconds != null && knownDuration
+        ? (seconds - originalSeconds).abs()
+        : null;
     if (candidate.videoId == _song.videoId ||
         candidate.filtered ||
         candidate.filterHide ||
@@ -173,7 +180,8 @@ class MusicVideoRecording {
         label.isEmpty ||
         label.length > 512 ||
         _controls.hasMatch(label) ||
-        (seconds == null ? fullMetadata : seconds <= 0 || difference! > 5)) {
+        (seconds == null ? fullMetadata : seconds <= 0) ||
+        (difference != null && difference > 5)) {
       return AudioUploadMatch.rejected;
     }
 
@@ -214,7 +222,8 @@ class MusicVideoRecording {
     final confirmedMusic = !fullMetadata ||
         candidate.genre?.trim().toLowerCase() == 'music' ||
         music != null;
-    if (artistChannel &&
+    if (knownDuration &&
+        artistChannel &&
         namedUploader &&
         confirmedMusic &&
         (sourceMusic.artistCredits.length <= 1 ||

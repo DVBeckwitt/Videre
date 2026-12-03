@@ -18,6 +18,8 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
+import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/models/music_content_advisory.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/music/views/components/music_audio_quality_button.dart';
@@ -113,6 +115,8 @@ class _RecordingPlayer extends TestPlayerCubit {
   Object? refreshError;
   Completer<void>? refreshGate;
   final unavailableOccurrences = <({int generation, String occurrenceId})>[];
+  bool playlistTraversal = false;
+  bool skipAlternate = false;
   bool interrupted = false;
   int requestedSwitches = 0;
   final recoveryProgress = <Duration>[];
@@ -122,6 +126,14 @@ class _RecordingPlayer extends TestPlayerCubit {
 
   @override
   bool get playbackInterrupted => interrupted || super.playbackInterrupted;
+
+  @override
+  bool get canSkipUnavailablePlaylistOccurrence =>
+      playlistTraversal || super.canSkipUnavailablePlaylistOccurrence;
+
+  @override
+  bool get skipAlternateMusicUpload =>
+      playlistTraversal ? skipAlternate : super.skipAlternateMusicUpload;
 
   @override
   int get backendPlaybackGeneration =>
@@ -1312,7 +1324,7 @@ void main() {
     test('manual Music reconnect retains the native playhead, stalled=$stalled',
         () async {
       await settings.setMusicAutoReconnect(false);
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
+      player.playlistTraversal = true;
       final source = _video('song', preferred).copyWith(
           musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
           queueEntryId: 'song-occurrence');
@@ -1352,7 +1364,7 @@ void main() {
   test('Music reconnect setting leaves initial source fallback intact',
       () async {
     await settings.setMusicAutoReconnect(false);
-    await settings.setSkipUnavailableSongsDuringAutoplay(true);
+    player.playlistTraversal = true;
     final source = _video('song', preferred).copyWith(
         musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
     final native = _NativeAudio()..errors.add(_retryable());
@@ -1383,7 +1395,7 @@ void main() {
       musicCatalogService = catalog;
       addTearDown(() => musicCatalogService = previousCatalog);
       player.emit(player.state.copyWith(isHidden: false));
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
+      player.playlistTraversal = true;
       final source = _video('song', preferred).copyWith(
           queueEntryId: 'song-occurrence',
           backendPlayback: null,
@@ -1409,15 +1421,22 @@ void main() {
       expect(player.refreshCalls, 1);
       expect(native.nativePlaying, isFalse);
       expect(player.unavailableOccurrences, [
-        if (outcome == 'unavailable')
+        if (outcome == 'unavailable' || outcome == 'ambiguous')
           (
             generation: player.backendPlaybackGeneration,
             occurrenceId: 'song-occurrence'
           ),
       ]);
-      expect(audio.state.error, outcome == 'unavailable' ? isNull : isNotNull);
+      expect(
+          audio.state.error,
+          outcome == 'unavailable' || outcome == 'ambiguous'
+              ? isNull
+              : isNotNull);
       expect(catalog.originals, [
-        if (outcome != 'outage' && outcome != 'unauthorized') source,
+        if (outcome != 'outage' &&
+            outcome != 'unauthorized' &&
+            outcome != 'paused')
+          source,
       ]);
       if (outcome == 'cooldown') {
         expect(player.events.last.value, PlaybackFailureReason.rateLimited);
@@ -2426,6 +2445,126 @@ void main() {
     });
   }
 
+  for (final skip in [false, true]) {
+    test(
+        'an unplayable Music decoder exhausts renditions before playlist recovery, skip=$skip',
+        () async {
+      player
+        ..playlistTraversal = true
+        ..skipAlternate = skip;
+      await settings.setMusicAutoReconnect(false);
+      player.emit(player.state.copyWith(isHidden: false));
+      final previousCatalog = musicCatalogService;
+      final catalog = _MissingMusicCatalog();
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previousCatalog);
+      final native = _NativeAudio();
+      final source = _video('song', preferred).copyWith(
+          queueEntryId: 'playlist-occurrence',
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+          adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
+      final audio = create(native, video: source);
+      await audio.playVideo(false, startAt: const Duration(seconds: 21));
+      final unsupported =
+          PlayerException(1, 'Renderer error', 0, renditionUnplayable: true);
+      audio.onPlaybackError(unsupported);
+      await _flush();
+      expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path),
+          ['/audio', '/song.mp4']);
+      expect(native.sourcePositions, everyElement(const Duration(seconds: 21)));
+      expect(catalog.originals, isEmpty);
+      expect(player.unavailableOccurrences, isEmpty);
+
+      audio.onPlaybackError(unsupported);
+      await _flush();
+      expect(catalog.originals, [if (!skip) source]);
+      expect(player.unavailableOccurrences.single.occurrenceId,
+          'playlist-occurrence');
+      expect(native.nativePlaying, isFalse);
+      expect(retryService.instanceFallbackCalls, 0);
+    });
+  }
+
+  test(
+      'a terminal Music error between native ready and source setup is handled once',
+      () async {
+    final native = _NativeAudio()..speedGate = Completer<void>();
+    player
+      ..playlistTraversal = true
+      ..skipAlternate = true;
+    final audio = create(native,
+        video: _video('song', preferred).copyWith(
+            queueEntryId: 'ready-then-failed',
+            musicMetadata:
+                const MusicMetadata(title: 'Song', artist: 'Artist')));
+    final loading = audio.playVideo(false);
+    await _flush();
+    expect(native.sources, hasLength(1));
+    expect(native.playCalls, 0);
+    final error =
+        PlayerException(1, 'Renderer error', 0, renditionUnplayable: true);
+    audio.onPlaybackError(error);
+    audio.onPlaybackError(error);
+    native.speedGate!.complete();
+    await loading;
+    await _flush();
+    expect(native.sources, hasLength(1));
+    expect(native.playCalls, 0);
+    expect(
+        player.unavailableOccurrences.single.occurrenceId, 'ready-then-failed');
+  });
+
+  test(
+      'a playlist song offering no renditions uses the selected failure policy',
+      () async {
+    player
+      ..playlistTraversal = true
+      ..skipAlternate = true;
+    final source = _video('no-streams', preferred).copyWith(
+        queueEntryId: 'no-renditions',
+        formatStreams: [],
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final native = _NativeAudio();
+    await create(native, video: source).playVideo(false);
+    expect(native.sources, isEmpty);
+    expect(player.unavailableOccurrences.single.occurrenceId, 'no-renditions');
+  });
+
+  test(
+      'matched membership waits for advancing native playback after readiness and seek',
+      () async {
+    player.emit(player.state.copyWith(isHidden: false));
+    final original = _video('original001', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final upload = _video('another0001', preferred).copyWith(
+        playbackConnection: BackendPlayback(preferred),
+        adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
+    final playback =
+        MusicAlternateUpload(upload, confident: true).playbackFor(original);
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await library.save(MusicLibraryEntry.song(original));
+    final native = _NativeAudio();
+    final audio = create(native, video: playback);
+    await audio.playVideo(false);
+    audio.onStateStreamChange(
+        native_audio.PlayerState(true, ProcessingState.ready));
+    Future<void> sample(int seconds, int position) async {
+      native.progressSamples.add(_progress(seconds, position));
+      await audio.checkForStalledPlayback();
+      await _flush();
+    }
+
+    await sample(0, 5);
+    await sample(2, 5);
+    expect(library.savedSong(original.videoId), isNotNull);
+    audio.seek(const Duration(seconds: 20));
+    await sample(4, 20);
+    expect(library.savedSong(original.videoId), isNotNull);
+    await sample(6, 22);
+    expect(library.savedSong(upload.videoId), isNotNull);
+    expect(library.savedSong(original.videoId), isNull);
+  });
+
   test('alternate upload label follows a delayed native ready event', () async {
     player.emit(player.state.copyWith(isHidden: false));
     final original = _video('original001', preferred).copyWith(
@@ -3092,6 +3231,27 @@ void main() {
     expect(native.nativePlaying, isTrue);
     expect(retryService.metadataCalls, 0);
     expect(player.refreshCalls, 0);
+  });
+
+  test(
+      'an active playlist skips a deleted pinned Music download without a lookup',
+      () async {
+    player.playlistTraversal = true;
+    final previousCatalog = musicCatalogService;
+    final catalog = _MissingMusicCatalog();
+    musicCatalogService = catalog;
+    addTearDown(() => musicCatalogService = previousCatalog);
+    final native = _NativeAudio();
+    final entry = _video('saved-song', preferred).copyWith(
+        queueEntryId: 'missing-file',
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+        explicitMusicDownload: 'a' * 64);
+    await create(native, video: entry).playVideo(false);
+    expect(player.unavailableOccurrences.single.occurrenceId, 'missing-file');
+    expect(catalog.originals, isEmpty);
+    expect(native.sources, isEmpty);
+    expect(player.refreshCalls, 0);
+    expect(retryService.metadataCalls, 0);
   });
 
   for (final offline in [false, true]) {

@@ -5,6 +5,11 @@ import '../../music/services/local_music_library.dart';
 import '../../videos/models/ided_video.dart';
 import '../../videos/models/music_metadata.dart';
 
+/// The saved file or catalog entry for this occurrence is missing or changed.
+class UnavailableLocalMusicSource extends StateError {
+  UnavailableLocalMusicSource(super.message);
+}
+
 /// Reserved even when a library is disabled or a document is gone. A stale
 /// device ID must never fall through to download storage or an Invidious call.
 bool isLocalMusicPlaybackId(String? id) => id?.startsWith('device:') == true;

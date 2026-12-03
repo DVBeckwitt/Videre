@@ -256,8 +256,10 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     }
     if (!current()) return MusicPreparationStatus.deferred;
     if (entry.downloadPlaybackOnly) return MusicPreparationStatus.failed;
+    final prepared =
+        _admitsPreparedSource(entry, song.source) ? song.source : null;
     final standby =
-        player.isMusicStandbyBuffered?.call(song.source ?? entry) == true;
+        player.isMusicStandbyBuffered?.call(prepared ?? entry) == true;
     final owner = musicCacheOwnerDescriptor(selected);
     if (owner == null) return MusicPreparationStatus.deferred;
     final ownerId = cachedMusicOwner(selected);
@@ -274,7 +276,6 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       _admitCached(song, entry, selected, explicit);
       return MusicPreparationStatus.offline;
     }
-    final prepared = song.source;
     final known = prepared is Video && CachedMusicPlayback.of(prepared) == null
         ? prepared
         : entry;
@@ -385,7 +386,9 @@ extension _RollingMusic on _AdjacentMusicPreparation {
                 source.playbackSourceId is MusicAlternateUpload) {
           rethrow;
         }
+        if (!_findAlternates) return MusicPreparationStatus.failed;
         bool current() =>
+            _findAlternates &&
             _mayWarm(token) &&
             identical(db, database) &&
             activity.isCurrentPrimary() &&
@@ -406,7 +409,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
             upload == null) {
           return MusicPreparationStatus.failed;
         }
-        final replacement = MusicAlternateUpload(upload).playbackFor(entry);
+        final replacement =
+            MusicAlternateUpload(upload, confident: true).playbackFor(entry);
         song.preparedOpening = null;
         song.source = replacement;
         return await _warmSource(song, replacement, token);

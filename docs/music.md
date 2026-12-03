@@ -315,9 +315,19 @@ The player shows **Playing another upload** when it switches and uses that
 upload's SponsorBlock timings. If Videre finds plausible versions and cannot
 identify the recording confidently, use **Choose another version**.
 
-In YT Music settings, **Skip unavailable songs during autoplay** lets a queue
-advance after recovery fails for one song. A direct tap keeps its Retry action.
-If the instance is down or asks Videre to wait, the queue waits with it.
+Under **Settings → YT Music → Queue & controls → When a song can’t play**,
+the default is **Find and play another version**. Videre looks for a matching
+recording and plays it when the match is confident. If it can’t find one, the
+queue moves on. Choose **Skip to the next song** to skip without searching.
+Profiles that had **Skip unavailable songs during autoplay** enabled start
+with **Skip to the next song** selected.
+Return to a skipped song and choose **Find another version** to search for
+that song yourself. If the instance is down or asks Videre to wait, the queue
+waits with it.
+
+After a confident replacement plays, Videre remembers that version for the
+saved song or playlist in your profile. Read-only playlists keep their
+server-provided order and use the saved version locally.
 
 In **Queue**, choose **Prepare upcoming songs** to check the upcoming window.
 If a song fails, open its row menu and choose **Retry preparation**.

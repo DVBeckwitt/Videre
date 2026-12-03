@@ -2473,9 +2473,9 @@ class _MusicQueueState extends State<MusicQueue> {
   final _selectFocus = FocusNode();
   final _closeSelectionFocus = FocusNode();
   final _scrollPointers = <int>{};
-  ({_QueueOwner owner, String id, int index, double extent})? _activeRow;
+  ({_QueueOwner owner, String id, double top, double extent})? _activeRow;
   String? _foundId;
-  (int, double)? _foundRow;
+  (double, double)? _foundRow;
   _QueueFollow? _pendingFollow;
   bool _followScheduled = false;
   ({
@@ -2602,11 +2602,11 @@ class _MusicQueueState extends State<MusicQueue> {
       ];
 
   void _followActiveRow(
-      _QueueOwner owner, String? id, int index, double extent) {
+      _QueueOwner owner, String? id, double top, double extent) {
     final previous = _activeRow;
-    _activeRow = id == null || index < 0
+    _activeRow = id == null || top < 0
         ? null
-        : (owner: owner, id: id, index: index, extent: extent);
+        : (owner: owner, id: id, top: top, extent: extent);
     // An explicit reveal takes priority over automatic playhead following.
     if (_pendingFollow != _QueueFollow.find) {
       if (_activeRow == null) {
@@ -2639,7 +2639,7 @@ class _MusicQueueState extends State<MusicQueue> {
           ? _foundRow
           : activeRow == null
               ? null
-              : (activeRow.index, activeRow.extent);
+              : (activeRow.top, activeRow.extent);
       if (follow == null || row == null) return;
       final position = _scroll.position;
       // A pointer can be holding a row without moving the ScrollPosition.
@@ -2648,8 +2648,7 @@ class _MusicQueueState extends State<MusicQueue> {
         return;
       }
       _pendingFollow = null;
-      final (index, extent) = row;
-      final rowTop = index * extent;
+      final (rowTop, extent) = row;
       if (follow == _QueueFollow.reveal &&
           rowTop >= position.pixels &&
           rowTop + extent <= position.pixels + position.viewportDimension) {
@@ -2777,12 +2776,26 @@ class _MusicQueueState extends State<MusicQueue> {
             scaler.scale(text.bodyMedium?.fontSize ?? 14) * 1.45 +
             24);
     final foundIndex = _foundId == null ? -1 : order.indexOf(_foundId!);
-    _foundRow = foundIndex < 0 ? null : (foundIndex, extent);
+    final expanded = {
+      if (_selection == null)
+        for (final (index, id) in order.indexed)
+          if (player.isMusicQueueOccurrenceUnavailable(id) &&
+              player.isSkippedMusicVersionTarget(id, rowsById[id]!.videoId))
+            index,
+    };
+    final actionHeight = math.max(48.0, scaler.scale(14) * 1.45 + 20);
+    double rowHeight(int index) =>
+        extent + (expanded.contains(index) ? actionHeight : 0);
+    double rowTop(int index) =>
+        index * extent +
+        expanded.where((row) => row < index).length * actionHeight;
+    _foundRow =
+        foundIndex < 0 ? null : (rowTop(foundIndex), rowHeight(foundIndex));
     if (_foundRow == null) {
       _foundId = null;
       if (_pendingFollow == _QueueFollow.find) _pendingFollow = null;
     }
-    _followActiveRow(owner, currentId, active, extent);
+    _followActiveRow(owner, currentId, rowTop(active), rowHeight(active));
     // An occurrence ID can be reused after removal within the same queue.
     final selection = _selection
       ?..removeWhere((id, entry) => !identical(rowsById[id], entry));
@@ -3088,7 +3101,9 @@ class _MusicQueueState extends State<MusicQueue> {
       buildDefaultDragHandles: false,
       physics: dismiss == null ? null : const AlwaysScrollableScrollPhysics(),
       scrollController: _scroll,
-      itemExtent: extent,
+      itemExtent: expanded.isEmpty ? extent : null,
+      itemExtentBuilder:
+          expanded.isEmpty ? null : (index, _) => rowHeight(index),
       footer: hasDevice ? null : const PlaylistLoadingNotice(),
       padding: const EdgeInsets.fromLTRB(8, 0, 8, 12),
       itemCount: videos.length,
@@ -3408,12 +3423,24 @@ class _MusicQueueState extends State<MusicQueue> {
             );
             // Hold a row to select it, then choose Remove selected. Horizontal
             // navigation must never remove a queue occurrence.
+            final row = expanded.contains(index) && video != null
+                ? Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                        Expanded(child: tile),
+                        Padding(
+                            padding:
+                                const EdgeInsetsDirectional.only(start: 16),
+                            child: SkippedMusicVersionButton(
+                                occurrenceId: id, videoId: video.videoId)),
+                      ])
+                : tile;
             return found
                 ? Semantics(
                     label: locals.musicQueueFoundSong,
                     liveRegion: true,
-                    child: tile)
-                : tile;
+                    child: row)
+                : row;
           },
         );
       },

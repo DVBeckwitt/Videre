@@ -548,6 +548,64 @@ void main() {
       },
     );
 
+    test('manual search uses sparse playlist labels on their owning account',
+        () async {
+      await setMusicSource();
+      final original = Video(
+          videoId: _songId,
+          title: 'Test song',
+          author: 'Test artist',
+          authorId: _channelId,
+          watchSource: WatchVideoAccount.fromServer(musicBackup));
+      final other = _discoveryId(2);
+      final right = candidate(alternate, host: musicBackup.url);
+      respond = (req) async {
+        if (req.url.path.endsWith('/search')) {
+          expect(req.url.queryParameters['q'], 'Test artist Test song');
+          return _json([right, candidate(other)], req);
+        }
+        return _json(
+            req.url.path.endsWith(alternate)
+                ? right
+                : {
+                    ...right,
+                    'videoId': other,
+                    'title': 'A different recording'
+                  },
+            req);
+      };
+      final automatic = await catalog.prepareAlternateUpload(
+          original.copyWith(
+              musicMetadata: const MusicMetadata(
+                  title: 'Test song', artist: 'Test artist')),
+          isCurrent: () => true);
+      expect(automatic.status, MusicAlternateUploadStatus.exhausted);
+      final idOnly = await catalog.findAlternateUploads(
+          original.copyWith(title: _songId),
+          isCurrent: () => true);
+      expect(idOnly.status, MusicAlternateUploadStatus.exhausted);
+      expect(requests, isEmpty);
+
+      final manual =
+          await catalog.findAlternateUploads(original, isCurrent: () => true);
+      expect(manual.status, MusicAlternateUploadStatus.choose);
+      expect(manual.automatic, isNull);
+      expect(manual.choices.map((upload) => upload.videoId), [alternate]);
+      expect(requests.map((req) => req.url.path), [
+        '/api/v1/search',
+        '/api/v1/videos/$alternate',
+        '/api/v1/videos/$other',
+      ]);
+      expect(
+          requests.map((req) => req.url.origin), everyElement(musicBackup.url));
+
+      await db.deleteServerById(musicBackup);
+      final removed =
+          await catalog.findAlternateUploads(original, isCurrent: () => true);
+      expect(removed.status, MusicAlternateUploadStatus.cancelled);
+      expect(requests, hasLength(3));
+    });
+
     test(
       'bounds ambiguous detail checks and offers only playable choices',
       () async {

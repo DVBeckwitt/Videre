@@ -85,6 +85,22 @@ class _ManualMusicDecoder {
       }
       final route = plan.playbackRoute;
       bool admitted() => active() && _routeIsCurrent(route);
+      if (!admitted()) return false;
+      if (plan.sources.isEmpty &&
+          entry is Video &&
+          entry.musicMetadata != null &&
+          !owner._requiresLocalSource(entry) &&
+          !entry.downloadPlaybackOnly) {
+        if (blockedMediaOrigin) {
+          terminalSourceFailure = const ManualMusicSourceFailure(
+              _NoAdmittedAudioOrigin(),
+              reason: PlaybackFailureReason.separateMediaHost);
+        } else {
+          exhaustedSourceFailure =
+              const ManualMusicSourceFailure(NoPlayableMusicRendition());
+        }
+        return false;
+      }
       final provider = providerMusicTrackForPlayback(entry.videoId);
       if (provider != null) {
         providerCanSeek =
@@ -122,10 +138,11 @@ class _ManualMusicDecoder {
           final alternate =
               entry is Video && entry.playbackSourceId is MusicAlternateUpload;
           final missingMusicRendition = openingSource &&
-              _remoteAudioSource(plan.sources[index]) &&
               entry is Video &&
               entry.musicMetadata != null &&
-              error.uploadUnavailable;
+              (error.renditionUnplayable ||
+                  error.uploadUnavailable &&
+                      _remoteAudioSource(plan.sources[index]));
           if (!admitted()) return false;
           if (!missingMusicRendition &&
               !error.backendRetryable &&

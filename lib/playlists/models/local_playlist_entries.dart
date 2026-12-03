@@ -82,13 +82,22 @@ Playlist normalizeLocalPlaylistEntries(Playlist playlist) {
 
 /// Match the current key or the key saved before a legacy row was migrated.
 bool matchesLocalPlaylistEntryKey(
-    String playlistId, Video candidate, String videoId, String? queueKey) {
-  if (candidate.videoId != videoId || queueKey == null) return false;
+    String playlistId, Video candidate, String videoId, String? queueKey,
+    {bool followReplacedRecording = false}) {
+  if (queueKey == null ||
+      candidate.videoId != videoId && !followReplacedRecording) {
+    return false;
+  }
   if ((candidate.queueEntryId ?? playlistSourceEntryId(candidate)) ==
       queueKey) {
     return true;
   }
   final id = candidate.indexId;
+  if (followReplacedRecording &&
+      id != null &&
+      playlistSourceEntryId(Video(videoId: videoId, indexId: id)) == queueKey) {
+    return true;
+  }
   return id != null &&
       _migratedEntryId.hasMatch(id) &&
       queueKey.startsWith('playlist:') &&

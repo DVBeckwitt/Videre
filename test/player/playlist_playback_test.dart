@@ -9,8 +9,11 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/models/device_playlist_track.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/song_transition.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_playlist_versions.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
@@ -22,9 +25,12 @@ import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_load_session.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
+import 'package:clipious/playlists/states/playlist.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
@@ -45,6 +51,7 @@ class _MetadataService extends Service {
   final musicRequests = <String>[];
   final playlistRequests = <int>[];
   final playlistPages = <int, Playlist>{};
+  final unavailableAttempts = <String, int>{};
   String? heldVideoId;
   Completer<Video>? heldMetadata;
   Completer<void>? heldRequested;
@@ -82,11 +89,30 @@ class _MetadataService extends Service {
       heldRequested?.complete();
       return heldMetadata!.future;
     }
+    final remaining = unavailableAttempts[videoId] ?? 0;
+    if (remaining > 0) {
+      unavailableAttempts[videoId] = remaining - 1;
+      throw InvidiousServiceError('Video unavailable',
+          statusCode: 404, errorCode: 'Video unavailable');
+    }
     return Video(
         videoId: videoId,
         lengthSeconds: 100,
         formatStreams: [],
         adaptiveFormats: []);
+  }
+}
+
+class _AlternateCatalog extends MusicCatalogService {
+  final requests = <String>[];
+  MusicAlternateUploadResult result =
+      const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted);
+
+  @override
+  Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
+      {required bool Function() isCurrent, Server? expectedServer}) async {
+    requests.add(original.videoId);
+    return result;
   }
 }
 
@@ -220,6 +246,76 @@ void main() {
     final checkpoint =
         PlaylistProgressService.forProfile(db, db.profileId).get(reference)!;
     expect(checkpoint.resolve(player.state.videos)!.index, 1);
+  });
+
+  test('Music playlist Play All and late pages use the saved upload', () async {
+    const source = Video(
+        videoId: 'original001',
+        musicMetadata: MusicMetadata(title: 'Recording', artist: 'Artist'),
+        isListed: true,
+        index: 0);
+    final match = source.copyWith(videoId: 'matched0001');
+    await MusicPlaylistVersions(db).remember(reference, source, match,
+        playedId: source.videoId, isCurrent: () => true);
+    await player.playPlaylist([source], reference: reference, fromMusic: true);
+    expect(metadata.musicRequests, contains(match.videoId));
+    expect(metadata.musicRequests, isNot(contains(source.videoId)));
+    final duplicate =
+        assignPlaylistEntryIds([source.copyWith(index: 4, indexId: 'later')])
+            .single;
+    // The second duplicate arrives independently from the upstream list.
+    player.appendPlaylistVideos([source, duplicate],
+        reference: reference, generation: player.playlistGeneration);
+    expect(player.state.videos.map((v) => v.videoId),
+        [match.videoId, match.videoId]);
+    expect(player.state.videos.last.queueEntryId, duplicate.queueEntryId);
+  });
+
+  test('a matched recording resumes at the played duplicate and its time',
+      () async {
+    const song = Video(
+        videoId: 'original001',
+        musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'),
+        isListed: true);
+    final songs = [
+      song.copyWith(indexId: 'first'),
+      song.copyWith(indexId: 'second'),
+    ];
+    final match = song.copyWith(videoId: 'matched0001', lengthSeconds: 100);
+    await MusicPlaylistVersions(db).remember(reference, song, match,
+        playedId: song.videoId, isCurrent: () => true);
+    await player.playPlaylist(songs,
+        reference: reference, startIndex: 1, fromMusic: true);
+    expect(player.state.currentlyPlaying?.videoId, match.videoId);
+    await player.saveProgress(37);
+    final progress = PlaylistProgressService.forProfile(db, db.profileId);
+    final saved = progress.get(reference);
+    expect(saved, isNotNull);
+    expect(saved!.videoId, song.videoId);
+    expect(saved.resolve(songs)!.index, 1);
+    expect(db.getVideoPlaybackProgress(match.videoId).resumePosition(),
+        const Duration(seconds: 37));
+    final playlist = Playlist(
+        playlistId: reference.playlistId,
+        title: 'Playlist',
+        author: '',
+        isListed: true,
+        videoCount: songs.length,
+        videos: [
+          for (final row in songs)
+            row.copyWith(musicMetadata: null, genre: 'Music')
+        ]);
+    final reopened = PlaylistCubit(PlaylistState(playlist: playlist), player);
+    addTearDown(reopened.close);
+    await reopened.loader.ready;
+    await Future<void>.delayed(Duration.zero);
+    expect(reopened.resumeTarget?.index, 1);
+    expect(reopened.resumePosition, const Duration(seconds: 37));
+    final request = await reopened.playbackRequest(resume: true);
+    expect(request?.startIndex, 1);
+    expect(request?.startAt, const Duration(seconds: 37));
+    await progress.removeForVideo(match.videoId);
+    expect(progress.get(reference), isNull);
   });
 
   test('a repeated upload selects its requested occurrence', () async {
@@ -897,6 +993,291 @@ void main() {
     expect(metadata.musicRequests, ['last']);
     expect(player.state.playedVideos, ['song', 'ordinary-copy']);
     expect(player.state.playQueue, isEmpty);
+  });
+
+  group('Watch playlist Listen', () {
+    late _AlternateCatalog alternates;
+
+    Future<PlaylistCubit> openPlaylist(String genre) async {
+      final playlist = Playlist(
+          playlistId: reference.playlistId,
+          title: 'Playlist',
+          author: 'Owner',
+          videoCount: 2,
+          isListed: true,
+          videos: [
+            for (final (index, id) in ['missing0001', 'working0001'].indexed)
+              Video(
+                  videoId: id,
+                  index: index,
+                  title: 'Title $index',
+                  author: 'Recording artist',
+                  genre: genre,
+                  lengthSeconds: 100,
+                  isListed: true),
+          ]);
+      final cubit = PlaylistCubit(PlaylistState(playlist: playlist), player);
+      addTearDown(cubit.close);
+      await cubit.loader.ready;
+      await Future<void>.delayed(Duration.zero);
+      return cubit;
+    }
+
+    setUp(() async {
+      final previous = musicCatalogService;
+      musicCatalogService = alternates = _AlternateCatalog();
+      addTearDown(() => musicCatalogService = previous);
+      await settings.setRepeatMode(PlayerRepeat.repeatOne);
+      metadata.unavailableAttempts['missing0001'] = 1;
+    });
+
+    test('advances a confirmed missing song while preserving the playlist',
+        () async {
+      final cubit = await openPlaylist('Music');
+      final occurrences = cubit.loader.videos.map(playbackQueueId).toList();
+      expect(cubit.loader.videos.first.musicMetadata, isNull);
+      await cubit.play(true);
+      if (player.state.currentQueueId != occurrences.last) {
+        await player.stream
+            .firstWhere((state) => state.currentQueueId == occurrences.last)
+            .timeout(const Duration(seconds: 2));
+      }
+      expect(player.state.isAudio, isTrue);
+      expect(player.state.videos.map(playbackQueueId), occurrences);
+      expect(
+          player.isMusicQueueOccurrenceUnavailable(occurrences.first), isTrue);
+      expect(alternates.requests, ['missing0001']);
+      expect(metadata.musicRequests, ['missing0001', 'working0001']);
+    });
+
+    for (final action in [
+      'individual Listen',
+      'Watch Play',
+      'podcast Listen'
+    ]) {
+      test('$action keeps the failed selection available for Retry', () async {
+        final cubit = await openPlaylist(
+            action == 'podcast Listen' ? 'Education' : 'Music');
+        final first = cubit.loader.videos.first;
+        switch (action) {
+          case 'individual Listen':
+            await cubit.playEntry(first, audio: true);
+          case 'Watch Play':
+            await cubit.play(null);
+          case 'podcast Listen':
+            await cubit.play(true);
+        }
+        expect(player.state.currentQueueId, playbackQueueId(first));
+        expect(player.state.mediaEvent.state, MediaState.error);
+        expect(player.state.playQueue,
+            [playbackQueueId(cubit.loader.videos.last)]);
+        expect(
+            [...metadata.requests, ...metadata.musicRequests], ['missing0001']);
+        if (action != 'individual Listen') {
+          expect(alternates.requests, isEmpty);
+          expect(player.state.currentlyPlaying?.musicMetadata, isNull);
+        }
+      });
+    }
+  });
+
+  group('unavailable songs in a Music playlist', () {
+    late _AlternateCatalog alternates;
+    List<Video> songs(List<String> ids) => assignPlaylistEntryIds([
+          for (final (index, id) in ids.indexed)
+            Video(
+                videoId: id,
+                title: id,
+                isListed: true,
+                index: index,
+                musicMetadata: MusicMetadata(title: id, artist: 'Artist')),
+        ]);
+
+    Future<void> until(bool Function(PlayerState) matches) async {
+      if (!matches(player.state)) {
+        await player.stream
+            .firstWhere(matches)
+            .timeout(const Duration(seconds: 2));
+      }
+    }
+
+    setUp(() {
+      final previous = musicCatalogService;
+      musicCatalogService = alternates = _AlternateCatalog();
+      addTearDown(() => musicCatalogService = previous);
+    });
+
+    test(
+        'Play all can reach a good row after five missing songs with repeat one',
+        () async {
+      await settings.setRepeatMode(PlayerRepeat.repeatOne);
+      final rows = songs([
+        for (var i = 1; i <= 5; i++) 'missing0000$i',
+        'playable001',
+      ]);
+      for (final row in rows.take(5)) {
+        metadata.unavailableAttempts[row.videoId] = 1;
+      }
+      await player.playPlaylist(rows,
+          reference: reference, fromMusic: true, audio: true);
+      await until(
+          (state) => state.currentQueueId == playbackQueueId(rows.last));
+      expect(metadata.musicRequests, rows.map((row) => row.videoId));
+      expect(alternates.requests, rows.take(5).map((row) => row.videoId));
+      expect(
+          player.state.videos.map(playbackQueueId), rows.map(playbackQueueId));
+      expect(settings.state.playerRepeatMode, PlayerRepeat.repeatOne);
+    });
+
+    test('repeat all tries each unavailable occurrence once and leaves Retry',
+        () async {
+      await settings.setRepeatMode(PlayerRepeat.repeatAll);
+      final rows = songs(['a', 'b', 'a']);
+      metadata.unavailableAttempts.addAll({'a': 2, 'b': 1});
+      await player.playPlaylist(rows,
+          reference: reference, fromMusic: true, audio: true);
+      final last = playbackQueueId(rows.last);
+      await until((state) =>
+          state.currentQueueId == last &&
+          state.mediaEvent.state == MediaState.error);
+      expect(metadata.musicRequests, ['a', 'b', 'a']);
+      expect(player.state.isPlaying, isFalse);
+      expect(
+          player.state.videos.map(playbackQueueId), rows.map(playbackQueueId));
+      expect(
+          rows.every((row) =>
+              player.isMusicQueueOccurrenceUnavailable(playbackQueueId(row))),
+          isTrue);
+    });
+
+    test('skip mode advances immediately without searching for a replacement',
+        () async {
+      await settings
+          .setMusicUnavailableSongAction(MusicUnavailableSongAction.skip);
+      final rows = songs(['a', 'good']);
+      metadata.unavailableAttempts['a'] = 1;
+      await player.playPlaylist(rows,
+          reference: reference, fromMusic: true, audio: true);
+      await until(
+          (state) => state.currentQueueId == playbackQueueId(rows.last));
+      expect(metadata.musicRequests, ['a', 'good']);
+      expect(alternates.requests, isEmpty);
+    });
+
+    test('the default plays a matched upload in the original playlist slot',
+        () async {
+      final rows = songs(['original001', 'playable001']);
+      metadata.unavailableAttempts[rows.first.videoId] = 1;
+      alternates.result = MusicAlternateUploadResult(
+          MusicAlternateUploadStatus.ready,
+          automatic: Video(
+              videoId: 'alternate01',
+              lengthSeconds: 100,
+              adaptiveFormats: const [],
+              playbackConnection:
+                  BackendPlayback(await db.getCurrentlySelectedServer())));
+      await player.playPlaylist(rows,
+          reference: reference, fromMusic: true, audio: true);
+      expect(alternates.requests, [rows.first.videoId]);
+      expect(player.state.currentQueueId, playbackQueueId(rows.first));
+      final selected = player.state.currentlyPlaying!;
+      expect((selected.playbackSourceId as MusicAlternateUpload).upload.videoId,
+          'alternate01');
+      expect(player.state.playQueue, [playbackQueueId(rows.last)]);
+      expect(metadata.musicRequests, [rows.first.videoId]);
+    });
+
+    test('an old playlist failure cannot skip the same selection in a new one',
+        () async {
+      final rows = songs(['a', 'old-next']);
+      metadata.heldVideoId = 'a';
+      final held = metadata.heldMetadata = Completer<Video>();
+      metadata.heldRequested = Completer<void>();
+      final opening = player.playPlaylist(rows,
+          reference: reference, fromMusic: true, audio: true);
+      await metadata.heldRequested!.future.timeout(const Duration(seconds: 2));
+      final next = songs(['a', 'new-next']);
+      next[0] = next.first.copyWith(formatStreams: [], adaptiveFormats: []);
+      final replacement = PlaylistReference(
+          kind: PlaylistSourceKind.public,
+          playlistId: 'PLreplacement',
+          profileId: db.profileId);
+      await player.playPlaylist(next,
+          reference: replacement, fromMusic: true, audio: true);
+      held.completeError(InvidiousServiceError('Video unavailable',
+          statusCode: 404, errorCode: 'Video unavailable'));
+      await opening;
+      expect(player.playlistReference, replacement);
+      expect(player.state.currentQueueId, playbackQueueId(next.first));
+      expect(player.state.playQueue, [playbackQueueId(next.last)]);
+      expect(metadata.musicRequests, ['a']);
+      expect(
+          player.isMusicQueueOccurrenceUnavailable(playbackQueueId(next.first)),
+          isFalse);
+    });
+
+    for (final pauseWhileWaiting in [false, true]) {
+      test(
+          'a missing last loaded row waits for another page (pause=$pauseWhileWaiting)',
+          () async {
+        final rows = songs(['missing', 'good']);
+        final pages = _Pages(
+            Playlist(
+                title: 'Paged songs',
+                playlistId: reference.playlistId,
+                author: '',
+                videoCount: rows.length,
+                videos: [rows.first]),
+            reference);
+        addTearDown(pages.controller.close);
+        metadata.unavailableAttempts['missing'] = 1;
+        await player.playPlaylist(pages.videos,
+            reference: reference,
+            playlistLoader: pages,
+            fromMusic: true,
+            audio: true);
+        expect(metadata.musicRequests, ['missing']);
+        if (pauseWhileWaiting) player.pause();
+        pages.publish(rows, complete: true);
+        if (pauseWhileWaiting) {
+          await until((state) => state.videos.length == 2);
+          await Future<void>.delayed(Duration.zero);
+          expect(player.state.currentQueueId, playbackQueueId(rows.first));
+          expect(player.state.playQueue, [playbackQueueId(rows.last)]);
+          expect(metadata.musicRequests, ['missing']);
+          expect(player.intendsPlayback, isFalse);
+        } else {
+          await until(
+              (state) => state.currentQueueId == playbackQueueId(rows.last));
+          expect(metadata.musicRequests, ['missing', 'good']);
+        }
+      });
+    }
+
+    test('a final page without a successor leaves the missing song retryable',
+        () async {
+      final rows = songs(['missing']);
+      final pages = _Pages(
+          Playlist(
+              title: 'Paged songs',
+              playlistId: reference.playlistId,
+              author: '',
+              videoCount: 1,
+              videos: rows),
+          reference);
+      addTearDown(pages.controller.close);
+      metadata.unavailableAttempts['missing'] = 1;
+      await player.playPlaylist(pages.videos,
+          reference: reference,
+          playlistLoader: pages,
+          fromMusic: true,
+          audio: true);
+      pages.publish(rows, complete: true);
+      await until((state) => state.mediaEvent.state == MediaState.error);
+      expect(player.state.currentQueueId, playbackQueueId(rows.single));
+      expect(player.state.isPlaying, isFalse);
+      expect(metadata.musicRequests, ['missing']);
+    });
   });
 
   group('Music repeat at EOF across a temporary focus loss', () {

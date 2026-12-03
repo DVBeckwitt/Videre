@@ -1592,6 +1592,7 @@ class TvPlayerRoute extends PageRouteInfo<TvPlayerRouteArgs> {
     PlaylistReference? playlistReference,
     PlaylistLoadSession? playlistLoader,
     int startIndex = 0,
+    bool skipUnavailableOnStart = true,
     bool? audio,
     bool receiveRemote = false,
     List<PageRouteInfo>? children,
@@ -1605,6 +1606,7 @@ class TvPlayerRoute extends PageRouteInfo<TvPlayerRouteArgs> {
             playlistReference: playlistReference,
             playlistLoader: playlistLoader,
             startIndex: startIndex,
+            skipUnavailableOnStart: skipUnavailableOnStart,
             audio: audio,
             receiveRemote: receiveRemote,
           ),
@@ -1626,6 +1628,7 @@ class TvPlayerRoute extends PageRouteInfo<TvPlayerRouteArgs> {
         playlistReference: args.playlistReference,
         playlistLoader: args.playlistLoader,
         startIndex: args.startIndex,
+        skipUnavailableOnStart: args.skipUnavailableOnStart,
         audio: args.audio,
         receiveRemote: args.receiveRemote,
       );
@@ -1642,6 +1645,7 @@ class TvPlayerRouteArgs {
     this.playlistReference,
     this.playlistLoader,
     this.startIndex = 0,
+    this.skipUnavailableOnStart = true,
     this.audio,
     this.receiveRemote = false,
   });
@@ -1660,13 +1664,15 @@ class TvPlayerRouteArgs {
 
   final int startIndex;
 
+  final bool skipUnavailableOnStart;
+
   final bool? audio;
 
   final bool receiveRemote;
 
   @override
   String toString() {
-    return 'TvPlayerRouteArgs{key: $key, videos: $videos, resumeSession: $resumeSession, startAt: $startAt, playlistReference: $playlistReference, playlistLoader: $playlistLoader, startIndex: $startIndex, audio: $audio, receiveRemote: $receiveRemote}';
+    return 'TvPlayerRouteArgs{key: $key, videos: $videos, resumeSession: $resumeSession, startAt: $startAt, playlistReference: $playlistReference, playlistLoader: $playlistLoader, startIndex: $startIndex, skipUnavailableOnStart: $skipUnavailableOnStart, audio: $audio, receiveRemote: $receiveRemote}';
   }
 }
 

@@ -5,6 +5,7 @@ import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_recording_replacement.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/interfaces/db.dart';
@@ -355,6 +356,46 @@ class MusicLibraryService {
   /// Insert a new bookmark while preserving any existing entry and its order.
   Future<bool> saveIfAbsent(MusicLibraryEntry entry) =>
       _save(entry, replaceExisting: false);
+
+  /// Move only existing memberships, preserving each list's order and titles.
+  Future<bool> replaceSongRecording(MusicRecordingReplacement match,
+      {required bool Function() isCurrent}) async {
+    var changed = false;
+    void replace(List<MusicLibraryEntry> entries) {
+      if (!isCurrent() || !match.admittedBy(_database)) return;
+      final index = entries.indexWhere((entry) =>
+          entry.kind == MusicLibraryKind.song &&
+          entry.id == match.original.videoId &&
+          match.matches(entry.toVideo()));
+      if (index < 0) return;
+      final original = entries[index];
+      final updated = match
+          .entryFor(original.toVideo())
+          .withSavedTitle(original.savedTitle);
+      final existing = entries.indexWhere((entry) =>
+          entry.kind == MusicLibraryKind.song && entry.id == updated.id);
+      if (existing < 0) {
+        entries[index] = updated;
+      } else {
+        final destination = entries[existing];
+        if (destination.watchSource != updated.watchSource ||
+            destination.isListed == false && updated.isListed == true) {
+          return;
+        }
+        if (destination.savedTitle == null && original.savedTitle != null) {
+          entries[existing] = destination.withSavedTitle(original.savedTitle);
+        }
+        entries.removeAt(index);
+      }
+      changed = true;
+    }
+
+    await _write((entries, _) => replace(entries),
+        updateLikes: replace,
+        shouldWrite: () => changed,
+        replacedSongIds: [match.original.videoId, match.upload.videoId]);
+    return changed;
+  }
 
   Future<bool> _save(MusicLibraryEntry entry, {required bool replaceExisting}) {
     final clean = MusicLibraryEntry.tryParse(entry.toJson());

@@ -32,6 +32,7 @@ import 'package:clipious/music/services/music_playlist_folder_service.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/views/components/cached_music_library.dart';
 import 'package:clipious/music/services/music_visibility.dart';
+import 'package:clipious/music/views/components/music_alternate_upload_button.dart';
 import 'package:clipious/music/views/components/music_collection_panes.dart';
 import 'package:clipious/music/views/components/music_collection_selection_bar.dart';
 import 'package:clipious/music/views/components/music_collection_sort_menu.dart';
@@ -1808,22 +1809,32 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                                 preserveChild: true,
                                 child: MusicStatusTitle.song(
                                     video: song,
-                                    child:
-                                        Text(displayTitle(song),
-                                            maxLines: layout.explicitTitleLines,
-                                            overflow:
-                                                layout.explicitTitleLines == null
-                                                    ? null
-                                                    : TextOverflow.ellipsis))),
-                            subtitle: Text(device
-                                ? [
+                                    child: Text(displayTitle(song),
+                                        maxLines: layout.explicitTitleLines,
+                                        overflow:
+                                            layout.explicitTitleLines == null
+                                                ? null
+                                                : TextOverflow.ellipsis))),
+                            subtitle: device
+                                ? Text([
                                     if (music.artist.isNotEmpty) music.artist,
                                     playable
                                         ? locals.onDevice
                                         : locals.localMusicHiddenFileUnavailable
-                                  ].join(' • ')
-                                : library.catalogArtistByline(
-                                    music.artist, music.artistCredits)),
+                                  ].join(' • '))
+                                : Column(
+                                    crossAxisAlignment:
+                                        CrossAxisAlignment.start,
+                                    children: [
+                                        Text(library.catalogArtistByline(
+                                            music.artist, music.artistCredits)),
+                                        if (!offline.enabled &&
+                                            !_playlistSelecting)
+                                          SkippedMusicVersionButton(
+                                              occurrenceId: id,
+                                              videoId: song.videoId,
+                                              playlist: reference),
+                                      ]),
                             trailing: _playlistSelecting
                                 ? ExcludeSemantics(
                                     child: Icon(picked
@@ -1834,16 +1845,25 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                                     localPlaylistId: playlist.isEditLocked
                                         ? null
                                         : playlist.playlistId,
-                                    replacementPlaylist: !playlist
-                                                .isEditLocked &&
+                                    replacementPlaylist: !playlist.isEditLocked &&
                                             playlist.playlistId !=
                                                 localWatchLaterId &&
-                                            !isLocalMusicPlaybackId(song.videoId)
+                                            !isLocalMusicPlaybackId(
+                                                song.videoId)
                                         ? reference
                                         : null,
                                     playlistVisibility: reference,
                                     recommendationSource: reference,
-                                    onPlay: playable ? () => playSong(index, visible) : null),
+                                    onPlay: !playable
+                                        ? null
+                                        : offline.enabled || device
+                                            ? () => playSong(index, visible)
+                                            : () => MusicScreen.playPlaylistRowFromMenu(
+                                                context,
+                                                reference,
+                                                id,
+                                                song.videoId,
+                                                () => playSong(index, visible))),
                             onLongPress: _playlistSelecting ? null : () => _startPlaylistSelection(id),
                             onTap: _playlistSelecting
                                 ? () => setState(() => _playlistSelection.toggle(id))

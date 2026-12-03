@@ -11,6 +11,7 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/home/models/content_mode.dart';
 import 'package:clipious/home/models/home_tabs_layout.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
@@ -160,22 +161,31 @@ Future<void> main() async {
   test('Music interruption choices persist per profile and in backups',
       () async {
     final other = await db.createProfile('Other listener');
-    (bool, bool, bool, bool, bool) choices(SettingsState state) => (
+    (bool, bool, bool, bool, MusicUnavailableSongAction) choices(
+            SettingsState state) =>
+        (
           state.musicResumeAfterAudioFocusLoss,
           state.musicPauseAtZeroVolume,
           state.musicResumeOnVolumeRise,
           state.musicAutoReconnect,
-          state.skipUnavailableSongsDuringAutoplay,
+          state.musicUnavailableSongAction,
         );
-    const defaults = (true, false, false, true, false);
-    const changed = (false, true, true, false, true);
+    const defaults = (
+      true,
+      false,
+      false,
+      true,
+      MusicUnavailableSongAction.findAnotherVersion
+    );
+    const changed = (false, true, true, false, MusicUnavailableSongAction.skip);
     expect(choices(settingsCubit.state), defaults);
 
     await settingsCubit.setMusicResumeAfterAudioFocusLoss(false);
     await settingsCubit.setMusicPauseAtZeroVolume(true);
     await settingsCubit.setMusicResumeOnVolumeRise(true);
     await settingsCubit.setMusicAutoReconnect(false);
-    await settingsCubit.setSkipUnavailableSongsDuringAutoplay(true);
+    await settingsCubit
+        .setMusicUnavailableSongAction(MusicUnavailableSongAction.skip);
     expect(db.getSettings('music-skip-after-retry-exhaustion')?.value, 'true');
     expect(choices(settingsCubit.state), changed);
     expect(choices(SettingsState.init()), changed);

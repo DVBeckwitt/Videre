@@ -4,8 +4,9 @@ extension on InvidiousMusicCatalogService {
   Future<MusicAlternateUploadResult> _prepareAlternate(
     Video original,
     Server? expectedServer,
-    bool Function() isCurrent,
-  ) async {
+    bool Function() isCurrent, {
+    bool allowMissingDuration = false,
+  }) async {
     const exhausted = MusicAlternateUploadResult(
       MusicAlternateUploadStatus.exhausted,
     );
@@ -13,7 +14,8 @@ extension on InvidiousMusicCatalogService {
       MusicAlternateUploadStatus.cancelled,
     );
     if (!isCurrent()) return cancelled;
-    final recording = MusicVideoRecording.fromSong(original);
+    final recording = MusicVideoRecording.fromSong(original,
+        allowMissingDuration: allowMissingDuration);
     if (recording == null ||
         !InvidiousMusicCatalogService._videoId.hasMatch(original.videoId) ||
         original.downloadPlaybackOnly ||
@@ -93,7 +95,9 @@ extension on InvidiousMusicCatalogService {
           for (final row in results.videos.take(12)) {
             if (row.videoId == original.videoId ||
                 !InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) ||
-                !musicVideoAllowed(row)) continue;
+                !musicVideoAllowed(row)) {
+              continue;
+            }
             switch (recording.matchAudio(row, fullMetadata: false)) {
               case AudioUploadMatch.preferred:
                 preferred.add(row.videoId);

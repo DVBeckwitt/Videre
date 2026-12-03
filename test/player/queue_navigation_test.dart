@@ -28,6 +28,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/manual_music_preparation.dart';
 import 'package:clipious/player/models/media_command.dart';
@@ -194,6 +195,7 @@ class _RateLimitedPreparationService extends _AdjacentService {
 class _MatchedUploadCatalog extends MusicCatalogService {
   final Video upload;
   bool available = true;
+  Completer<void>? pending;
   final requests = <(Video, Server?)>[];
   _MatchedUploadCatalog(this.upload);
 
@@ -201,6 +203,7 @@ class _MatchedUploadCatalog extends MusicCatalogService {
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
       {required bool Function() isCurrent, Server? expectedServer}) async {
     requests.add((original, expectedServer));
+    await pending?.future;
     if (!available) {
       return const MusicAlternateUploadResult(
           MusicAlternateUploadStatus.exhausted);
@@ -2200,7 +2203,6 @@ void main() {
 
     test('EOF skips a missing upload, keeps its row and allows direct Retry',
         () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       catalog.failures['b'] = unavailable;
       await open(['a', 'b', 'c'], needsMetadata: {'b'});
       player.setEvent(const MediaEvent(state: MediaState.completed));
@@ -2226,17 +2228,9 @@ void main() {
       expect(catalog.requests, ['b', 'b', 'b']);
     });
 
-    for (final reason in [
-      'disabled',
-      'manual next',
-      'cooldown',
-      'instance outage'
-    ]) {
+    for (final reason in ['cooldown', 'instance outage']) {
       test('$reason leaves the failed occurrence selected with Retry',
           () async {
-        if (reason != 'disabled') {
-          await settings.setSkipUnavailableSongsDuringAutoplay(true);
-        }
         catalog.failures['b'] = switch (reason) {
           'cooldown' => InvidiousServiceError('Video unavailable',
               statusCode: 404,
@@ -2247,11 +2241,7 @@ void main() {
           _ => unavailable,
         };
         await open(['a', 'b', 'c'], needsMetadata: {'b', 'c'});
-        if (reason == 'manual next') {
-          player.playNext();
-        } else {
-          player.setEvent(const MediaEvent(state: MediaState.completed));
-        }
+        player.setEvent(const MediaEvent(state: MediaState.completed));
         await waitFor((s) =>
             s.currentQueueId == 'b' && s.mediaEvent.state == MediaState.error);
         expect(catalog.requests, ['b']);
@@ -2259,9 +2249,18 @@ void main() {
       });
     }
 
+    test('Next skips over an unavailable song and retains its row', () async {
+      catalog.failures['b'] = unavailable;
+      await open(['a', 'b', 'c'], needsMetadata: {'b'});
+      player.playNext();
+      await waitFor((s) => s.currentQueueId == 'c');
+      expect(player.state.playedVideos, ['a', 'b']);
+      expect(player.isMusicQueueOccurrenceUnavailable('b'), isTrue);
+      expect(catalog.requests, ['b']);
+    });
+
     test('pausing while metadata loads cancels the pending automatic skip',
         () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       final held = catalog.blocked['b'] = Completer<void>();
       catalog.failures['b'] = unavailable;
       await open(['a', 'b', 'c'], needsMetadata: {'b'});
@@ -2278,7 +2277,6 @@ void main() {
     test(
         'stale errors and a second occurrence of a song have independent identities',
         () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       await open(['a', 'b', 'b']);
       final ids = player.state.videos.map(playbackQueueId).toList();
       player.playNext(userInitiated: false);
@@ -2301,7 +2299,6 @@ void main() {
     });
 
     test('autoplay continues in the current shuffle order', () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       await settings.setShuffle(true);
       await open(['a', 'b', 'c', 'd']);
       final upcoming = player.state.playQueue.toList();
@@ -2315,7 +2312,6 @@ void main() {
 
     test('a fresh queue can reuse the ID of a previously failed occurrence',
         () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       await open(['a', 'b', 'c']);
       player.playNext(userInitiated: false);
       await waitFor((s) => s.currentQueueId == 'b');
@@ -2330,7 +2326,6 @@ void main() {
     });
 
     test('repeat-all stops once every occurrence has failed', () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       await settings.setRepeatMode(PlayerRepeat.repeatAll);
       await open(['a', 'b']);
       player.playNext(userInitiated: false);
@@ -2342,22 +2337,18 @@ void main() {
       expect(player.state.videos.map(playbackQueueId), ['a', 'b']);
     });
 
-    test('repeat-one prevents a failed automatic occurrence from looping',
-        () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
+    test('repeat-one advances past an unavailable occurrence', () async {
       await open(['a', 'b', 'c']);
       player.playNext(userInitiated: false);
       await waitFor((s) => s.currentQueueId == 'b');
       await settings.setRepeatMode(PlayerRepeat.repeatOne);
-      expect(failCurrent(), isFalse);
-      expect(player.state.currentQueueId, 'b');
-      expect(player.state.playQueue, ['c']);
+      expect(failCurrent(), isTrue);
+      await waitFor((s) => s.currentQueueId == 'c');
+      expect(settings.state.playerRepeatMode, PlayerRepeat.repeatOne);
     });
 
-    test(
-        'a burst of consecutive terminal failures stops before exhausting a large queue',
+    test('consecutive terminal failures stop at the end of the queue',
         () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       final ids = List.generate(12, (i) => 'song-$i');
       await open(ids);
       player.playNext(userInitiated: false);
@@ -2367,9 +2358,9 @@ void main() {
         index++;
         await waitFor((s) => s.currentQueueId == ids[index]);
       }
-      expect(index, greaterThan(1));
-      expect(index, lessThan(ids.length - 1));
-      expect(player.state.playQueue, ids.skip(index + 1));
+      expect(index, ids.length - 1);
+      expect(failCurrent(), isFalse);
+      expect(player.state.playQueue, isEmpty);
     });
   });
 
@@ -2781,7 +2772,8 @@ void main() {
       expect(catalog.requests, isEmpty);
     });
 
-    Future<void> distantAlternate({required bool retryFirst}) async {
+    Future<void> distantAlternate(
+        {bool retryFirst = false, bool changePolicy = false}) async {
       final oldPlatform = debugDefaultTargetPlatformOverride;
       debugDefaultTargetPlatformOverride = TargetPlatform.android;
       final server = await db.getCurrentlySelectedServer();
@@ -2807,6 +2799,10 @@ void main() {
           upload('original001').copyWith(queueEntryId: 'song-occurrence');
       final alternate = upload('alternate01');
       final matcher = _MatchedUploadCatalog(alternate);
+      if (changePolicy) {
+        await settings
+            .setMusicUnavailableSongAction(MusicUnavailableSongAction.skip);
+      }
       if (retryFirst) {
         service = catalog = _RefreshOpeningService(upload);
         matcher.available = false;
@@ -2850,6 +2846,31 @@ void main() {
         player.setMusicOpeningPlaybackReady(true);
         final occurrence = playbackQueueId(original);
         final statuses = player.musicQueuePreparationStatuses;
+        if (changePolicy) {
+          Future<void> waitForSkippedPreparation() =>
+              until(() => statuses.value[occurrence]?.canRetry == true);
+          await waitForSkippedPreparation();
+          expect(matcher.requests, isEmpty);
+          expect(reads, [(original.videoId, original.videoId)]);
+
+          // A lookup authorized before the settings change may still return.
+          // It must never dispatch a request for the replacement's bytes.
+          matcher.pending = Completer<void>();
+          await settings.setMusicUnavailableSongAction(
+              MusicUnavailableSongAction.findAnotherVersion);
+          await until(() => matcher.requests.isNotEmpty);
+          await settings
+              .setMusicUnavailableSongAction(MusicUnavailableSongAction.skip);
+          matcher.pending!.complete();
+          matcher.pending = null;
+          await waitForSkippedPreparation();
+          expect(reads.map((read) => read.$1), everyElement(original.videoId));
+          expect(matcher.requests, hasLength(1));
+          matcher.requests.clear();
+          reads.clear();
+          await settings.setMusicUnavailableSongAction(
+              MusicUnavailableSongAction.findAnotherVersion);
+        }
         if (retryFirst) {
           await until(() => statuses.value[occurrence]?.canRetry == true);
           matcher.available = true;
@@ -2875,14 +2896,41 @@ void main() {
             statuses.value[occurrence] == MusicPreparationStatus.buffered);
         expect(player.state.videos.last.videoId, original.videoId);
         expect(playbackQueueId(player.state.videos.last), occurrence);
+        if (changePolicy) {
+          await settings
+              .setMusicUnavailableSongAction(MusicUnavailableSongAction.skip);
+          await until(() => statuses.value[occurrence]?.canRetry == true);
+          expect(matcher.requests, hasLength(1));
+          expect(reads.last, (original.videoId, original.videoId));
+          expect(player.state.currentQueueId, 'playing');
+
+          // The user can still supply this upload explicitly while Skip is on.
+          final chosen = MusicAlternateUpload(alternate).playbackFor(original);
+          await player.playVideo(
+              [upload('playing'), upload('neighbor'), chosen],
+              audio: true);
+          player.setEvent(const MediaEvent(
+              state: MediaState.playing, type: MediaEventType.play));
+          player.setMusicOpeningPlaybackReady(true);
+          await until(() =>
+              statuses.value[occurrence] == MusicPreparationStatus.buffered);
+          await player.selectQueueOccurrence(occurrence);
+          expect(player.state.currentlyPlaying!.playbackSourceId,
+              same(chosen.playbackSourceId));
+          expect(matcher.requests, hasLength(1));
+          return;
+        }
         await player.selectQueueOccurrence(occurrence);
         expect(player.state.currentQueueId, occurrence);
         final selected = player.state.currentlyPlaying!;
         expect(selected.videoId, original.videoId);
-        expect(
-            (selected.playbackSourceId as MusicAlternateUpload).upload.videoId,
-            alternate.videoId);
+        final matched = selected.playbackSourceId as MusicAlternateUpload;
+        expect(matched.upload.videoId, alternate.videoId);
+        expect(matched.confident, isTrue);
       } finally {
+        if (matcher.pending case final pending? when !pending.isCompleted) {
+          pending.complete();
+        }
         if (!alternateBytes.isCompleted) alternateBytes.complete('missing');
         player.setMusicOpeningPlaybackReady(false);
         player.removeAdjacentMusicListener(remember);
@@ -2896,10 +2944,12 @@ void main() {
 
     test(
         'a distant unavailable upload buffers its alternate under the original occurrence',
-        () => distantAlternate(retryFirst: false));
+        () => distantAlternate());
     test(
         'retry refreshes the original upload after an unsuccessful alternate search',
         () => distantAlternate(retryFirst: true));
+    test('Skip suppresses alternate preparation and retires old matches',
+        () => distantAlternate(changePolicy: true));
 
     group('Music transport preferences', () {
       const completed = MediaEvent(state: MediaState.completed);
@@ -3437,6 +3487,37 @@ void main() {
         expect(handler.mediaItem.value?.id, 'a');
         expect(handler.playbackState.value.playing, isTrue);
       });
+
+      for (final pause in [false, true]) {
+        test('Play all handles an unavailable staged opener (pause=$pause)',
+            () async {
+          await settings
+              .setMusicUnavailableSongAction(MusicUnavailableSongAction.skip);
+          final metadata = catalog.blocked['missing'] = Completer<void>();
+          catalog.failures['missing'] = InvidiousServiceError(
+              'Video unavailable',
+              statusCode: 404,
+              errorCode: 'Video unavailable');
+          final selecting = player.playVideo([song('missing'), song('next')],
+              audio: true, fromMusic: true);
+          await until(() => catalog.requests.contains('missing'));
+          expect(player.state.currentQueueId, 'a');
+          if (pause) player.pause();
+          metadata.complete();
+          await selecting;
+          if (pause) {
+            expect(player.state.currentQueueId, 'a');
+            expect(player.intendsPlayback, isFalse);
+            expect(catalog.requests, isNot(contains('next')));
+          } else {
+            await until(() => player.state.currentQueueId == 'next');
+            expect(player.state.playedVideos, ['missing']);
+            expect(player.isMusicQueueOccurrenceUnavailable('missing'), isTrue);
+            expect(
+                catalog.requests.where((id) => id == 'missing'), hasLength(1));
+          }
+        });
+      }
 
       test('a failed candidate leaves the running queue and controls intact',
           () async {

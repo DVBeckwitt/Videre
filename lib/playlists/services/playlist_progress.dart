@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:flutter/foundation.dart';
 import 'package:sembast/sembast.dart';
 
+import '../../music/services/music_playlist_versions.dart';
 import '../../settings/models/db/settings.dart';
 import '../../utils/interfaces/db.dart';
 import '../../utils/sembast_sqflite_database.dart';
@@ -40,7 +41,10 @@ String resetPlaylistProgress(String? stored, {String? videoId}) {
     'entries': videoId == null
         ? []
         : (data['entries'] as List)
-            .where((value) => value is Map && value['videoId'] != videoId)
+            .where((value) =>
+                value is Map &&
+                value['videoId'] != videoId &&
+                value['playedVideoId'] != videoId)
             .toList(),
   });
 }
@@ -130,7 +134,8 @@ class _EntryIdentity {
   int locate(List<Video> entries, PlaylistReference reference) {
     if (reference.kind == PlaylistSourceKind.local) {
       return entries.indexWhere((entry) => matchesLocalPlaylistEntryKey(
-          reference.playlistId, entry, videoId, entryId));
+          reference.playlistId, entry, videoId, entryId,
+          followReplacedRecording: true));
     }
     if (indexId != null && indexId!.isNotEmpty) {
       final index = entries.indexWhere(
@@ -159,9 +164,10 @@ class PlaylistCheckpoint {
 
   /// Old checkpoints omit the mode and retain the usual media-type inference.
   final bool? audio;
+  final String? _playedVideoId;
 
   const PlaylistCheckpoint._(this.reference, this._entry, this._successors,
-      this.completed, this.audio);
+      this.completed, this.audio, this._playedVideoId);
 
   String get entryId => _entry.entryId;
   String get videoId => _entry.videoId;
@@ -178,6 +184,10 @@ class PlaylistCheckpoint {
         entry == null ||
         value['completed'] is! bool ||
         (value['audio'] != null && value['audio'] is! bool) ||
+        (value['playedVideoId'] != null &&
+            (value['playedVideoId'] is! String ||
+                !RegExp(r'^[A-Za-z0-9_-]{11}$')
+                    .hasMatch(value['playedVideoId'] as String))) ||
         successors is! List ||
         successors.length > 32) {
       return null;
@@ -190,7 +200,8 @@ class PlaylistCheckpoint {
             .whereType<_EntryIdentity>()
             .toList(),
         value['completed'] as bool,
-        value['audio'] as bool?);
+        value['audio'] as bool?,
+        value['playedVideoId'] as String?);
   }
 
   Map<String, dynamic> toJson() => {
@@ -198,6 +209,7 @@ class PlaylistCheckpoint {
         ..._entry.toJson(),
         'completed': completed,
         if (audio != null) 'audio': audio,
+        if (_playedVideoId != null) 'playedVideoId': _playedVideoId,
         'successors': _successors.map((entry) => entry.toJson()).toList(),
       };
 
@@ -265,6 +277,26 @@ class PlaylistProgressService {
         .firstOrNull;
   }
 
+  Duration resumePosition(
+      PlaylistCheckpoint checkpoint, PlaylistResumeTarget target) {
+    if (checkpoint.completed ||
+        target.missing ||
+        !checkpoint.reference.matchesOwner(_database)) {
+      return Duration.zero;
+    }
+    final video = checkpoint.audio == true
+        ? MusicPlaylistVersions(_database)
+            .forPlayback(checkpoint.reference, target.video)
+        : target.video;
+    if (checkpoint._playedVideoId != null &&
+        video.videoId != checkpoint._playedVideoId) {
+      return Duration.zero;
+    }
+    return _database
+        .getVideoPlaybackProgress(video.videoId)
+        .resumePosition(durationSeconds: video.lengthSeconds);
+  }
+
   /// Returns whether the checkpoint committed. A history edit can reject an
   /// already queued save, so callers must not cache a rejected write as saved.
   Future<bool> save(PlaylistReference reference, Video video,
@@ -286,7 +318,13 @@ class PlaylistProgressService {
           entry.videoId == video.videoId && entry.indexId == video.indexId);
     }
     if (index < 0 && entries != null && video.queueEntryId != null) {
-      return Future.value(false);
+      if (audio == true) {
+        final versions = MusicPlaylistVersions(_database);
+        index = ordered.indexWhere((entry) =>
+            entry.queueEntryId == video.queueEntryId &&
+            versions.savedRecording(reference, entry, video.videoId) != null);
+      }
+      if (index < 0) return Future.value(false);
     }
     if (index < 0) {
       index = ordered.indexWhere((entry) => entry.videoId == video.videoId);
@@ -300,11 +338,18 @@ class PlaylistProgressService {
             _EntryIdentity.at(ordered, i),
         ],
         completed,
-        audio);
+        audio,
+        ordered[index].videoId == video.videoId ? null : video.videoId);
     final epoch = _readProgress(
         _database.getSettings(playlistProgressSettingName)?.value)['epoch'];
     return _write((data) {
       if (data['epoch'] != epoch) return null;
+      if (checkpoint._playedVideoId != null &&
+          MusicPlaylistVersions(_database).savedRecording(
+                  reference, ordered[index], checkpoint._playedVideoId) ==
+              null) {
+        return null;
+      }
       final checkpoints = _entries(data)
         ..removeWhere((entry) => entry.reference == reference);
       checkpoints.insert(0, checkpoint);

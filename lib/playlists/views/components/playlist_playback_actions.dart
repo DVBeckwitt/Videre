@@ -1,5 +1,6 @@
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/music/views/components/music_alternate_upload_button.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
@@ -349,6 +350,15 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
       child: Column(
         mainAxisSize: MainAxisSize.min,
         children: [
+          if (canQueue &&
+              playlist.reference != null &&
+              video.queueEntryId != null)
+            BlocProvider<PlayerCubit>.value(
+                value: player,
+                child: SkippedMusicVersionButton(
+                    occurrenceId: video.queueEntryId!,
+                    videoId: video.videoId,
+                    playlist: playlist.reference)),
           ListTile(
             leading: const Icon(Icons.info_outline),
             title: Text(locals.playlistViewDetails),

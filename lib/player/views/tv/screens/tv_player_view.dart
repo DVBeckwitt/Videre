@@ -28,6 +28,7 @@ class TvPlayerScreen extends StatefulWidget {
   final PlaylistReference? playlistReference;
   final PlaylistLoadSession? playlistLoader;
   final int startIndex;
+  final bool skipUnavailableOnStart;
   final bool? audio;
   final DownloadedVideo? _download;
   final bool _fromMusic;
@@ -40,6 +41,7 @@ class TvPlayerScreen extends StatefulWidget {
       this.playlistReference,
       this.playlistLoader,
       this.startIndex = 0,
+      this.skipUnavailableOnStart = true,
       this.audio,
       this.receiveRemote = false})
       : _download = null,
@@ -56,6 +58,7 @@ class TvPlayerScreen extends StatefulWidget {
         playlistReference = null,
         playlistLoader = null,
         startIndex = 0,
+        skipUnavailableOnStart = true,
         audio = null;
 
   @override
@@ -79,6 +82,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
           playlistReference: widget.playlistReference,
           playlistLoader: widget.playlistLoader,
           startIndex: widget.startIndex,
+          skipUnavailableOnStart: widget.skipUnavailableOnStart,
           playlistAudio: widget.audio),
       child: Theme(
         data: ThemeData(useMaterial3: true, colorScheme: darkColorScheme),

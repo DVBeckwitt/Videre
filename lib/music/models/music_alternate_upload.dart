@@ -29,9 +29,17 @@ class MusicAlternateUploadResult {
   });
 }
 
+/// Playback metadata was loaded, but it offers no supported audio rendition.
+class NoPlayableMusicRendition implements Exception {
+  const NoPlayableMusicRendition();
+}
+
 /// Classify evidence from the failed upload before searching for another.
 /// A bare 404 can be an unsupported endpoint, even on the selected instance.
 MusicAlternateUploadStatus classifyMusicAlternateFailure(Object failure) {
+  if (failure is NoPlayableMusicRendition) {
+    return MusicAlternateUploadStatus.exhausted;
+  }
   if (failure is NerdVpnAccessRequired && failure.state == 'rateLimited') {
     return MusicAlternateUploadStatus.rateLimited;
   }
@@ -45,7 +53,8 @@ MusicAlternateUploadStatus classifyMusicAlternateFailure(Object failure) {
     if (failure.mediaOriginBlocked) {
       return MusicAlternateUploadStatus.blockedOrigin;
     }
-    if (failure.uploadUnavailable && !failure.backendRetryable) {
+    if ((failure.uploadUnavailable || failure.renditionUnplayable) &&
+        !failure.backendRetryable) {
       return MusicAlternateUploadStatus.exhausted;
     }
   }
@@ -75,11 +84,20 @@ String musicTimelineId(Video video) => switch (video.playbackSourceId) {
 /// the original occurrence, while the decoder and timed data use [upload].
 class MusicAlternateUpload {
   final Video upload;
+  final bool confident;
+  final Video? original;
 
-  const MusicAlternateUpload(this.upload);
+  const MusicAlternateUpload(this.upload, {this.confident = false})
+      : original = null;
+
+  const MusicAlternateUpload._matched(this.upload, this.original)
+      : confident = true;
 
   Video playbackFor(Video original) => original.copyWith(
-        playbackSourceId: this,
+        // The decoder uses the upload's connection. Keep the failed
+        // recording's own provenance for a later, local-only saved edit.
+        playbackSourceId:
+            confident ? MusicAlternateUpload._matched(upload, original) : this,
         lengthSeconds: upload.lengthSeconds,
         adaptiveFormats: upload.adaptiveFormats,
         formatStreams: null,

@@ -1161,7 +1161,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
           {required bool Function() isCurrent, Server? expectedServer}) =>
-      this._prepareAlternate(original, expectedServer, isCurrent);
+      _prepareAlternate(original, expectedServer, isCurrent);
+
+  @override
+  Future<MusicAlternateUploadResult> findAlternateUploads(Video original,
+      {required bool Function() isCurrent}) {
+    final music = original.resolveMusicMetadata(original.musicMetadata ??
+        MusicMetadata(title: original.videoId, artist: ''));
+    return _prepareAlternate(
+        original.copyWith(musicMetadata: music), null, isCurrent,
+        allowMissingDuration: true);
+  }
 
   @override
   Future<Video?> findMusicVideo(Video song,

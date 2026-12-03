@@ -636,6 +636,24 @@ class MusicScreen extends StatefulWidget {
           resultSong: true,
           isCurrent: isCurrent);
 
+  static Future<void> playPlaylistRowFromMenu(
+      BuildContext context,
+      PlaylistReference source,
+      String occurrenceId,
+      String videoId,
+      Future<void> Function() play) {
+    final player = context.read<PlayerCubit?>();
+    if (player != null &&
+        player.state.videos.isNotEmpty &&
+        player.isSkippedMusicVersionTarget(occurrenceId, videoId,
+            playlist: source)) {
+      return player.state.currentQueueId == occurrenceId
+          ? player.retryCurrentVideo()
+          : player.selectQueueOccurrence(occurrenceId);
+    }
+    return play();
+  }
+
   static Future<void> playTracks(BuildContext context, List<Video> videos,
           {PlaylistReference? reference,
           PlaylistReference? recommendationSource,
@@ -3059,6 +3077,15 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             Text(track.albumTitle!,
                 maxLines: 1, overflow: TextOverflow.ellipsis),
           if (matches.isNotEmpty) CommunityMatchLabels(matches: matches),
+          if (collectionDetail &&
+              !selecting &&
+              offlineSong == null &&
+              reference != null &&
+              selectionId is String)
+            SkippedMusicVersionButton(
+                occurrenceId: selectionId,
+                videoId: track.videoId,
+                playlist: reference),
         ],
       ),
       trailing: selecting
@@ -3066,7 +3093,15 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               selected: selected, onPressed: toggleSelection)
           : MusicLibraryActions(
               videos: [video],
-              onPlay: resultSong ? playRow : play,
+              onPlay: resultSong
+                  ? playRow
+                  : collectionDetail &&
+                          offlineSong == null &&
+                          reference != null &&
+                          selectionId is String
+                      ? () => MusicScreen.playPlaylistRowFromMenu(
+                          context, reference, selectionId, track.videoId, play)
+                      : play,
               onSelectSong: select,
               recommendationSource: reference,
               playlistVisibility: reference),

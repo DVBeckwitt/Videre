@@ -44,14 +44,13 @@ class _AdjacentMusicPreparation {
           InstanceActivityPreferences.preference(db, InstanceActivity.music);
       InstanceActivityPreferences.revision.addListener(_activityChanged);
       final settings = player.settings;
-      (PlayerRepeat, int, MusicStreamingQuality, bool) preferences(
-              SettingsState s) =>
-          (
-            s.playerRepeatMode,
-            s.musicQueuePrefetchCount,
-            s.musicStreamingQuality,
-            s.skipUnavailableSongsDuringAutoplay
-          );
+      (PlayerRepeat, int, MusicStreamingQuality, MusicUnavailableSongAction)
+          preferences(SettingsState s) => (
+                s.playerRepeatMode,
+                s.musicQueuePrefetchCount,
+                s.musicStreamingQuality,
+                s.musicUnavailableSongAction
+              );
       var current = preferences(settings.state);
       _repeatChanges = settings.stream.map(preferences).listen((next) {
         if (next == current) return;
@@ -102,6 +101,18 @@ class _AdjacentMusicPreparation {
       !player.state.isClosing &&
       !player.state.isHidden;
 
+  bool get _findAlternates =>
+      player.settings.state.musicUnavailableSongAction ==
+      MusicUnavailableSongAction.findAnotherVersion;
+
+  bool _admitsPreparedSource(IdedVideo entry, IdedVideo? source) =>
+      source is! Video ||
+      source.playbackSourceId is! MusicAlternateUpload ||
+      _findAlternates ||
+      // An explicitly selected replacement belongs to the entry itself.
+      entry is Video &&
+          identical(entry.playbackSourceId, source.playbackSourceId);
+
   void schedule() {
     if (_listeners.isEmpty || _scheduled) return;
     _scheduled = true;
@@ -142,6 +153,7 @@ class _AdjacentMusicPreparation {
       for (final song in _songs.values)
         if (song.stage &&
             _neighbors.contains(song.entry) &&
+            _admitsPreparedSource(song.entry, song.source) &&
             song.source != null)
           song.source!,
     ];
@@ -279,6 +291,7 @@ class _AdjacentMusicPreparation {
           final connection =
               cached.playbackConnection ?? cached.backendPlayback;
           final video = !song.refreshOpening &&
+                  _admitsPreparedSource(entry, cached) &&
                   !cached.downloadPlaybackOnly &&
                   cached.adaptiveFormats != null &&
                   (cached.formatStreams != null ||
@@ -362,7 +375,10 @@ class _AdjacentMusicPreparation {
             !song.speculativeMetadata
         ? await song.preparation
         : song.source;
-    if (source is! Video || !_active || !identical(_songs[id], song)) {
+    if (source is! Video ||
+        !_active ||
+        !identical(_songs[id], song) ||
+        !_admitsPreparedSource(entry, source)) {
       return downloaded;
     }
     // Matching metadata alone cannot promote a speculative replacement.
@@ -400,6 +416,7 @@ class _AdjacentMusicPreparation {
     final activity = await _activityFor(entry, database);
     if (!_active ||
         !identical(_songs[id], song) ||
+        !_admitsPreparedSource(entry, source) ||
         !identical(db, database) ||
         activity == null ||
         !activity.isCurrentPrimary() ||

@@ -160,15 +160,21 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     final lookup =
         fingerprint == null ? readyAudioDownload : readyMusicDownload;
     final saved = lookup(database, id, fingerprint: selected);
-    if (saved == null) throw StateError('Saved Music download unavailable');
+    if (saved == null) {
+      throw UnavailableLocalMusicSource('Saved Music download unavailable');
+    }
     final proof = pinnedMusicDownloadFileProof(selected);
     String? editedPin;
     if (proof != null || saved.sponsorSegmentsRemoved) {
       final available = await DownloadStorage().audioFileProof(saved,
           verifyCompletion: verifyPinnedCompletion || proof == null);
       if (!isCurrent() || !identical(database, db)) return null;
-      if (available == null || (proof != null && available != proof)) {
+      if (available == null) {
         throw StateError('Saved Music file is unavailable or was replaced');
+      }
+      if (proof != null && available != proof) {
+        throw UnavailableLocalMusicSource(
+            'Saved Music file is unavailable or was replaced');
       }
       if (saved.sponsorSegmentsRemoved) {
         editedPin = musicDownloadFileFingerprint(saved, available);
@@ -177,13 +183,14 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     final path = await saved.effectivePath;
     if (!isCurrent() || !identical(database, db)) return null;
     if (lookup(database, id, fingerprint: selected) == null) {
-      throw StateError('Saved Music download changed');
+      throw UnavailableLocalMusicSource('Saved Music download changed');
     }
     final uri = saved.storageUri == null ? Uri.file(path) : Uri.tryParse(path);
     if (uri == null ||
         !(uri.scheme == 'content' && uri.host.isNotEmpty ||
             uri.scheme == 'file' && uri.host.isEmpty && uri.hasAbsolutePath)) {
-      throw StateError('Saved Music download has no local file');
+      throw UnavailableLocalMusicSource(
+          'Saved Music download has no local file');
     }
     // A document's name can resemble a streaming manifest. Always open the
     // selected file as a single progressive audio source.
@@ -224,7 +231,8 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         : null;
     if (managed != null &&
         managed.sponsorEditSignature != offlineVideo.sponsorEditSignature) {
-      throw StateError('Saved audio was replaced with a different edit');
+      throw UnavailableLocalMusicSource(
+          'Saved audio was replaced with a different edit');
     }
     final path = offlineVideo.storageUri != null &&
             managed != null &&

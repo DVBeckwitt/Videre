@@ -27,6 +27,8 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
+import 'package:clipious/music/views/components/music_alternate_upload_button.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
@@ -197,6 +199,45 @@ class _Player extends Cubit<PlayerState>
   final musicSelectionFailureRevision = ValueNotifier(0);
   _Player() : super(PlayerState.init(null));
 
+  String? skippedOccurrence;
+  final versionRequests = <String>[];
+  final queueSelections = <String>[];
+
+  @override
+  Future<void> selectQueueOccurrence(String id) async =>
+      queueSelections.add(id);
+
+  @override
+  bool isSkippedMusicVersionTarget(String occurrenceId, String videoId,
+          {PlaylistReference? playlist}) =>
+      occurrenceId == skippedOccurrence &&
+      playlist == source &&
+      state.videos
+          .any((v) => v.queueEntryId == occurrenceId && v.videoId == videoId);
+
+  @override
+  Future<MusicAlternateUploadStatus> findSkippedMusicVersion(
+      String occurrenceId, String videoId,
+      {PlaylistReference? playlist,
+      required Future<Video?> Function(List<Video>) choose,
+      required bool Function() isCurrent}) async {
+    if (!isCurrent() ||
+        !isSkippedMusicVersionTarget(occurrenceId, videoId,
+            playlist: playlist)) {
+      return MusicAlternateUploadStatus.cancelled;
+    }
+    versionRequests.add(occurrenceId);
+    return MusicAlternateUploadStatus.ready;
+  }
+
+  void skipPlaylistEntry(
+      PlaylistReference reference, List<Video> entries, int index) {
+    source = reference;
+    skippedOccurrence = entries[index].queueEntryId;
+    emit(state.copyWith(
+        videos: entries, currentlyPlaying: entries.last, isAudio: true));
+  }
+
   void showCurrentSong(Video song) =>
       emit(state.copyWith(currentlyPlaying: song, isAudio: true));
 
@@ -319,6 +360,7 @@ class _Player extends Cubit<PlayerState>
       bool? audio,
       bool? playing,
       bool shuffleOnce = false,
+      bool skipUnavailableOnStart = true,
       PlaylistLoadSession? playlistLoader,
       bool fromMusic = false,
       bool songTap = false,
@@ -1427,6 +1469,46 @@ void main() {
     expect(player.online.map((entry) => entry.videoId),
         [repeated.videoId, kept.videoId, repeated.videoId]);
     expect(player.start, 1);
+  });
+
+  testWidgets('a skipped local playlist occurrence offers another version',
+      (tester) async {
+    final playlist = Playlist(
+        playlistId: 'local:skipped',
+        title: 'Skipped song',
+        author: '',
+        videoCount: 2,
+        videos: [
+          song.copyWith(indexId: 'first'),
+          song.copyWith(indexId: 'second')
+        ]);
+    await tester.runAsync(() => db.saveSetting(
+        SettingsValue(localPlaylistsSetting, jsonEncode([playlist.toJson()]))));
+    final saved = service
+        .getLocalPlaylists()
+        .singleWhere((entry) => entry.playlistId == playlist.playlistId);
+    final reference = PlaylistReference.forPlaylist(saved, db);
+    player.skipPlaylistEntry(reference, saved.videos, 0);
+    await show(tester, body: MusicLibraryPage(source: reference));
+    final first = find.byKey(ValueKey(saved.videos.first.queueEntryId!));
+    final second = find.byKey(ValueKey(saved.videos.last.queueEntryId!));
+    Finder action(Finder row) => find.descendant(
+        of: find.descendant(
+            of: row, matching: find.byType(SkippedMusicVersionButton)),
+        matching: find.byWidgetPredicate((widget) => widget is TextButton));
+    expect(action(first), findsOneWidget);
+    expect(action(second), findsNothing);
+    await tester.ensureVisible(action(first));
+    await tester.tap(action(first));
+    await tester.pumpAndSettle();
+    expect(player.versionRequests, [saved.videos.first.queueEntryId]);
+    await tester.tap(
+        find.descendant(of: first, matching: find.byTooltip('Music actions')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Play'));
+    await tester.pumpAndSettle();
+    expect(player.queueSelections, [saved.videos.first.queueEntryId]);
+    expect(player.online, isEmpty);
   });
 
   testWidgets(

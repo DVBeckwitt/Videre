@@ -25,6 +25,7 @@ import '../../models/playlist_reference.dart';
 import '../../states/playlist.dart';
 import '../components/playlist_bookmark_button.dart';
 import '../components/playlist_information.dart';
+import '../components/playlist_playback_actions.dart';
 
 @RoutePage()
 class PlaylistViewScreen extends StatelessWidget {
@@ -80,8 +81,17 @@ class PlaylistViewScreen extends StatelessWidget {
     });
   }
 
-  Future<void> openVideo(BuildContext context, Video video) =>
-      context.read<PlaylistCubit>().playEntry(video);
+  Future<void> openVideo(BuildContext context, Video video) {
+    final playlist = context.read<PlaylistCubit>();
+    final id = video.queueEntryId;
+    if (id != null &&
+        playlist.reference != null &&
+        playlist.player.isSkippedMusicVersionTarget(id, video.videoId,
+            playlist: playlist.reference)) {
+      return showPlaylistEntryActions(context, video);
+    }
+    return playlist.playEntry(video);
+  }
 
   Future<void> downloadPlaylist(BuildContext context) async {
     final cubit = context.read<PlaylistCubit>();

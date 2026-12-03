@@ -74,6 +74,7 @@ class _Player extends TestPlayerCubit {
       PlaylistLoadSession? playlistLoader,
       bool fromMusic = false,
       bool songTap = false,
+      bool skipUnavailableOnStart = true,
       bool collectionDetail = false}) async {
     calls.add(_PlaylistCall(entries, reference, startIndex, audio, startAt));
   }

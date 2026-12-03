@@ -7,7 +7,10 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/music/models/music_alternate_upload.dart';
+import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_playlist_versions.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
@@ -19,6 +22,7 @@ import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
+import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
@@ -398,7 +402,102 @@ void main() {
     });
   }
 
+  for (final local in [false, true]) {
+    test(
+        'first matched playback keeps its time on playlist resume: local=$local',
+        () async {
+      final row = _song.copyWith(isListed: true);
+      final id = local
+          ? await api.createLocalPlaylistWithEntries('Morning', [row, row])
+          : null;
+      final reference = PlaylistReference(
+          kind: local ? PlaylistSourceKind.local : PlaylistSourceKind.public,
+          playlistId: id ?? 'PLmorning',
+          profileId: db.profileId);
+      List<Video> source() => local
+          ? api
+              .getLocalPlaylists()
+              .singleWhere((p) => p.playlistId == id)
+              .videos
+          : [row.copyWith(indexId: 'first'), row.copyWith(indexId: 'second')];
+      final rows = source();
+      await player.playPlaylist(rows,
+          reference: reference, fromMusic: true, audio: true, startIndex: 1);
+      final selected = player.state.currentlyPlaying!;
+      expect(selected.videoId, row.videoId);
+      expect((selected.playbackSourceId as MusicAlternateUpload).upload.videoId,
+          _otherId);
+      player.reportMusicUploadProgress(selected);
+      final versions = MusicPlaylistVersions(db);
+      final changes = db.watchSetting(
+          local ? 'local-playlists' : 'music-playlist-versions-v1');
+      bool persisted() => local
+          ? source().last.videoId == _otherId
+          : versions.forPlayback(reference, rows.last).videoId == _otherId;
+      if (!persisted()) {
+        await changes
+            .firstWhere((_) => persisted())
+            .timeout(const Duration(seconds: 3));
+      }
+      await player.saveProgress(37);
+      final progress = PlaylistProgressService.forProfile(db, db.profileId);
+      final saved = progress.get(reference)!;
+      final target = saved.resolve(source())!;
+      expect(target.index, 1);
+      expect(
+          progress.resumePosition(saved, target), const Duration(seconds: 37));
+      expect(db.getVideoPlaybackProgress(_otherId).resumePosition(),
+          const Duration(seconds: 37));
+    });
+  }
+
+  test('only foreground native play commits a confident version to saved Music',
+      () async {
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await library.save(MusicLibraryEntry.song(_song));
+    final id =
+        await api.createLocalPlaylistWithEntries('Morning', [_song, _song]);
+    List<Video> rows() => api
+        .getLocalPlaylists()
+        .singleWhere((playlist) => playlist.playlistId == id)
+        .videos;
+    final ids = rows().map((r) => r.indexId).toList();
+    await player.playVideo([_song], fromMusic: true, audio: true);
+    final selected = player.state.currentlyPlaying!;
+    expect(selected.playbackSourceId, isA<MusicAlternateUpload>());
+    player.reportMusicUploadReady(selected);
+    // just_audio can optimistically announce playing before Android grants focus.
+    player.setEvent(
+        const MediaEvent(type: MediaEventType.play, state: MediaState.playing));
+    player
+        .reportMusicUploadProgress(selected.copyWith(queueEntryId: 'retired'));
+    await Future<void>.delayed(Duration.zero);
+    expect(library.savedSong(_song.videoId), isNotNull);
+    expect(rows().map((r) => r.videoId), [_song.videoId, _song.videoId]);
+    final written = Completer<void>();
+    void changed() {
+      if (!written.isCompleted &&
+          library.savedSong(_otherId) != null &&
+          rows().every((r) => r.videoId == _otherId)) {
+        written.complete();
+      }
+    }
+
+    library.changes.addListener(changed);
+    try {
+      player.reportMusicUploadProgress(selected);
+      player.reportMusicUploadProgress(selected);
+      await written.future.timeout(const Duration(seconds: 3));
+    } finally {
+      library.changes.removeListener(changed);
+    }
+    expect(rows().map((r) => r.indexId), ids);
+    expect(library.savedSong(_song.videoId), isNull);
+  });
+
   test('ambiguous recovery switches only when the listener chooses', () async {
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await library.save(MusicLibraryEntry.song(_song));
     catalog.result = MusicAlternateUploadResult(
         MusicAlternateUploadStatus.choose,
         choices: [alternate]);
@@ -418,6 +517,10 @@ void main() {
     expect(
         player.state.currentlyPlaying?.lengthSeconds, alternate.lengthSeconds);
     expect(api.sponsors, contains(_otherId));
+    player.reportMusicUploadProgress(player.state.currentlyPlaying!);
+    await Future<void>.delayed(Duration.zero);
+    expect(library.savedSong(_song.videoId), isNotNull);
+    expect(library.savedSong(_otherId), isNull);
   });
 
   test('a chooser cannot replace a newer selected song', () async {
@@ -463,7 +566,11 @@ void main() {
 
     player.alternateMusicUploadChoices.addListener(observe);
     final opening = player.playPlaylist([_song, _song],
-        reference: reference, audio: true, fromMusic: true, startIndex: 1);
+        reference: reference,
+        audio: true,
+        fromMusic: true,
+        startIndex: 1,
+        skipUnavailableOnStart: false);
     try {
       await offered.future.timeout(const Duration(seconds: 5));
       expect(player.state.currentlyPlaying?.videoId, current.videoId);
@@ -530,7 +637,6 @@ void main() {
     test(
         'decoder substitution retains transition intent (automatic=$automatic)',
         () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       final source = _song.copyWith(
         adaptiveFormats: [],
         formatStreams: [],
@@ -560,15 +666,71 @@ void main() {
           player.trySkipUnavailableMusicOccurrence(
               generation: player.backendPlaybackGeneration,
               occurrenceId: player.state.currentQueueId!),
-          automatic);
-      if (automatic &&
-          player.state.currentlyPlaying?.videoId != third.videoId) {
+          isTrue);
+      if (player.state.currentlyPlaying?.videoId != third.videoId) {
         await player.stream
             .firstWhere((s) => s.currentlyPlaying?.videoId == third.videoId)
             .timeout(const Duration(seconds: 5));
       }
     });
   }
+
+  test('returning to a skipped occurrence can choose a fresh alternate',
+      () async {
+    final route = BackendPlayback(await db.getCurrentlySelectedServer());
+    final first = _song.copyWith(
+        videoId: 'firstItem01',
+        playbackConnection: route,
+        adaptiveFormats: [],
+        formatStreams: []);
+    final failed = _song.copyWith(queueEntryId: 'skipped-copy');
+    final duplicate = _song.copyWith(
+        queueEntryId: 'playing-copy',
+        playbackConnection: route,
+        adaptiveFormats: [],
+        formatStreams: []);
+    catalog.result =
+        const MusicAlternateUploadResult(MusicAlternateUploadStatus.exhausted);
+    await player
+        .playVideo([first, failed, duplicate], audio: true, fromMusic: true);
+    player.setEvent(
+        const MediaEvent(state: MediaState.playing, type: MediaEventType.play));
+    final skipped = player.stream
+        .firstWhere((s) => s.currentQueueId == 'playing-copy')
+        .timeout(const Duration(seconds: 5));
+    player.setEvent(const MediaEvent(state: MediaState.completed));
+    await skipped;
+    expect(player.isSkippedMusicVersionTarget('skipped-copy', _song.videoId),
+        isTrue);
+    expect(player.isSkippedMusicVersionTarget('playing-copy', _song.videoId),
+        isFalse);
+    catalog.requests.clear();
+    catalog.result = MusicAlternateUploadResult(
+        MusicAlternateUploadStatus.choose,
+        choices: [alternate]);
+
+    Future<MusicAlternateUploadStatus> find(
+            Future<Video?> Function(List<Video>) choose) =>
+        player.findSkippedMusicVersion('skipped-copy', _song.videoId,
+            choose: choose, isCurrent: () => true);
+    expect(await find((_) async => null), MusicAlternateUploadStatus.cancelled);
+    expect(player.state.currentQueueId, 'playing-copy');
+    expect(
+        await find((choices) async {
+          expect(choices, [alternate]);
+          expect(player.state.currentQueueId, 'playing-copy');
+          return choices.single;
+        }),
+        MusicAlternateUploadStatus.ready);
+    expect(catalog.requests.map((v) => v.queueEntryId),
+        ['skipped-copy', 'skipped-copy']);
+    expect(player.state.currentQueueId, 'skipped-copy');
+    expect(player.state.playQueue, ['playing-copy']);
+    final transport =
+        player.state.currentlyPlaying!.playbackSourceId as MusicAlternateUpload;
+    expect(transport.upload.videoId, _otherId);
+    expect(transport.confident, isFalse);
+  });
 
   for (final status in [
     MusicAlternateUploadStatus.ready,
@@ -579,7 +741,6 @@ void main() {
   ]) {
     test('autoplay waits for alternate recovery before advancing ($status)',
         () async {
-      await settings.setSkipUnavailableSongsDuringAutoplay(true);
       final route = BackendPlayback(await db.getCurrentlySelectedServer());
       final readySong = _song.copyWith(
           videoId: 'firstItem01',
@@ -596,11 +757,13 @@ void main() {
           audio: true, fromMusic: true);
       player.setEvent(const MediaEvent(
           state: MediaState.playing, type: MediaEventType.play));
+      final skipped = status == MusicAlternateUploadStatus.exhausted ||
+          status == MusicAlternateUploadStatus.choose;
       final settled = player.stream.firstWhere((s) {
         if (status == MusicAlternateUploadStatus.ready) {
           return s.currentlyPlaying?.playbackSourceId is MusicAlternateUpload;
         }
-        if (status == MusicAlternateUploadStatus.exhausted) {
+        if (skipped) {
           return s.currentlyPlaying?.videoId == successor.videoId;
         }
         return s.currentQueueId == _song.videoId &&
@@ -609,13 +772,9 @@ void main() {
       player.setEvent(const MediaEvent(state: MediaState.completed));
       await settled;
       expect(catalog.requests.map((v) => v.videoId), [_song.videoId]);
-      expect(player.isMusicQueueOccurrenceUnavailable(_song.videoId),
-          status == MusicAlternateUploadStatus.exhausted);
-      expect(
-          player.state.currentQueueId,
-          status == MusicAlternateUploadStatus.exhausted
-              ? successor.videoId
-              : _song.videoId);
+      expect(player.isMusicQueueOccurrenceUnavailable(_song.videoId), skipped);
+      expect(player.state.currentQueueId,
+          skipped ? successor.videoId : _song.videoId);
       if (status == MusicAlternateUploadStatus.exhausted) {
         // On the next repeat-all cycle the failed occurrence is kept in the
         // queue for Retry. It must not take a slot from the rolling window.
@@ -653,7 +812,7 @@ void main() {
       }
 
       if (status == MusicAlternateUploadStatus.choose) {
-        expect(player.alternateMusicUploadChoices.value, [alternate]);
+        expect(player.alternateMusicUploadChoices.value, isEmpty);
       }
     });
   }

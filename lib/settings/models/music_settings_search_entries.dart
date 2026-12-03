@@ -176,8 +176,12 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
         locals.musicRetainShuffleOnSongTap,
         description: locals.musicRetainShuffleOnSongTapHelp),
     setting(queue, 'music-skip-unavailable-setting',
-        locals.skipUnavailableSongsDuringAutoplay,
-        description: locals.skipUnavailableSongsDuringAutoplayHelp),
+        locals.musicUnavailableSongSetting,
+        description: locals.musicUnavailableSongHelp,
+        keywords: [
+          locals.musicFindAndPlayAnotherVersion,
+          locals.musicSkipToNextSong
+        ]),
     setting(
         queue, 'music-queue-prefetch-setting', locals.musicQueuePrefetchSetting,
         description: locals.musicQueuePrefetchHelp),

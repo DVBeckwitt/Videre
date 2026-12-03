@@ -49,6 +49,7 @@ class TvPlaylistScreen extends PlaylistViewScreen {
         playlistReference: request.reference,
         playlistLoader: request.loader,
         startIndex: request.startIndex,
+        skipUnavailableOnStart: video == null,
         startAt: request.startAt,
         audio: request.audio));
   }

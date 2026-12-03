@@ -1,0 +1,1 @@
+enum MusicUnavailableSongAction { findAnotherVersion, skip }

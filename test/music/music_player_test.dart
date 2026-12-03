@@ -41,6 +41,7 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/views/components/music_selection_feedback.dart';
 import 'package:clipious/music/views/components/previous_music_queue_action.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/local_music_lyrics_authoring.dart';
 import 'package:clipious/music/services/music_community_cover_preferences.dart';
@@ -300,6 +301,19 @@ class _UpcomingDownloads extends _QueueDownloads {
       source: sourcePlan
     ));
     return true;
+  }
+}
+
+class _SkippedSongCatalog extends MusicCatalogService {
+  final requests = <Video>[];
+
+  @override
+  Future<MusicAlternateUploadResult> findAlternateUploads(Video original,
+      {required bool Function() isCurrent}) async {
+    expect(isCurrent(), isTrue);
+    requests.add(original);
+    return const MusicAlternateUploadResult(
+        MusicAlternateUploadStatus.exhausted);
   }
 }
 
@@ -3488,7 +3502,11 @@ void main() {
     Future<void> skipTo(Video track) async {
       await pressTransport('music-player-next');
       await tester.runAsync(() async {
-        await player.switching;
+        if (player.state.currentlyPlaying?.videoId != track.videoId) {
+          await player.stream
+              .firstWhere((s) => s.currentlyPlaying?.videoId == track.videoId)
+              .timeout(const Duration(seconds: 5));
+        }
         player.setEvent(ready);
       });
       await tester.pumpAndSettle();
@@ -7420,6 +7438,10 @@ void main() {
 
   testWidgets('Retry selects the failed occurrence among duplicate songs',
       (tester) async {
+    final previousCatalog = musicCatalogService;
+    final catalog = _SkippedSongCatalog();
+    musicCatalogService = catalog;
+    addTearDown(() => musicCatalogService = previousCatalog);
     await seedSongActions(tester);
     final queue = assignPlaybackQueueIds([songActionsTrack, songActionsTrack]);
     final failed = playbackQueueId(queue.first);
@@ -7442,6 +7464,17 @@ void main() {
             of: failedRow, matching: find.text('Could not start this song.')),
         findsOneWidget);
     expect(find.byKey(ValueKey('music-queue-retry-$playing')), findsNothing);
+    final findVersion = find.descendant(
+        of: find.byKey(ValueKey(('music-queue-row', failed))),
+        matching: find.text('Find another version'));
+    expect(findVersion, findsOneWidget);
+    expect(find.text('Find another version'), findsOneWidget);
+    await tester.tap(findVersion);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(catalog.requests.map(playbackQueueId), [failed]);
+    expect(player.state.currentQueueId, playing);
+    expect(find.text('No matching version was found.'), findsOneWidget);
     await chooseAndWait(tester, retry, () {
       if (player.state.currentQueueId != failed) return false;
       // Only the queue view is mounted. Supply the decoder's ready event

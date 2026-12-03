@@ -85,11 +85,11 @@ class PlaylistCubit extends Cubit<PlaylistState> {
 
   Duration get resumePosition {
     final target = resumeTarget;
-    return target == null || target.missing || checkpoint?.completed == true
+    final saved = checkpoint;
+    return target == null || saved == null
         ? Duration.zero
-        : _database
-            .getVideoPlaybackProgress(target.video.videoId)
-            .resumePosition(durationSeconds: target.video.lengthSeconds);
+        : PlaylistProgressService.forProfile(_database, _database.profileId)
+            .resumePosition(saved, target);
   }
 
   Future<Video?> prepareWatchEntry(Video video) async {
@@ -226,13 +226,15 @@ class PlaylistCubit extends Cubit<PlaylistState> {
         audio: audio ?? (resume ? checkpoint?.audio : null));
   }
 
-  Future<void> _play(PlaylistPlaybackRequest? request) async {
+  Future<void> _play(PlaylistPlaybackRequest? request,
+      {bool skipUnavailableOnStart = true}) async {
     if (request == null) return;
     await player.playPlaylist(request.videos,
         reference: request.reference,
         startIndex: request.startIndex,
         startAt: request.startAt,
         audio: request.audio,
+        skipUnavailableOnStart: skipUnavailableOnStart,
         playlistLoader: request.loader);
   }
 
@@ -254,7 +256,8 @@ class PlaylistCubit extends Cubit<PlaylistState> {
   }
 
   Future<void> playEntry(Video video, {bool? audio}) async =>
-      _play(await playbackRequest(video: video, audio: audio));
+      _play(await playbackRequest(video: video, audio: audio),
+          skipUnavailableOnStart: false);
 
   Future<void> resume({bool acceptMissing = false}) async =>
       _play(await playbackRequest(resume: true, acceptMissing: acceptMissing));

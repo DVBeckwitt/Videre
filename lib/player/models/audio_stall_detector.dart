@@ -17,6 +17,10 @@ class AudioStallDetector {
   int? _stationarySinceMillis;
   bool _reported = false;
 
+  /// Two eligible native samples from this source accumulated playback time.
+  bool confirmsPlayback(NativePlaybackProgress sample) =>
+      identical(_previous, sample) && _hasAdvanced;
+
   /// Rearms observation after recovery. A seek, new queue occurrence, or new
   /// native player must also forget its predecessor's progress and revision.
   void reset({bool forgetProgress = false}) {
