@@ -146,6 +146,52 @@ void main() {
   setUp(() async => db = await SembastSqfDb.createInMemory());
   tearDown(() => db.close());
 
+  test('ChocolateMoo EU refreshes video metadata for each selected backend',
+      () async {
+    const origin = 'https://eu.yt.chocolatemoo53.com';
+    final selector = BackendSelector(
+        'PREFS',
+        const [
+          BackendOption('0', 'Backend1'),
+          BackendOption('1', 'Backend2'),
+        ],
+        preferenceField: 'current_companion');
+    await db
+        .upsertServer(selector.withSelection(const Server(url: origin), '0'));
+    final choices = <String?>[];
+    final client = MockClient((request) async {
+      expect(request.url.origin, origin);
+      expect(request.url.path, '/api/v1/videos/contract-video');
+      final choice = request.url.queryParameters['companion'];
+      choices.add(choice);
+      // The deployed frontend can return the shared metadata row unless the
+      // query explicitly requests a one-based companion number.
+      return http.Response(
+          jsonEncode({
+            'videoId': 'contract-video',
+            'formatStreams': [
+              {
+                'url': '$origin/media-${choice ?? 'shared'}.mp4',
+                'itag': '18',
+                'type': 'video/mp4',
+                'quality': 'medium',
+              },
+            ],
+            'adaptiveFormats': [],
+            'captions': [],
+          }),
+          200,
+          headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client);
+    final first = await api.getVideo('contract-video');
+    final second = await api.retryVideoBackend(first, isCurrent: () => true);
+    expect([first.formatStreams!.single.url, second!.formatStreams!.single.url],
+        ['$origin/media-1.mp4', '$origin/media-2.mp4']);
+    expect(choices, ['1', '2']);
+  });
+
   for (var index = 0; index < _instances.length; index++) {
     final fixture = _instances[index];
     final foreign = _instances[(index + 1) % _instances.length];

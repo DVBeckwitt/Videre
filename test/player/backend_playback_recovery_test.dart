@@ -2338,30 +2338,74 @@ void main() {
     }
   });
 
-  test('paused midstream recovery preserves position and current speed',
-      () async {
-    final video = cubit();
-    try {
-      await video.playVideo(false);
-      await video.videoController!.setSpeed(1.75);
-      video.setPitchSemitones(-12);
-      video.seek(const Duration(seconds: 23));
-      video.pause();
-      await _flush();
-      final previousPlayCalls = playCalls;
-      await error(retryable: true);
-      await _flush();
-      expect(retryService.visited, ['Backend B']);
-      expect(seeks.last, 23000);
-      expect(speeds.last, 1.75);
-      expect(pitches.last, 0.5);
-      expect(nativePlaying, isFalse);
-      expect(playCalls, previousPlayCalls);
-      expect(video.state.video!.backendPlayback!.label, 'Backend B');
-    } finally {
-      await video.close();
-    }
-  });
+  for (final rewind in [false, true]) {
+    test(
+        'Watch resumes the alternate EU companion at ${rewind ? 'an explicit zero' : 'the paused playhead'} after a retryable media failure',
+        () async {
+      const origin = 'https://eu.yt.chocolatemoo53.com';
+      const id = 'recording01';
+      final selector = BackendSelector(
+          'PREFS',
+          const [
+            BackendOption('0', 'Backend1'),
+            BackendOption('1', 'Backend2')
+          ],
+          preferenceField: 'current_companion');
+      final account = selector.withSelection(const Server(url: origin), '0');
+      await db.upsertServer(account);
+      await db.useServer(account);
+      final alternateRequested = Completer<void>();
+      final releaseAlternate = Completer<void>();
+      final client = MockClient((request) async {
+        expect(request.url.origin, origin);
+        expect(request.url.path, '/api/v1/videos/$id');
+        final companion = request.url.queryParameters['companion'];
+        if (companion == '2') {
+          alternateRequested.complete();
+          await releaseAlternate.future;
+        }
+        final metadata =
+            _video(id, null).copyWith(adaptiveFormats: [], formatStreams: [
+          FormatStream('$origin/media-${companion ?? 'shared'}.mp4', '18',
+              'video/mp4', 'medium', 'mp4', 'h264', '360p', '360p', '640x360'),
+        ]);
+        return http.Response(jsonEncode(metadata.toJson()), 200,
+            request: request, headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      final video = savedCubit(await service.getVideo(id));
+      try {
+        await video.playVideo(false);
+        await video.videoController!.setSpeed(1.75);
+        video.setPitchSemitones(-12);
+        await video.seek(const Duration(seconds: 10));
+        video.pause();
+        await _flush();
+        expect(nativePosition, 10000);
+        final previousPlayCalls = playCalls;
+        await error(retryable: true);
+        await alternateRequested.future.timeout(const Duration(seconds: 3));
+        if (rewind) await video.seek(Duration.zero);
+        releaseAlternate.complete();
+        await _flush();
+        expect(sources.map((source) => source['uri']),
+            ['$origin/media-1.mp4', '$origin/media-2.mp4']);
+        expect(sources.last['initialPositionMs'], rewind ? 0 : 10000);
+        expect(nativePosition, rewind ? 0 : 10000);
+        expect(speeds.last, 1.75);
+        expect(pitches.last, 0.5);
+        expect(nativePlaying, isFalse);
+        expect(playCalls, previousPlayCalls);
+        expect(video.state.video!.backendPlayback!.label, 'Backend2');
+        expect(
+            selector.selectedValue(await db.getCurrentlySelectedServer()), '0');
+      } finally {
+        if (!releaseAlternate.isCompleted) releaseAlternate.complete();
+        await video.close();
+      }
+    });
+  }
 
   for (final hls in [true, false]) {
     test(

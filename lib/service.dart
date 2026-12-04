@@ -614,7 +614,10 @@ class Service {
       };
       final selector = server.backendSelector;
       if (baseUrl == urlGetVideo &&
-          server.url == chocolateMooInstanceUrl &&
+          const {
+            chocolateMooInstanceUrl,
+            'https://eu.yt.chocolatemoo53.com',
+          }.contains(server.url) &&
           selector != null &&
           selector.preferenceField == 'current_companion') {
         final value = selector.selectedValue(server);

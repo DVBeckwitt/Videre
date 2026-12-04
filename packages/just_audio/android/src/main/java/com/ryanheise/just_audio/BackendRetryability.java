@@ -5,6 +5,7 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
+import com.github.dvbeckwitt.videre.proxy.InvalidMediaRangeResponse;
 import com.github.dvbeckwitt.videre.proxy.NerdVpnAccessRequired;
 import com.github.dvbeckwitt.videre.proxy.NativeHttpRetryPolicy;
 import com.github.dvbeckwitt.videre.proxy.LocalDownloadUnavailable;
@@ -118,6 +119,10 @@ final class BackendRetryability {
                 networkFailure = true;
             }
             if (cause instanceof LocalDownloadUnavailable) localDownloadUnavailable = true;
+            if (cause instanceof InvalidMediaRangeResponse) {
+                if (!((InvalidMediaRangeResponse) cause).allowsBackendRetry) return false;
+                networkFailure = true;
+            }
         }
         return status != null
                 || networkFailure

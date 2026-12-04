@@ -2,6 +2,7 @@ package com.github.dvbeckwitt.videre.proxy
 
 import java.io.EOFException
 import java.io.IOException
+import java.io.InterruptedIOException
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
@@ -24,16 +25,20 @@ internal class MediaRangeResponseGuard : Interceptor {
         }
         val response = chain.proceed(request)
         validated(request, response)?.let { return it }
+        closeInvalidResponse(chain, response)
+        // Keep the original destination, credentials and Range. Revalidate an intermediary's cached response.
+        val retry = chain.proceed(request.newBuilder()
+            .tag(MediaRangeRetry::class.java, MediaRangeRetry)
+            .addHeader("Cache-Control", "no-cache").build())
+        validated(request, retry)?.let { return it }
+        closeInvalidResponse(chain, retry)
+        throw InvalidMediaRangeResponse(true)
+    }
+
+    private fun closeInvalidResponse(chain: Interceptor.Chain, response: Response) {
         response.close()
-        if (!chain.call().isCanceled()) {
-            // Keep the original destination, credentials and Range. Revalidate an intermediary's cached response.
-            val retry = chain.proceed(request.newBuilder()
-                .tag(MediaRangeRetry::class.java, MediaRangeRetry)
-                .addHeader("Cache-Control", "no-cache").build())
-            validated(request, retry)?.let { return it }
-            retry.close()
-        }
-        throw IOException("The server returned an incorrect media byte range.")
+        if (chain.call().isCanceled()) throw InterruptedIOException("Canceled")
+        if (response.header("Retry-After") != null) throw InvalidMediaRangeResponse(false)
     }
 
     private fun validated(request: Request, response: Response): Response? {

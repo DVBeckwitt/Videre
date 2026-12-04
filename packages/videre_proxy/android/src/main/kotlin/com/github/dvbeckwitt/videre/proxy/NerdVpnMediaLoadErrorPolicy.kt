@@ -15,6 +15,9 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 open class NerdVpnMediaLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
     override fun getRetryDelayMsFor(loadErrorInfo: LoadErrorInfo): Long {
         if (isRateLimited(loadErrorInfo.exception)) return C.TIME_UNSET
+        // The guard already revalidated the bytes, or the response requested a cooldown.
+        if (generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }.take(16)
+                .any { it is InvalidMediaRangeResponse }) return C.TIME_UNSET
         if (isShortMediaRange(loadErrorInfo)) return if (loadErrorInfo.errorCount == 1) 0L else C.TIME_UNSET
         return super.getRetryDelayMsFor(loadErrorInfo)
     }

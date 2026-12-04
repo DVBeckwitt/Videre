@@ -14,6 +14,7 @@ import okhttp3.ResponseBody
 import okhttp3.ResponseBody.Companion.toResponseBody
 import okio.Buffer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertThrows
 import org.junit.Assert.assertTrue
@@ -27,7 +28,8 @@ class MediaRangeResponseGuardTest {
         val requests = mutableListOf<Request>()
         var bodyFor: ((Int) -> ResponseBody)? = null
         var finalUrl: (Int) -> String? = { null }
-        var cancelBeforeRetry = false
+        var cancelAt: Int? = null
+        var retryAfterAt: Int? = null
         val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard()).addInterceptor { chain ->
             val request = chain.request()
             val index = requests.size
@@ -41,8 +43,9 @@ class MediaRangeResponseGuardTest {
             val effective = finalUrl(index)?.let { request.newBuilder().url(it).build() } ?: request
             Response.Builder().request(effective).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .apply { if (header != null) header("Content-Range", header) }
+                .apply { if (index == retryAfterAt) header("Retry-After", "60") }
                 .body(bodyFor?.invoke(index) ?: body.toResponseBody()).build().also {
-                    if (cancelBeforeRetry) chain.call().cancel()
+                    if (index == cancelAt) chain.call().cancel()
                 }
         }.build()
     }
@@ -60,8 +63,12 @@ class MediaRangeResponseGuardTest {
     @Test fun repeatedInvalidPartialsFailBeforeTheConsumerGetsAResponse() {
         for (header in listOf("bytes 0-3/8", "bytes 5-7/8", "bytes 4-3/8", "bytes 4-7/7", "invalid", null)) {
             val fixture = Fixture(206 to header, 206 to header)
-            assertThrows(IOException::class.java) { fixture.client.newCall(request).execute().close() }
-            assertEquals(2, fixture.requests.size)
+            val failure = assertThrows(InvalidMediaRangeResponse::class.java) {
+                fixture.client.newCall(request).execute().close()
+            }
+            assertTrue(failure.allowsBackendRetry)
+            assertEquals(listOf("bytes=4-7", "bytes=4-7"), fixture.requests.map { it.header("Range") })
+            assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
         }
     }
 
@@ -119,10 +126,33 @@ class MediaRangeResponseGuardTest {
         assertEquals(1, streaming.requests.size)
     }
 
-    @Test fun canceledRequestDoesNotRetryIncorrectRange() {
-        val fixture = Fixture(206 to "bytes 0-3/8").apply { cancelBeforeRetry = true }
-        assertThrows(IOException::class.java) { fixture.client.newCall(request).execute().close() }
-        assertEquals(1, fixture.requests.size)
+    @Test fun cancellationDuringEitherInvalidReplyDoesNotReportABadBackend() {
+        for (index in 0..1) {
+            val fixture = Fixture(206 to "bytes 0-3/8", 206 to "bytes 0-3/8").apply { cancelAt = index }
+            val failure = assertThrows(IOException::class.java) { fixture.client.newCall(request).execute().close() }
+            assertFalse(failure is InvalidMediaRangeResponse && failure.allowsBackendRetry)
+            assertEquals(index + 1, fixture.requests.size)
+        }
+    }
+
+    @Test fun cooldownOnEitherInvalidReplyDoesNotReportABadBackend() {
+        for (index in 0..1) {
+            val fixture = Fixture(206 to "bytes 0-3/8", 206 to "bytes 0-3/8").apply { retryAfterAt = index }
+            val failure = assertThrows(IOException::class.java) { fixture.client.newCall(request).execute().close() }
+            assertFalse(failure is InvalidMediaRangeResponse && failure.allowsBackendRetry)
+            assertEquals(index + 1, fixture.requests.size)
+        }
+    }
+
+    @Test fun revalidationPreservesAccessAndCooldownResponses() {
+        for (status in listOf(401, 403, 429, 503)) {
+            val fixture = Fixture(206 to "bytes 0-3/8", status to null).apply { retryAfterAt = 1 }
+            fixture.client.newCall(request).execute().use {
+                assertEquals(status, it.code)
+                assertEquals("60", it.header("Retry-After"))
+            }
+            assertEquals(2, fixture.requests.size)
+        }
     }
 
     @Test fun partialBodyWithOkStatusRetriesInsteadOfSkippingWithinAnEarlierRange() {
