@@ -63,6 +63,7 @@ class MediaRangePlaybackDeviceTest {
             val destination = if (shortened) "4-5" else "4-7"
             val staleRange = if (shortened) "bytes 1-1/*" else "bytes 1-3/4"
             val staleBody = if (shortened) "1" else "567"
+            val correctedRange = if (shortened) "bytes 5-5/6" else "bytes 5-5/12"
             val requests = mutableListOf<String?>()
             val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
                 .addInterceptor { chain ->
@@ -72,12 +73,36 @@ class MediaRangePlaybackDeviceTest {
                     val redirected = request.newBuilder()
                         .url("https://instance.example/videoplayback?range=$destination").build()
                     Response.Builder().request(redirected).protocol(Protocol.HTTP_1_1).message("fixture")
-                        .code(206).header("Content-Range", if (retry) "bytes 5-5/12" else staleRange)
+                        .code(206).header("Content-Range", if (retry) correctedRange else staleRange)
                         .body((if (retry) "5" else staleBody).toResponseBody()).build()
                 }.build()
             val slice = Uri.parse("https://instance.example/videoplayback?range=$original")
             assertEquals("5", read(client, DataSpec.Builder().setUri(slice).setPosition(1).build()))
             assertEquals(listOf("bytes=1-", "bytes=1-"), requests)
+        }
+    }
+
+    @Test(timeout = 15000)
+    fun media3RequiresTheRemainingRequestedBytesAfterANarrowerRedirect() {
+        val slice = Uri.parse("https://instance.example/videoplayback?range=4-7")
+        for (oneByte in listOf(false, true)) {
+            val attempts = mutableListOf<Boolean>()
+            val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    assertEquals(if (oneByte) "bytes=1-1" else "bytes=1-", request.header("Range"))
+                    val retry = request.cacheControl.noCache
+                    attempts += retry
+                    val target = if (retry) request else request.newBuilder()
+                        .url("https://instance.example/videoplayback?range=4-5").build()
+                    Response.Builder().request(target).protocol(Protocol.HTTP_1_1).message("fixture")
+                        .code(206).header("Content-Range", if (retry) "bytes 5-7/12" else "bytes 5-5/12")
+                        .body((if (retry) "567" else "5").toResponseBody()).build()
+                }.build()
+            val spec = DataSpec.Builder().setUri(slice).setPosition(1)
+            if (oneByte) spec.setLength(1)
+            assertEquals(if (oneByte) "5" else "567", read(client, spec.build()))
+            assertEquals(if (oneByte) listOf(false) else listOf(false, true), attempts)
         }
     }
 
