@@ -150,6 +150,105 @@ void main() {
     expect(identical(player.state.mediaCommand, seek), isTrue);
   });
 
+  test('stale progress after an automatic skip cannot seek the decoder again',
+      () async {
+    source.segments = [segment(10, 17.75), segment(19, 21)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 11));
+    final firstSeek = player.state.mediaCommand!;
+    final notice = player.sponsorSkipNotice.value!;
+
+    // Audio reports its target optimistically. Native samples from before
+    // the seek, or just short of that target, can still follow.
+    for (final ms in [17750, 11200, 17740, 17749, 18500]) {
+      await player.onProgress(Duration(milliseconds: ms));
+      expect(player.state.mediaCommand, same(firstSeek));
+      expect(player.sponsorSkipNotice.value, same(notice));
+    }
+
+    await player.onProgress(const Duration(seconds: 19));
+    final secondSeek = player.state.mediaCommand!;
+    expect(secondSeek.value, const Duration(seconds: 21));
+    await player.onProgress(const Duration(seconds: 17));
+    expect(player.state.mediaCommand, same(secondSeek));
+
+    player.seek(const Duration(seconds: 9));
+    await player.onProgress(const Duration(seconds: 11));
+    expect(player.state.mediaCommand, isNot(same(firstSeek)));
+    expect(player.state.position, const Duration(milliseconds: 17750));
+    expect(player.sponsorSkipNotice.value, isNot(same(notice)));
+  });
+
+  test('late sponsor progress cannot undo a forward user seek', () async {
+    source.segments = [segment(10, 20), segment(42, 47)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 9));
+    player.seek(const Duration(seconds: 40));
+    final scrub = player.state.mediaCommand;
+    await player.onProgress(const Duration(seconds: 40));
+    await player.onProgress(const Duration(seconds: 10));
+    expect(player.state.mediaCommand, same(scrub));
+    expect(player.sponsorSkipNotice.value, isNull);
+    await player.onProgress(const Duration(seconds: 42));
+    expect(player.state.mediaCommand?.value, const Duration(seconds: 47));
+    player.seek(const Duration(seconds: 12));
+    await player.onProgress(const Duration(seconds: 12));
+    expect(player.state.mediaCommand?.value, const Duration(seconds: 20));
+  });
+
+  test('late sponsor progress cannot rewind a completed Play once', () async {
+    source.segments = [segment(10, 20)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 10));
+    expect(player.playSponsorOnce(player.sponsorSkipNotice.value!), isTrue);
+    await player.onProgress(const Duration(seconds: 11));
+    await player.onProgress(const Duration(seconds: 21));
+    final command = player.state.mediaCommand;
+    await player.onProgress(const Duration(milliseconds: 19800));
+    expect(player.state.mediaCommand, same(command));
+    expect(player.sponsorSkipNotice.value, isNull);
+  });
+
+  test('a queued position cannot undo a backward scrub into an earlier passage',
+      () async {
+    source.segments = [segment(19, 21), segment(42, 47)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 48));
+    player.seek(const Duration(seconds: 9));
+    final scrub = player.state.mediaCommand;
+    await player.onProgress(const Duration(seconds: 9));
+    await player.onProgress(const Duration(seconds: 46));
+    expect(player.state.mediaCommand, same(scrub));
+    for (var second = 10; second <= 19; second++) {
+      await player.onProgress(Duration(seconds: second));
+    }
+    final firstValidSkip = player.state.mediaCommand;
+    expect(firstValidSkip?.value, const Duration(seconds: 21));
+    await player.onProgress(const Duration(seconds: 46));
+    expect(player.state.mediaCommand, same(firstValidSkip));
+    for (var second = 21; second <= 42; second++) {
+      await player.onProgress(Duration(seconds: second));
+    }
+    expect(player.state.mediaCommand?.value, const Duration(seconds: 47));
+  });
+
+  test('confirmed Music progress after skipped silence rearms sponsor skips',
+      () async {
+    source.segments = [segment(42, 47)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 48));
+    player.seek(const Duration(seconds: 9));
+    final scrub = player.state.mediaCommand;
+    await player.onProgress(const Duration(seconds: 46));
+    expect(player.state.mediaCommand, same(scrub));
+    player.setEvent(const MediaEvent(
+        state: MediaState.playing,
+        type: MediaEventType.playbackSample,
+        value: Duration(seconds: 43)));
+    await player.onProgress(const Duration(seconds: 43));
+    expect(player.state.mediaCommand?.value, const Duration(seconds: 47));
+  });
+
   for (final audio in [true, false]) {
     test('Play once replays a merged skip once in ${audio ? 'Music' : 'Video'}',
         () async {
@@ -277,6 +376,29 @@ void main() {
     await player.onProgress(const Duration(seconds: 60));
     expect(identical(player.state.mediaCommand, seek), isTrue);
   });
+
+  for (final terminal in [MediaState.completed, MediaState.error]) {
+    test('late progress after ${terminal.name} cannot replay a closing segment',
+        () async {
+      source.segments = [segment(57, 59)];
+      await player.setSponsorBlock();
+      await player.onProgress(const Duration(seconds: 57));
+      player.setEvent(MediaEvent(state: terminal));
+      final stopped = player.state.mediaCommand;
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing,
+          type: MediaEventType.progress,
+          value: Duration(seconds: 58)));
+      await Future<void>.delayed(Duration.zero);
+      expect(player.state.mediaCommand, same(stopped));
+      expect(player.sponsorSkipNotice.value, isNull);
+
+      player.seek(const Duration(seconds: 56));
+      player.setEvent(const MediaEvent(state: MediaState.ready));
+      await player.onProgress(const Duration(seconds: 57));
+      expect(player.state.position, const Duration(seconds: 59));
+    });
+  }
 
   test('malformed or unsupported segments cannot interrupt playback', () async {
     source.segments = [

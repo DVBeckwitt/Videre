@@ -917,8 +917,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     // Retire callbacks and in-flight seeks from the failed decoder. The
     // existing source list advances once and retains the latest user intent.
     _playbackGeneration++;
-    _playbackStartAt = _pendingSeek ??
-        (_waitingForInitialSeek ? _playbackStartAt : position());
+    _playbackStartAt = _resumePosition;
     _waitingForInitialSeek = _playbackStartAt > Duration.zero;
     _playbackInitialized = false;
     _sourceBackendRetryable = false;
@@ -1045,7 +1044,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         identical(state.video, video) &&
         identical(videoController, controller) &&
         !player.state.isAudio;
-    final resumeAt = _playbackInitialized ? position() : _playbackStartAt;
+    final resumeAt = _resumePosition;
     _backendRecoveryPending = true;
     var tryAlternate = false;
     try {
@@ -1086,7 +1085,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         identical(state.video, video) &&
         identical(videoController, controller) &&
         !player.state.isAudio;
-    final resumeAt = _playbackInitialized ? position() : _playbackStartAt;
+    final resumeAt = _resumePosition;
     _backendRecoveryPending = true;
     try {
       if (video.backendPlayback != null) {
@@ -1407,7 +1406,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       }
     }
 
-    if (!_isCurrentAttempt(generation, sourceIndex)) return;
+    if (!_isCurrentAttempt(generation, sourceIndex) ||
+        _backendRecoveryPending ||
+        _terminalErrorSent) {
+      return;
+    }
     if (setupFailed || _sourceFailurePending) {
       _sourceFailurePending = true;
       await _handleSourceFailure(generation, sourceIndex);
@@ -1484,7 +1487,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       if ((nativeStart == null && seekAfterSetup) || pendingSeek != null) {
         await seek(pendingSeek ?? _playbackStartAt);
       }
-      if (!_isCurrentAttempt(generation, sourceIndex)) return;
+      if (!_isCurrentAttempt(generation, sourceIndex) ||
+          _backendRecoveryPending ||
+          _terminalErrorSent) {
+        return;
+      }
       try {
         if (_shouldPlay) {
           await videoController?.play();
@@ -1541,14 +1548,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     final generation = _playbackGeneration;
     final sourceIndex = _playbackSourceIndex;
     final useDash = !isUsingDash();
-    await player.saveProgress(position().inSeconds);
+    await player.saveProgress(_resumePosition.inSeconds);
     if (!_isCurrentAttempt(generation, sourceIndex)) return;
     await settings.toggleDash(useDash);
     if (!_isCurrentAttempt(generation, sourceIndex)) return;
     await playVideo(false,
-        startAt: _pendingSeek ??
-            (_playbackInitialized ? position() : _playbackStartAt),
-        preservePlaybackIntent: true);
+        startAt: _resumePosition, preservePlaybackIntent: true);
   }
 
   @override
@@ -1904,6 +1909,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
 
     if (_isCurrentAttempt(generation, _playbackSourceIndex) &&
+        !_backendRecoveryPending &&
         !_terminalErrorSent) {
       super.playVideo(offline);
     }
@@ -2042,6 +2048,14 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         Duration.zero;
   }
 
+  // A decoder can be initialized and still show zero while its resume seek
+  // is outstanding. A replacement source must inherit the intended playhead.
+  Duration get _resumePosition =>
+      _pendingSeek ??
+      (_playbackInitialized && !_waitingForInitialSeek
+          ? position()
+          : _playbackStartAt);
+
   String _videoTrackToString(BetterPlayerAsmsTrack? track) {
     return '${track?.height}p - ${prettyBytes((track?.bitrate ?? 0).toDouble(), bits: true)}/s';
   }
@@ -2168,8 +2182,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       {VoidCallback? onQualityFailure}) {
     // Keep the parent's source/queue occurrence intact. Fresh URLs are decoder
     // metadata only; recovery still refreshes that same admitted occurrence.
-    _playbackStartAt =
-        _pendingSeek ?? (_playbackInitialized ? position() : _playbackStartAt);
+    _playbackStartAt = _resumePosition;
     _waitingForInitialSeek = _playbackStartAt > Duration.zero;
     if (_usingSavedRendition) {
       _savedQualitySource = _playbackSources[_playbackSourceIndex];
@@ -2209,7 +2222,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     final saved = _savedQualitySource;
     if (saved == null || !_isCurrentAttempt(generation, index)) return;
     _backendRecoveryPending = true;
-    final resumeAt = position();
+    final resumeAt = _resumePosition;
     final admitted = await _qualityRouteIsCurrent();
     if (!_isCurrentAttempt(generation, index)) return;
     _backendRecoveryPending = false;
@@ -2598,8 +2611,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     if (sourceIndex < 0) return;
     // river_player's setResolution snapshots play intent before awaiting the
     // new source. Use our setup path so a later pause or focus loss wins.
-    _playbackStartAt =
-        _pendingSeek ?? (_playbackInitialized ? position() : _playbackStartAt);
+    _playbackStartAt = _resumePosition;
     _waitingForInitialSeek = _playbackStartAt > Duration.zero;
     _playbackGeneration++;
     _playbackSourceIndex = sourceIndex;

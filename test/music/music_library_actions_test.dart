@@ -1205,6 +1205,44 @@ void main() {
     expect(find.byKey(const ValueKey('song-long-press-row')), findsOneWidget);
   });
 
+  testWidgets('Now Playing song menu shares the current playback timestamp',
+      (tester) async {
+    const server = Server(url: 'https://selected.example');
+    await tester.runAsync(() => db.useServer(server));
+    const channel = MethodChannel('dev.fluttercommunity.plus/share');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final shared = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      shared.add(call);
+      return 'dev.fluttercommunity.plus/share/unavailable';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final initial = mountedRadioPlaylist();
+    final song = initial.currentlyPlaying!;
+    await showSongActions(tester,
+        initial: initial,
+        body: (_) => Builder(
+            builder: (context) => TextButton(
+                onPressed: () => MusicLibraryActions.showPlayingSongMenu(
+                    context, song,
+                    television: false),
+                child: const Text('Now Playing actions'))));
+    await tester.tap(find.text('Now Playing actions'));
+    await tester.pumpAndSettle();
+    final shareLink = find.text('Share song link');
+    await tester.ensureVisible(shareLink);
+    await tester.tap(shareLink);
+    await tester.pumpAndSettle();
+    expect(find.byType(Checkbox), findsOneWidget);
+    await tester.tap(find.byType(Checkbox));
+    await tester.pump();
+    await tester.tap(find.text('Share YouTube link'));
+    await tester.pumpAndSettle();
+    expect(shared.single.arguments, {
+      'text': 'https://www.youtube.com/watch?v=${song.videoId}&t=37',
+    });
+  });
+
   for (final playing in [true, false]) {
     testWidgets('Now Playing starts radio with playing=$playing at 37 seconds',
         (tester) async {

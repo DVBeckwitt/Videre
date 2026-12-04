@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/content_filter/community_filter.dart';
@@ -1578,6 +1579,59 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Matches your local video interests.'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('For you shares either link after closing the video menu',
+      (tester) async {
+    const id = 'video000001';
+    await tester.runAsync(() async {
+      await connect();
+      await remember(id, 'Local video', 0);
+      await settings.setHomeTabsLayout(
+          HomeTabsLayout(enabledOrder: [HomeTabsLayout.forYou]));
+    });
+    const shareChannel = MethodChannel('dev.fluttercommunity.plus/share');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final shared = <String>[];
+    messenger.setMockMethodCallHandler(shareChannel, (call) async {
+      shared.add((call.arguments as Map)['text'] as String);
+      return 'dev.fluttercommunity.plus/share/unavailable';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(shareChannel, null));
+
+    await show(tester);
+    final overflow = find.descendant(
+      of: find.byKey(const ValueKey('flow-video-$id')),
+      matching: find.byIcon(Icons.more_vert),
+    );
+    for (final destination in ['Share Invidious link', 'Share YouTube link']) {
+      await tester.tap(overflow);
+      await tester.pumpAndSettle();
+      final label = find.text('Share');
+      final icon = find.byIcon(Icons.share);
+      final share = destination == 'Share Invidious link' ? label : icon;
+      await tester.ensureVisible(share);
+      await tester.pumpAndSettle();
+      final shareNode = tester.getSemantics(label);
+      expect(shareNode.id, tester.getSemantics(icon).id);
+      final shareSemantics = shareNode.getSemanticsData();
+      expect(shareSemantics.label, 'Share');
+      expect(shareSemantics.flagsCollection.isButton, isTrue);
+      expect(shareSemantics.hasAction(SemanticsAction.tap), isTrue);
+      await tester.tap(share);
+      await tester.pumpAndSettle();
+      expect(find.byIcon(Icons.share), findsNothing);
+      await tester.tap(find.text(destination));
+      await tester.pumpAndSettle();
+      expect(shared, hasLength(destination.contains('Invidious') ? 1 : 2));
+      expect(find.text(destination), findsNothing);
+    }
+    expect(shared, [
+      'https://invidious.example/watch?v=$id',
+      'https://www.youtube.com/watch?v=$id',
+    ]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

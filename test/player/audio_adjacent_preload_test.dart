@@ -81,7 +81,16 @@ class _Queue extends TestPlayerCubit {
   bool isManualMusicSelectionCommand(MediaCommand command) =>
       isCommittingMusicSelection && identical(command, committedCommand);
   String? automaticTarget;
+  Video? refreshedCurrent;
   _Queue(super.initialState, super.settings);
+
+  @override
+  Future<Video?> refreshCurrentPlayback(Video video,
+      {required bool Function() isCurrent}) async {
+    final refreshed = refreshedCurrent;
+    if (refreshed != null && isCurrent()) return refreshed;
+    return super.refreshCurrentPlayback(video, isCurrent: isCurrent);
+  }
 
   @override
   bool isAutomaticMusicHandoffTo(String queueId) => queueId == automaticTarget;
@@ -1688,6 +1697,134 @@ void main() {
           greaterThanOrEqualTo(const Duration(milliseconds: 500)));
       expect(incoming.playPositions.last, lessThan(const Duration(seconds: 1)));
       expect(incoming.volume, 1);
+    });
+  }
+
+  for (final scenario in [
+    'playing recovery',
+    'paused recovery',
+    'quality switch'
+  ]) {
+    test('$scenario preserves an audible crossfade opening', () async {
+      final switchingQuality = scenario == 'quality switch';
+      final paused = scenario == 'paused recovery';
+      if (switchingQuality) {
+        current = current.copyWith(adaptiveFormats: [
+          ...current.adaptiveFormats!,
+          AdaptiveFormat(
+              null,
+              '64000',
+              null,
+              '${_server.url}/current-low',
+              '139',
+              'audio/mp4',
+              '100',
+              '1',
+              'RECTANGULAR',
+              'mp4',
+              'mp4a',
+              null,
+              null),
+        ]);
+        player.select(current);
+        audio.switchVideo(current);
+        await _until(
+            () =>
+                player.musicAudioQuality?.choices.length == 2 &&
+                !audio.state.loading,
+            'The current recording offers two qualities');
+      }
+      final (outgoing, incoming) =
+          await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+      final priorLoads = outgoing.loads.length;
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 115));
+      await _until(
+          () => incoming.playing && incoming.volume > 0 && outgoing.volume < 1,
+          'The successor is audible');
+      const heard = Duration(seconds: 4);
+      await incoming.report(ProcessingStateMessage.ready, heard);
+      await _until(() => incoming.lastNativePositionMs >= heard.inMilliseconds,
+          'Native progress confirms the heard opening');
+      if (paused) {
+        audio.pause();
+        await _until(() => !incoming.playing && !outgoing.playing,
+            'Both decoders are paused before recovery');
+      }
+
+      if (switchingQuality) {
+        final menu = player.musicAudioQuality!;
+        expect(await menu.select(menu.choices.last), isTrue);
+        expect(outgoing.loads.last, 'current-low');
+      } else {
+        player.refreshedCurrent = current.copyWith(playbackSourceId: Object());
+        audio.onPlaybackError(PlayerException(2002, 'Connection lost', 0,
+            backendRetryable: true));
+      }
+      await _until(
+          () => outgoing.loads.length == priorLoads + 1 && !audio.state.loading,
+          'The outgoing recording reloads on the same queue occurrence');
+      expect(audio.state.error, isNull);
+      if (paused) audio.play();
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 116));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(incoming.playedTracks, ['next'],
+          reason: 'Recovery must not begin a second audible overlap');
+
+      await outgoing.report(
+          ProcessingStateMessage.completed, const Duration(minutes: 2));
+      await _until(() => player.automaticTarget == next.queueEntryId,
+          'The recovered outgoing recording reaches EOF');
+      selectNext(automatic: true);
+      await _until(
+          () => outgoing.disposed && !audio.state.loading && incoming.playing,
+          'The previously audible standby becomes the foreground decoder');
+      expect(incoming.playPositions.last, greaterThanOrEqualTo(heard));
+      expect(incoming.seeks, isEmpty,
+          reason: 'The healthy decoder retains its paused audio buffer');
+    });
+  }
+
+  for (final shorten in [true, false]) {
+    test(
+        '${shorten ? 'shorter transition' : 'slower playback'} preserves an audible crossfade opening',
+        () async {
+      final (outgoing, incoming) =
+          await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 115));
+      await _until(
+          () => incoming.playing && incoming.volume > 0 && outgoing.volume < 1,
+          'The successor is audible');
+      const heard = Duration(seconds: 4);
+      await incoming.report(ProcessingStateMessage.ready, heard);
+      await _until(() => incoming.lastNativePositionMs >= heard.inMilliseconds,
+          'Native progress confirms the heard opening');
+
+      if (shorten) {
+        await settings.setSongTransitionSeconds(2);
+      } else {
+        audio.setSpeed(0.5);
+      }
+      await _until(() => !incoming.playing && outgoing.volume == 1,
+          'The outgoing song has moved outside its new overlap window');
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 119));
+      await Future<void>.delayed(const Duration(milliseconds: 450));
+      expect(incoming.playedTracks, ['next'],
+          reason: 'Reentering the window must not start the opening again');
+
+      await outgoing.report(
+          ProcessingStateMessage.completed, const Duration(minutes: 2));
+      await _until(() => player.automaticTarget == next.queueEntryId,
+          'The outgoing recording reaches EOF');
+      selectNext(automatic: true);
+      await _until(
+          () => outgoing.disposed && !audio.state.loading && incoming.playing,
+          'The previously audible standby becomes the foreground decoder');
+      expect(incoming.playPositions.last, greaterThanOrEqualTo(heard));
+      expect(incoming.seeks, isEmpty);
     });
   }
 

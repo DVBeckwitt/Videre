@@ -16,7 +16,10 @@ import 'watch_status_button.dart';
 
 class VideoModalSheet extends StatelessWidget {
   final Video video;
-  const VideoModalSheet({super.key, required this.video});
+  final bool inPlayer;
+
+  const VideoModalSheet(
+      {super.key, required this.video, this.inPlayer = false});
 
   static void showVideoModalSheet(BuildContext context, Video video,
       {WidgetBuilder? recommendationActions,
@@ -41,7 +44,7 @@ class VideoModalSheet extends StatelessWidget {
                     padding: const EdgeInsets.fromLTRB(16, 4, 16, 8),
                     child: recommendationActions(context),
                   ),
-                VideoModalSheet(video: video),
+                VideoModalSheet(video: video, inPlayer: inPlayer),
                 if (transcriptAction != null) transcriptAction,
               ],
             ),
@@ -83,12 +86,13 @@ class VideoModalSheet extends StatelessWidget {
 
   void _showSharingSheet(BuildContext context) {
     Navigator.of(context).pop();
-    showSharingSheet(context, video);
+    showSharingSheet(context, video, inPlayer: inPlayer);
   }
 
   @override
   Widget build(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
+    void share() => _showSharingSheet(context);
     return FractionallySizedBox(
       widthFactor: 1,
       child: Padding(
@@ -139,14 +143,19 @@ class VideoModalSheet extends StatelessWidget {
                     Text(locals.download)
                   ],
                 ),
-                Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    IconButton.filledTonal(
-                        onPressed: () => _showSharingSheet(context),
-                        icon: const Icon(Icons.share)),
-                    Text(locals.share)
-                  ],
+                MergeSemantics(
+                  child: Column(
+                    mainAxisSize: MainAxisSize.min,
+                    children: [
+                      IconButton.filledTonal(
+                          onPressed: share, icon: const Icon(Icons.share)),
+                      GestureDetector(
+                        excludeFromSemantics: true,
+                        onTap: share,
+                        child: Text(locals.share),
+                      ),
+                    ],
+                  ),
                 ),
               ],
             ),

@@ -46,6 +46,7 @@ class Player extends StatefulWidget {
 }
 
 class _PlayerState extends State<Player> {
+  static final _catalogVideoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
   final _floatingMotion = FlowFloatingMiniMotion();
   final _musicSurfaceFocus =
       FocusScopeNode(debugLabel: 'Expanded music player');
@@ -190,9 +191,13 @@ class _PlayerState extends State<Player> {
             context.select((PlayerCubit value) => value.state.orientation);
         final flowWatch = !isTv && !isAudio && currentlyPlaying != null;
         final offlineVideo = showPlayer && !isAudio && currentlyPlaying == null;
-        final offlineWatchId = offlineVideo
-            ? context.select((PlayerCubit value) =>
-                value.state.offlineCurrentlyPlaying?.videoId)
+        final offlineId = context.select((PlayerCubit value) =>
+            value.state.offlineCurrentlyPlaying?.videoId);
+        final offlineWatchId = offlineVideo ? offlineId : null;
+        final recordingId = currentlyPlaying?.videoId ?? offlineId;
+        final shareVideo = recordingId != null &&
+                _catalogVideoId.stringMatch(recordingId) == recordingId
+            ? currentlyPlaying ?? Video(videoId: recordingId)
             : null;
         final expandedAudio = !isTv &&
             showPlayer &&
@@ -590,10 +595,10 @@ class _PlayerState extends State<Player> {
                                                                           if (offlineWatchId !=
                                                                               null)
                                                                             WatchNotesButton(videoId: offlineWatchId),
-                                                                          if (currentlyPlaying !=
+                                                                          if (shareVideo !=
                                                                               null)
                                                                             VideoShareButton(
-                                                                              video: currentlyPlaying,
+                                                                              video: shareVideo,
                                                                               showTimestampOption: true,
                                                                               inPlayer: true,
                                                                             ),

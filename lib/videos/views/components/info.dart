@@ -131,7 +131,7 @@ class VideoInfo extends StatelessWidget {
             ),
           if (descriptionAndTags)
             TextLinkified(
-              text: video.description ?? '',
+              text: video.displayDescription,
               video: video,
               player: player,
             ),

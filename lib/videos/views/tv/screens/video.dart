@@ -338,7 +338,7 @@ class TvVideoScreen extends StatelessWidget {
                                                           right: 40.0),
                                                   child: TvExpandableText(
                                                     text: videoState.video
-                                                            ?.description ??
+                                                            ?.displayDescription ??
                                                         '',
                                                     maxLines: 3,
                                                   ),

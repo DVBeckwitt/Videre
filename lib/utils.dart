@@ -10,6 +10,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:intl/intl.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -115,17 +116,28 @@ void showSharingSheet(BuildContext context, ShareLinks links,
   final app = context.read<AppCubit?>();
   final revision = app?.state.sessionRevision;
   final selected = app?.state.server;
-  // The sheet shares this occurrence's position even if the queue advances
-  // while the user chooses a destination.
-  final sharingPosition =
-      showTimestampOption ? context.read<PlayerCubit>().state.position : null;
+  // Capture this occurrence's position while it still uses the original
+  // recording's timeline.
+  final playback =
+      showTimestampOption ? context.read<PlayerCubit>().state : null;
+  final online = playback?.currentlyPlaying;
+  final timelineId = online == null
+      ? playback?.offlineCurrentlyPlaying?.videoId
+      : musicTimelineId(online);
+  final sharingPosition = playback != null &&
+          links is Video &&
+          links.videoId == timelineId &&
+          !playback.hasEditedDownloadTimeline
+      ? playback.position
+      : null;
   bool shareWithTimestamp = false;
   bool sharing = false;
   bool failed = false;
   Duration? timestamp() => shareWithTimestamp ? sharingPosition : null;
 
-  bool currentSession() =>
-      context.mounted &&
+  // A video menu can close while handing off to this sheet.
+  bool currentSession(BuildContext sheetContext) =>
+      sheetContext.mounted &&
       db.profileId == profileId &&
       isCurrent?.call() != false &&
       (app == null ||
@@ -149,7 +161,7 @@ void showSharingSheet(BuildContext context, ShareLinks links,
           }
 
           Future<void> share({required bool youtube}) async {
-            if (sharing || !currentSession()) return;
+            if (sharing || !currentSession(context)) return;
             final position = timestamp();
             setState(() {
               sharing = true;
@@ -157,15 +169,17 @@ void showSharingSheet(BuildContext context, ShareLinks links,
             });
             try {
               final server = await owner.getCurrentlySelectedServer();
-              if (!context.mounted ||
-                  !currentSession() ||
+              if (!currentSession(context) ||
                   ModalRoute.of(context)?.isCurrent != true) {
                 return;
               }
               final saved = owner.getAccount(server.accountId);
               if (saved?.inUse != true ||
                   saved!.url != server.url ||
-                  server.profileId != profileId) {
+                  server.profileId != profileId ||
+                  (selected != null &&
+                      (server.accountId != selected.accountId ||
+                          server.url != selected.url))) {
                 return;
               }
               final link = youtube
@@ -173,13 +187,12 @@ void showSharingSheet(BuildContext context, ShareLinks links,
                   : links.getInvidiousLink(server, position?.inSeconds);
               await SharePlus.instance
                   .share(ShareParams(text: link.toString()));
-              if (context.mounted &&
-                  currentSession() &&
+              if (currentSession(context) &&
                   ModalRoute.of(context)?.isCurrent == true) {
                 Navigator.of(context).pop();
               }
             } catch (_) {
-              if (context.mounted && currentSession()) {
+              if (currentSession(context)) {
                 setState(() => failed = true);
               }
             } finally {
@@ -204,7 +217,7 @@ void showSharingSheet(BuildContext context, ShareLinks links,
                   child: Text(locals.shareYoutubeLink),
                 ),
                 if (failed) Text(locals.error),
-                if (showTimestampOption)
+                if (sharingPosition != null)
                   InkWell(
                     onTap: sharing
                         ? null

@@ -179,6 +179,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   bool _selectingWatchAudioTrack = false;
   int _sourceLoadRevision = 0;
   int? _completedSourceRevision;
+  int? _seekAwayFromEofRevision;
   int _stallRevision = 0;
   final _stallDetector = AudioStallDetector();
   Timer? _stallTimer;
@@ -186,9 +187,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   bool _resumeAfterFocus = false;
   bool _deferredFocusResume = false;
   int? _focusGeneration;
-  AudioPlayer? _nativeProgressOwner;
   Future<({int revision, NativePlaybackProgress? sample})>?
-      _nativeProgressRequest;
+      _watchdogProgressRequest;
   Future<void>? _disposal;
   final _standbys = <String, _StandbyAudio>{};
   StreamSubscription<SettingsState>? _settingsChanges;
@@ -451,8 +451,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _focusInterrupted = false;
     _sourceLoadRevision++;
     _stopStallWatch(forgetProgress: true);
-    _nativeProgressOwner = null;
-    _nativeProgressRequest = null;
+    _watchdogProgressRequest = null;
     _promoted = null;
     final current = audioPlayer;
     audioPlayer = null;
@@ -1027,25 +1026,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
 
   Future<({int revision, NativePlaybackProgress? sample})> _nativeProgress(
       AudioPlayer current) {
-    final pending = _nativeProgressRequest;
-    if (pending != null && identical(_nativeProgressOwner, current)) {
-      return pending;
-    }
     final revision = _sourceLoadRevision;
-    late final Future<({int revision, NativePlaybackProgress? sample})> request;
-    request =
-        Future<NativePlaybackProgress?>.sync(current.getNativePlaybackProgress)
-            .catchError((Object _) => null)
-            .then((sample) => (revision: revision, sample: sample))
-            .whenComplete(() {
-      if (identical(_nativeProgressRequest, request)) {
-        _nativeProgressRequest = null;
-        _nativeProgressOwner = null;
-        _startStallWatch();
-      }
-    });
-    _nativeProgressOwner = current;
-    return _nativeProgressRequest = request;
+    return Future<NativePlaybackProgress?>.sync(
+            current.getNativePlaybackProgress)
+        .catchError((Object _) => null)
+        .then((sample) => (revision: revision, sample: sample));
   }
 
   /// Fresh native snapshots establish progress; the animated Dart position
@@ -1057,14 +1042,20 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       _stopStallWatch();
       return;
     }
-    // Timer ticks share one platform request. A delayed sample is not failure.
-    if (_nativeProgressRequest != null) return;
+    // Coalesce timer ticks only. Error recovery needs its own fresh playhead
+    // because an in-flight watchdog snapshot can predate a completed seek.
+    if (_watchdogProgressRequest != null) return;
     final generation = _playbackGeneration;
     final revision = _stallRevision;
     final video = state.video;
     final offlineVideo = state.offlineVideo;
-    final result = await _nativeProgress(current).timeout(
-        const Duration(seconds: 3),
+    final request = _watchdogProgressRequest = _nativeProgress(current);
+    final result = await request.whenComplete(() {
+      if (identical(_watchdogProgressRequest, request)) {
+        _watchdogProgressRequest = null;
+        _startStallWatch();
+      }
+    }).timeout(const Duration(seconds: 3),
         onTimeout: () => (revision: _sourceLoadRevision, sample: null));
     if (generation != _playbackGeneration ||
         revision != _stallRevision ||
@@ -1125,7 +1116,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         (!state.playing || buffering)) {
       // Suspending preparation below can retire the audible standby.
       _transition.suspend(
-          interrupted: true, userPause: !state.playing && !buffering);
+          interrupted: true, keepPausedDecoder: !state.playing && !buffering);
     }
     // EOF hands the prepared successor to the next foreground open. Dropping
     // its standby here would force a second network read on every transition.
@@ -1163,6 +1154,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             _loadingGeneration == null &&
             audioPlayer?.processingState == ProcessingState.ready) {
           _completedSourceRevision = null;
+          _seekAwayFromEofRevision = null;
           if (video != null) player.reportMusicUploadReady(video);
         }
         if (!_playbackOffline && video != null && _loadingGeneration == null) {
@@ -1352,7 +1344,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final parentGeneration = player.backendPlaybackGeneration;
     final sourceRevision = _sourceLoadRevision;
     _loadingGeneration = generation;
-    _transition.stop();
+    _transition.suspend(interrupted: true, keepPausedDecoder: true);
     _stopStallWatch();
     emit(state.copyWith(loading: true));
     unawaited(() async {
@@ -1377,6 +1369,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           offline: false,
           startAt: resumeAt ?? measured ?? initialPosition,
           firstError: error,
+          preserveCrossfade: true,
           allowStreamRefresh: true);
       if (loaded && !isClosed && generation == _playbackGeneration) {
         super.playVideo(false);
@@ -1551,7 +1544,6 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       return true;
     }
 
-    final previousPosition = current.position;
     final previousRevision = _sourceLoadRevision;
     _selectingWatchAudioTrack = true;
     _loadingGeneration = generation;
@@ -1570,7 +1562,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         // the new one. Reopen the prior selection using the current intent.
         _loadingGeneration = generation;
         await _loadAudioSource(current, generation,
-            offline: false, startAt: previousPosition, selectionRoute: route);
+            offline: false, startAt: _pendingSeek, selectionRoute: route);
       } else {
         // Admission can reject an option while the old decoder is still
         // mounted. Apply transport requests deferred by the selection load.
@@ -1624,16 +1616,19 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 streamingQuality == MusicStreamingQuality.forDatabase(db))) {
           return true;
         }
-        _transition.stop();
         final previous = _qualityPreference;
         _loadingGeneration = generation;
+        _transition.suspend(interrupted: true, keepPausedDecoder: true);
         _qualityPreference = choice;
         _stopStallWatch();
         try {
           // The decoder retains the queue and focus intent while replacing
           // just its source. Newer seeks and pauses still win during setup.
           final loaded = await _loadAudioSource(current, generation,
-              offline: false, startAt: null, selectionRoute: route);
+              offline: false,
+              startAt: null,
+              selectionRoute: route,
+              preserveCrossfade: true);
           if (!loaded && active()) _qualityPreference = previous;
           return loaded &&
               _playbackGeneration == generation &&
@@ -1655,6 +1650,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       _ManualMusicDecoder? selection,
       bool continueOverlap = false,
       bool resumePausedOverlap = false,
+      bool preserveCrossfade = false,
       Object? firstError,
       bool allowStreamRefresh = false}) async {
     _abRepeat.detach();
@@ -1944,7 +1940,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 startAt = current.position;
                 captureCurrentPosition = false;
               }
-              _sourceLoadRevision++;
+              final previousRevision = _sourceLoadRevision++;
+              if (preserveCrossfade) {
+                _transition.primarySourceReloaded(previousRevision);
+              }
               _setupPlaybackError = null;
               final start =
                   providerCanSeek == false ? null : _pendingSeek ?? startAt;
@@ -2069,18 +2068,51 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           // Seeking the old source while metadata or native setup is pending
           // would be overwritten by the replacement's initial position. Apply
           // the latest request after all asynchronous setup has finished.
-          while (_pendingSeek != null) {
-            final position = _pendingSeek!;
-            _pendingSeek = null;
-            startAt = position;
-            if (_crossProfileSource case final shared?) {
-              _crossProfileSource = (route: shared.route, startAt: position);
+          final editedPin = editedDownloadSourcePin(mountedSource);
+          final selectedPin = editedPin ?? fingerprint;
+          // A seek can arrive while Android is verifying the file descriptor.
+          // Recheck the same file after applying any intervening seek.
+          do {
+            while (_pendingSeek != null) {
+              final position = _pendingSeek!;
+              _pendingSeek = null;
+              startAt = position;
+              if (_crossProfileSource case final shared?) {
+                _crossProfileSource = (route: shared.route, startAt: position);
+              }
+              if (providerCanSeek != false && current.position != position) {
+                await current.seek(position);
+              }
+              if (!active()) return false;
             }
-            if (providerCanSeek != false && current.position != position) {
-              await current.seek(position);
+            if (entry != null && selectedPin != null) {
+              final lookup =
+                  editedPin == null ? readyMusicDownload : readyAudioDownload;
+              final saved =
+                  lookup(database, entry.videoId, fingerprint: selectedPin);
+              if (!identical(database, db)) return false;
+              if (saved == null) {
+                throw UnavailableLocalMusicSource(
+                    'Saved Music download changed');
+              }
+              if (pinnedMusicDownloadFileProof(selectedPin) case final proof?) {
+                // Native setup may outlast a delete, replacement, or grant.
+                final available = await DownloadStorage().audioFileProof(saved);
+                if (!active()) return false;
+                if (!identical(database, db)) return false;
+                if (available == null) {
+                  throw StateError(
+                      'Saved Music file is unavailable or was replaced');
+                }
+                if (available != proof ||
+                    lookup(database, entry.videoId, fingerprint: selectedPin) ==
+                        null) {
+                  throw UnavailableLocalMusicSource(
+                      'Saved Music file is unavailable or was replaced');
+                }
+              }
             }
-            if (!active()) return false;
-          }
+          } while (_pendingSeek != null);
           // Account or companion consent can change while the replacement is
           // buffering. Verify its owning route again before permitting play.
           checkFallbackRoute();
@@ -2094,34 +2126,6 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 video: replacement,
                 audioLength:
                     Duration(seconds: replacement.lengthSeconds ?? 0)));
-          }
-          final editedPin = editedDownloadSourcePin(mountedSource);
-          final selectedPin = editedPin ?? fingerprint;
-          if (entry != null && selectedPin != null) {
-            final lookup =
-                editedPin == null ? readyMusicDownload : readyAudioDownload;
-            final saved =
-                lookup(database, entry.videoId, fingerprint: selectedPin);
-            if (!identical(database, db)) return false;
-            if (saved == null) {
-              throw UnavailableLocalMusicSource('Saved Music download changed');
-            }
-            if (pinnedMusicDownloadFileProof(selectedPin) case final proof?) {
-              // Native setup may outlast a delete, replacement, or grant.
-              final available = await DownloadStorage().audioFileProof(saved);
-              if (!active()) return false;
-              if (!identical(database, db)) return false;
-              if (available == null) {
-                throw StateError(
-                    'Saved Music file is unavailable or was replaced');
-              }
-              if (available != proof ||
-                  lookup(database, entry.videoId, fingerprint: selectedPin) ==
-                      null) {
-                throw UnavailableLocalMusicSource(
-                    'Saved Music file is unavailable or was replaced');
-              }
-            }
           }
           if (measureOutcome() &&
               !usedManualPreparation &&
@@ -2149,6 +2153,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           _sourceAdmitted = true;
           if (_setupPlaybackError case final error?) {
             _setupPlaybackError = null;
+            if (requestedWatchTrack != null) throw error;
             final revision = _sourceLoadRevision;
             scheduleMicrotask(() {
               if (active() && revision == _sourceLoadRevision) {
@@ -2234,7 +2239,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           return true;
         } catch (error) {
           if (!active()) return false;
-          if (requestedWatchTrack != null) return false;
+          if (requestedWatchTrack != null) {
+            // The original track can play throughout source resolution. Restore
+            // the position where it stopped, including a newer deferred seek.
+            _pendingSeek ??= startAt;
+            return false;
+          }
           // Keep the attempted route even if recovery subsequently exhausts
           // the remaining backups without committing a replacement.
           failedBackup = instanceFallback;
@@ -2579,8 +2589,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         !player.shouldStartPlayback) {
       return;
     }
-    // Play at native EOF needs a rewind. A prior seek updates just_audio's
-    // position to zero before the decoder acknowledges leaving completed.
+    // Play at EOF needs a rewind unless a seek is already leaving EOF.
     final current = audioPlayer;
 
     if (current?.processingState == ProcessingState.completed &&
@@ -2594,6 +2603,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     if (current != null &&
         current.processingState == ProcessingState.completed) {
       if (!_abRepeat.rewindIfActive(current) &&
+          _seekAwayFromEofRevision != _sourceLoadRevision &&
           current.position != Duration.zero) {
         seek(Duration.zero);
       }
@@ -2643,7 +2653,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     if (_loadingGeneration == _playbackGeneration) {
       _pendingSeek = position;
     } else {
-      audioPlayer?.seek(position);
+      final current = audioPlayer;
+      if (current?.processingState == ProcessingState.completed) {
+        final duration = current!.duration ?? state.audioLength;
+        _seekAwayFromEofRevision =
+            position < duration ? _sourceLoadRevision : null;
+      }
+      current?.seek(position);
     }
     player.setEvent(
         const MediaEvent(state: MediaState.playing, type: MediaEventType.seek));
@@ -2656,7 +2672,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
 
   @override
   void pause() {
-    _transition.suspend(interrupted: true, userPause: true);
+    _transition.suspend(interrupted: true, keepPausedDecoder: true);
     _wantsToPlay = false;
     _resumeAfterFocus = false;
     _deferredFocusResume = false;

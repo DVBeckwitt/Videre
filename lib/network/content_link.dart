@@ -49,8 +49,14 @@ class ContentLink {
   static final _musicPlaylistId =
       RegExp(r'^(?:VL)?(?:PL|OLAK5uy_|RD)[A-Za-z0-9_-]+$');
   static final _timestamp = RegExp(r'^(?:\d{1,9}|(?:\d{1,6}[hms]){1,3})$');
+  static const _tokenStart = r'(?<![\w@.:/-])';
+  static const _dottedHost = r'(?:[\w-]+\.)+[\w-]+\.?';
+  static const _tokenTail = r'[^\s<>"\x27]*';
   static final _address = RegExp(
-      r'(?<![\w@.:/-])(?:https?:\/\/|\/\/)?(?:[\w-]+\.)+[\w-]+\.?[^\s<>"\x27]*',
+      '$_tokenStart(?:https?://|//)?$_dottedHost$_tokenTail',
+      caseSensitive: false);
+  static final _sharedAddress = RegExp(
+      '$_tokenStart(?:https?://|(?://)?$_dottedHost)$_tokenTail',
       caseSensitive: false);
   static final _httpScheme = RegExp(r'^https?://', caseSensitive: false);
   static final _invalidAddressCharacter =
@@ -89,8 +95,13 @@ class ContentLink {
   static ContentLink? firstInText(String text,
       {Server? server, bool allowLandingFallback = false}) {
     ContentLink? landing;
-    for (final address in webAddressesIn(text)) {
-      final link = parse(address.uri,
+    for (final match in _sharedAddress.allMatches(text)) {
+      // Explicit HTTP(S) links can name a configured host without dots or an
+      // IPv6 address. Keep the entire token, including any nested URLs.
+      final address = match.group(0)!.replaceFirst(_trailingPunctuation, '');
+      final uri = completeWebAddress(address);
+      if (uri == null) continue;
+      final link = parse(uri,
           server: server, allowLandingFallback: allowLandingFallback);
       if (link?.kind == ContentLinkKind.home) {
         landing ??= link;

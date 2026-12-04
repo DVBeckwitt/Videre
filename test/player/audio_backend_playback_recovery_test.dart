@@ -798,6 +798,40 @@ void main() {
     });
   }
 
+  test('seek during final downloaded file verification reaches playback',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final file =
+        explicitFile.copyWith(folderUri: 'content://documents/tree/music');
+    await db.upsertDownload(file);
+    final stamp = 'a' * 64;
+    final native = _NativeAudio();
+    final verifying = Completer<void>();
+    final available = Completer<void>();
+    const storage = MethodChannel('videre/download_storage');
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      expect(call.method, 'probeMusicFiles');
+      if (native.sources.isNotEmpty) {
+        if (!verifying.isCompleted) verifying.complete();
+        await available.future;
+      }
+      return {
+        file.videoId: {'identity': stamp, 'byteLength': 4}
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    final song = explicitSong(file).copyWith(
+        explicitMusicDownload: musicDownloadFileFingerprint(file, stamp));
+    final audio = create(native, video: song);
+    final load = audio.playVideo(false, startAt: const Duration(seconds: 10));
+    await verifying.future.timeout(const Duration(seconds: 2));
+    audio.seek(const Duration(seconds: 60));
+    available.complete();
+    await load;
+    expect(native.nativePosition, const Duration(seconds: 60));
+  });
+
   test('explicit Music download retries the local file after a native error',
       () async {
     await db.upsertDownload(explicitFile);
@@ -1782,6 +1816,29 @@ void main() {
     expect(player.recoveryProgress, isEmpty);
   });
 
+  test('recovery after a seek cannot reuse a pre-seek watchdog sample',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    player.refreshedVideo =
+        audio.state.video!.copyWith(playbackSourceId: Object());
+    native.progressGate = Completer<void>();
+    native.progressSamples.add(_progress(2, 10));
+    final probing = audio.checkForStalledPlayback();
+    expect(native.progressCalls, 1);
+
+    audio.seek(const Duration(seconds: 70));
+    native.progressSamples.add(_progress(4, 71));
+    audio.onPlaybackError(_retryable());
+    native.progressGate!.complete();
+    await probing;
+    await _flush();
+
+    expect(native.sources, hasLength(2));
+    expect(native.sourcePositions.last, const Duration(seconds: 71));
+  });
+
   test('a picture clock request does not suppress the audio stall watchdog',
       () async {
     final native = _NativeAudio();
@@ -1851,6 +1908,38 @@ void main() {
       expect(audio.state.error, isNull);
     });
   }
+
+  test('Play preserves a seek away from EOF before native ready arrives',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    native.nativePosition = const Duration(minutes: 2);
+    native.nativeProcessingState = ProcessingState.completed;
+    audio.onStateStreamChange(
+        native_audio.PlayerState(true, ProcessingState.completed));
+    audio.pause();
+    const target = Duration(seconds: 45);
+    audio.seek(target);
+    // just_audio updates its position immediately. Processing state changes
+    // only when the native decoder acknowledges the seek.
+    native.nativeProcessingState = ProcessingState.completed;
+    audio.play();
+    expect(native.seeks, [target]);
+    expect(native.nativePlaying, isTrue);
+
+    // After the seek is acknowledged, the next natural EOF can replay again.
+    native.nativeProcessingState = ProcessingState.ready;
+    audio.onStateStreamChange(
+        native_audio.PlayerState(true, ProcessingState.ready));
+    native.nativePosition = const Duration(minutes: 2);
+    native.nativeProcessingState = ProcessingState.completed;
+    audio.onStateStreamChange(
+        native_audio.PlayerState(true, ProcessingState.completed));
+    audio.pause();
+    audio.play();
+    expect(native.seeks, [target, Duration.zero]);
+  });
 
   test('missing or failed native progress does not cause recovery', () async {
     final native = _NativeAudio();
@@ -2177,10 +2266,20 @@ void main() {
     expect(native.nativePlaying, isTrue);
     native.errors.add(_retryable());
 
-    expect(await audio.selectWatchAudioTrack('es.1'), isFalse);
+    final database = db;
+    final held = _HeldServerDb(database);
+    db = held;
+    addTearDown(() => db = database);
+    final switching = audio.selectWatchAudioTrack('es.1');
+    await held.requested.future.timeout(const Duration(seconds: 5));
+    expect(native.nativePlaying, isTrue);
+    const stoppedAt = Duration(seconds: 44);
+    native.nativePosition = stoppedAt;
+    held.selected.complete(preferred);
+    expect(await switching, isFalse);
     expect(native.sources.map((source) => (source as UriAudioSource).uri.path),
         ['/original', '/dub', '/original']);
-    expect(native.sourcePositions, [position, position, position]);
+    expect(native.sourcePositions, [position, stoppedAt, stoppedAt]);
     expect(native.nativePlaying, isTrue);
     expect(audio.selectedWatchAudioTrackId, 'en.1');
     expect(audio.state.error, isNull);

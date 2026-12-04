@@ -2196,6 +2196,36 @@ void main() {
     }
   }
 
+  for (final television in [false, true]) {
+    testWidgets(
+        '${television ? 'TV' : 'phone'} explains when only one quality is available',
+        (tester) async {
+      final videoPlayer = (await createPlayingVideo(tester))
+        ..qualityTracks = ['360p'];
+      if (television) {
+        await tester.pumpWidget(hostControls(
+          BlocProvider<VideoPlayerCubit>.value(
+            value: videoPlayer,
+            child: const TvPlayerSettings(),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        final quality = find.ancestor(
+            of: find.text('360p'), matching: find.byType(TvSettingButton));
+        expect(tester.widget<TvSettingButton>(quality).onPressed, isNull);
+      } else {
+        await openPhoneQuality(tester, videoPlayer);
+        await tester.pumpAndSettle();
+        final quality = find.widgetWithText(ListTile, '360p');
+        expect(tester.widget<ListTile>(quality).onTap, isNull);
+      }
+      expect(find.text('No alternate video qualities are available.'),
+          findsOneWidget);
+      expect(player.state.isPlaying, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('phone quality waits for preparation and reads the fresh tracks',
       (tester) async {
     final videoPlayer = (await createPlayingVideo(tester))

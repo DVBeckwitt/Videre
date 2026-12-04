@@ -1177,6 +1177,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   _SponsorInterval? _initialSponsorSkip;
   SponsorSkipNotice? _replayingSponsor;
   Stopwatch? _awaitingSponsorSeek;
+  // Automatic skips must not seek back behind an intentional transport action.
+  int _sponsorSkipFloorMs = 0;
+  ({int fromMs, int confirmedMs, Stopwatch elapsed})? _sponsorRewind;
   int _sponsorTransportRevision = 0;
   bool _sponsorTimelineAdmitted = false;
   final _sponsorMemory = LinkedHashMap<String,
@@ -3901,6 +3904,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
     }
     if (event.type == MediaEventType.playbackSample) {
+      final rewind = _sponsorRewind;
+      final measured = event.value;
+      if (rewind != null &&
+          state.isAudio &&
+          event.state == MediaState.playing &&
+          measured is Duration &&
+          measured.inMilliseconds > rewind.confirmedMs) {
+        // Android can skip silence faster than wall time. Its seek-scoped
+        // decoder sample confirms that later intervals really are reachable.
+        _trackSponsorRewind(rewind.fromMs, measured.inMilliseconds);
+      }
       _observePlaybackClocks(event);
       return;
     }
@@ -11681,6 +11695,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _initialSponsorSkip = null;
     _replayingSponsor = null;
     _awaitingSponsorSeek = null;
+    _sponsorSkipFloorMs = 0;
+    _sponsorRewind = null;
     _sponsorSkipNotice.value = null;
   }
 
@@ -11699,7 +11715,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       !_backendSwitchPending &&
       _sponsorTimelineAdmitted &&
       !state.isClosing &&
-      state.mediaEvent.state != MediaState.error &&
+      !const {MediaState.completed, MediaState.error}
+          .contains(playbackStatus) &&
       state.currentQueueId != null &&
       state.currentlyPlaying?.liveNow != true &&
       state.currentlyPlaying?.isUpcoming != true &&
@@ -11708,6 +11725,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       endMs <= _seekLimit.inMilliseconds;
 
   void _reportSponsorSkip(Pair<int> interval) {
+    _sponsorSkipFloorMs = interval.last;
     final notice = SponsorSkipNotice(
       startMs: interval.first,
       endMs: interval.last,
@@ -11723,8 +11741,29 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             value: notice)));
   }
 
+  void _trackSponsorRewind(int fromMs, int positionMs) {
+    final timer = _sponsorRewind?.elapsed ?? (Stopwatch()..start());
+    _sponsorRewind = positionMs < fromMs
+        ? (fromMs: fromMs, confirmedMs: positionMs, elapsed: timer..reset())
+        : null;
+  }
+
   void _applySponsorSkip(int positionMs) {
     if (!_sponsorTimelineAdmitted) return;
+    final next = state.sponsorSegments
+        .where((item) => item.first <= positionMs && positionMs < item.last)
+        .firstOrNull;
+    final rewind = _sponsorRewind;
+    if (rewind != null && positionMs > rewind.confirmedMs) {
+      // After a backward seek an old sample may still land in a later sponsor
+      // interval. Allow the elapsed time plus one regular progress tick.
+      final reachable = rewind.confirmedMs +
+          (rewind.elapsed.elapsedMilliseconds +
+                  Duration.millisecondsPerSecond) *
+              math.max(1.0, state.speed);
+      if ((next?.first ?? positionMs) > reachable) return;
+      _trackSponsorRewind(rewind.fromMs, positionMs);
+    }
     final replay = _replayingSponsor;
     if (replay != null) {
       if (positionMs >= replay.startMs && positionMs < replay.endMs) {
@@ -11749,10 +11788,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         _reportSponsorSkip(initial);
       }
     }
-    final next = state.sponsorSegments
-        .where((item) => item.first <= positionMs && positionMs < item.last)
-        .firstOrNull;
     if (next == null || !_canSeekSponsor(next.last)) return;
+    // Late progress from an already skipped passage must not reissue a seek
+    // or jump back from a later interval. A user seek or new source resets it.
+    if (next.last <= _sponsorSkipFloorMs) return;
+    final rewindFrom = _sponsorRewind?.fromMs;
     invalidateSponsorReplay();
     final revision = _sponsorTransportRevision;
     _seek(Duration(milliseconds: next.last),
@@ -11761,6 +11801,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             revision == _sponsorTransportRevision &&
             _canSeekSponsor(next.last));
     _reportSponsorSkip(next);
+    if (rewindFrom != null) _trackSponsorRewind(rewindFrom, next.last);
   }
 
   bool playSponsorOnce(SponsorSkipNotice notice) {
@@ -11773,6 +11814,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     invalidateSponsorReplay();
     _replayingSponsor = notice;
+    _sponsorSkipFloorMs = notice.endMs;
     _awaitingSponsorSeek = Stopwatch()..start();
     final revision = _sponsorTransportRevision;
     bool current() =>
@@ -11923,6 +11965,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       position = Duration.zero;
     } else if (position > end) {
       position = end;
+    }
+    if (!sponsorTransport) _sponsorSkipFloorMs = position.inMilliseconds;
+    if (position < state.position) {
+      _trackSponsorRewind(
+          state.position.inMilliseconds, position.inMilliseconds);
     }
 
     emit(state.copyWith(

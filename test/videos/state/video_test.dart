@@ -1446,6 +1446,36 @@ void main() {
       expect(player.errorEvents, isEmpty);
     });
 
+    test('skips a redirected DASH source and keeps playable qualities',
+        () async {
+      const dash = 'https://inv.example/api/manifest/dash/id/companion';
+      const sd = 'https://inv.example/fallback-360.mp4';
+      const hd = 'https://inv.example/fallback-720.mp4';
+      final requests = <String>[];
+      service = Service(httpClient: MockClient((request) async {
+        requests.add(request.url.toString());
+        return http.Response('', 302, headers: {
+          'location': 'https://companion.example/companion/manifest.mpd',
+        });
+      }));
+      cubit.switchVideo(Video(
+        videoId: 'companion',
+        dashUrl: dash,
+        formatStreams: [_stream(sd, '360p'), _stream(hd, '720p')],
+      ));
+
+      await Future.any([
+        controller.waitForSource('$dash?local=true'),
+        controller.waitForSource(hd),
+      ]);
+      expect(controller.sourceUrls.last, hd);
+      expect(cubit.getVideoTracks().toSet(), {'720p', '360p'});
+      await cubit.selectVideoTrack(cubit.getVideoTracks().indexOf('360p'));
+      await controller.waitForSource(sd);
+      expect(requests, ['$dash?local=true']);
+      expect(player.errorEvents, isEmpty);
+    });
+
     test('uses adaptive tracks when a signed DASH manifest cannot be recovered',
         () async {
       debugDefaultTargetPlatformOverride = TargetPlatform.android;

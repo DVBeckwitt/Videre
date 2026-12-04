@@ -183,7 +183,8 @@ class _SongTransitionPlayback {
           (_started || slot.holdsAudiblePosition) &&
           event.type != AudioInterruptionType.duck;
       _fallBackToHandoff(incoming,
-          release: retire, userPause: event.type == AudioInterruptionType.duck);
+          release: retire,
+          keepPausedDecoder: event.type == AudioInterruptionType.duck);
       // just_audio can remember a system pause and auto-resume on focus gain.
       // An incoming preview must never resume apart from the selected song.
       if (retire &&
@@ -209,17 +210,32 @@ class _SongTransitionPlayback {
     }
   }
 
-  void suspend({bool interrupted = false, bool userPause = false}) {
+  void suspend({bool interrupted = false, bool keepPausedDecoder = false}) {
     final slot = incoming;
     if (slot != null && interrupted) {
-      _fallBackToHandoff(slot, userPause: userPause);
+      _fallBackToHandoff(slot, keepPausedDecoder: keepPausedDecoder);
     } else if (slot != null || _primaryGain != 1 || _intro) {
       stop();
     }
   }
 
+  void primarySourceReloaded(int previousRevision) {
+    final interrupted = _interruptedOverlap;
+    if (interrupted == null || interrupted.sourceRevision != previousRevision) {
+      return;
+    }
+    // The primary reopens the same recording on the same queue occurrence.
+    // Native source revisions still invalidate samples, but the successor
+    // must remember the audio that was heard before this reload.
+    _interruptedOverlap = (
+      sourceRevision: owner._sourceLoadRevision,
+      target: interrupted.target,
+      position: interrupted.position,
+    );
+  }
+
   void _fallBackToHandoff(_StandbyAudio? slot,
-      {bool release = false, bool userPause = false}) {
+      {bool release = false, bool keepPausedDecoder = false}) {
     var keepPosition = false;
     if (slot != null && _secondaryGain > 0) {
       // The standby may be rewound, replaced on focus loss or evicted before
@@ -233,7 +249,7 @@ class _SongTransitionPlayback {
       );
       // Pausing an admitted decoder retains the samples queued at its output.
       // Seeking to its logical playhead would flush and replay those samples.
-      keepPosition = userPause &&
+      keepPosition = keepPausedDecoder &&
           !release &&
           slot.decoder.volume > 0 &&
           slot.decoder.processingState == ProcessingState.ready &&
@@ -393,8 +409,9 @@ class _SongTransitionPlayback {
     }
     _intro = false;
     if (remainingMs > span) {
-      _interruptedOverlap = null;
-      suspend();
+      // A timing change can move the primary outside the overlap without a
+      // seek. Keep the successor's audible position for its eventual handoff.
+      suspend(interrupted: true, keepPausedDecoder: true);
       return;
     }
     final target = owner.player.automaticMusicSuccessor;

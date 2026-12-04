@@ -39,11 +39,28 @@ internal class MediaRangeResponseGuard : Interceptor {
     private fun validated(request: Request, response: Response): Response? {
         // Media3 handles 416 and other errors itself. With a full 200 it skips to the requested offset.
         if (response.code !in 200..299) return response
+        val originalSlice = standalonePlaybackSlice(request.url)
+        val destinationUrl = response.request.url
         val headers = response.headers.values("Content-Range")
+        val opaqueRedirect = originalSlice != null && destinationUrl != request.url &&
+            !isAccountRoute(destinationUrl) && mediaSliceParameters(destinationUrl).isEmpty()
+        val destinationSlice = if (destinationUrl == request.url) originalSlice else standalonePlaybackSlice(destinationUrl)
+        val playbackSlice = if (destinationUrl == request.url) originalSlice else {
+            if (originalSlice != null && destinationSlice != null) {
+                // Both URLs establish the byte-zero. A redirect can narrow the available
+                // extent, but must not move the start or expand the requested extent.
+                if (originalSlice.first != destinationSlice.first) return null
+                originalSlice.first..minOf(originalSlice.last, destinationSlice.last)
+            } else if (opaqueRedirect && response.code == 200 &&
+                (headers.isNotEmpty() || hasMediaBody(response))) {
+                // When an origin ignores Range, Media3 skips within the returned body.
+                // It must therefore be the original slice, not the whole recording.
+                originalSlice
+            } else null
+        }
         if (response.code != 206 && headers.isEmpty()) {
-            if (response.code != 200) return response
-            val slice = samePlaybackSlice(request.url, response.request.url) ?: return response
-            return validateHeaderlessSlice(response, slice)
+            if (response.code != 200 || playbackSlice == null) return response
+            return validateHeaderlessSlice(response, playbackSlice)
         }
         val range = headers.singleOrNull()?.let(responseRange::matchEntire) ?: return null
         val first = range.groupValues[1].toLongOrNull() ?: return null
@@ -57,27 +74,48 @@ internal class MediaRangeResponseGuard : Interceptor {
         val ranges = request.headers.values("Range")
         val requested = ranges.singleOrNull()?.let(requestRange::matchEntire)
         val start = requested?.groupValues?.get(1)?.toLongOrNull()
-        val end = requested?.groupValues?.get(2)?.toLongOrNull()
-        val urlSlice = if (ranges.isEmpty()) requestedUrlSlice(request.url, response.request.url)
-            else if (start != null) samePlaybackSlice(request.url, response.request.url) else null
+        val endText = requested?.groupValues?.get(2).orEmpty()
+        val end = endText.toLongOrNull()
+        val urlSlice = when {
+            ranges.isEmpty() -> playbackSlice ?: requestedUrlSlice(request.url, destinationUrl)
+            start != null -> playbackSlice ?: originalSlice?.takeIf {
+                // A signed redirect can omit the slice entirely. Use the original
+                // coordinates only for a partial response to a valid nested range.
+                response.code == 206 && it.first > 0 &&
+                    (endText.isEmpty() || (end != null && end >= start)) &&
+                    opaqueRedirect
+            }
+            else -> null
+        }
+        // Absolute totals can prove that a narrower redirect would end this read
+        // before the requested bytes run out. A true EOF or a short finite read is fine.
+        val cutsOffKnownTail = urlSlice != null && originalSlice != null && urlSlice.last < originalSlice.last &&
+            total != null && urlSlice.last < total - 1 && (end == null || end > urlSlice.last - urlSlice.first)
         if (urlSlice != null && start != null && response.code == 206) {
             // Media3 resumes within a URL-addressed slice. Frontends can describe the reply
             // relative to that slice, or in the byte coordinates of the original recording.
+            // A relative reply must identify its slice length. With an unknown total its
+            // offsets can describe earlier bytes of the full recording instead.
             val width = urlSlice.last - urlSlice.first
             val relative = first == start && last <= width && (end == null || last <= end) &&
-                (total == null || total - 1 <= width)
+                total != null && (total - 1 <= width ||
+                    // The reported size belongs to the destination. A larger size can
+                    // still prove slice coordinates if the recording could not contain
+                    // even the first requested absolute byte at that size.
+                    (destinationSlice != null && total - 1 <= destinationSlice.last - destinationSlice.first &&
+                        total <= urlSlice.first + first))
             val absolute = first >= urlSlice.first && first - urlSlice.first == start &&
-                last <= urlSlice.last && (end == null || last - urlSlice.first <= end)
+                last <= urlSlice.last && (end == null || last - urlSlice.first <= end) && !cutsOffKnownTail
             if (!relative && !absolute) return null
         } else if (urlSlice != null) {
             // A slice URL may describe a complete standalone resource in its own coordinates.
             val sliceEnd = urlSlice.last - urlSlice.first
-            // A 200 ignoring the HTTP Range may contain the whole, shorter final slice.
-            // Media3 will skip the requested number of bytes within that body.
+            // A complete 200 can be the shorter final slice. On resume Media3
+            // skips within that same body; an initial read consumes it as-is.
             val completeSlice = first == 0L && total == length &&
-                (last == sliceEnd || (response.code == 200 && start != null && last < sliceEnd))
+                (last == sliceEnd || (response.code == 200 && last < sliceEnd))
             val expectedLast = if (total == null) urlSlice.last else minOf(urlSlice.last, total - 1)
-            if (!completeSlice && (first != urlSlice.first || last != expectedLast)) return null
+            if (!completeSlice && (first != urlSlice.first || last != expectedLast || cutsOffKnownTail)) return null
         } else if (response.code != 206 || start == null) {
             // A partial sent as 200, or sent without a range request, cannot be used as a full file.
             if (first != 0L || total != last + 1) return null
@@ -99,14 +137,17 @@ internal class MediaRangeResponseGuard : Interceptor {
         return parseUrlSlice(values)
     }
 
+    private fun hasMediaBody(response: Response): Boolean {
+        val type = response.body?.contentType() ?: return "videoplayback" in response.request.url.pathSegments
+        return type.type == "audio" || type.type == "video" ||
+            (type.type == "application" && type.subtype == "octet-stream")
+    }
+
     private fun standalonePlaybackSlice(url: HttpUrl): LongRange? {
         if ("videoplayback" !in url.pathSegments || isAccountRoute(url)) return null
         val fields = mediaSliceParameters(url)
         return if (fields.size == 1) parseUrlSlice(fields["range"]) else null
     }
-
-    private fun samePlaybackSlice(original: HttpUrl, destination: HttpUrl): LongRange? =
-        standalonePlaybackSlice(original)?.takeIf { original == destination || standalonePlaybackSlice(destination) == it }
 
     private fun parseUrlSlice(values: List<String>?): LongRange? {
         val match = values?.singleOrNull()?.let(urlRange::matchEntire) ?: return null

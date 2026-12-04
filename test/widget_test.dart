@@ -3242,6 +3242,30 @@ void main() {
         0);
   });
 
+  testWidgets('watch description falls back to the instance HTML description',
+      (tester) async {
+    final service = globals.service as _TestService;
+    service.videos[0] = service.videos[0].copyWith(
+      description: '',
+      descriptionHtml: '<p>About &amp; credits<br>Production notes<br></p>'
+          '<div><a href="/watch?v=abcdefghijk&amp;t=5">00:05</a> Intro</div>'
+          '<div>Closing credits</div>'
+          '<script>hidden text</script>',
+    );
+
+    await _pumpVideo(tester, const Size(390, 844));
+    await tester.tap(find.byKey(const ValueKey('watch-open-description')));
+    await tester.pumpAndSettle();
+
+    expect(tester.widget<TextLinkified>(find.byType(TextLinkified)).text,
+        'About & credits\nProduction notes\n00:05 Intro\nClosing credits');
+    expect(
+        service.videos[0]
+            .copyWith(description: 'Preferred plain text')
+            .displayDescription,
+        'Preferred plain text');
+  });
+
   testWidgets('phone video preview keeps details and comments on one page',
       (tester) async {
     final service = globals.service as _TestService;
@@ -3523,6 +3547,21 @@ void main() {
     await back();
     expect(why, findsNothing);
     expect(player.state.isMini, isFalse);
+
+    await tester.tap(overflow);
+    await tester.pumpAndSettle();
+    final share = find.descendant(
+        of: find.byType(BottomSheet), matching: find.byIcon(Icons.share));
+    await tester.ensureVisible(share);
+    await tester.pumpAndSettle();
+    await tester.tap(share);
+    await tester.pumpAndSettle();
+    final destination = find.text('Share Invidious link');
+    expect(destination, findsOneWidget);
+    await back();
+    expect(destination, findsNothing);
+    expect(player.state.isMini, isFalse);
+
     await back();
     expect(player.state.isMini, isTrue);
   });
@@ -4037,6 +4076,70 @@ void main() {
     await tester.pump();
     expect(backend.isClosed, isTrue);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'player toolbar shares a downloaded catalog video at its position',
+      (tester) async {
+    _mockVideoWakelock();
+    const download = DownloadedVideo(
+        videoId: 'dQw4w9WgXcQ',
+        title: 'Downloaded video',
+        lengthSeconds: 120,
+        quality: '720p',
+        downloadComplete: true);
+    const channel = MethodChannel('dev.fluttercommunity.plus/share');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final shared = <Object?>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      shared.add(call.arguments);
+      return 'dev.fluttercommunity.plus/share/unavailable';
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await _pumpHomepage(tester, const Size(390, 844),
+        playerState: PlayerState.init(null).copyWith(
+          offlineVideos: [download],
+          offlineCurrentlyPlaying: download,
+          isMini: false,
+          isHidden: false,
+          top: 0,
+          position: const Duration(seconds: 42),
+        ));
+    final share = find.descendant(
+        of: find.byType(Player), matching: find.byTooltip('Share'));
+    expect(share, findsOneWidget);
+    await tester.tap(share);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add timestamp'));
+    await tester.pump();
+    await tester.tap(find.text('Share Invidious link'));
+    await tester.pumpAndSettle();
+    expect(shared, [
+      {'text': 'https://example.com/watch?v=dQw4w9WgXcQ&t=42'}
+    ]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'player toolbar omits catalog link for device track in mixed queue',
+      (tester) async {
+    app_main.darkColorScheme = const ColorScheme.dark();
+    final device = _navigationSong.copyWith(
+        videoId: 'device:playlist:${'a' * 64}', title: 'Device song');
+    await _pumpHomepage(tester, const Size(390, 844),
+        playerState: PlayerState.init([device, _navigationSong]).copyWith(
+          currentlyPlaying: device,
+          isAudio: true,
+          isMini: false,
+          isHidden: false,
+          top: 0,
+        ));
+    final toolbar =
+        find.descendant(of: find.byType(Player), matching: find.byType(AppBar));
+    expect(toolbar, findsOneWidget);
+    expect(find.descendant(of: toolbar, matching: find.byTooltip('Share')),
+        findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('expanding a downloaded video fits the legacy controls',

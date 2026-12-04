@@ -1274,6 +1274,7 @@ class MusicLibraryActions extends StatefulWidget {
       Future<void> Function()? onPlay,
       List<DownloadedVideo>? downloads,
       {required bool inPlayer,
+      bool shareCurrentPosition = false,
       PlaylistReference? recommendationSource,
       bool Function()? isCurrent}) async {
     if (!context.mounted || !session.isCurrent || isCurrent?.call() == false) {
@@ -1470,7 +1471,8 @@ class MusicLibraryActions extends StatefulWidget {
     } else if (action == _LibraryAction.shareLink) {
       final song = videos.single;
       if (_catalogSongId.stringMatch(song.videoId) == song.videoId) {
-        showSharingSheet(context, song, inPlayer: inPlayer);
+        showSharingSheet(context, song,
+            inPlayer: inPlayer, showTimestampOption: shareCurrentPosition);
       }
     } else if (action == _LibraryAction.shareFile) {
       final song = videos.single;
@@ -1773,6 +1775,7 @@ class MusicLibraryActions extends StatefulWidget {
       } else if (song != null && action is _LibraryAction) {
         await _apply(context, session, action, [song], null, null, downloads,
             inPlayer: true,
+            shareCurrentPosition: true,
             recommendationSource: recommendationSource,
             isCurrent: current);
       } else if (file != null &&

@@ -451,6 +451,9 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
 
     @Override
     public void onPlayerError(PlaybackException error) {
+        // Dart deactivates the failed decoder on the idle event. Capture its
+        // final playhead now so recovery resumes where playback stopped.
+        updatePosition();
         int code = error.errorCode;
         if (error instanceof ExoPlaybackException) {
             final ExoPlaybackException exoError = (ExoPlaybackException)error;

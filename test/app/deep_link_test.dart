@@ -339,6 +339,40 @@ void main() {
         isNull);
   });
 
+  for (final serverUrl in [
+    'http://invidious:3000/iv',
+    'https://[2001:db8::1]:8443/iv',
+  ]) {
+    test('shared text round-trips the configured instance $serverUrl', () {
+      final selected = Server(url: serverUrl);
+      const video = Video(videoId: 'dQw4w9WgXcQ');
+      final address = video.getInvidiousLink(selected, 90);
+      final text = 'Watch this: ($address).';
+      final pasted = ContentLink.parseAddress('$address', server: selected);
+      final shared = ContentLink.firstInText(text, server: selected);
+      for (final link in [pasted, shared]) {
+        expect(link?.kind, ContentLinkKind.video);
+        expect(link?.id, video.videoId);
+        expect(link?.startAt, const Duration(seconds: 90));
+      }
+      expect(ContentLink.firstInText(text), isNull);
+      for (final input in [
+        address.replace(host: 'different'),
+        address.replace(port: address.port + 1),
+        address.replace(scheme: address.scheme == 'https' ? 'http' : 'https'),
+        address.replace(path: '/watch'),
+        address.replace(userInfo: 'untrusted'),
+        '${address.scheme}:///${address.authority}${address.path}?${address.query}',
+        '$address\\invalid',
+        'https://redirect.example/redirect?url=$address',
+      ]) {
+        expect(ContentLink.firstInText('Incoming ($input).', server: selected),
+            isNull,
+            reason: '$input');
+      }
+    });
+  }
+
   for (final initial in [true, false]) {
     test(
         'Android instance share waits for restored session (initial: $initial)',

@@ -2363,6 +2363,43 @@ void main() {
     }
   });
 
+  for (final hls in [true, false]) {
+    test(
+        'Watch retains the unacknowledged resume of ${hls ? 'HLS' : 'a video with unknown length'} during recovery',
+        () async {
+      const resume = Duration(seconds: 23);
+      final original = _video('video', null).copyWith(
+          hlsUrl: hls ? 'https://instance.example/playlist.m3u8' : null,
+          lengthSeconds: hls ? 60 : 0);
+      final video = savedCubit(original);
+      final seek = heldSeeks[resume.inMilliseconds] = Completer<void>();
+      final refresh = player.heldRefresh = Completer<void>();
+      player.refreshResults.add(_video('video', null));
+      final opening = video.playVideo(false, startAt: resume);
+      try {
+        await _flush();
+        expect(sources.single['initialPositionMs'], isNull);
+        expect(seeks, [resume.inMilliseconds]);
+        expect(video.position(), Duration.zero);
+        await error(retryable: true);
+        await player.refreshStarted.future;
+        seek.complete();
+        await opening;
+        expect(playCalls, 0,
+            reason: 'An opening that has failed cannot resume during refresh.');
+        refresh.complete();
+        await _flush();
+        expect(sources.last['initialPositionMs'], resume.inMilliseconds);
+        expect(video.position(), resume);
+      } finally {
+        if (!seek.isCompleted) seek.complete();
+        if (!refresh.isCompleted) refresh.complete();
+        await opening;
+        await video.close();
+      }
+    });
+  }
+
   test('standard Invidious refreshes its current route after a transient error',
       () async {
     final video = cubit(session: false);

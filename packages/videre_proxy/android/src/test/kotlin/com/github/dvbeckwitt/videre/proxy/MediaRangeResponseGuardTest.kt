@@ -1,6 +1,11 @@
 package com.github.dvbeckwitt.videre.proxy
 
 import java.io.IOException
+import java.net.InetAddress
+import java.net.ServerSocket
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
 import okhttp3.Request
@@ -21,7 +26,7 @@ class MediaRangeResponseGuardTest {
     private class Fixture(vararg val replies: Pair<Int, String?>) {
         val requests = mutableListOf<Request>()
         var bodyFor: ((Int) -> ResponseBody)? = null
-        var finalUrl: String? = null
+        var finalUrl: (Int) -> String? = { null }
         var cancelBeforeRetry = false
         val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard()).addInterceptor { chain ->
             val request = chain.request()
@@ -33,7 +38,7 @@ class MediaRangeResponseGuardTest {
                 header?.startsWith("bytes 4-") == true -> "bbbb"
                 else -> "aaaa"
             }
-            val effective = finalUrl?.let { request.newBuilder().url(it).build() } ?: request
+            val effective = finalUrl(index)?.let { request.newBuilder().url(it).build() } ?: request
             Response.Builder().request(effective).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .apply { if (header != null) header("Content-Range", header) }
                 .body(bodyFor?.invoke(index) ?: body.toResponseBody()).build().also {
@@ -197,6 +202,27 @@ class MediaRangeResponseGuardTest {
         }
     }
 
+    @Test fun relativeRangeWithoutTotalCannotReplayEarlierSliceBytes() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .header("Range", "bytes=1-2").build()
+        for (correct in listOf("bytes 1-2/4", "bytes 5-6/*")) {
+            val fixture = Fixture(206 to "bytes 1-2/*", 206 to correct).apply {
+                bodyFor = { index -> (if (index == 0) "12" else "56").toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("56", it.body!!.string()) }
+            assertEquals(listOf("bytes=1-2", "bytes=1-2"), fixture.requests.map { it.header("Range") })
+            assertTrue(fixture.requests.last().cacheControl.noCache)
+        }
+    }
+
+    @Test fun unknownTotalDoesNotObscureTheOffsetOfASliceStartingAtZero() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=0-3")
+            .header("Range", "bytes=1-2").build()
+        val fixture = Fixture(206 to "bytes 1-2/*").apply { bodyFor = { "12".toResponseBody() } }
+        fixture.client.newCall(slice).execute().use { assertEquals("12", it.body!!.string()) }
+        assertEquals(1, fixture.requests.size)
+    }
+
     @Test fun fullResponsesToARangedSliceMustFitTheSliceBeforeMedia3Skips() {
         val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
             .header("Range", "bytes=1-2").build()
@@ -237,6 +263,16 @@ class MediaRangeResponseGuardTest {
         }
     }
 
+    @Test fun shortFinalSliceWithARedundantWholeBodyHeaderOpensAtTheStart() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=8-15")
+            .removeHeader("Range").build()
+        val fixture = Fixture(200 to "bytes 0-3/4", 200 to "bytes 0-3/4").apply {
+            bodyFor = { "89ab".toResponseBody() }
+        }
+        fixture.client.newCall(slice).execute().use { assertEquals("89ab", it.body!!.string()) }
+        assertEquals(1, fixture.requests.size)
+    }
+
     @Test fun anAmbiguousSliceOrNonMediaRouteDoesNotRestrictAnOrdinary200() {
         val cases = listOf("/videoplayback?range=8-4", "/videoplayback?range=4-7&range=0-3",
             "/videoplayback?range=4-7&sq=1", "/manifest.mpd?range=4-7", "/signin/videoplayback?range=4-7")
@@ -246,9 +282,257 @@ class MediaRangeResponseGuardTest {
             fixture.client.newCall(slice).execute().use { assertEquals("aaaabbbb", it.body!!.string()) }
         }
         val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7").removeHeader("Range").build()
-        for (target in listOf("/authorize", "/videoplayback?range=8-11")) {
-            val fixture = Fixture(200 to null).apply { finalUrl = "https://media.example$target" }
-            fixture.client.newCall(slice).execute().use { assertEquals("aaaabbbb", it.body!!.string()) }
+        val fixture = Fixture(200 to null).apply { finalUrl = { "https://media.example/authorize" } }
+        fixture.client.newCall(slice).execute().use { assertEquals("aaaabbbb", it.body!!.string()) }
+    }
+
+    @Test fun redirectToADifferentSliceStartRetriesBeforeReturningWrongBytes() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .removeHeader("Range").build()
+        val fixture = Fixture(200 to null, 200 to null).apply {
+            finalUrl = { index -> if (index == 0) "https://media.example/videoplayback?range=8-11" else null }
+            bodyFor = { index -> (if (index == 0) "cccc" else "bbbb").toResponseBody() }
+        }
+        fixture.client.newCall(slice).execute().use { assertEquals("bbbb", it.body!!.string()) }
+        assertEquals(listOf(slice.url, slice.url), fixture.requests.map { it.url })
+        assertTrue(fixture.requests.last().cacheControl.noCache)
+    }
+
+    @Test fun redirectCanSignOrShortenTheSameSlice() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .removeHeader("Range").build()
+        for ((target, body) in listOf("4-7" to "bbbb", "4-5" to "bb")) {
+            val fixture = Fixture(200 to null).apply {
+                finalUrl = { "https://media.example/videoplayback?range=$target&signature=fixture" }
+                bodyFor = { body.toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals(body, it.body!!.string()) }
+            assertEquals(1, fixture.requests.size)
+        }
+    }
+
+    @Test fun sameStartRedirectBoundsHeaderlessResponsesToTheSmallerSlice() {
+        for ((original, target) in listOf("4-7" to "4-5", "4-5" to "4-7")) {
+            val slice = request.newBuilder().url("https://media.example/videoplayback?range=$original")
+                .removeHeader("Range").build()
+            val fixture = Fixture(200 to null, 200 to null).apply {
+                finalUrl = { "https://media.example/videoplayback?range=$target" }
+                bodyFor = { index -> (if (index == 0) "0123456789ab" else "45").toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("45", it.body!!.string()) }
+            assertTrue(fixture.requests.last().cacheControl.noCache)
+        }
+    }
+
+    @Test fun shortenedRedirectStillValidatesRelativeAndAbsoluteResumeOffsets() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .header("Range", "bytes=1-").build()
+        for (correct in listOf("bytes 1-1/2", "bytes 5-5/*")) {
+            val fixture = Fixture(206 to "bytes 1-1/*", 206 to correct).apply {
+                finalUrl = { "https://media.example/videoplayback?range=4-5" }
+                bodyFor = { index -> (if (index == 0) "1" else "5").toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("5", it.body!!.string()) }
+            assertEquals(listOf("bytes=1-", "bytes=1-"), fixture.requests.map { it.header("Range") })
+            assertTrue(fixture.requests.last().cacheControl.noCache)
+        }
+    }
+
+    @Test fun shortenedRedirectCanReturnItsCompleteSliceInEitherCoordinateSystem() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .removeHeader("Range").build()
+        for (code in listOf(200, 206)) for (header in listOf("bytes 0-1/2", "bytes 4-5/6")) {
+            val fixture = Fixture(code to header).apply {
+                finalUrl = { "https://media.example/videoplayback?range=4-5" }
+                bodyFor = { "45".toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("45", it.body!!.string()) }
+            assertEquals(1, fixture.requests.size)
+        }
+    }
+
+    @Test fun aNarrowedRedirectCannotEndPlaybackWhileMoreRequestedBytesExist() {
+        for ((code, nestedRange) in listOf(200 to null, 206 to null, 200 to "bytes=1-", 206 to "bytes=1-2")) {
+            val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+                .removeHeader("Range").apply { nestedRange?.let { header("Range", it) } }.build()
+            val partial = code == 206 && nestedRange != null
+            val stale = if (partial) "bytes 5-5/12" else "bytes 4-5/12"
+            val corrected = if (partial) "bytes 5-6/12" else "bytes 4-7/12"
+            val shortBody = if (partial) "5" else "45"
+            val completeBody = if (partial) "56" else "4567"
+            val fixture = Fixture(code to stale, code to corrected).apply {
+                finalUrl = { index -> if (index == 0) "https://media.example/videoplayback?range=4-5" else null }
+                bodyFor = { index -> (if (index == 0) shortBody else completeBody).toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals(completeBody, it.body!!.string()) }
+            assertTrue(fixture.requests.last().cacheControl.noCache)
+        }
+    }
+
+    @Test fun narrowedRedirectCanFinishAFiniteReadEvenWithMoreBytesInTheRecording() {
+        for (code in listOf(200, 206)) {
+            val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+                .header("Range", "bytes=1-1").build()
+            val reply = if (code == 200) "45" else "5"
+            val fixture = Fixture(code to if (code == 200) "bytes 4-5/12" else "bytes 5-5/12").apply {
+                finalUrl = { "https://media.example/videoplayback?range=4-5" }
+                bodyFor = { reply.toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals(reply, it.body!!.string()) }
+            assertEquals(1, fixture.requests.size)
+        }
+    }
+
+    @Test fun finiteRangeWithinBothSlicesAcceptsTheFinalResourceLength() {
+        for ((original, destination, total) in listOf(Triple("4-5", "4-7", 4), Triple("4-7", "4-5", 2))) {
+            val slice = request.newBuilder().url("https://media.example/videoplayback?range=$original")
+                .header("Range", "bytes=1-1").build()
+            val reply = 206 to "bytes 1-1/$total"
+            val fixture = Fixture(reply, reply).apply {
+                finalUrl = { "https://media.example/videoplayback?range=$destination" }
+                bodyFor = { "5".toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("5", it.body!!.string()) }
+            assertEquals(1, fixture.requests.size)
+        }
+    }
+
+    @Test fun narrowedRedirectCannotUseTheLargerOriginalSizeAsItsRelativeTotal() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .header("Range", "bytes=1-1").build()
+        val fixture = Fixture(206 to "bytes 1-1/4", 206 to "bytes 1-1/2").apply {
+            finalUrl = { "https://media.example/videoplayback?range=4-5" }
+            bodyFor = { index -> (if (index == 0) "1" else "5").toResponseBody() }
+        }
+        fixture.client.newCall(slice).execute().use { assertEquals("5", it.body!!.string()) }
+        assertTrue(fixture.requests.last().cacheControl.noCache)
+    }
+
+    @Test fun widerRedirectStillRejectsARelativeOffsetThatCouldReferToTheWholeRecording() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-5")
+            .header("Range", "bytes=1-1").build()
+        val fixture = Fixture(206 to "bytes 1-1/12", 206 to "bytes 5-5/12").apply {
+            finalUrl = { "https://media.example/videoplayback?range=4-15" }
+            bodyFor = { index -> (if (index == 0) "1" else "5").toResponseBody() }
+        }
+        fixture.client.newCall(slice).execute().use { assertEquals("5", it.body!!.string()) }
+        assertTrue(fixture.requests.last().cacheControl.noCache)
+    }
+
+    @Test fun widerRedirectCannotExtendAResumedClosedRangePastTheOriginalSlice() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-5")
+            .header("Range", "bytes=1-3").build()
+        val fixture = Fixture(206 to "bytes 1-3/4", 206 to "bytes 5-5/12").apply {
+            finalUrl = { "https://media.example/videoplayback?range=4-7" }
+            bodyFor = { index -> (if (index == 0) "567" else "5").toResponseBody() }
+        }
+        fixture.client.newCall(slice).execute().use { assertEquals("5", it.body!!.string()) }
+        assertEquals(listOf("bytes=1-3", "bytes=1-3"), fixture.requests.map { it.header("Range") })
+        assertTrue(fixture.requests.last().cacheControl.noCache)
+    }
+
+    @Test fun resumedSliceRetainsItsCoordinatesAcrossAnOpaqueHttpRedirect() {
+        ServerSocket(0, 4, InetAddress.getByName("127.0.0.1")).use { listener ->
+            listener.soTimeout = 5000
+            val executor = Executors.newSingleThreadExecutor()
+            val served = executor.submit<List<List<String>>> {
+                List(4) {
+                    listener.accept().use { socket ->
+                        socket.soTimeout = 5000
+                        val reader = socket.getInputStream().bufferedReader()
+                        val line = reader.readLine()
+                        val headers = generateSequence { reader.readLine()?.takeIf(String::isNotEmpty) }.toList()
+                        val retry = headers.any { it.equals("Cache-Control: no-cache", ignoreCase = true) }
+                        val response = if (line.startsWith("GET /videoplayback?")) {
+                            "HTTP/1.1 302 Found\r\nLocation: /signed-audio?signature=fixture\r\n" +
+                                "Content-Length: 0\r\nConnection: close\r\n\r\n"
+                        } else {
+                            val range = if (retry) "bytes 5-6/*" else "bytes 1-2/*"
+                            val body = if (retry) "56" else "12"
+                            "HTTP/1.1 206 Partial Content\r\nContent-Range: $range\r\n" +
+                                "Content-Length: 2\r\nConnection: close\r\n\r\n$body"
+                        }
+                        socket.getOutputStream().write(response.toByteArray())
+                        headers
+                    }
+                }
+            }
+            val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+                .callTimeout(5, TimeUnit.SECONDS).build()
+            try {
+                val slice = request.newBuilder().url("http://127.0.0.1:${listener.localPort}/videoplayback?range=4-7")
+                    .header("Range", "bytes=1-2").build()
+                client.newCall(slice).execute().use { assertEquals("56", it.body!!.string()) }
+                val requests = served.get(5, TimeUnit.SECONDS)
+                assertTrue(requests.all { headers -> headers.any { it.equals("Range: bytes=1-2", true) } })
+                assertEquals(listOf(false, false, true, true), requests.map { headers ->
+                    headers.any { it.equals("Cache-Control: no-cache", true) }
+                })
+            } finally {
+                client.connectionPool.evictAll()
+                executor.shutdownNow()
+            }
+        }
+    }
+
+    @Test fun opaqueRedirectDoesNotAdmitEarlierBytesWithTheFullRecordingSize() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .header("Range", "bytes=1-2").build()
+        val fixture = Fixture(206 to "bytes 1-2/12", 206 to "bytes 1-2/4").apply {
+            finalUrl = { "https://media.example/signed-audio?signature=fixture" }
+            bodyFor = { index -> (if (index == 0) "12" else "56").toResponseBody() }
+        }
+        fixture.client.newCall(slice).execute().use { assertEquals("56", it.body!!.string()) }
+        assertTrue(fixture.requests.last().cacheControl.noCache)
+    }
+
+    @Test fun opaqueRedirectReturningTheWholeRecordingCannotReplaceASlice() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .header("Range", "bytes=1-2").build()
+        for (header in listOf(null, "bytes 0-11/12")) for (chunked in listOf(false, true)) {
+            val fixture = Fixture(200 to header, 200 to "bytes 4-7/12").apply {
+                finalUrl = { "https://media.example/signed-audio?ticket=fixture" }
+                bodyFor = { index ->
+                    val payload = if (index == 0) "0123456789ab" else "4567"
+                    if (chunked) unknownLengthBody(payload, "audio/mp4") else payload.toResponseBody("audio/mp4".toMediaType())
+                }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("4567", it.body!!.string()) }
+            assertEquals(listOf("bytes=1-2", "bytes=1-2"), fixture.requests.map { it.header("Range") })
+            assertTrue(fixture.requests.last().cacheControl.noCache)
+        }
+    }
+
+    @Test fun firstReadOfAnOpaqueSliceChecksTheMediaBodyAndKeepsNonMediaHandoffs() {
+        val wholeSlice = request.newBuilder().url("https://media.example/videoplayback?range=8-15")
+            .removeHeader("Range").build()
+        val media = Fixture(200 to null, 200 to null).apply {
+            finalUrl = { "https://media.example/videoplayback?ticket=fixture" }
+            bodyFor = { index -> (if (index == 0) "0123456789ab" else "89ab").toResponseBody() }
+        }
+        media.client.newCall(wholeSlice).execute().use { assertEquals("89ab", it.body!!.string()) }
+        assertTrue(media.requests.last().cacheControl.noCache)
+
+        for (target in listOf("/authorize", "/signed-audio?sq=2", "/continue")) {
+            val handoff = Fixture(200 to null).apply {
+                finalUrl = { "https://media.example$target" }
+                bodyFor = { "handoff document".toResponseBody("text/html".toMediaType()) }
+            }
+            handoff.client.newCall(wholeSlice).execute().use { assertEquals("handoff document", it.body!!.string()) }
+            assertEquals(1, handoff.requests.size)
+        }
+    }
+
+    @Test fun opaqueAccountAndExplicitlySegmentedRedirectsKeepTheirOwnCoordinates() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
+            .header("Range", "bytes=1-2").build()
+        for (destination in listOf("/authorize", "/signed-audio?sq=2", "/signed-audio?range=8-11")) {
+            val fixture = Fixture(206 to "bytes 1-2/*").apply {
+                finalUrl = { "https://media.example$destination" }
+                bodyFor = { "12".toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("12", it.body!!.string()) }
+            assertEquals(1, fixture.requests.size)
         }
     }
 
@@ -296,9 +580,9 @@ class MediaRangeResponseGuardTest {
         assertEquals(1, fixture.requests.size)
     }
 
-    private fun unknownLengthBody(value: String, onAccess: () -> Unit = {}) = object : ResponseBody() {
+    private fun unknownLengthBody(value: String, type: String? = null, onAccess: () -> Unit = {}) = object : ResponseBody() {
         private val buffer = Buffer().writeUtf8(value)
-        override fun contentType() = null
+        override fun contentType() = type?.toMediaType()
         override fun contentLength() = -1L
         override fun source() = buffer.also { onAccess() }
     }

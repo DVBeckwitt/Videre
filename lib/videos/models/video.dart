@@ -8,6 +8,8 @@ import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/utils/models/sharelink.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
+import 'package:html/dom.dart' as dom;
+import 'package:html/parser.dart' as html;
 
 import '../../utils/models/image_object.dart';
 import 'adaptive_format.dart';
@@ -176,6 +178,52 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
 
   factory Video.fromJson(Map<String, Object?> json) =>
       _restoreMusicArtwork(_$VideoFromJson(json));
+
+  /// Some instances return the description only as HTML.
+  String get displayDescription {
+    final plain = description;
+    if (plain != null && plain.trim().isNotEmpty) return plain;
+    final markup = descriptionHtml;
+    if (markup == null || markup.isEmpty) return '';
+
+    final fragment = html.parseFragment(markup);
+    final text = StringBuffer();
+    final blockEnd = dom.Text('');
+    final pending = fragment.nodes.reversed.toList();
+    // A block boundary and an adjacent <br> share a single line break.
+    var blockBreak = false;
+    var endsWithBreak = true;
+    while (pending.isNotEmpty) {
+      final node = pending.removeLast();
+      if (identical(node, blockEnd)) {
+        blockBreak = true;
+      } else if (node is dom.Text) {
+        final value = node.data;
+        if (value.isEmpty || (blockBreak && value.trim().isEmpty)) continue;
+        if (blockBreak && !endsWithBreak && !value.startsWith('\n')) {
+          text.writeln();
+        }
+        text.write(value);
+        blockBreak = false;
+        endsWithBreak = value.endsWith('\n');
+      } else if (node is dom.Element) {
+        final tag = node.localName;
+        if (const {'script', 'style', 'template'}.contains(tag)) continue;
+        if (tag == 'br') {
+          text.writeln();
+          blockBreak = false;
+          endsWithBreak = true;
+          continue;
+        }
+        if (tag == 'p' || tag == 'div') {
+          blockBreak = true;
+          pending.add(blockEnd);
+        }
+        pending.addAll(node.nodes.reversed);
+      }
+    }
+    return text.toString().trim();
+  }
 
   /// Feed cards use the video ID as their widget key. Keep the first readable
   /// occurrence and let incomplete rows fail independently.

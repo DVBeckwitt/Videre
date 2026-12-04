@@ -28,7 +28,8 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
   late final Future<bool> _qualityPreparation =
       context.read<VideoPlayerCubit>().prepareVideoTracks();
 
-  List<Widget> getContent(BuildContext context) {
+  List<Widget> getContent(BuildContext context,
+      {bool qualityUnavailable = false}) {
     var cubit = context.read<TvPlayerSettingsCubit>();
     var player = context.read<PlayerCubit>();
 
@@ -39,16 +40,20 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
         return cubit.videoTrackNames
             .map((e) => TvSettingButton(
                   label: e,
-                  onPressed: (selected) => cubit.player.selectVideoTrack(
-                    cubit.player.getVideoTracks().indexWhere(
-                        (label) => label.split(' - ').first == selected),
-                    onQualityFailure: () {
-                      if (context.mounted) {
-                        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
-                            SnackBar(content: Text(locals.couldntLoadVideo)));
-                      }
-                    },
-                  ),
+                  onPressed: qualityUnavailable
+                      ? null
+                      : (selected) => cubit.player.selectVideoTrack(
+                            cubit.player.getVideoTracks().indexWhere((label) =>
+                                label.split(' - ').first == selected),
+                            onQualityFailure: () {
+                              if (context.mounted) {
+                                ScaffoldMessenger.maybeOf(context)
+                                    ?.showSnackBar(SnackBar(
+                                        content:
+                                            Text(locals.couldntLoadVideo)));
+                              }
+                            },
+                          ),
                 ))
             .toList();
       case Tabs.audio:
@@ -125,6 +130,10 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                 var cubit = context.read<TvPlayerSettingsCubit>();
                 var settings = context.read<SettingsCubit>();
                 final player = context.read<PlayerCubit>();
+                final qualityUnavailable = playerState.selected == Tabs.video &&
+                    quality.data == true &&
+                    cubit.player.state.video != null &&
+                    cubit.videoTrackNames.length < 2;
 
                 return FocusScope(
                   child: Column(
@@ -310,6 +319,11 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                                     padding: const EdgeInsets.all(8),
                                     child: Text(locals.couldntLoadVideo),
                                   ),
+                                if (qualityUnavailable)
+                                  Padding(
+                                    padding: const EdgeInsets.all(8),
+                                    child: Text(locals.videoQualityUnavailable),
+                                  ),
                                 if (playerState.selected == Tabs.video &&
                                     cubit.player.isOnionPlayback)
                                   Padding(
@@ -328,7 +342,9 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                                     child: ListView(
                                       shrinkWrap: true,
                                       scrollDirection: Axis.horizontal,
-                                      children: getContent(context)
+                                      children: getContent(context,
+                                              qualityUnavailable:
+                                                  qualityUnavailable)
                                           .map((e) => Center(child: e))
                                           .toList(),
                                     ),
@@ -357,7 +373,7 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
 
 class TvSettingButton extends StatelessWidget {
   final String label;
-  final Function(String selected) onPressed;
+  final Function(String selected)? onPressed;
 
   const TvSettingButton(
       {super.key, required this.label, required this.onPressed});
@@ -365,12 +381,16 @@ class TvSettingButton extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     var textTheme = Theme.of(context).textTheme;
+    final content = Padding(
+      padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
+      child: Text(label, style: textTheme.titleLarge),
+    );
+    final select = onPressed;
+    if (select == null) return content;
     return TvButton(
-        unfocusedColor: Colors.transparent,
-        onPressed: (context) => onPressed(label),
-        child: Padding(
-          padding: const EdgeInsets.symmetric(vertical: 8.0, horizontal: 16),
-          child: Text(label, style: textTheme.titleLarge),
-        ));
+      unfocusedColor: Colors.transparent,
+      onPressed: (context) => select(label),
+      child: content,
+    );
   }
 }

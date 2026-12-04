@@ -8558,14 +8558,21 @@ void main() {
 
   testWidgets('expanded Music keeps keyboard focus across viewport changes',
       (tester) async {
-    BackButtonInterceptor.add(player.handleBackButton,
-        zIndex: 2, ifNotYetIntercepted: true);
-    addTearDown(() => BackButtonInterceptor.remove(player.handleBackButton));
+    // A downloaded catalog song keeps Share available without streaming media.
+    final catalogSong =
+        song.copyWith(videoId: 'FocusSong01', downloadPlaybackOnly: true);
     await tester.runAsync(() async {
+      final initial = player.state
+          .copyWith(videos: [catalogSong, next], currentlyPlaying: catalogSong);
+      await player.close();
+      player = _Player(initial, settings);
       await db.upsertServer(
           const Server(url: 'https://instance.example', inUse: true));
       await app.initState();
     });
+    BackButtonInterceptor.add(player.handleBackButton,
+        zIndex: 2, ifNotYetIntercepted: true);
+    addTearDown(() => BackButtonInterceptor.remove(player.handleBackButton));
     final browsingFocus = FocusNode(debugLabel: 'Covered browsing search');
     addTearDown(browsingFocus.dispose);
     final surface = LayoutBuilder(

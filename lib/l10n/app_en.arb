@@ -631,6 +631,7 @@
     "description": "Description for the use proxy settings"
   },
   "quality": "Quality",
+  "videoQualityUnavailable": "No alternate video qualities are available.",
   "onionVideoQualityHint": "Higher bitrates can buffer on Tor. Lower the quality if needed. Adaptive playback may use a lower resolution than the maximum you select.",
   "@onionVideoQualityHint": {
     "description": "Help shown in the quality picker while playing through an onion instance. There is no fixed resolution limit."

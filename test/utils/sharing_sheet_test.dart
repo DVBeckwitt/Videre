@@ -3,9 +3,11 @@ import 'dart:async';
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/channels/models/channel.dart';
+import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -56,12 +58,16 @@ class _ShareApp extends AppCubit {
 }
 
 class _SharePlayer implements PlayerCubit {
+  _SharePlayer(Video video)
+      : state = PlayerState.init([video]).copyWith(
+            currentlyPlaying: video,
+            position: const Duration(minutes: 1, seconds: 23));
+
   @override
   Stream<PlayerState> get stream => const Stream.empty();
 
   @override
-  PlayerState state = PlayerState.init(null)
-      .copyWith(position: const Duration(minutes: 1, seconds: 23));
+  PlayerState state;
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
@@ -163,7 +169,7 @@ void main() {
       database = _ShareDb(server);
       db = database;
       app = _ShareApp(server);
-      player = _SharePlayer();
+      player = _SharePlayer(video);
       shared = [];
       launched = [];
       shareResult = null;
@@ -243,6 +249,32 @@ void main() {
       expect(launched, isEmpty);
     });
 
+    testWidgets('the player toolbar identifies its share action',
+        (tester) async {
+      final locals = await open(tester, inPlayer: true);
+      Navigator.of(tester.element(find.byType(BottomSheet))).pop();
+      await tester.pumpAndSettle();
+      expect(find.byTooltip(locals.share), findsOneWidget);
+      expect(
+          tester.getSemantics(find.byIcon(Icons.share)).tooltip, locals.share);
+    });
+
+    for (final youtube in [false, true]) {
+      testWidgets(
+          'a pending share ignores a replacement account returned by the lookup (YouTube $youtube)',
+          (tester) async {
+        database.lookup = Completer<Server>();
+        final locals = await open(tester);
+        await tester.tap(find.text(
+            youtube ? locals.shareYoutubeLink : locals.shareInvidiousLink));
+        await tester.pump();
+        database.selected = server.copyWith(url: 'https://replacement.example');
+        database.lookup!.complete(database.selected);
+        await tester.pumpAndSettle();
+        expect(shared, isEmpty);
+      });
+    }
+
     testWidgets(
         'Android Back dismisses the player share before player controls',
         (tester) async {
@@ -310,6 +342,57 @@ void main() {
       expect(
           shared.single['text'], 'https://www.youtube.com/watch?v=dQw4w9WgXcQ');
     });
+
+    for (final youtube in [false, true]) {
+      testWidgets(
+          'alternate upload shares the original without a timestamp on '
+          '${youtube ? 'YouTube' : 'Invidious'}', (tester) async {
+        const alternate = Video(videoId: 'TW2IkSjGgjY');
+        final playback =
+            const MusicAlternateUpload(alternate).playbackFor(video);
+        player.state = player.state.copyWith(currentlyPlaying: playback);
+        final locals =
+            await open(tester, item: playback, timestamp: true, inPlayer: true);
+        expect(find.byType(Checkbox), findsNothing);
+        await tester.tap(find.text(
+            youtube ? locals.shareYoutubeLink : locals.shareInvidiousLink));
+        await tester.pumpAndSettle();
+        final link = Uri.parse(shared.single['text'] as String);
+        expect(link.queryParameters, {'v': video.videoId});
+      });
+    }
+
+    for (final pinned in [false, true]) {
+      testWidgets(
+          'edited download shares the original without a timestamp '
+          '(pinned: $pinned)', (tester) async {
+        const edited = DownloadedVideo(
+          videoId: 'dQw4w9WgXcQ',
+          title: 'Edited recording',
+          lengthSeconds: 120,
+          quality: '720p',
+          sponsorEditSignature: 'edited',
+        );
+        player.state = player.state.copyWith(
+          currentlyPlaying: pinned
+              ? video.copyWith(
+                  explicitMusicDownload: 'pinned', playbackSourceId: edited)
+              : null,
+          offlineCurrentlyPlaying: pinned ? null : edited,
+        );
+        final locals = await open(tester, timestamp: true, inPlayer: true);
+        expect(find.byType(Checkbox), findsNothing);
+        await tester.tap(find.text(
+            pinned ? locals.shareYoutubeLink : locals.shareInvidiousLink));
+        await tester.pumpAndSettle();
+        expect(
+          shared.single['text'],
+          pinned
+              ? 'https://www.youtube.com/watch?v=dQw4w9WgXcQ'
+              : 'https://selected.example:8443/invidious/watch?v=dQw4w9WgXcQ',
+        );
+      });
+    }
 
     for (final youtube in [false, true]) {
       testWidgets(
@@ -403,6 +486,7 @@ void main() {
       database.lookup = Completer<Server>();
       final locals = await open(tester, timestamp: true);
       await tester.tap(find.text(locals.shareYoutubeLink));
+      await tester.tap(find.text(locals.shareInvidiousLink));
       await tester.pump();
       for (final button
           in tester.widgetList<FilledButton>(find.byType(FilledButton))) {

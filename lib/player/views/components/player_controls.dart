@@ -97,9 +97,15 @@ class _PlayerControlsState extends State<PlayerControls> {
       required int selected,
       required Function(int index) onSelected,
       String? help,
+      String? unavailableMessage,
       WidgetBuilder? buildExtraContent,
       bool announceSelection = false}) async {
     final widgets = <Widget>[
+      if (unavailableMessage != null)
+        Padding(
+          padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
+          child: Text(unavailableMessage),
+        ),
       if (help != null)
         Padding(
           padding: const EdgeInsets.fromLTRB(24, 8, 24, 16),
@@ -110,10 +116,13 @@ class _PlayerControlsState extends State<PlayerControls> {
     for (int i = 0; i < tracks.length; i++) {
       widgets.add(ListTile(
           selected: announceSelection && selected == i,
-          onTap: () {
-            Navigator.of(context).pop();
-            onSelected(i);
-          },
+          enabled: unavailableMessage == null,
+          onTap: unavailableMessage != null
+              ? null
+              : () {
+                  Navigator.of(context).pop();
+                  onSelected(i);
+                },
           leading:
               selected == i ? const Icon(Icons.check) : const SizedBox.shrink(),
           title: Text(tracks[i])));
@@ -311,6 +320,12 @@ class _PlayerControlsState extends State<PlayerControls> {
                       controls,
                       tracks: tracks,
                       selected: pc.selectedVideoTrack(),
+                      unavailableMessage: ready &&
+                              pc is VideoPlayerCubit &&
+                              pc.state.video != null &&
+                              tracks.length < 2
+                          ? locals.videoQualityUnavailable
+                          : null,
                       onSelected: (index) {
                         if (current()) {
                           final selected =
