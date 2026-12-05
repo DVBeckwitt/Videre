@@ -300,6 +300,7 @@ void main() {
           storage: _Storage((_, __) async => [proof(file, 'a' * 64)])),
     );
     addTearDown(reader.dispose);
+    await database.upsertDownload(file);
     await reader.refreshFiles(
         database: database, profileId: database.profileId, downloads: [file]);
     List<MusicLibrarySearchHit> songs(String query) =>
@@ -699,6 +700,9 @@ void main() {
     final missing = downloaded.copyWith(videoId: 'missing');
     final queued =
         downloaded.copyWith(videoId: 'pending', downloadComplete: false);
+    for (final file in [sharedRecord, downloaded, missing, queued]) {
+      await database.upsertDownload(file);
+    }
     final storage = _Storage((profile, files) async {
       expect(files, [sharedRecord, downloaded, missing]);
       return [
@@ -858,6 +862,8 @@ void main() {
     final other = await database.createProfile('Other');
     final newDownload =
         downloaded.copyWith(profileId: other.id, videoId: 'new-copy');
+    await database.forProfile(initialProfile).upsertDownload(downloaded);
+    await database.forProfile(other.id).upsertDownload(newDownload);
     final library = LocalMusicLibrary(visibilityDatabase: () => database);
     addTearDown(library.dispose);
     final storage = _Storage((profile, files) {

@@ -257,6 +257,8 @@ class DashManifestResolver {
 
   /// Null means this source failed; the caller should use its normal fallback.
   /// [onMissingCheck] signals that this route requires a signed manifest.
+  /// [onRecoverableHttpFailure] reports the actual server response for playback
+  /// Details even when the caller has exhausted its automatic retry budget.
   /// [onMediaOriginBlocked] lets native playback handle approved media
   /// redirects and signed watch-page sources. The signal carries no address.
   /// [hasNativeCompanionContext] lets playback pass an approved DASH redirect
@@ -270,6 +272,7 @@ class DashManifestResolver {
       {bool throwRetryable = false,
       bool requireManifest = false,
       bool hasNativeCompanionContext = false,
+      void Function(InvidiousServiceError)? onRecoverableHttpFailure,
       void Function()? onMissingCheck,
       void Function()? onMediaOriginBlocked,
       void Function(String content)? onManifest,
@@ -307,8 +310,9 @@ class DashManifestResolver {
       // progressive sources and other backends. Never discard them as a
       // missing manifest or bypass them with an inline manifest.
       if (_isRefusal(failure)) throw failure;
-      if (throwRetryable && isBackendRetryable(failure)) {
-        throw const BackendPlaybackFailure();
+      if (isBackendRetryable(failure)) {
+        onRecoverableHttpFailure?.call(failure);
+        if (throwRetryable) throw const BackendPlaybackFailure();
       }
     }
 

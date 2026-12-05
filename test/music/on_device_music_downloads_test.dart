@@ -68,6 +68,28 @@ void main() {
 
   tearDown(() => messenger.setMockMethodCallHandler(local, null));
 
+  for (final change in ['deleted', 'redownloaded', 'legacy redownloaded']) {
+    test('late File details do not date a $change download', () async {
+      final database = await SembastSqfDb.createInMemory();
+      addTearDown(database.close);
+      final originalDate = DateTime.utc(2023);
+      final original = change == 'legacy redownloaded'
+          ? downloaded.copyWith(estimatedAddedAt: originalDate)
+          : downloaded.copyWith(completedAt: originalDate);
+      await database.upsertDownload(original);
+      final lateProbe = probe(original, proof, modified: DateTime.utc(2025));
+      final stillPresent = await resolveMusicDownloadEntry(database, lateProbe);
+      expect(stillPresent?.dateAdded, originalDate);
+
+      await database.deleteDownload(original);
+      if (change != 'deleted') {
+        await database.upsertDownload(
+            downloaded.copyWith(completedAt: DateTime.utc(2024)));
+      }
+      expect(await resolveMusicDownloadEntry(database, lateProbe), isNull);
+    });
+  }
+
   test(
       'mixed dates keep exact and estimated additions, with undated songs last',
       () async {

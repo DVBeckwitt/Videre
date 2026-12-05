@@ -1112,6 +1112,26 @@ void main() {
         expect(player.state.isMini, isFalse);
       });
 
+      test('opening Watch from expanded Music applies landscape fullscreen',
+          () async {
+        player.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = MediaHandler(player);
+        const song = Video(
+            videoId: 'song',
+            musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'));
+        player.seedState(player.state
+            .copyWith(videos: [song], currentlyPlaying: song, isAudio: true));
+        rotate(phone.flipped);
+        expect(player.state.fullScreenState, inline);
+
+        await player.playVideo([const Video(videoId: 'video')], audio: false);
+        expect(player.state.currentlyPlaying?.videoId, 'video');
+        expect(player.state.isAudio, isFalse);
+        expect(player.state.fullScreenState, full);
+        rotate(phone);
+        expect(player.state.fullScreenState, inline);
+      });
+
       for (final device in [phone, tablet]) {
         test('a landscape-only manual choice exits in portrait on $device',
             () async {
@@ -1204,6 +1224,37 @@ void main() {
         await Future<void>.delayed(Duration.zero);
         expect(player.state.fullScreenState, inline);
         expect(player.state.orientation, Orientation.portrait);
+      });
+
+      test('repeated floating-window metrics after PiP preserve landscape Back',
+          () async {
+        const channel = MethodChannel('videre/pip');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final restored = Completer<String>();
+        messenger.setMockMethodCallHandler(
+            channel,
+            (call) async =>
+                call.method == 'orientationAfterPip' ? restored.future : null);
+        addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+        rotate(phone.flipped);
+        expect(player.state.fullScreenState, full);
+        player.handleBackButton(false, RouteInfo());
+        expect(player.state.fullScreenState, inline);
+        await pip('onPipEntered');
+        rotate(const Size(180, 320));
+        await pip('onPipExited');
+        // Insets can change while Flutter still exposes the floating bounds.
+        player.didChangeMetrics();
+        restored.complete('landscape');
+        await Future<void>.delayed(Duration.zero);
+        player.didChangeMetrics();
+        rotate(phone.flipped);
+        expect(player.state.fullScreenState, inline);
+        rotate(phone);
+        rotate(phone.flipped);
+        expect(player.state.fullScreenState, full);
       });
 
       test('cancelling a minimize drag preserves the landscape fullscreen exit',

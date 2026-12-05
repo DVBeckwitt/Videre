@@ -317,9 +317,25 @@ void main() {
 
   Future<void> waitFor(bool Function(DownloadManagerState) predicate,
       {Duration timeout = const Duration(seconds: 5)}) async {
-    if (!predicate(manager.state)) {
-      await manager.stream.firstWhere(predicate).timeout(timeout);
-    }
+    if (predicate(manager.state)) return;
+    final caller = StackTrace.current;
+    await manager.stream.firstWhere(predicate).timeout(timeout, onTimeout: () {
+      final state = manager.state;
+      final phases =
+          state.downloadProgresses.values.map((job) => job.phase.name);
+      final failures = state.videos.where((file) => file.downloadFailed).map(
+          (file) => (
+                file.downloadFailureReason?.name,
+                file.downloadFailureHttpStatus
+              ));
+      Error.throwWithStackTrace(
+          TimeoutException(
+              'complete=${state.videos.where((file) => file.downloadComplete).length}/${state.videos.length}, '
+              'active=$phases, failures=$failures, paused=${state.pausedVideoIds.length}, '
+              'online=${state.networkConnected}, waitingForWifi=${state.waitingForWifi}',
+              timeout),
+          caller);
+    });
   }
 
   Video downloadRendition(String videoId, Server route,
@@ -2765,7 +2781,8 @@ void main() {
       () async {
     final audio = video.copyWith(audioOnly: true, folderUri: folder);
     await db.upsertDownload(audio);
-    service = _DownloadService((_) => audioVideo(audio.videoId));
+    final remote = await audioVideo(audio.videoId);
+    service = _DownloadService((_) async => remote);
     List<int>? savedBytes;
     String? deleted;
     messenger.setMockMethodCallHandler(storageChannel, (call) async {
@@ -4023,6 +4040,7 @@ void main() {
           musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
           sponsorSegments: previous);
       await db.upsertDownload(music);
+      final requested = Completer<void>();
       final response = Completer<List<SponsorSegment>>();
       var calls = 0;
       String? requestedId;
@@ -4030,6 +4048,7 @@ void main() {
       service = _DownloadService((_) => audioVideo(music.videoId),
           sponsors: (id, categories) {
         calls++;
+        if (!requested.isCompleted) requested.complete();
         requestedId = id;
         requestedCategories = categories;
         if (!timeout) throw StateError('Optional SponsorBlock unavailable');
@@ -4037,6 +4056,7 @@ void main() {
       });
 
       await manager.setWifiOnly(false);
+      await requested.future.timeout(const Duration(seconds: 5));
       await waitFor((state) => state.videos.single.downloadComplete);
 
       expect(calls, 1);

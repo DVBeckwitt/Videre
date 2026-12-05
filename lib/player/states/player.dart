@@ -1465,6 +1465,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   static const _pipChannel = MethodChannel('videre/pip');
   SimplePip? _pip;
   int _windowRevision = 0;
+  Size? _boundsAtPipExit;
   MusicHomeWidget? _musicHomeWidget;
   MusicLibraryService? _musicPlaybackLibrary;
   MusicLyricsWidget? _musicLyricsWidget;
@@ -3986,6 +3987,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     // PiP supplies the size of its floating window. Keep the ordinary player
     // orientation so restoring that window does not count as a rotation.
     if (isClosed || _isDisposing || state.isPip) return;
+    if (_boundsAtPipExit != null) {
+      final view = WidgetsBinding.instance.platformDispatcher.implicitView;
+      if (view?.physicalSize == _boundsAtPipExit) return;
+      _boundsAtPipExit = null;
+    }
     _windowRevision++;
     _updateOrientation(getOrientation());
   }
@@ -4788,6 +4794,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   Future<void> _setPip(bool pip) async {
     if (isClosed || _isDisposing) return;
     final revision = ++_windowRevision;
+    // An inset notification can repeat these bounds before or after Android
+    // returns the restored orientation. Only a new size can supersede it.
+    _boundsAtPipExit = pip
+        ? null
+        : WidgetsBinding.instance.platformDispatcher.implicitView?.physicalSize;
     // Keep the same decoder running when the window closes, including offline.
     emit(state.copyWith(isPip: pip));
     if (pip) return;
@@ -4929,11 +4940,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void setAudio(bool? newValue) {
+    final openingWatch = newValue != true && _inMusicQueue;
     if (state.isAudio && newValue != true) {
       _cancelMusicSelection();
       _retireSleepFade();
     }
     emit(state.copyWith(isAudio: newValue ?? false));
+    if (openingWatch) onOrientationChange();
   }
 
   void hide() => _hide();

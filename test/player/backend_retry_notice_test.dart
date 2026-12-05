@@ -11,17 +11,20 @@ import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/sponsor_skip_notice.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/tv_player_controls.dart';
+import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/backend_retry_notice.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/backend_request_indicator.dart';
 import 'package:clipious/player/views/components/video_retry_notice.dart';
+import 'package:clipious/player/views/components/video_player.dart';
 import 'package:clipious/player/views/components/player_controls.dart';
 import 'package:clipious/player/views/components/system_setting_slider.dart';
 import 'package:clipious/player/views/tv/components/player_controls.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/motion_binding.dart';
@@ -32,7 +35,10 @@ import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
+import '../support/media_companion_transport.dart';
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
@@ -190,6 +196,102 @@ void main() {
     }
     return opacity;
   }
+
+  testWidgets(
+      'Watch offers Retry for a terminal error before controller creation',
+      (tester) async {
+    await tester.pumpWidget(host(const VideoPlayer(miniPlayer: false)));
+    try {
+      final locals =
+          AppLocalizations.of(tester.element(find.byType(Scaffold)))!;
+      expect(find.byType(PlayerControls), findsNothing);
+      player.setEvent(const MediaEvent(state: MediaState.error));
+      await pumpRecoveryFrame(tester);
+      expect(find.text(locals.couldntLoadVideo), findsOneWidget);
+      await tester.tap(find.text(locals.retry));
+      await pumpRecoveryFrame(tester);
+      expect(player.retryCalls, 1);
+      expect(find.byType(PlayerControls), findsNothing);
+    } finally {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    }
+  });
+
+  testWidgets(
+      'Watch shows Details and Retry when its first manifest is refused',
+      (tester) async {
+    const server = Server(url: 'https://test.example');
+    const video = Video(
+        videoId: 'test',
+        lengthSeconds: 120,
+        dashUrl: 'https://test.example/api/manifest/dash/id/test');
+    await tester.runAsync(() => db.useServer(server));
+    mockMediaCompanionTransport();
+    const wakelock =
+        'dev.flutter.pigeon.wakelock_plus_platform_interface.WakelockPlusApi.toggle';
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMessageHandler(
+        wakelock,
+        (_) async =>
+            const StandardMessageCodec().encodeMessage(<Object?>[null]));
+    addTearDown(() => messenger.setMockMessageHandler(wakelock, null));
+    final originalService = service;
+    final release = Completer<void>();
+    final requests = <Uri>[];
+    service = Service(httpClient: MockClient((request) async {
+      requests.add(request.url);
+      await release.future;
+      return http.Response('', 302,
+          request: request,
+          headers: {'location': 'https://unapproved.example/manifest.mpd'});
+    }));
+    addTearDown(() {
+      service.httpClient.close();
+      service = originalService;
+    });
+
+    await tester
+        .pumpWidget(host(const VideoPlayer(video: video, miniPlayer: false)));
+    try {
+      for (var frame = 0; frame < 20 && requests.isEmpty; frame++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      final locals =
+          AppLocalizations.of(tester.element(find.byType(Scaffold)))!;
+      expect(requests.map((request) => request.host), ['test.example'],
+          reason: 'Playback status: ${player.playbackStatus}');
+      final decoder = tester
+          .element(find.byType(BlocBuilder<VideoPlayerCubit, VideoPlayerState>))
+          .read<VideoPlayerCubit>();
+      final controller = decoder.videoController!;
+      expect(controller.betterPlayerDataSource, isNull);
+      expect(find.byType(PlayerControls), findsNothing);
+      release.complete();
+      await pumpRecoveryFrame(tester);
+      expect(player.playbackStatus, MediaState.error);
+      expect(controller.betterPlayerDataSource, isNull);
+      expect(find.text(locals.playbackSeparateMediaHost), findsOneWidget);
+      await tester.tap(find.text(locals.playbackFailureDetails));
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      await tester.tap(find.text(
+          MaterialLocalizations.of(tester.element(find.byType(AlertDialog)))
+              .closeButtonLabel));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(locals.retry));
+      await pumpRecoveryFrame(tester);
+      expect(player.retryCalls, 1);
+      expect(find.byType(PlayerControls), findsNothing);
+      expect(requests, hasLength(1));
+    } finally {
+      if (!release.isCompleted) release.complete();
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    }
+  });
 
   testWidgets(
       'metadata retry on cold start is nonblocking and yields to recovery',

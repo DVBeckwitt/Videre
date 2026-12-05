@@ -38,6 +38,7 @@ class PlayerControlsCubit extends Cubit<PlayerControlsState>
 
     emit(state.copyWith(
         duration: player.duration,
+        errored: player.playbackStatus == MediaState.error,
         muted: player.state.muted,
         fullScreenState: player.state.fullScreenState));
     showControls();

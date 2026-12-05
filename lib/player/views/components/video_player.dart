@@ -8,9 +8,13 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:river_player/river_player.dart';
 
 import '../../../videos/models/video.dart';
+import '../../models/backend_recovery.dart';
+import '../../models/media_event.dart';
 import '../../states/interfaces/media_player.dart';
 import '../../states/player.dart';
+import '../tv/components/player_controls.dart';
 import 'fullscreen_video_zoom.dart';
+import 'player_controls.dart';
 
 class VideoPlayer extends StatefulWidget {
   final Video? video;
@@ -78,6 +82,31 @@ class _VideoPlayerState extends State<VideoPlayer> {
       child: BlocBuilder<VideoPlayerCubit, VideoPlayerState>(
         builder: (context, playerState) {
           var cubit = context.read<VideoPlayerCubit>();
+          final controller = cubit.videoController;
+          final failed = context.select((PlayerCubit player) =>
+              player.playbackStatus == MediaState.error ||
+              player.state.backendRecovery?.phase ==
+                  BackendRecoveryPhase.failed);
+          final Widget surface;
+          if (failed && controller?.betterPlayerDataSource == null) {
+            // A refused source can fail before BetterPlayer mounts its overlay.
+            surface = isTv
+                ? const TvPlayerControls()
+                : PlayerControls(mediaPlayerCubit: cubit);
+          } else if (controller == null) {
+            surface = const SizedBox.shrink();
+          } else {
+            surface = FullscreenVideoZoomScope(
+              zoom: canZoom ? _zoom : null,
+              child: BetterPlayer(
+                controller: controller,
+                key: _betterPlayerKey,
+                fit: displayMode.boxFit,
+                videoAspectRatio: displayMode.aspectRatio,
+                videoSurfaceBuilder: _zoom.buildSurface,
+              ),
+            );
+          }
           return MultiBlocListener(
             listeners: [
               BlocListener<PlayerCubit, PlayerState>(
@@ -101,18 +130,7 @@ class _VideoPlayerState extends State<VideoPlayer> {
                 listener: (context, state) => _zoom.reset(),
               ),
             ],
-            child: cubit.videoController == null
-                ? const SizedBox.shrink()
-                : FullscreenVideoZoomScope(
-                    zoom: canZoom ? _zoom : null,
-                    child: BetterPlayer(
-                      controller: cubit.videoController!,
-                      key: _betterPlayerKey,
-                      fit: displayMode.boxFit,
-                      videoAspectRatio: displayMode.aspectRatio,
-                      videoSurfaceBuilder: _zoom.buildSurface,
-                    ),
-                  ),
+            child: surface,
           );
         },
       ),

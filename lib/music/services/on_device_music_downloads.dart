@@ -31,17 +31,25 @@ Future<OnDeviceMusicEntry?> resolveMusicDownloadEntry(
   final providerAdded = probe.dateAdded ??
       (verifiedAlias?.firstSeen == false ? verifiedAlias?.dateAdded : null);
   final modified = probe.dateModified ?? verifiedAlias?.dateModified;
-  // A prior catalog or File details visit may have enriched the persisted
-  // record while the download manager still holds its original snapshot.
   var exactAdded = file.completedAt ?? file.providerAddedAt;
   var estimate = file.estimatedAddedAt;
-  if (database != null && file.completedAt == null) {
-    final fingerprint = musicDownloadFingerprint(file);
-    DownloadedVideo? saved() =>
-        readyMusicDownload(database, file.videoId, fingerprint: fingerprint);
+  if (database != null) {
+    // A redownload can have the same URI and rendition as the original.
+    // Metadata enrichment preserves its completion time, including legacy null.
+    DownloadedVideo? saved() {
+      final row = readyMusicDownload(database, file.videoId);
+      if (row == null ||
+          !row.hasSameMusicSource(file) ||
+          row.completedAt?.toUtc() != file.completedAt?.toUtc()) {
+        return null;
+      }
+      return row;
+    }
+
     final latest = saved();
-    exactAdded = latest?.completedAt ?? latest?.providerAddedAt ?? exactAdded;
-    estimate ??= latest?.estimatedAddedAt;
+    if (latest == null) return null;
+    exactAdded = latest.completedAt ?? latest.providerAddedAt;
+    estimate = latest.estimatedAddedAt;
     final observed = providerAdded ?? (estimate == null ? modified : null);
     if (exactAdded == null && observed != null) {
       final DateTime? stored;
@@ -53,16 +61,12 @@ Future<OnDeviceMusicEntry?> resolveMusicDownloadEntry(
         rethrow;
       }
       if (!current()) return null;
-      if (stored == null) {
-        final concurrent = saved();
-        if (concurrent == null) return null;
-        exactAdded = concurrent.completedAt ?? concurrent.providerAddedAt;
-        estimate = concurrent.estimatedAddedAt;
-      } else if (providerAdded != null) {
-        exactAdded = stored;
-      } else {
-        estimate = stored;
-      }
+      final concurrent = saved();
+      if (concurrent == null) return null;
+      exactAdded =
+          concurrent.providerAddedAt ?? (providerAdded == null ? null : stored);
+      estimate = concurrent.estimatedAddedAt ??
+          (providerAdded == null ? stored : null);
     }
   }
   return OnDeviceMusicEntry.download(file, probe.identity,
@@ -111,12 +115,6 @@ Future<OnDeviceMusicEntry?> resolveIndexedMusicDetails(
     if (expectedProof == null) {
       if (await match([probe]) == null) return null;
     } else if (probe.identity != expectedProof) {
-      return null;
-    }
-    if (!current() ||
-        readyMusicDownload(database, candidate.videoId,
-                fingerprint: musicDownloadFingerprint(candidate)) ==
-            null) {
       return null;
     }
     final entry = await resolveMusicDownloadEntry(database, probe,

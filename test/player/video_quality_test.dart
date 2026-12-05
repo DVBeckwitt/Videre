@@ -12,8 +12,10 @@ import 'package:clipious/media_handler.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/nerdvpn_origin.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
 import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/models/video_quality.dart';
@@ -25,6 +27,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/server_settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -1414,6 +1417,34 @@ void main() {
         expect(source['playbackCache']['origin'], origin);
       });
 
+      test('Pause preserves a terminal Watch failure before native setup',
+          () async {
+        final video = await open([], grant: false);
+        final failure = player.state.mediaEvent;
+        expect(failure.state, MediaState.error);
+        expect(video.videoController, isNotNull);
+        expect(video.videoController!.videoPlayerController, isNull);
+
+        video.handleCommand(MediaCommand(MediaCommandType.pause));
+        await _flush();
+
+        expect(player.state.mediaEvent, same(failure));
+        expect(nativeSources, isEmpty);
+      });
+
+      test('Pause reaches the initialized Watch controller', () async {
+        final video = await open([], grant: true, redirectToApproved: true);
+        final events = <BetterPlayerEventType>[];
+        video.videoController!.addEventsListener((event) {
+          events.add(event.betterPlayerEventType);
+        });
+
+        video.handleCommand(MediaCommand(MediaCommandType.pause));
+        await _flush();
+
+        expect(events, contains(BetterPlayerEventType.pause));
+      });
+
       for (final (grant, hasPicture, hasAudio) in [
         (true, true, true),
         (true, false, true),
@@ -1460,6 +1491,103 @@ void main() {
         });
       }
     });
+
+    for (final outcome in [
+      'no signed source',
+      'access denied',
+      'metadata denied',
+      'playable stream'
+    ]) {
+      test('Watch DASH recovery handles an alternate backend with $outcome',
+          () async {
+        final selector = BackendSelector('COMPANION_ID', [
+          const BackendOption('1', 'First'),
+          const BackendOption('2', 'Second'),
+        ]);
+        final server = selector.withSelection(const Server(url: nerdVpn), '1');
+        await db.upsertServer(server);
+        await db.useServer(server);
+        final selected = await db.getCurrentlySelectedServer();
+        final entry = Video(
+          videoId: 'startup',
+          dashUrl: '$nerdVpn$dashPath',
+          formatStreams: [],
+          adaptiveFormats: [],
+          backendPlayback: BackendPlayback(selected, backendRetries: 1),
+        );
+        final requests = <String>[];
+        service.httpClient.close();
+        service = Service(httpClient: MockClient((request) async {
+          final path = request.url.path;
+          final backend = request.headers['cookie'];
+          requests.add('$path $backend');
+          if (path == dashPath) {
+            return http.Response('No check ID.', 400, request: request);
+          }
+          if (path == '/api/v1/videos/startup') {
+            if (outcome == 'metadata denied') {
+              return http.Response('', 403, request: request);
+            }
+            final replacement = outcome == 'playable stream'
+                ? _video('startup', heights: [360], serverUrl: nerdVpn)
+                : entry;
+            return http.Response(jsonEncode(replacement.toJson()), 200,
+                request: request,
+                headers: {'content-type': 'application/json'});
+          }
+          expect(path, '/watch');
+          final status = backend == 'COMPANION_ID=1'
+              ? 503
+              : outcome == 'access denied'
+                  ? 403
+                  : 200;
+          return http.Response('', status, request: request);
+        }));
+        final video = await createWatch(entry);
+        await video.playVideo(false);
+        await _flush();
+
+        expect(requests, [
+          '$dashPath COMPANION_ID=1',
+          '/watch COMPANION_ID=1',
+          '/api/v1/videos/startup COMPANION_ID=2',
+          if (outcome == 'no signed source' || outcome == 'access denied') ...[
+            '$dashPath COMPANION_ID=2',
+            '/watch COMPANION_ID=2',
+          ],
+        ]);
+        if (outcome == 'playable stream') {
+          expect(sources, ['$nerdVpn/startup-360.mp4']);
+          expect(player.state.mediaEvent.state, isNot(MediaState.error));
+          video.switchVideo(Video(
+              videoId: 'next', backendPlayback: BackendPlayback(selected)));
+          await _flush();
+          final next =
+              player.state.mediaEvent.value as RecordingPlaybackFailure;
+          expect(next.error, isNot(isA<InvidiousServiceError>()));
+          return;
+        }
+        expect(nativeSources, isEmpty);
+        final failure =
+            player.state.mediaEvent.value as RecordingPlaybackFailure;
+        expect(
+            failure.stage,
+            outcome == 'metadata denied'
+                ? RecordingFailureStage.metadata
+                : RecordingFailureStage.video);
+        expect(
+            failure.error,
+            isA<InvidiousServiceError>().having((error) => error.statusCode,
+                'response status', outcome == 'no signed source' ? 503 : 403));
+        if (outcome == 'no signed source') {
+          // The next explicit play of the same item starts a fresh attempt.
+          await video.playVideo(false);
+          final fresh =
+              player.state.mediaEvent.value as RecordingPlaybackFailure;
+          expect(fresh.error, isNot(isA<InvidiousServiceError>()));
+        }
+      });
+    }
 
     for (final (hasAudio, hasProgressive) in [
       (true, false),

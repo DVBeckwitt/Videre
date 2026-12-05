@@ -344,6 +344,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   int _seekRevision = 0;
   bool _waitingForInitialSeek = false;
   bool _sourceBackendRetryable = false;
+  InvidiousServiceError? _lastManifestHttpFailure;
   bool? _nativeStartupTransportFailure;
   bool _instanceFallbackDisqualified = false;
   bool _decoderOutcomeRecorded = false;
@@ -828,7 +829,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   void _emitTerminalPlaybackError(
       {bool pauseDecoder = true,
       Object? cause,
-      PlaybackFailureReason? reason}) {
+      PlaybackFailureReason? reason,
+      RecordingFailureStage stage = RecordingFailureStage.video}) {
     if (isClosed ||
         _terminalErrorSent ||
         _parentPlaybackGeneration != player.backendPlaybackGeneration) {
@@ -863,9 +865,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           ? RecordingPlaybackFailure(
               error: blocked
                   ? PlaybackFailureReason.separateMediaHost
-                  : cause ?? StateError('Video source did not start'),
+                  : cause ??
+                      reason ??
+                      _lastManifestHttpFailure ??
+                      StateError('Video source did not start'),
               instance: route.server,
-              stage: RecordingFailureStage.video,
+              stage: stage,
               reason: failureReason,
             )
           : failureReason,
@@ -1054,9 +1059,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       if (replacement != null) {
         emit(state.copyWith(video: replacement));
         _backendRecoveryPending = false;
-        await playVideo(false,
+        await _playVideo(false,
             startAt: _pendingSeek ?? resumeAt,
             preservePlaybackIntent: true,
+            previousManifestFailure: _lastManifestHttpFailure,
             recoveringPlayback: true);
         return true;
       }
@@ -1066,10 +1072,20 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       // Access denials, cooldowns and privacy refusals never authorize another
       // route. Only classified transient failures may use the existing budget.
       tryAlternate = isBackendRetryable(error);
+      if (!tryAlternate && _finishManifestRecoveryWithMetadataError(error)) {
+        return true;
+      }
     } finally {
       if (generation == _playbackGeneration) _backendRecoveryPending = false;
     }
     return tryAlternate && await _recoverBackend(generation, sourceIndex);
+  }
+
+  bool _finishManifestRecoveryWithMetadataError(Object error) {
+    if (_lastManifestHttpFailure == null) return false;
+    _emitTerminalPlaybackError(
+        cause: error, stage: RecordingFailureStage.metadata);
+    return true;
   }
 
   Future<bool> _recoverBackend(int generation, int sourceIndex) async {
@@ -1105,15 +1121,19 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             },
           );
         } catch (error) {
-          if (!isBackendRetryable(error)) return !active();
+          if (!isBackendRetryable(error)) {
+            return !active() || _finishManifestRecoveryWithMetadataError(error);
+          }
         }
         if (!active()) return true;
         if (replacement != null) {
           player.reportBackendVideoLoaded(replacement);
           emit(state.copyWith(video: replacement));
           _backendRecoveryPending = false;
-          await playVideo(false,
-              startAt: _pendingSeek ?? resumeAt, preservePlaybackIntent: true);
+          await _playVideo(false,
+              startAt: _pendingSeek ?? resumeAt,
+              preservePlaybackIntent: true,
+              previousManifestFailure: _lastManifestHttpFailure);
           return true;
         }
       }
@@ -1237,6 +1257,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           resolved = await Future.any([
             service.dashManifestResolver.resolve(source.url, videoId, server,
                 hasNativeCompanionContext: hasNativeCompanionContext,
+                onRecoverableHttpFailure: (failure) {
+                  if (_isCurrentAttempt(generation, sourceIndex)) {
+                    _lastManifestHttpFailure = failure;
+                  }
+                },
                 isCurrent: _isCrossProfileFallback(_playbackOwner?.route)
                     ? () => _isCurrentAttempt(generation, sourceIndex)
                     : null,
@@ -1319,6 +1344,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
 
     _listenForPlaybackEvents(generation, parentPositionGeneration);
+    // Any subsequent error belongs to the source that reached the decoder.
+    _lastManifestHttpFailure = null;
     final selectedTrack = _selectedResolution(source);
     if (selectedTrack != null) {
       emit(state.copyWith(selectedNonDashTrack: selectedTrack));
@@ -1602,6 +1629,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       {Duration? startAt,
       bool preservePlaybackIntent = false,
       bool recoveringPlayback = false,
+      InvidiousServiceError? previousManifestFailure,
       ({Video previous, Video alternate})? instanceFallback}) async {
     if (player.state.isAudio) {
       return;
@@ -1612,6 +1640,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _recoveringInitializedPlayback = recoveringPlayback;
     _pendingSeek = null;
     _playbackOffline = offline;
+    // Only an automatic refresh of this recording on the same instance carries
+    // a prior HTTP failure. A new selection, explicit Retry or backup starts fresh.
+    _lastManifestHttpFailure = previousManifestFailure;
     if (!preservePlaybackIntent) {
       _instanceFallbackDisqualified = false;
       _downloadReuseFailed = false;
@@ -1993,7 +2024,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   void pause() {
     _endSpeedBoost?.call();
     _requestedPlaying = false;
-    videoController?.pause();
+    final controller = videoController;
+    if (controller != null && controller.videoPlayerController != null) {
+      controller.pause();
+    }
   }
 
   @override
