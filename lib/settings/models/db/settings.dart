@@ -5,6 +5,7 @@ part 'settings.g.dart';
 const sponsorBlockPrefix = 'sponsor-block-';
 const watchNotesSettingPrefix = 'watch-notes-v1:';
 const browsingCountry = 'browsing-country';
+const sharingInstanceUrlSettingName = 'sharing-instance-url';
 const dynamicTheme = 'dynamic-theme';
 const themePaletteSettingName = 'theme-palette';
 const useDashSettingName = 'use-dash';

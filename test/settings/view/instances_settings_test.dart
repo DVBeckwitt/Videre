@@ -2,6 +2,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -27,6 +28,42 @@ void main() {
   });
 
   tearDown(() => db.close());
+
+  testWidgets(
+      'sharing address is validated, saved per profile, and can be cleared',
+      (tester) async {
+    await _open(tester);
+    await _tap(tester, 'Sharing instance');
+    await tester.enterText(
+        find.byType(TextFormField), 'https://public.example/watch?v=example');
+    await _tap(tester, 'Save');
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(db.getSettings(sharingInstanceUrlSettingName), isNull);
+    await tester.enterText(
+        find.byType(TextFormField), ' public.example:7443/view/ ');
+    await _tap(tester, 'Save');
+    expect(find.byType(AlertDialog), findsNothing);
+    const normalized = 'https://public.example:7443/view';
+    expect(find.text(normalized), findsOneWidget);
+    expect(db.getSettings(sharingInstanceUrlSettingName)?.value, normalized);
+    expect((await tester.runAsync(db.getCurrentlySelectedServer))!.accountId,
+        _first.accountId);
+    final other = (await tester.runAsync(() => db.createProfile('Other')))!;
+    expect(db.forProfile(other.id).getSettings(sharingInstanceUrlSettingName),
+        isNull);
+
+    await tester.pageBack();
+    await _settle(tester);
+    await _tap(tester, 'Open settings');
+    await _tap(tester, 'Sharing instance');
+    expect(
+        tester.widget<EditableText>(find.byType(EditableText)).controller.text,
+        normalized);
+    await tester.enterText(find.byType(TextFormField), '');
+    await _tap(tester, 'Save');
+    expect(find.text('Use current instance'), findsOneWidget);
+    expect(db.getSettings(sharingInstanceUrlSettingName), isNull);
+  });
 
   testWidgets('dashboard shows read-through choices and leaves them unwritten',
       (tester) async {

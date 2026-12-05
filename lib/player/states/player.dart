@@ -7215,7 +7215,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _hasEditedDownloadTimeline(video, offline) ||
       (video?.explicitMusicDownload ?? offline?.explicitMusicDownload) != null;
 
-  Video _withoutInstanceFallback(Video video) => video.copyWith(
+  Video _withoutPlaybackSource(Video video) => video.copyWith(
       formatStreams: null,
       adaptiveFormats: null,
       dashUrl: null,
@@ -7225,6 +7225,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       backendPlayback: null,
       playbackConnection: null,
       playbackSourceId: null);
+
+  // A new public Watch start or explicit Retry follows the current Video
+  // primary. Private recordings and ongoing decoder recovery keep their route.
+  bool _publicWatchPrimaryChanged(Video video, BackendPlayback previous) {
+    final old = previous.preferredServer;
+    if (video.musicMetadata != null ||
+        !isKnownPublicRecording(video) ||
+        old.profileId != db.profileId) return false;
+    final saved = db.getAccount(old.accountId);
+    final primary = ActivityInstanceRoute.primaryFor(
+        db, InstanceActivity.video, saved?.inUse == true ? saved : null);
+    return primary?.accountId != old.accountId || primary?.url != old.url;
+  }
 
   Future<Video?> _resolveOriginalPlaybackVideo(Video video,
       {required bool audio,
@@ -7240,12 +7253,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final mounted = previous != null && _samePlaybackSource(previous, video);
     final handedOff = !mounted &&
         active() &&
-        incomingRoute?.takeInitialPlaybackHandoff() == true;
+        incomingRoute != null &&
+        incomingRoute.takeInitialPlaybackHandoff() &&
+        !_publicWatchPrimaryChanged(video, incomingRoute);
     if (incomingRoute != null &&
         incomingRoute.isInstanceFallback &&
         !mounted &&
         !handedOff) {
-      video = _withoutInstanceFallback(video);
+      video = _withoutPlaybackSource(video);
     }
     if (backendRequest?.isInstanceFallback == true) {
       backendRequest = null;
@@ -9596,8 +9611,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final previousWatch = video?.musicMetadata == null
         ? video?.playbackConnection ?? video?.backendPlayback
         : null;
+    final changedPrimary = video != null &&
+        previousWatch != null &&
+        _publicWatchPrimaryChanged(video, previousWatch);
     BackendPlayback? watchRequest;
-    if (previousWatch != null) {
+    if (previousWatch != null && !changedPrimary) {
       // Retry starts a new request on the same account and endpoint, including
       // any credentials or media-host decisions updated since the failure.
       final previous = previousWatch.preferredServer;
@@ -9618,8 +9636,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                 (entry) => playbackQueueId(entry) == playbackQueueId(candidate))
             .firstOrNull,
       final Video candidate
-          when candidate.playbackConnection?.isInstanceFallback == true =>
-        _withoutInstanceFallback(candidate),
+          when changedPrimary ||
+              candidate.playbackConnection?.isInstanceFallback == true =>
+        _withoutPlaybackSource(candidate),
       final Video candidate =>
         candidate.copyWith(formatStreams: null, adaptiveFormats: null),
       null => offline,
@@ -9628,7 +9647,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final previousRoute = video?.backendPlayback;
     final selector = previousRoute?.server.backendSelector;
     BackendPlayback? manualRoute;
-    if (previousRoute?.manualSelection == true && selector != null) {
+    if (!changedPrimary &&
+        previousRoute?.manualSelection == true &&
+        selector != null) {
       final owner = db.forProfile(db.profileId);
       manualRoute = BackendPlayback.manual(previousRoute!.preferredServer,
           selector.selectedValue(previousRoute.server),

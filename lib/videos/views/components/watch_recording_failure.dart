@@ -39,7 +39,8 @@ class WatchRecordingFailureView extends StatelessWidget {
             (cause is InvidiousServiceError && cause.isRateLimited));
     final connectionHelp = showConnectionHelp
         ? TextButton.icon(
-            onPressed: () => AddServerScreen.showConnectionHelp(context),
+            onPressed: () => AddServerScreen.showConnectionHelp(context,
+                failedInstance: failure?.instance),
             icon: const Icon(Icons.wifi_find),
             label: Text(locals.connectionHelp),
           )

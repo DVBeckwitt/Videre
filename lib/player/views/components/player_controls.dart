@@ -1447,7 +1447,16 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                   onPressed: () =>
                                                       AddServerScreen
                                                           .showConnectionHelp(
-                                                              context),
+                                                    context,
+                                                    failedInstance:
+                                                        recordingFailure
+                                                                ?.instance ??
+                                                            currentlyPlaying
+                                                                .playbackConnection
+                                                                ?.server ??
+                                                            requestedBackend
+                                                                ?.server,
+                                                  ),
                                                   icon: const Icon(
                                                       Icons.wifi_find),
                                                   label: Text(

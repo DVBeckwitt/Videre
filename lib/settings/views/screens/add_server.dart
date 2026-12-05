@@ -105,22 +105,36 @@ class AddServerScreen extends StatelessWidget {
   }
 
   static Future<void> showConnectionHelp(BuildContext context,
-      {String? videoId}) async {
+      {String? videoId, Server? failedInstance}) async {
     final locals = AppLocalizations.of(context)!;
     bool testing = false;
     String? result;
+    final database = db;
     Server? selectedServer;
     try {
-      selectedServer = await db.getCurrentlySelectedServer();
+      selectedServer =
+          failedInstance ?? await database.getCurrentlySelectedServer();
     } catch (error) {
       result = connectionAdvice(error, locals);
     }
     if (!context.mounted) return;
-    // Keep retries and browser links on the instance that failed.
-    final server = selectedServer;
+    // Resolve the saved account again at dispatch so a credential edit or
+    // removal while the dialog is open also applies to the diagnostic.
+    final target = selectedServer;
+    Server? liveAccount() {
+      if (target == null ||
+          !identical(db, database) ||
+          database.profileId != target.profileId) return null;
+      final saved = database.getAccount(target.accountId);
+      return saved?.url == target.url ? saved : null;
+    }
+
+    final server = liveAccount();
     final browserUrl =
         server == null ? null : instanceBrowserUrl(server, videoId: videoId);
-    if (server != null && browserUrl == null) {
+    if (target != null && server == null) {
+      result = locals.instancesUnavailable;
+    } else if (server != null && browserUrl == null) {
       result = locals.instanceAddressInvalid;
     }
     final manage = await showDialog<bool>(
@@ -156,24 +170,35 @@ class AddServerScreen extends StatelessWidget {
                                     result = null;
                                   });
                                   try {
+                                    final account = liveAccount();
+                                    if (account == null) {
+                                      result = locals.instancesUnavailable;
+                                      return;
+                                    }
                                     await service
-                                        .validateServer(server.url,
-                                            server.headersForUrl(server.url))
+                                        .validateServer(account.url,
+                                            account.headersForUrl(account.url))
                                         .timeout(const Duration(seconds: 15));
                                     if (!context.mounted) return;
+                                    final saved = liveAccount();
+                                    if (saved == null) {
+                                      result = locals.instancesUnavailable;
+                                      return;
+                                    }
                                     await service
                                         .getVideo(
                                             videoId == null || videoId.isEmpty
                                                 ? setupSampleVideoId
                                                 : videoId,
-                                            serverOverride: server)
+                                            serverOverride: saved)
                                         .timeout(const Duration(seconds: 15));
                                     result = locals.instanceReachable;
                                   } catch (error) {
                                     result = connectionAdvice(error, locals);
-                                  }
-                                  if (context.mounted) {
-                                    update(() => testing = false);
+                                  } finally {
+                                    if (context.mounted) {
+                                      update(() => testing = false);
+                                    }
                                   }
                                 },
                           child: Text(testing

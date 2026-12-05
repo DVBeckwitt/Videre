@@ -54,7 +54,7 @@ To run your own instance, follow the [Invidious installation guide](https://docs
 
 ## Your connection and privacy
 
-Sharing offers your selected instance link or a YouTube link, with an optional playback timestamp. Choosing a YouTube share link only constructs the address; Videre does not connect to YouTube.
+Sharing offers an Invidious link or a YouTube link, with an optional playback timestamp. In **Settings → Instances → Sharing instance**, enter a public Invidious address to use in this profile’s shared links while watching on a private instance. Leave the address blank to share with the current instance. Choosing a YouTube share link only constructs the address; Videre does not connect to YouTube.
 
 SponsorBlock, Return YouTube Dislike, and DeArrow contact their own services. Podcast feeds and audio come from publishers through your configured proxy. Local and server libraries remain separate. [Privacy policy](./docs/privacy.html)
 

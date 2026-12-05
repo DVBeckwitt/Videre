@@ -11,6 +11,7 @@ import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/models/sharelink.dart';
@@ -26,6 +27,11 @@ class _ShareDb implements IDbClient {
 
   Server selected;
   Completer<Server>? lookup;
+  SettingsValue? sharingInstance;
+
+  @override
+  SettingsValue? getSettings(String name) =>
+      sharingInstance?.name == name ? sharingInstance : null;
 
   @override
   String profileId = 'default';
@@ -233,6 +239,22 @@ void main() {
       return AppLocalizations.of(tester.element(find.byType(BottomSheet)))!;
     }
 
+    testWidgets(
+        'configured sharing instance replaces the private host in the native share',
+        (tester) async {
+      database.sharingInstance = SettingsValue(
+          sharingInstanceUrlSettingName, 'https://public.example:7443/view');
+      final locals = await open(tester, timestamp: true);
+      await tester.tap(find.byType(Checkbox));
+      await tester.pump();
+      await tester.tap(find.text(locals.shareInvidiousLink));
+      await tester.pumpAndSettle();
+      expect(shared.single['text'],
+          'https://public.example:7443/view/watch?v=dQw4w9WgXcQ&t=83');
+      expect(database.selected, server);
+      expect(launched, isEmpty);
+    });
+
     testWidgets('offers Invidious first and a separate YouTube share choice',
         (tester) async {
       final locals = await open(tester);
@@ -305,6 +327,10 @@ void main() {
           testWidgets(
               '${music ? 'Music' : 'Video'} shares ${youtube ? 'YouTube' : 'Invidious'} ${withTimestamp ? 'with' : 'without'} a timestamp',
               (tester) async {
+            if (music) {
+              database.sharingInstance = SettingsValue(
+                  sharingInstanceUrlSettingName, 'https://public.example');
+            }
             final item = music
                 ? const MusicTrack(
                     videoId: 'dQw4w9WgXcQ',
@@ -321,7 +347,9 @@ void main() {
             await tester.pumpAndSettle();
             final origin = youtube
                 ? 'https://www.youtube.com'
-                : 'https://selected.example:8443/invidious';
+                : music
+                    ? 'https://public.example'
+                    : 'https://selected.example:8443/invidious';
             expect(shared.single['text'],
                 '$origin/watch?v=dQw4w9WgXcQ${withTimestamp ? '&t=83' : ''}');
             expect(launched, isEmpty);
@@ -438,13 +466,15 @@ void main() {
         testWidgets(
             '${item is Channel ? 'channel' : 'playlist'} shares ${youtube ? 'YouTube' : 'Invidious'} without timestamp control',
             (tester) async {
+          database.sharingInstance = SettingsValue(
+              sharingInstanceUrlSettingName, 'https://public.example');
           final locals = await open(tester, item: item);
           expect(find.byType(Checkbox), findsNothing);
           await tester.tap(find.text(
               youtube ? locals.shareYoutubeLink : locals.shareInvidiousLink));
           await tester.pumpAndSettle();
           final link = Uri.parse(shared.single['text'] as String);
-          expect(link.host, youtube ? 'www.youtube.com' : 'selected.example');
+          expect(link.host, youtube ? 'www.youtube.com' : 'public.example');
           expect(link.queryParameters.containsKey('t'), isFalse);
           expect(launched, isEmpty);
         });

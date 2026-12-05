@@ -14,6 +14,8 @@ import 'package:clipious/settings/views/components/server_account_dialogs.dart';
 import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/states/video.dart';
+import 'package:clipious/videos/views/components/watch_recording_failure.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -26,6 +28,8 @@ import 'package:url_launcher_platform_interface/link.dart';
 import 'package:url_launcher_platform_interface/url_launcher_platform_interface.dart';
 
 import '../test_app_cubit.dart';
+
+class _FailedWatch extends Fake implements VideoCubit {}
 
 class _Launcher extends UrlLauncherPlatform {
   final calls = <({String url, LaunchOptions options})>[];
@@ -227,6 +231,40 @@ void main() {
     expect(find.textContaining('video API responded'), findsNothing);
   });
 
+  testWidgets('Watch connection help tests the failed playback instance',
+      (tester) async {
+    const playback = Server(id: 'watch', url: 'https://watch.example');
+    await tester.runAsync(() => db.upsertServer(playback));
+    final requests = <Uri>[];
+    service = Service(httpClient: MockClient((request) async {
+      requests.add(request.url);
+      return request.url.path.endsWith('/stats')
+          ? http.Response('{"software":{"name":"invidious"}}', 200)
+          : http.Response('{"videoId":"dQw4w9WgXcQ"}', 200);
+    }));
+    await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+            body: WatchRecordingFailureView(
+                cubit: _FailedWatch(),
+                state: VideoState.init(videoId: 'source-bound').copyWith(
+                    recordingFailure: WatchRecordingFailure(
+                        InvidiousServiceError('Unavailable', statusCode: 500),
+                        playback))))));
+    await tester.tap(find.text('Connection help'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Test connection'));
+    await tester.pumpAndSettle();
+    expect(requests.map((url) => url.toString()), [
+      'https://watch.example/api/v1/stats',
+      'https://watch.example/api/v1/videos/dQw4w9WgXcQ?local=true',
+    ]);
+    await tester.tap(find.text('External link'));
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(SelectableText, playback.url), findsOneWidget);
+  });
+
   testWidgets('test and copied address retain the failed video and instance',
       (tester) async {
     final requests = <http.Request>[];
@@ -397,6 +435,27 @@ void main() {
     expect(requests, 1);
     expect(find.byType(AlertDialog), findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('removing the tested account stops its pending video probe',
+      (tester) async {
+    final stats = Completer<http.Response>();
+    final requests = <Uri>[];
+    service = Service(httpClient: MockClient((request) {
+      requests.add(request.url);
+      return stats.future;
+    }));
+    await pumpHelp(tester);
+    await tester.tap(find.text('Test connection'));
+    await tester.pump();
+    await tester.runAsync(() async {
+      await db.useServer(const Server(url: 'https://other.example'));
+      await db.deleteServerById(server);
+    });
+    stats.complete(http.Response('{"software":{"name":"invidious"}}', 200));
+    await tester.pumpAndSettle();
+    expect(requests.map((url) => url.path), ['/invidious/api/v1/stats']);
+    expect(find.text('Unavailable'), findsOneWidget);
   });
 
   test(

@@ -24,6 +24,7 @@ List<SettingsSearchEntry> generalSettingsSearchEntries(
       description: locals.instancesSummary,
       keywords: [
         locals.manageServers,
+        locals.sharingInstance,
         locals.playbackBackupInstance,
         locals.playbackBackupInstanceBest,
       ],

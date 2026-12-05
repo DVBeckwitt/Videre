@@ -49,6 +49,7 @@ class VideoCubit extends Cubit<VideoState> {
   int _loadGeneration = 0;
   int _dislikeGeneration = 0;
   BackendPlayback? _origin;
+  WatchVideoAccount? _restrictedSource;
   Timer? _retryTimer;
   final _backupRetryAfter = <(String, String, String), DateTime>{};
 
@@ -99,12 +100,21 @@ class VideoCubit extends Cubit<VideoState> {
     final database = db;
     final profileId = database.profileId;
     final api = service;
-    final publicContent = selection?.publicContent == true;
-    final source = selection?.source;
+    final source = _restrictedSource ?? selection?.source;
+    final publicContent = selection?.publicContent == true && source == null;
     final serviceRevision =
         publicContent || source != null ? api.sessionRevision : null;
     final proxy = NetworkProxy.instance.config;
     final videoId = state.videoId;
+    // Retry from a failed public Watch page starts a new operation. The
+    // instance settings can change while this page is underneath the chooser.
+    // A named backup still belongs to the failure that offered it.
+    if (publicContent &&
+        explicitBackup == null &&
+        state.recordingFailure != null &&
+        _origin?.preferredServer.profileId == profileId) {
+      _origin = null;
+    }
     final pinnedOrigin = _origin;
     bool isCurrent() =>
         !isClosed &&
@@ -192,6 +202,9 @@ class VideoCubit extends Cubit<VideoState> {
         throw StateError('The playback connection changed.');
       }
       Video bindSelection(Video candidate) {
+        if (_restrictedSource != null) {
+          return candidate.copyWith(watchSource: _restrictedSource);
+        }
         final selected = selection?.applyTo(candidate) ?? candidate;
         return selected.canRoutePublicly || selected.watchSource != null
             ? selected
@@ -366,6 +379,7 @@ class VideoCubit extends Cubit<VideoState> {
         if (!await savedConnectionCurrent(saved)) return;
       }
       video = bindSelection(video);
+      if (publicContent) _restrictedSource = video.watchSource;
       if (primaryFailure != null || explicitBackup != null || scoped != null) {
         video.playbackConnection?.allowInitialPlaybackHandoff();
       }
@@ -396,6 +410,13 @@ class VideoCubit extends Cubit<VideoState> {
       }
       final instance =
           explicitBackup ?? primary?.server ?? _origin?.preferredServer;
+      if (isCurrent() &&
+          publicContent &&
+          explicitBackup == null &&
+          instance != null &&
+          isPrivateRecordingPlaceholder(err)) {
+        _restrictedSource = WatchVideoAccount.fromServer(instance);
+      }
       final failedRequest = primary;
       Server? backup;
       if (explicitBackup == null &&

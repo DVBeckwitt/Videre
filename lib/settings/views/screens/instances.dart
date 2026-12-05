@@ -11,7 +11,9 @@ import '../../../utils/motion.dart';
 import '../../../utils/views/tv/components/tv_overscan.dart';
 import '../../models/db/person_profile.dart';
 import '../../models/db/server.dart';
+import '../../models/db/settings.dart';
 import '../../models/instance_activity_preferences.dart';
+import '../../states/add_server.dart';
 import '../components/instance_playback_recovery.dart';
 import '../components/saved_account_setting.dart' show savedAccountLabel;
 import '../components/saved_instance_navigation.dart';
@@ -409,6 +411,83 @@ class _InstancesPageState extends State<_InstancesPage> {
     if (_current) _refresh();
   }
 
+  Future<void> _editSharingInstance() async {
+    if (!_current || _saving || _openingChoice) return;
+    _openingChoice = true;
+    final initial =
+        _owner.getSettings(sharingInstanceUrlSettingName)?.value ?? '';
+    var address = initial;
+    final form = GlobalKey<FormState>();
+    try {
+      final choice = await showDialog<String>(
+        context: context,
+        useRootNavigator: false,
+        animationStyle: AppMotion.dialogStyle(context),
+        builder: (context) {
+          void save() {
+            if (form.currentState!.validate()) {
+              Navigator.pop(
+                  context,
+                  address.trim().isEmpty
+                      ? ''
+                      : AddServerCubit.normalizeUrl(address)!);
+            }
+          }
+
+          return PlayerModalBackHandler(
+            child: AlertDialog(
+              scrollable: true,
+              title: Text(_locals.sharingInstance),
+              content: Form(
+                key: form,
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+                  Text(_locals.sharingInstanceHelp),
+                  const SizedBox(height: 16),
+                  TextFormField(
+                    initialValue: initial,
+                    autofocus: widget.television,
+                    decoration:
+                        InputDecoration(labelText: _locals.instanceAddress),
+                    autocorrect: false,
+                    enableSuggestions: false,
+                    enableIMEPersonalizedLearning: false,
+                    keyboardType: TextInputType.url,
+                    textInputAction: TextInputAction.done,
+                    onFieldSubmitted: (_) => save(),
+                    onChanged: (value) => address = value,
+                    validator: (value) => value != null &&
+                            value.trim().isNotEmpty &&
+                            AddServerCubit.normalizeUrl(value) == null
+                        ? _locals.instanceAddressError
+                        : null,
+                  ),
+                ]),
+              ),
+              actions: [
+                TextButton(
+                    onPressed: () => Navigator.pop(context),
+                    child: Text(_locals.cancel)),
+                FilledButton(onPressed: save, child: Text(_locals.save)),
+              ],
+            ),
+          );
+        },
+      );
+      if (choice == null || !_current || choice == initial) return;
+      if (choice.isEmpty) {
+        await _owner.deleteSetting(sharingInstanceUrlSettingName);
+      } else {
+        await _owner
+            .saveSetting(SettingsValue(sharingInstanceUrlSettingName, choice));
+      }
+      if (_current) setState(() {});
+    } catch (_) {
+      if (_current) _showError(_locals.instancesSaveFailed);
+    } finally {
+      _openingChoice = false;
+    }
+  }
+
   String _backupName(String id, InstanceActivity activity, _Accounts accounts) {
     if (id == InstanceActivityPreferences.bestSaved) {
       return _locals.playbackBackupInstanceBest;
@@ -472,6 +551,15 @@ class _InstancesPageState extends State<_InstancesPage> {
               onTap: () => _openEditor(activity),
             ),
           const Divider(),
+          ListTile(
+            leading: const Icon(Icons.share_outlined),
+            title: Text(_locals.sharingInstance),
+            subtitle: Text(
+                _owner.getSettings(sharingInstanceUrlSettingName)?.value ??
+                    _locals.instancesUseCurrent),
+            trailing: const Icon(Icons.chevron_right),
+            onTap: _editSharingInstance,
+          ),
           ListTile(
             leading: const Icon(Icons.replay),
             title: Text(_locals.instancesPlaybackRecovery),

@@ -406,6 +406,7 @@ void main() {
           Server(url: 'https://watch-c.example', id: 'watch-third');
       final requests = <Uri>[];
       final statuses = <String, int>{};
+      final titles = <String, String>{};
       final screens = <VideoCubit>[];
       late TestAppCubit app;
       late TestSettingsCubit settings;
@@ -440,6 +441,7 @@ void main() {
       setUp(() async {
         requests.clear();
         statuses.clear();
+        titles.clear();
         screens.clear();
         for (final account in [primary, firstBackup, secondBackup]) {
           await db.upsertServer(account);
@@ -454,7 +456,7 @@ void main() {
               final status = isSearch ? 200 : statuses[request.url.host] ?? 200;
               final metadata = {
                 'videoId': recording,
-                'title': 'Public recording',
+                'title': titles[request.url.host] ?? 'Public recording',
                 if (isSearch) 'type': 'video',
               };
               return http.Response(
@@ -562,6 +564,60 @@ void main() {
                 const Video(videoId: recording, isListed: true)));
         expect(state.error, isEmpty);
         expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
+      });
+
+      for (final change in [
+        'current instance',
+        'Video primary',
+        'Use current'
+      ]) {
+        test('Retry on an open public Watch failure follows a changed $change',
+            () async {
+          await db.useServer(change == 'Use current' ? firstBackup : primary);
+          if (change != 'current instance') {
+            await saveVideoRoute(first: primary);
+          }
+          statuses['watch-a.example'] = 500;
+          final failed = await open(
+              selection: WatchVideoSelection.fromVideo(
+                  const Video(videoId: recording, isListed: true)));
+          expect(
+              failed.recordingFailure?.instance?.accountId, primary.accountId);
+          expect(getWatchRequests().map((uri) => uri.host),
+              ['watch-a.example', 'watch-a.example']);
+          requests.clear();
+
+          if (change == 'current instance') {
+            await db.useServer(firstBackup);
+          } else {
+            await saveVideoRoute(
+                first: change == 'Use current' ? null : firstBackup);
+          }
+          final screen = screens.single;
+          await screen.onReady();
+          expect(
+              getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
+          expect(screen.state.error, isEmpty);
+          expect(screen.state.video?.playbackConnection?.server.accountId,
+              firstBackup.accountId);
+        });
+      }
+
+      test('a private placeholder on a public card keeps Retry on its origin',
+          () async {
+        await saveVideoRoute(first: primary);
+        titles['watch-a.example'] = Video.privatePlaceholderTitle;
+        final failed = await open(
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: recording, isListed: true)));
+        expect(
+            failed.recordingFailure?.cause, isA<PrivateRecordingPlaceholder>());
+        await saveVideoRoute(first: firstBackup);
+        requests.clear();
+        await screens.single.onReady();
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-a.example']);
+        expect(screens.single.state.recordingFailure?.cause,
+            isA<PrivateRecordingPlaceholder>());
       });
 
       test('bare and source-bound Watch entries have no cross-instance retry',

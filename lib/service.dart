@@ -59,6 +59,7 @@ import 'music/services/music_playlist_covers.dart';
 import 'music/models/device_playlist_track.dart';
 import 'notifications/models/db/subscription_notifications.dart';
 import 'network/content_link.dart';
+import 'network/media_companion.dart';
 import 'network/native_proxy_http_client.dart';
 import 'network/network_proxy.dart';
 import 'network/origin_scoped_http_client.dart';
@@ -597,7 +598,11 @@ class Service {
       final selected = serverOverride ?? await db.getCurrentlySelectedServer();
       final server =
           migrateNerdVpnKey ? await _migrateNerdVpnKey(selected) : selected;
-      String url = '${(server).url}$baseUrl';
+      // Stored accounts can predate the address normalization in setup.
+      final base = baseUrl.startsWith('/')
+          ? server.url.replaceFirst(RegExp(r'/+$'), '')
+          : server.url;
+      String url = '$base$baseUrl';
 
       pathParams?.forEach((key, value) {
         url = url.replaceAll(key, value);
@@ -614,12 +619,12 @@ class Service {
       };
       final selector = server.backendSelector;
       if (baseUrl == urlGetVideo &&
+          selector != null &&
+          selector.preferenceField == 'current_companion' &&
           const {
             chocolateMooInstanceUrl,
             'https://eu.yt.chocolatemoo53.com',
-          }.contains(server.url) &&
-          selector != null &&
-          selector.preferenceField == 'current_companion') {
+          }.contains(mediaCompanionInstanceAddress(server))) {
         final value = selector.selectedValue(server);
         if (value != null && selector.labelFor(value) != null) {
           // ChocolateMoo's video API expects a one-based companion number.

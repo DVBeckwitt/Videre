@@ -575,7 +575,14 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                   TextButton.icon(
                                     onPressed: () =>
                                         AddServerScreen.showConnectionHelp(
-                                            context),
+                                      context,
+                                      failedInstance:
+                                          recordingFailure?.instance ??
+                                              currentlyPlaying
+                                                  ?.playbackConnection
+                                                  ?.server ??
+                                              requestedBackend?.server,
+                                    ),
                                     icon: const Icon(Icons.wifi_find),
                                     label: Text(locals.connectionHelp),
                                   ),

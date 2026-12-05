@@ -2146,6 +2146,91 @@ void main() {
     }
   });
 
+  for (final (action, followsCurrent, handoff) in [
+    ('retry after changing the current instance', true, false),
+    ('retry a manual companion after changing the Video primary', false, false),
+    ('play open details after changing the Video primary', false, true),
+  ]) {
+    test('public Watch uses the new instance on $action', () async {
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      final old = await db.getCurrentlySelectedServer();
+      const next = Server(id: 'next', url: 'https://next.example');
+      await db.upsertServer(next);
+      Future<void> pin(Server account) => InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(account)));
+
+      if (!followsCurrent) await pin(old);
+      final route = followsCurrent
+          ? null
+          : await ActivityInstanceRoute.resolve(db, InstanceActivity.video,
+              publicContent: true);
+      final connection = !followsCurrent && !handoff
+          ? BackendPlayback.manual(old, 'b', activityRoute: route)
+          : BackendPlayback(old, activityRoute: route);
+      final recording = _video('recording01', connection).copyWith(
+          queueEntryId: 'watch-entry',
+          adaptiveFormats: [],
+          playbackConnection: connection);
+      const position = Duration(seconds: 17);
+      if (handoff) {
+        connection.allowInitialPlaybackHandoff();
+      } else {
+        player.emit(player.state.copyWith(
+            currentlyPlaying: recording,
+            videos: [recording],
+            position: position,
+            isHidden: false,
+            mediaEvent: const MediaEvent(state: MediaState.error)));
+      }
+      if (followsCurrent) {
+        await db.useServer(next);
+      } else {
+        await pin(next);
+      }
+
+      final stream = '${next.url}/videoplayback?itag=18';
+      final metadata =
+          recording.copyWith(title: 'Loaded from B', formatStreams: [
+        FormatStream(stream, '18', 'video/mp4', 'medium', 'mp4', 'h264', '360p',
+            '360p', '640x360')
+      ]).toJson();
+      final requested = <String>[];
+      final client = MockClient((request) async {
+        if (request.url.path.endsWith('/videos/${recording.videoId}')) {
+          requested.add(request.url.origin);
+        }
+        final success = request.url.origin == next.url;
+        return http.Response(
+            success
+                ? jsonEncode(metadata)
+                : '{"error":"Old instance unavailable"}',
+            success ? 200 : 500,
+            request: request,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+
+      if (handoff) {
+        await player.playVideo([recording], audio: false);
+      } else {
+        await player.retryCurrentVideo();
+      }
+      expect(requested, [next.url]);
+      expect(player.state.currentlyPlaying?.title, 'Loaded from B');
+      expect(player.state.currentlyPlaying?.playbackConnection?.server.url,
+          next.url);
+      final command = player.state.mediaCommand!.value as SwitchVideoValue;
+      expect(command.video.formatStreams!.single.url, stream);
+      expect(player.state.currentQueueId, 'watch-entry');
+      if (!handoff) expect(player.state.startAt, position);
+    });
+  }
+
   for (final (label, publicRecording, revoke, pauseAndSeek) in [
     ('keeps an unknown recording on its origin', false, false, false),
     ('opens the exact saved backup once', true, false, false),

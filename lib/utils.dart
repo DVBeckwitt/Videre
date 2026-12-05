@@ -2,6 +2,7 @@ import 'package:clipious/utils/motion.dart';
 import 'dart:math';
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:device_info_plus/device_info_plus.dart';
 import 'package:flutter/material.dart';
@@ -184,7 +185,14 @@ void showSharingSheet(BuildContext context, ShareLinks links,
               }
               final link = youtube
                   ? links.getYoutubeLink(position?.inSeconds)
-                  : links.getInvidiousLink(server, position?.inSeconds);
+                  : links.getInvidiousLink(
+                      Server(
+                        url: owner
+                                .getSettings(sharingInstanceUrlSettingName)
+                                ?.value ??
+                            server.url,
+                      ),
+                      position?.inSeconds);
               await SharePlus.instance
                   .share(ShareParams(text: link.toString()));
               if (currentSession(context) &&

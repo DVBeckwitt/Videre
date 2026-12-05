@@ -15,6 +15,7 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_load_session.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/playlists/states/playlist.dart';
+import 'package:clipious/playlists/views/components/playlist_information.dart';
 import 'package:clipious/playlists/views/components/playlist_inner_view.dart';
 import 'package:clipious/playlists/views/components/playlist_playback_actions.dart';
 import 'package:clipious/playlists/views/screens/playlist.dart';
@@ -265,6 +266,35 @@ void main() {
     expect(find.byKey(const ValueKey('playlist-save-server')), findsOneWidget);
     expect(tester.takeException(), isNull);
   });
+
+  for (final (id, kind) in [
+    ('PLshare', PlaylistSourceKind.public),
+    ('IVPprivate', PlaylistSourceKind.account),
+    ('local:share', PlaylistSourceKind.local),
+  ]) {
+    testWidgets('share action for ${kind.name} playlists', (tester) async {
+      await tester.runAsync(() =>
+          db.upsertServer(const Server(url: 'https://playlist-owner.test')));
+      await pump(
+          tester,
+          PlaylistViewScreen(
+              playlist: Playlist(
+                  title: 'Playlist', playlistId: id, author: '', videoCount: 0),
+              canDeleteVideos: kind != PlaylistSourceKind.public));
+      await tester.pumpAndSettle();
+      final detail = tester.element(find.byType(PlaylistInformation));
+      expect(detail.read<PlaylistCubit>().reference?.kind, kind);
+      final share = find.byTooltip('Share');
+      if (kind == PlaylistSourceKind.public) {
+        await tester.tap(share);
+        await tester.pumpAndSettle();
+        expect(find.text('Share Invidious link'), findsOneWidget);
+      } else {
+        expect(share, findsNothing);
+      }
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets('loaded entries remain playable during metadata paging',
       (tester) async {

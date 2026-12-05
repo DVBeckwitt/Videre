@@ -306,6 +306,8 @@
   "instancesAddInstance": "Add instance",
   "instancesFirstChoice": "First choice",
   "instancesUseCurrent": "Use current instance",
+  "sharingInstance": "Sharing instance",
+  "sharingInstanceHelp": "Choose the Invidious address to put in shared links. Leave it blank to use your current instance.",
   "instancesNoCurrent": "No current instance",
   "instancesBackupOrder": "Backups — try in this order",
   "instancesAddBackup": "Add backup",

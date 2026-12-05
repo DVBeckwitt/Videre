@@ -13,6 +13,8 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/states/server_list_settings.dart';
 import 'package:clipious/utils/file_db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -33,6 +35,8 @@ class _TestApp extends AppCubit {
 }
 
 class _SessionService extends Service {
+  _SessionService({super.httpClient});
+
   Future<void> Function()? validate;
   Future<void> Function(Server)? revoke;
   final validatedAccounts = <String>[];
@@ -142,6 +146,66 @@ void main() {
     expect(app.state.globalLoading, isFalse);
     expect(app.state.sessionRecoveryRequired, isFalse);
   }
+
+  test('changing the current account sends fresh Watch requests to its server',
+      () async {
+    const target = Server(url: 'https://new.example', id: 'new');
+    const id = 'jNQXAC9IVRw';
+    await db.upsertServer(target);
+    final pending = Completer<http.Response>();
+    final started = Completer<void>();
+    final origins = <String>[];
+    final client = MockClient((request) async {
+      expect(request.url.path, '/api/v1/videos/$id');
+      origins.add(request.url.origin);
+      if (origins.length == 1) {
+        return http.Response('<html>Unavailable</html>', 500,
+            headers: {'content-type': 'text/html'});
+      }
+      if (request.url.origin == first.url) {
+        started.complete();
+        return pending.future;
+      }
+      return http.Response(
+          jsonEncode({
+            'videoId': id,
+            'formatStreams': [
+              {
+                'url': '${target.url}/video.mp4',
+                'itag': '18',
+                'type': 'video/mp4',
+                'quality': 'medium',
+              },
+            ],
+            'adaptiveFormats': [],
+          }),
+          200,
+          headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    service = _SessionService(httpClient: client);
+    final chooser = ServerListSettingsCubit(
+        ServerListSettingsState(dbServers: await db.getServers()), app);
+    addTearDown(chooser.close);
+    await expectLater(
+        service.getVideo(id, onBackendRequest: (_) {}),
+        throwsA(isA<InvidiousServiceError>()
+            .having((e) => e.statusCode, 'status', 500)));
+    final oldLoad = expectLater(
+        service.getVideo(id, onBackendRequest: (_) {}), throwsStateError);
+    await started.future;
+
+    await chooser.switchServer(target);
+    final video = await service.getVideo(id, onBackendRequest: (_) {});
+    pending.complete(http.Response('{"videoId":"$id"}', 200,
+        headers: {'content-type': 'application/json'}));
+    await oldLoad;
+
+    await expectSelected(target);
+    expect(origins, [first.url, first.url, target.url]);
+    expect(video.playbackConnection!.server.accountId, target.accountId);
+    expect(video.formatStreams!.single.url, '${target.url}/video.mp4');
+  });
 
   test('deleting an inactive profile preserves the active runtime and account',
       () async {
