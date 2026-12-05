@@ -1355,6 +1355,112 @@ void main() {
           adaptive('https://unrelated.example/video', '137', height: 1080),
         ];
 
+    group('selected companion DASH', () {
+      const origin = 'https://instance.example';
+      const approved = 'https://media.example';
+      const unapproved = 'https://unapproved.example';
+      const audio = '$approved/videoplayback?sig=a%2Fb&part=1&part=2';
+      const picture =
+          '$approved/companion/videoplayback?sig=x%2By&part=2&part=1';
+      const signedManifest = '$approved/manifest.mpd?sig=a%2Fb&part=1&part=2';
+      late List<http.Request> probes;
+      late Server selected;
+
+      setUp(() async {
+        mockMediaCompanionTransport();
+        selected = (await db.getCurrentlySelectedServer())
+            .copyWith(customHeaders: {'X-Test-Instance': 'frontend-only'});
+        await db.upsertServer(selected);
+        probes = [];
+      });
+
+      Future<_VideoPlayer> open(List<AdaptiveFormat> formats,
+          {required bool grant, bool redirectToApproved = false}) async {
+        if (grant) {
+          await db.setMediaCompanionOrigin(selected, approved, enabled: true);
+        }
+        service.httpClient.close();
+        service = Service(httpClient: MockClient((request) async {
+          probes.add(request);
+          return http.Response('', 302, request: request, headers: {
+            'location': redirectToApproved && probes.length == 1
+                ? signedManifest
+                : '$unapproved/manifest.mpd',
+          });
+        }));
+        final video = create(Video(
+            videoId: 'startup',
+            lengthSeconds: 60,
+            dashUrl: '$origin$dashPath',
+            adaptiveFormats: formats));
+        addTearDown(video.close);
+        await video.playVideo(false);
+        await _flush();
+        expect(probes.map((request) => request.url.toString()),
+            ['$origin$dashQuery']);
+        expect(probes.single.followRedirects, isFalse);
+        expect(probes.single.headers['X-Test-Instance'], 'frontend-only');
+        return video;
+      }
+
+      test('uses the approved redirect from the first frontend request',
+          () async {
+        await open([], grant: true, redirectToApproved: true);
+        final source = nativeSources.single;
+        expect(source['uri'], signedManifest);
+        expect(source['headers'], isEmpty);
+        expect(source['mediaCompanions']['origin'], origin);
+        expect(source['mediaCompanions']['origins'], [approved]);
+        expect(source['playbackCache']['origin'], origin);
+      });
+
+      for (final (grant, hasPicture, hasAudio) in [
+        (true, true, true),
+        (true, false, true),
+        (true, true, false),
+        (false, true, true),
+      ]) {
+        test(
+            'blocked redirect with grant=$grant video=$hasPicture audio=$hasAudio',
+            () async {
+          final video = await open([
+            if (hasPicture) adaptive(picture, '134', height: 360),
+            if (hasAudio) adaptive(audio, '140'),
+            adaptive('$unapproved/videoplayback?itag=137', '137', height: 720),
+            adaptive('$unapproved/videoplayback?itag=251', '251'),
+            adaptive('$approved/api/v1/auth/track', '250'),
+          ], grant: grant);
+          if (grant && hasPicture && hasAudio) {
+            final source = nativeSources.single;
+            expect(source['uri'], '$origin$dashQuery');
+            expect(source['mediaCompanions']['origin'], origin);
+            expect(source['mediaCompanions']['origins'], [approved]);
+            expect(source['playbackCache']['origin'], origin);
+            final manifest = video
+                .videoController!.betterPlayerDataSource!.inlineDashManifest;
+            expect(
+                manifest,
+                contains(
+                    '<BaseURL>${picture.replaceAll('&', '&amp;')}</BaseURL>'));
+            expect(
+                manifest,
+                contains(
+                    '<BaseURL>${audio.replaceAll('&', '&amp;')}</BaseURL>'));
+            expect(manifest, isNot(contains(unapproved)));
+            expect(manifest, isNot(contains('/api/v1/auth/')));
+          } else {
+            expect(nativeSources, isEmpty);
+            expect(
+                player.state.mediaEvent.value,
+                isA<RecordingPlaybackFailure>().having(
+                    (failure) => failure.reason,
+                    'reason',
+                    PlaybackFailureReason.separateMediaHost));
+          }
+        });
+      }
+    });
+
     for (final (hasAudio, hasProgressive) in [
       (true, false),
       (false, true),

@@ -1114,6 +1114,125 @@ void main() {
   final companionAccount =
       server.copyWith(mediaCompanionOrigins: ['https://media.example:8443']);
 
+  for (final recoverSignature in [false, true]) {
+    test(
+        'approved opaque DASH redirect keeps native frontend replay '
+        '(signature recovery=$recoverSignature)', () async {
+      final requests = <Uri>[];
+      final resolver = DashManifestResolver(MockClient((request) async {
+        requests.add(request.url);
+        expect(request.url.origin, server.url);
+        expect(request.followRedirects, isFalse);
+        if (recoverSignature && request.url.toString() == original) {
+          return http.Response('No check ID.', 400);
+        }
+        if (request.url.path == '/watch') {
+          return http.Response(watchPage(recovered), 200);
+        }
+        return http.Response('', 302, headers: {
+          'location': 'https://media.example:8443/manifest?token=test'
+        });
+      }));
+      expect(
+          await resolver.resolve(original, videoId, companionAccount,
+              hasNativeCompanionContext: true,
+              onMediaOriginBlocked: () =>
+                  fail('Approved opaque route was blocked')),
+          recoverSignature ? recovered : original);
+      expect(requests, hasLength(recoverSignature ? 3 : 1));
+    });
+  }
+
+  for (final (location, expected) in [
+    (
+      'https://media.example:8443/assets/video.mpd?part=1&part=2',
+      'https://media.example:8443/assets/video.mpd?part=1&part=2'
+    ),
+    (signedCompanion.replaceFirst(videoId, 'different-recording'), null),
+    (signedCompanion.replaceFirst(videoId, 'different-recording.mpd'), null),
+    (signedCompanion.replaceFirst(':8443', ''), null),
+    ('$signedCompanion#section', null),
+    ('https://media.example:8443/login/playlist.mpd', null),
+    ('https://media.example:8443/stream.m3u8', null),
+    ('https://media.example:8443/videoplayback', null),
+    ('https://media.example:8443/assets/track.mp4', null),
+  ]) {
+    test(
+        'native DASH redirect validates the approved manifest route: $location',
+        () async {
+      final requests = <Uri>[];
+      final resolver = DashManifestResolver(MockClient((request) async {
+        requests.add(request.url);
+        return http.Response('', 302, headers: {'location': location});
+      }));
+      var blocked = false;
+      expect(
+          await resolver.resolve(original, videoId, companionAccount,
+              hasNativeCompanionContext: true,
+              onMediaOriginBlocked: () => blocked = true),
+          expected);
+      expect(blocked, expected == null);
+      expect(requests, [Uri.parse(original)]);
+    });
+  }
+
+  test('an approved redirect remains on the frontend for manifest discovery',
+      () async {
+    final requests = <Uri>[];
+    final resolver = DashManifestResolver(MockClient((request) async {
+      requests.add(request.url);
+      return http.Response('', 302, headers: {'location': signedCompanion});
+    }));
+    expect(
+        await resolver.resolve(original, videoId, companionAccount,
+            requireManifest: true,
+            hasNativeCompanionContext: true,
+            onManifest: (_) => fail('No manifest body was received'),
+            onMediaOriginBlocked: () => fail('Host is approved')),
+        original);
+    expect(requests, [Uri.parse(original)]);
+  });
+
+  for (final recoverSignature in [false, true]) {
+    for (final relative in [false, true]) {
+      test(
+          'approved DASH redirect hands the exact URL to native '
+          '(signature recovery=$recoverSignature, relative=$relative)',
+          () async {
+        final requests = <String>[];
+        final resolver = DashManifestResolver(MockClient((request) async {
+          requests.add(request.url.toString());
+          expect(request.url.origin, server.url);
+          expect(request.followRedirects, isFalse);
+          expect(request.headers['X-Instance-Auth'], 'test-only');
+          if (recoverSignature && request.url.toString() == original) {
+            return http.Response('No check ID.', 400);
+          }
+          if (request.url.path == '/watch') {
+            return http.Response(watchPage(recovered), 200);
+          }
+          final location = relative
+              ? signedCompanion.substring('https:'.length)
+              : signedCompanion;
+          return http.Response('', 302, headers: {'location': location});
+        }));
+        expect(
+            await resolver.resolve(original, videoId, companionAccount,
+                hasNativeCompanionContext: true,
+                onMediaOriginBlocked: () => fail('Approved redirect'),
+                onManifest: (_) => fail('Only native may read this manifest')),
+            signedCompanion);
+        expect(requests, [
+          original,
+          if (recoverSignature) ...[
+            '${server.url}/watch?v=$videoId&quality=dash&local=true',
+            recovered,
+          ],
+        ]);
+      });
+    }
+  }
+
   for (final localStatus in [200, 302, 404, 403]) {
     test('signed frontend takes priority over a companion, status=$localStatus',
         () async {
@@ -1274,21 +1393,27 @@ void main() {
     expect(requests, 2);
   });
 
-  test('an external manifest redirect with a cooldown stays terminal',
-      () async {
-    final resolver = DashManifestResolver(MockClient((request) async {
-      expect(request.url.toString(), original);
-      return http.Response('', 307, headers: {
-        'location': 'https://media.example/manifest',
-        'retry-after': '60',
-      });
-    }));
-    await expectLater(
-        resolver.resolve(original, videoId, server,
-            onMediaOriginBlocked: () => fail('Cooldown cannot start fallback')),
-        throwsA(isA<InvidiousServiceError>().having(
-            (e) => e.retryAfter, 'retryAfter', const Duration(minutes: 1))));
-  });
+  for (final approved in [true, false]) {
+    test(
+        'an external manifest redirect with a cooldown stays terminal (approved=$approved)',
+        () async {
+      final resolver = DashManifestResolver(MockClient((request) async {
+        expect(request.url.toString(), original);
+        return http.Response('', 307, headers: {
+          'location': signedCompanion,
+          'retry-after': '60',
+        });
+      }));
+      await expectLater(
+          resolver.resolve(
+              original, videoId, approved ? companionAccount : server,
+              hasNativeCompanionContext: true,
+              onMediaOriginBlocked: () =>
+                  fail('Cooldown cannot start fallback')),
+          throwsA(isA<InvidiousServiceError>().having(
+              (e) => e.retryAfter, 'retryAfter', const Duration(minutes: 1))));
+    });
+  }
 
   for (final scheme in ['http', 'https']) {
     for (final destination in [

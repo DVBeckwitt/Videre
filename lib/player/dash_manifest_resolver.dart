@@ -15,8 +15,6 @@ import '../settings/models/db/server.dart';
 import '../settings/models/errors/invidious_service_error.dart';
 import 'models/backend_playback.dart';
 
-enum _MediaRedirect { trustedCompanion, blockedOrigin }
-
 class _ManifestConsentWithdrawn implements Exception {
   const _ManifestConsentWithdrawn();
 }
@@ -25,6 +23,9 @@ class _ManifestConsentWithdrawn implements Exception {
 /// failure. Signed URLs are kept only for this playback attempt.
 class DashManifestResolver {
   static const maxInlineManifestBytes = 1024 * 1024;
+  static final _nonDashMediaFile = RegExp(
+      r'\.(?:m3u8?|mp4|m4a|m4v|m4s|webm|ts|aac|mp3|ogg|opus)$',
+      caseSensitive: false);
   // Recovery pages can exceed the inline-manifest limit. Bound all response
   // bodies while reading, including errors and signed download discovery.
   static const _maxResponseBytes = 4 * 1024 * 1024;
@@ -258,6 +259,8 @@ class DashManifestResolver {
   /// [onMissingCheck] signals that this route requires a signed manifest.
   /// [onMediaOriginBlocked] lets native playback handle approved media
   /// redirects and signed watch-page sources. The signal carries no address.
+  /// [hasNativeCompanionContext] lets playback pass an approved DASH redirect
+  /// to its guarded native source without requesting the frontend a second time.
   /// [onManifest] receives a bounded static UTF-8 response for this attempt.
   /// The returned URL is the body’s base, including any validated same-origin
   /// redirect. Neither the body nor its signature is cached.
@@ -266,6 +269,7 @@ class DashManifestResolver {
   Future<String?> resolve(String url, String videoId, Server server,
       {bool throwRetryable = false,
       bool requireManifest = false,
+      bool hasNativeCompanionContext = false,
       void Function()? onMissingCheck,
       void Function()? onMediaOriginBlocked,
       void Function(String content)? onManifest,
@@ -309,7 +313,8 @@ class DashManifestResolver {
     }
 
     final instance = Uri.parse(server.url);
-    _MediaRedirect? classifyMediaRedirect(http.Response response, Uri target) {
+    ({bool approved, String? nativeUrl})? classifyMediaRedirect(
+        http.Response response, Uri target) {
       if (onMediaOriginBlocked == null ||
           !const {301, 302, 303, 307, 308}.contains(response.statusCode)) {
         return null;
@@ -334,10 +339,30 @@ class DashManifestResolver {
               retryAfterIsInvalid: delay == null);
         }
       }
-      if (allowsMediaCompanion(server, destination)) {
-        return _MediaRedirect.trustedCompanion;
+      if (!allowsMediaCompanion(server, destination)) {
+        return (approved: false, nativeUrl: null);
       }
-      return _MediaRedirect.blockedOrigin;
+      if (requireManifest || !hasNativeCompanionContext) {
+        return (approved: true, nativeUrl: null);
+      }
+      final path = destination.path;
+      final matchesRecording = path.endsWith('/api/manifest/dash/id/$videoId');
+      if (destination.hasFragment ||
+          isMediaCompanionAccountRoute(destination) ||
+          (path.contains('/api/manifest/') && !matchesRecording) ||
+          destination.pathSegments.contains('videoplayback') ||
+          _nonDashMediaFile.hasMatch(path)) {
+        return (approved: false, nativeUrl: null);
+      }
+      if (!matchesRecording && !path.toLowerCase().endsWith('.mpd')) {
+        // Opaque manifest endpoints still work through the guarded frontend.
+        return (approved: true, nativeUrl: null);
+      }
+      // Use the parsed URI for admission, but retain the exact signed path and
+      // query from Location for native transport, including repeated fields.
+      final nativeUrl =
+          location.startsWith('//') ? '${target.scheme}:$location' : location;
+      return (approved: true, nativeUrl: nativeUrl);
     }
 
     final manifest = Uri.parse(url);
@@ -395,11 +420,9 @@ class DashManifestResolver {
         // Keep onion playback on its selected origin even when the browser
         // manifest advertises a public companion. Try a same-origin source.
         if (response.statusCode >= 300 && response.statusCode < 400) {
-          // The native media client owns companion access. Always give it the
-          // original source URL and never fetch the companion in this client.
           final redirect = classifyMediaRedirect(response, target);
-          if (redirect == _MediaRedirect.trustedCompanion) return url;
-          if (redirect == _MediaRedirect.blockedOrigin) {
+          if (redirect != null) {
+            if (redirect.approved) return redirect.nativeUrl ?? url;
             onMediaOriginBlocked!();
             return null;
           }
@@ -487,10 +510,10 @@ class DashManifestResolver {
           return (reused == true ? target : frontend).toString();
         }
         final redirect = classifyMediaRedirect(retry, target);
-        if (redirect == _MediaRedirect.trustedCompanion) {
-          return frontend.toString();
-        }
-        if (redirect == _MediaRedirect.blockedOrigin) {
+        if (redirect != null) {
+          if (redirect.approved) {
+            return redirect.nativeUrl ?? frontend.toString();
+          }
           if (companion == null) onMediaOriginBlocked!();
           return companion;
         }

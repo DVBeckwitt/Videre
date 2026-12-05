@@ -1193,8 +1193,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       String? downloadedManifest;
       final androidMedia =
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
+      final hasNativeCompanionContext =
+          androidMedia && source.mediaCompanions != null;
       final canUseInlineManifest = androidMedia && state.video?.liveNow != true;
-      String? generateManifest() {
+      String? generateManifest({bool allowCompanionTracks = false}) {
         final video = _qualityMetadata ?? state.video;
         if (!canUseInlineManifest || video == null) return null;
         final manifestUri = Uri.parse(source.url);
@@ -1204,6 +1206,13 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           resolveMediaUrl: (value) {
             final url = parseMediaUrl(value);
             if (url == null) return null;
+            if (allowCompanionTracks) {
+              final track = Uri.parse(url);
+              if (allowsMediaCompanion(server, track) &&
+                  !isMediaCompanionAccountRoute(track)) {
+                return url;
+              }
+            }
             final target =
                 validatedMediaUrl(proxyMediaUrl(url, server), server);
             if (target == null ||
@@ -1227,6 +1236,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         try {
           resolved = await Future.any([
             service.dashManifestResolver.resolve(source.url, videoId, server,
+                hasNativeCompanionContext: hasNativeCompanionContext,
                 isCurrent: _isCrossProfileFallback(_playbackOwner?.route)
                     ? () => _isCurrentAttempt(generation, sourceIndex)
                     : null,
@@ -1274,7 +1284,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           inlineManifest == null &&
           (missingCheck || blockedRedirect) &&
           !_sourceBackendRetryable) {
-        inlineManifest = generateManifest();
+        inlineManifest = generateManifest(
+            allowCompanionTracks: blockedRedirect && hasNativeCompanionContext);
         generatedManifest = inlineManifest != null;
       }
       if (resolved == null && inlineManifest == null) {

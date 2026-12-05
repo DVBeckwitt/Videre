@@ -102,3 +102,51 @@ The visible failure for these requests is at the delivery hostname, after succes
 **Client checks.** All 32 selected Flutter media-URL and redirect tests and all 50 selected Android JVM companion and byte-range tests passed. These checks cover signed query handling, redirect scoping, byte ranges and propagation of HTTP refusals. The Android playback results above came from the installed app. This investigation changed no playback code.
 
 The local evidence directory `build/chocolatemoo-delivery/` contains `android.md` with screenshots, APK identity and cache conditions, `android-media-observations.json` with device samples, and `public-http.json` with the HTTP hops. The native log did not identify the final successful segment URLs or individual HTTP statuses. The emulator returned to its original Default profile and cache setting, and the isolated EU test profile was retained for replay.
+
+## Tracing the persistent HTTP 500 on Beta 3
+
+On December 5, 2026, we kept ChocolateMoo EU and Backend 1 selected in a guest QA profile, disabled playback caching, and used no backup instances. Before opening either recording, we selected the first ordinary video result for “NASA Artemis I launch” (`zctTKdQcmVA`) and “Blender Big Buck Bunny” (`aqz-KE-bpKQ`). “Me at the zoo” (`jNQXAC9IVRw`) served as a known control.
+
+The method follows search, channel details, recording details, manifest, and media separately. Record the first failed operation and its actual status on Android. Repeat an HTTP failure once with the same selection, then compare the same public API call outside the app. For a manifest redirect, record the destination hostname and whether Android accepted it. A destination refused before a network request has no HTTP response from that host.
+
+### Reproduced channel 500
+
+In an unmodified Beta 3 Android build, searching for **Toto - Topic** and opening the channel `UCewH1MBbYlEZMWx3ZUNywyg` produced **Could not fetch data**. Channel details returned HTTP 500 twice, including a same-screen Retry. Between 19:33 and 19:36 UTC, the standalone channel-details and popular-uploads calls also returned HTTP 500, both with server default and with the Backend 1 preference. Every standalone error body had the same SHA-256. ChocolateMoo's JSON identified an upstream YouTube API response with status 500. The channel's own recording `v5v7s24mkZg` returned HTTP 200 for video details. The Artemis uploader's channel also returned 200.
+
+The EU stats endpoint identified build `2026.12.05-957d725`. In this release, the channel listing calls the upstream browse endpoint. On a failed response, the HTTP helper includes the upstream status in its error. Operator-side logs are needed to explain why the upstream browse call failed for this channel. [Channel listing](https://github.com/chocolatemoo53/invidious/blob/957d7250175e74f99ac42a663ebdb972ddbe1815/src/invidious/routes/api/v1/channels.cr#L165-L172) · [Upstream response handling](https://github.com/chocolatemoo53/invidious/blob/957d7250175e74f99ac42a663ebdb972ddbe1815/src/invidious/yt_backend/youtube_api.cr#L603-L616)
+
+### Routing during video startup
+
+The EU video-details API returned HTTP 200 with format metadata for the two search results and the zoo control. All 30 Artemis adaptive-format URLs and all 40 Blender adaptive-format URLs named companion 1. A frontend-only GET for each DASH manifest with the Backend 1 preference returned HTTP 302. The Artemis redirect named companion 3, the Blender redirect named companion 5, and the zoo redirect named companion 4. The comparison stopped at the frontend response.
+
+The deployed middleware returns early for `/api/manifest/` before applying the companion preference. In the absence of a selected companion, the DASH handler samples one from the configured list. The server-side correction is to carry the selected companion through to the manifest redirect. A regression check can assert that the same recording's metadata and manifest both use the chosen companion over repeated requests. [Early return](https://github.com/chocolatemoo53/invidious/blob/957d7250175e74f99ac42a663ebdb972ddbe1815/src/invidious/routes/before_all.cr#L48-L59) · [Companion selection](https://github.com/chocolatemoo53/invidious/blob/957d7250175e74f99ac42a663ebdb972ddbe1815/src/invidious/routes/before_all.cr#L98-L107) · [DASH redirect](https://github.com/chocolatemoo53/invidious/blob/957d7250175e74f99ac42a663ebdb972ddbe1815/src/invidious/routes/api/manifest.cr#L11-L13)
+
+For a positive playback control, the same native tracing build opened the zoo recording on the main/US account with the playback cache disabled. The frontend returned 307 on its media route, and the native client received HTTP 200 and 206 from the approved US companion 3. The playhead advanced from 11,000 to 13,968 ms while the same Android audio track advanced from 15,993 to 127,948 frames. On EU, the first diagnostic runs of Artemis and Blender remained paused at zero and emitted no native media requests in the capture window.
+
+A second local diagnostic build recorded the Dart decisions for the same EU Artemis search result. At 19:47 UTC, Android opened Watch, admitted the recording to its queue, and requested the DASH manifest. The frontend returned 302 to companion 2. Only companion 1 was approved. Videre rejected the redirect before contacting companion 2. The fallback found at least one advertised track on an approved companion, but its URL filter requires tracks to be on the frontend itself. It rejected that track, produced no manifest, and reported a separate-host failure before handing the source to Media3. A second Play on the same screen received 302 to companion 3 and reached the same failure. Neither playback attempt returned HTTP 500. [Manifest redirect handling](../../lib/player/dash_manifest_resolver.dart) · [Fallback track selection](../../lib/player/states/video_player.dart)
+
+On the client, a potential repair is to accept already-approved companion tracks when building the Android fallback and keep the existing permission checks on each media request. A repair would need to demonstrate that a complete audio/video pair plays while unapproved hosts remain unreachable. The traced recording and channel are public test cases. The reporter's own failing request was unavailable.
+
+The local evidence in `build/trace-500/` includes `public-api.jsonl`, `toto-search-events.json`, `dart-artemis-stages.txt`, `android-report.md`, and the two temporary trace overlays. The overlays recorded status, route category, and allowlisted host labels. For the standalone comparison, `compare_public.py` supports `choose`, `details`, `channel`, and frontend-only `manifest` operations. Afterward, the original Beta 3 APK was restored and verified by hash. The emulator returned to its Default profile with playback stopped and the cache re-enabled.
+
+## Beta 4 playback and channel verification
+
+On December 5, 2026, an independent guest session selected Backend 1 on `eu.yt.chocolatemoo53.com` and reproduced both Toto - Topic errors outside Videre. The two JSON responses reported an upstream YouTube API 500 and had the same SHA-256 `a187eeef1b43ece4fd5149d22d65b5e23ea944860f8f80db863f36fcd63d67d2`. These timestamps and the channel ID identify the requests for comparison with the operator's frontend and upstream logs.
+
+| UTC | Frontend GET | Status |
+| --- | --- | --- |
+| 20:10:06 | `/api/v1/channels/UCewH1MBbYlEZMWx3ZUNywyg?local=true` | 500 |
+| 20:10:07 | `/api/v1/channels/UCewH1MBbYlEZMWx3ZUNywyg/videos?sort_by=popular&local=true` | 500 |
+
+On Beta 3, controlled playback tests reproduced a second frontend request after an approved redirect and an empty player source after a blocked redirect with a usable approved track pair. With the candidate fix, the native player receives the exact approved signed manifest or a manifest containing the instance's permitted audio and video tracks. An absent grant or an incomplete track pair still prevents that fallback. [Redirect tests](../../test/player/dash_manifest_resolver_test.dart) · [Player tests](../../test/player/video_quality_test.dart)
+
+The stock Android profile build of `1.22.62-beta.4+60990` ran on the existing API 36 x86_64 emulator with the playback cache disabled. On EU, the guest profile selected Backend 1, had no instance backups and approved only `eu.yt-comp1.chocolatemoo53.com`. The tester opened each public search result and tapped Watch once. Both recordings resumed and rendered changing images while Android's 48 kHz audio track advanced.
+
+| Recording | Playhead | Audio frames on the same track | Visible change |
+| --- | --- | --- | --- |
+| Artemis, `zctTKdQcmVA` | 17.941 to 29.012 s | 101,184 to 609,280 | Rocket engines ignited |
+| Big Buck Bunny, `aqz-KE-bpKQ` | 23.144 to 33.441 s | 79,424 to 971,584 | Bird on a branch to sunlit tree and burrow |
+
+The same stock build and first-tap test also passed on the main/US profile, with no backup instance and its existing companion approvals. Artemis advanced from 1.132 to 11.445 seconds with 496,128 additional audio frames. Big Buck Bunny advanced from 1.247 to 11.269 seconds with 484,160 additional audio frames. The US frontend's HLS source produced a parser error during both runs. The Big Buck Bunny log identified the succeeding DASH source on `yt-comp2.chocolatemoo53.com`.
+
+During US search and navigation, the client recorded a video-details 500 at 20:22:24 UTC, followed by a 200 at 20:22:26 without a manual retry. The log redacts the recording ID. Independent guest requests for Artemis and Big Buck Bunny at 20:24:26 and 20:24:28 returned 200 with the matching IDs. Attribution of the earlier US 500 remains open.
