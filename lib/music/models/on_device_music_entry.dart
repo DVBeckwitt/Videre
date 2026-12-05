@@ -5,6 +5,17 @@ import 'local_music_track.dart';
 /// A playable library row backed by one authorized device file.
 class OnDeviceMusicEntry {
   OnDeviceMusicEntry.device(LocalMusicTrack track)
+      : this._indexed(track,
+            dateAdded: track.dateAdded,
+            dateModified: track.dateModified,
+            firstSeen: track.firstSeen,
+            dateAddedEstimated: false);
+
+  OnDeviceMusicEntry._indexed(LocalMusicTrack track,
+      {required this.dateAdded,
+      required this.dateModified,
+      required this.firstSeen,
+      required this.dateAddedEstimated})
       : deviceTrack = track,
         download = null,
         downloadFileProof = null,
@@ -14,14 +25,40 @@ class OnDeviceMusicEntry {
     DownloadedVideo file,
     String fileProof, {
     this.sizeBytes,
+    this.dateModified,
+    DateTime? verifiedAdded,
+    DateTime? estimatedAdded,
   })  : deviceTrack = null,
         download = file,
-        downloadFileProof = fileProof;
+        downloadFileProof = fileProof,
+        dateAdded = file.completedAt ??
+            verifiedAdded ??
+            file.providerAddedAt ??
+            file.estimatedAddedAt ??
+            estimatedAdded,
+        dateAddedEstimated = file.completedAt == null &&
+            file.providerAddedAt == null &&
+            verifiedAdded == null &&
+            (file.estimatedAddedAt != null || estimatedAdded != null),
+        firstSeen = false;
 
   final LocalMusicTrack? deviceTrack;
   final DownloadedVideo? download;
   final String? downloadFileProof;
   final int? sizeBytes;
+  final DateTime? dateAdded;
+  final DateTime? dateModified;
+  final bool firstSeen;
+  final bool dateAddedEstimated;
+
+  /// Keep playback and file actions on the exact indexed track while using
+  /// the same chronology as its verified managed download.
+  OnDeviceMusicEntry indexedAlias(LocalMusicTrack track) =>
+      OnDeviceMusicEntry._indexed(track,
+          dateAdded: dateAdded,
+          dateModified: dateModified ?? track.dateModified,
+          dateAddedEstimated: dateAddedEstimated,
+          firstSeen: false);
 
   late final String id = deviceTrack?.playbackId ??
       'download:${musicDownloadFingerprint(download!)}:$downloadFileProof';
@@ -34,7 +71,4 @@ class OnDeviceMusicEntry {
   int get durationMs =>
       deviceTrack?.durationMs ?? download!.lengthSeconds * 1000;
   String? get fileName => deviceTrack?.fileName;
-  DateTime? get dateAdded => deviceTrack?.dateAdded;
-  DateTime? get dateModified => deviceTrack?.dateModified;
-  bool get firstSeen => deviceTrack?.firstSeen ?? false;
 }

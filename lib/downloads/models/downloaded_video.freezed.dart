@@ -48,6 +48,14 @@ mixin _$DownloadedVideo {
 // Keep it verbatim because saved playback fingerprints include this value.
   String? get sponsorEditSignature;
   bool get downloadComplete;
+  @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+  DateTime?
+      get completedAt; // Provider Date Added from an indexed row verified to be this file.
+  @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+  DateTime?
+      get providerAddedAt; // The first reliable file timestamp observed for a legacy Music download.
+  @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+  DateTime? get estimatedAddedAt;
   bool get downloadFailed;
   @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
   DownloadFailureReason? get downloadFailureReason;
@@ -123,6 +131,12 @@ mixin _$DownloadedVideo {
                 other.sponsorEditSignature == sponsorEditSignature) &&
             (identical(other.downloadComplete, downloadComplete) ||
                 other.downloadComplete == downloadComplete) &&
+            (identical(other.completedAt, completedAt) ||
+                other.completedAt == completedAt) &&
+            (identical(other.providerAddedAt, providerAddedAt) ||
+                other.providerAddedAt == providerAddedAt) &&
+            (identical(other.estimatedAddedAt, estimatedAddedAt) ||
+                other.estimatedAddedAt == estimatedAddedAt) &&
             (identical(other.downloadFailed, downloadFailed) ||
                 other.downloadFailed == downloadFailed) &&
             (identical(other.downloadFailureReason, downloadFailureReason) ||
@@ -186,6 +200,9 @@ mixin _$DownloadedVideo {
         const DeepCollectionEquality().hash(chapters),
         sponsorEditSignature,
         downloadComplete,
+        completedAt,
+        providerAddedAt,
+        estimatedAddedAt,
         downloadFailed,
         downloadFailureReason,
         downloadFailureHttpStatus,
@@ -209,7 +226,7 @@ mixin _$DownloadedVideo {
 
   @override
   String toString() {
-    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, chapters: $chapters, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
+    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, chapters: $chapters, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, completedAt: $completedAt, providerAddedAt: $providerAddedAt, estimatedAddedAt: $estimatedAddedAt, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
   }
 }
 
@@ -243,6 +260,12 @@ abstract mixin class $DownloadedVideoCopyWith<$Res> {
       @_VideoChaptersConverter() List<VideoChapter>? chapters,
       String? sponsorEditSignature,
       bool downloadComplete,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? completedAt,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? providerAddedAt,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? estimatedAddedAt,
       bool downloadFailed,
       @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
       DownloadFailureReason? downloadFailureReason,
@@ -297,6 +320,9 @@ class _$DownloadedVideoCopyWithImpl<$Res>
     Object? chapters = freezed,
     Object? sponsorEditSignature = freezed,
     Object? downloadComplete = null,
+    Object? completedAt = freezed,
+    Object? providerAddedAt = freezed,
+    Object? estimatedAddedAt = freezed,
     Object? downloadFailed = null,
     Object? downloadFailureReason = freezed,
     Object? downloadFailureHttpStatus = freezed,
@@ -390,6 +416,18 @@ class _$DownloadedVideoCopyWithImpl<$Res>
           ? _self.downloadComplete
           : downloadComplete // ignore: cast_nullable_to_non_nullable
               as bool,
+      completedAt: freezed == completedAt
+          ? _self.completedAt
+          : completedAt // ignore: cast_nullable_to_non_nullable
+              as DateTime?,
+      providerAddedAt: freezed == providerAddedAt
+          ? _self.providerAddedAt
+          : providerAddedAt // ignore: cast_nullable_to_non_nullable
+              as DateTime?,
+      estimatedAddedAt: freezed == estimatedAddedAt
+          ? _self.estimatedAddedAt
+          : estimatedAddedAt // ignore: cast_nullable_to_non_nullable
+              as DateTime?,
       downloadFailed: null == downloadFailed
           ? _self.downloadFailed
           : downloadFailed // ignore: cast_nullable_to_non_nullable
@@ -497,6 +535,12 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
       @_VideoChaptersConverter() final List<VideoChapter>? chapters,
       this.sponsorEditSignature,
       this.downloadComplete = false,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      this.completedAt,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      this.providerAddedAt,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      this.estimatedAddedAt,
       this.downloadFailed = false,
       @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
       this.downloadFailureReason,
@@ -606,6 +650,17 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
   @JsonKey()
   final bool downloadComplete;
   @override
+  @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+  final DateTime? completedAt;
+// Provider Date Added from an indexed row verified to be this file.
+  @override
+  @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+  final DateTime? providerAddedAt;
+// The first reliable file timestamp observed for a legacy Music download.
+  @override
+  @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+  final DateTime? estimatedAddedAt;
+  @override
   @JsonKey()
   final bool downloadFailed;
   @override
@@ -707,6 +762,12 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
                 other.sponsorEditSignature == sponsorEditSignature) &&
             (identical(other.downloadComplete, downloadComplete) ||
                 other.downloadComplete == downloadComplete) &&
+            (identical(other.completedAt, completedAt) ||
+                other.completedAt == completedAt) &&
+            (identical(other.providerAddedAt, providerAddedAt) ||
+                other.providerAddedAt == providerAddedAt) &&
+            (identical(other.estimatedAddedAt, estimatedAddedAt) ||
+                other.estimatedAddedAt == estimatedAddedAt) &&
             (identical(other.downloadFailed, downloadFailed) ||
                 other.downloadFailed == downloadFailed) &&
             (identical(other.downloadFailureReason, downloadFailureReason) ||
@@ -770,6 +831,9 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
         const DeepCollectionEquality().hash(_chapters),
         sponsorEditSignature,
         downloadComplete,
+        completedAt,
+        providerAddedAt,
+        estimatedAddedAt,
         downloadFailed,
         downloadFailureReason,
         downloadFailureHttpStatus,
@@ -793,7 +857,7 @@ class _DownloadedVideo extends DownloadedVideo implements IdedVideo {
 
   @override
   String toString() {
-    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, chapters: $chapters, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
+    return 'DownloadedVideo(videoId: $videoId, queueEntryId: $queueEntryId, explicitMusicDownload: $explicitMusicDownload, notificationTicket: $notificationTicket, title: $title, profileId: $profileId, accountId: $accountId, sourcePlan: $sourcePlan, attemptedSourceIds: $attemptedSourceIds, downloadAttemptsUsed: $downloadAttemptsUsed, renditionSelection: $renditionSelection, author: $author, authorUrl: $authorUrl, musicMetadata: $musicMetadata, sponsorSegments: $sponsorSegments, chapters: $chapters, sponsorEditSignature: $sponsorEditSignature, downloadComplete: $downloadComplete, completedAt: $completedAt, providerAddedAt: $providerAddedAt, estimatedAddedAt: $estimatedAddedAt, downloadFailed: $downloadFailed, downloadFailureReason: $downloadFailureReason, downloadFailureHttpStatus: $downloadFailureHttpStatus, authenticationRequired: $authenticationRequired, storageFailed: $storageFailed, folderUri: $folderUri, storageUri: $storageUri, playbackProvenance: $playbackProvenance, audioOnly: $audioOnly, musicFormat: $musicFormat, musicPolicy: $musicPolicy, exportedMusic: $exportedMusic, editedMusicExport: $editedMusicExport, pendingEditedMusicExport: $pendingEditedMusicExport, container: $container, audioTrackId: $audioTrackId, captionLabel: $captionLabel, lengthSeconds: $lengthSeconds, quality: $quality)';
   }
 }
 
@@ -829,6 +893,12 @@ abstract mixin class _$DownloadedVideoCopyWith<$Res>
       @_VideoChaptersConverter() List<VideoChapter>? chapters,
       String? sponsorEditSignature,
       bool downloadComplete,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? completedAt,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? providerAddedAt,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? estimatedAddedAt,
       bool downloadFailed,
       @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
       DownloadFailureReason? downloadFailureReason,
@@ -883,6 +953,9 @@ class __$DownloadedVideoCopyWithImpl<$Res>
     Object? chapters = freezed,
     Object? sponsorEditSignature = freezed,
     Object? downloadComplete = null,
+    Object? completedAt = freezed,
+    Object? providerAddedAt = freezed,
+    Object? estimatedAddedAt = freezed,
     Object? downloadFailed = null,
     Object? downloadFailureReason = freezed,
     Object? downloadFailureHttpStatus = freezed,
@@ -976,6 +1049,18 @@ class __$DownloadedVideoCopyWithImpl<$Res>
           ? _self.downloadComplete
           : downloadComplete // ignore: cast_nullable_to_non_nullable
               as bool,
+      completedAt: freezed == completedAt
+          ? _self.completedAt
+          : completedAt // ignore: cast_nullable_to_non_nullable
+              as DateTime?,
+      providerAddedAt: freezed == providerAddedAt
+          ? _self.providerAddedAt
+          : providerAddedAt // ignore: cast_nullable_to_non_nullable
+              as DateTime?,
+      estimatedAddedAt: freezed == estimatedAddedAt
+          ? _self.estimatedAddedAt
+          : estimatedAddedAt // ignore: cast_nullable_to_non_nullable
+              as DateTime?,
       downloadFailed: null == downloadFailed
           ? _self.downloadFailed
           : downloadFailed // ignore: cast_nullable_to_non_nullable

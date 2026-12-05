@@ -239,11 +239,26 @@ void main() {
     expect(playerBacks, 0);
   });
 
-  for (final sameFile in [true, false]) {
-    testWidgets('download details verify the selected file (same: $sameFile)',
+  for (final source in [
+    'completed',
+    'provider',
+    'estimate',
+    'undated',
+    'replaced'
+  ]) {
+    testWidgets(
+        'download details verify the selected file and its dates ($source)',
         (tester) async {
       const storage = MethodChannel('videre/download_storage');
       final messenger = tester.binding.defaultBinaryMessenger;
+      final sameFile = source != 'replaced';
+      final completion = DateTime.utc(2024, 5, 1, 12);
+      final providerAdded = DateTime.utc(2024, 5, 2, 12);
+      final modified = DateTime.utc(2024, 5, 9, 12);
+      final hasCompletion = source == 'completed' || !sameFile;
+      final hasProviderDate = hasCompletion || source == 'provider';
+      final hasMtime =
+          source == 'estimate' || source == 'provider' || !sameFile;
       final download = DownloadedVideo(
         videoId: song.videoId,
         profileId: db.profileId,
@@ -254,13 +269,16 @@ void main() {
         quality: 'audio',
         audioOnly: true,
         downloadComplete: true,
+        completedAt: hasCompletion ? completion : null,
         musicFormat: MusicDownloadFormat.mp3,
         storageUri: 'content://test/document/shared-file',
         folderUri: 'content://test/tree/music',
       );
-      await tester.runAsync(() =>
-          MusicRecordingRatingStore.forProfile(db, db.profileId)
-              .setRating(song.videoId, 4, isCurrent: () => true));
+      await tester.runAsync(() async {
+        await db.upsertDownload(download);
+        await MusicRecordingRatingStore.forProfile(db, db.profileId)
+            .setRating(song.videoId, 4, isCurrent: () => true);
+      });
       messenger.setMockMethodCallHandler(storage, (call) async {
         expect(call.method, 'probeMusicFiles');
         expect(call.arguments['profileId'], db.profileId);
@@ -270,6 +288,9 @@ void main() {
           download.videoId: {
             'identity': (sameFile ? 'a' : 'b') * 64,
             'byteLength': 2400,
+            if (hasProviderDate)
+              'addedMs': providerAdded.millisecondsSinceEpoch,
+            if (hasMtime) 'modifiedMs': modified.millisecondsSinceEpoch,
             'audioFormat': {
               'codecMimeType': 'audio/mpeg',
               'bitrateBps': 192000,
@@ -296,6 +317,27 @@ void main() {
       expect(field('File format', 'MP3'), findsOneWidget);
       expect(tester.widget<DropdownButton<int>>(rating).value, 4);
       expect(field('File name', 'Unknown'), findsOneWidget);
+      final material =
+          MaterialLocalizations.of(tester.element(find.byType(AlertDialog)));
+      String date(DateTime value) => material.formatMediumDate(value.toLocal());
+      if (sameFile && (hasCompletion || hasProviderDate)) {
+        expect(
+            field(
+                'Date added', date(hasCompletion ? completion : providerAdded)),
+            findsOneWidget);
+      } else {
+        expect(find.text('Date added'), findsNothing);
+      }
+      if (source == 'estimate') {
+        expect(field('Estimated date added', date(modified)), findsOneWidget);
+      } else {
+        expect(find.text('Estimated date added'), findsNothing);
+      }
+      if (sameFile && hasMtime) {
+        expect(field('Date modified', date(modified)), findsOneWidget);
+      } else {
+        expect(find.text('Date modified'), findsNothing);
+      }
       expect(
           field('File size', sameFile ? '2.4 KB' : 'Unknown'), findsOneWidget);
       if (sameFile) {

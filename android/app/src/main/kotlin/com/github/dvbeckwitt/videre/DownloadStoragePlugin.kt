@@ -28,6 +28,7 @@ import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.PluginRegistry
 import java.io.File
+import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
 import java.io.InputStream
@@ -314,6 +315,7 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
         val profile = call.argument<String>("profileId") ?: return@runMetadataProbe null
         val files = call.argument<List<*>>("files") ?: return@runMetadataProbe null
         val includeAudioFormat = call.argument<Boolean>("includeAudioFormat") == true
+        val includeFileDates = call.argument<Boolean>("includeFileDates") == true
         if (!downloadProfileId.matches(profile) || files.size > 64 ||
             (includeAudioFormat && files.size != 1)) return@runMetadataProbe null
         buildMap {
@@ -333,7 +335,7 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 if (resolved.encodedQuery != null || resolved.encodedFragment != null ||
                     destination?.encodedQuery != null || destination?.encodedFragment != null) continue
                 try {
-                    if (includeAudioFormat) {
+                    if (includeAudioFormat || includeFileDates) {
                         if (expected != null) continue
                         val identity = file["expectedIdentity"] as? String
                         if (file["expectedIdentity"] != null &&
@@ -345,11 +347,15 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                             else -> continue
                         }
                         if (length != null && length <= 0L) continue
-                        val (stamp, format) = DownloadDocumentIntegrity.readVerifiedFile(
-                            context, uri, folder, profile, video, identity, length, MusicFileAudioFormat::read,
-                        )
-                        put(key, mapOf("identity" to stamp.identity, "byteLength" to stamp.byteLength,
-                            "audioFormat" to format))
+                        val (stamp, metadata) = DownloadDocumentIntegrity.readVerifiedFile(
+                            context, uri, folder, profile, video, identity, length,
+                        ) { fd, offset, bytes ->
+                            buildMap<String, Any?> {
+                                if (includeFileDates) putAll(fileDates(resolved, folder, fd))
+                                if (includeAudioFormat) put("audioFormat", MusicFileAudioFormat.read(fd, offset, bytes))
+                            }
+                        }
+                        put(key, metadata + mapOf("identity" to stamp.identity, "byteLength" to stamp.byteLength))
                     } else {
                         val stamp = DownloadDocumentIntegrity.probe(context, uri, folder, profile, video, expected)
                         put(key, mapOf("identity" to stamp.identity, "byteLength" to stamp.byteLength))
@@ -359,6 +365,38 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 }
             }
         }
+    }
+
+    // Called inside readVerifiedFile, which rechecks the authorized descriptor after the metadata read.
+    private fun fileDates(uri: Uri, folder: String?, fd: FileDescriptor): Map<String, Long> = try {
+        if (folder == null) {
+            val stat = Os.fstat(fd)
+            val nanos = if (Build.VERSION.SDK_INT >= 27) stat.st_mtim.tv_nsec else 0L
+            val modified = downloadFileModificationMs(stat.st_mtime, nanos)
+            if (modified == null) emptyMap() else mapOf("modifiedMs" to modified)
+        } else {
+            val media = folder == SharedMusicDownload.COLLECTION
+            val columns = if (media) {
+                arrayOf(MediaStore.MediaColumns.DATE_ADDED, MediaStore.MediaColumns.DATE_MODIFIED)
+            } else {
+                arrayOf(Document.COLUMN_LAST_MODIFIED)
+            }
+            context.contentResolver.query(uri, columns, null, null, null)?.use { cursor ->
+                if (!cursor.completeListing() || !cursor.moveToFirst()) return@use emptyMap()
+                if (media) downloadProviderDates(true, cursor.fileDate(columns[0]), cursor.fileDate(columns[1]))
+                else downloadProviderDates(false, null, cursor.fileDate(columns[0]))
+            }.orEmpty()
+        }
+    } catch (_: RuntimeException) {
+        // Optional provider columns may be unavailable for an otherwise readable file.
+        emptyMap()
+    } catch (_: ErrnoException) {
+        emptyMap()
+    }
+
+    private fun Cursor.fileDate(column: String): Long? {
+        val index = getColumnIndex(column)
+        return if (index >= 0 && getType(index) == Cursor.FIELD_TYPE_INTEGER) getLong(index) else null
     }
 
     private fun musicRingtone(call: MethodCall, result: MethodChannel.Result, probe: Boolean) {
@@ -649,6 +687,21 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
 }
 
 class MusicDownloadShareProvider : FileProvider()
+
+internal fun downloadFileModificationMs(seconds: Long, nanos: Long): Long? {
+    if (seconds !in 1..8_640_000_000_000L || nanos !in 0..999_999_999L) return null
+    return (seconds * 1000 + nanos / 1_000_000).takeIf { it <= 8_640_000_000_000_000L }
+}
+
+// MediaStore timestamps are epoch seconds. A SAF document can only supply modification time, in milliseconds.
+internal fun downloadProviderDates(mediaStore: Boolean, added: Long?, modified: Long?): Map<String, Long> = buildMap {
+    if (mediaStore) {
+        LocalMusicCatalog.mediaStoreTime(added)?.let { put("addedMs", it) }
+        LocalMusicCatalog.mediaStoreTime(modified)?.let { put("modifiedMs", it) }
+    } else {
+        modified?.takeIf { it > 0L }?.let { put("modifiedMs", it) }
+    }
+}
 
 private val downloadProfileId = Regex("[A-Za-z0-9_-]{1,128}")
 private val downloadContentHash = Regex("[0-9a-f]{64}")

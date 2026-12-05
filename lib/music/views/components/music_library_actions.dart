@@ -23,6 +23,7 @@ import 'package:clipious/music/models/music_song_row_swipe_action.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/on_device_music_downloads.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/local_music_video_pairings.dart';
 import 'package:clipious/music/services/music_library_service.dart';
@@ -1743,7 +1744,18 @@ class MusicLibraryActions extends StatefulWidget {
       } else if (action == _LibraryAction.trackDetails && track != null) {
         final latest = localMusicTrackForPlayback(entry.videoId);
         if (latest != null) {
-          await showMusicTrackDetails(context, device: latest, inPlayer: true);
+          bool sameTrack() =>
+              current() &&
+              localLibrary.acceptsSessionSelection(localSelection) &&
+              identical(localMusicTrackForPlayback(entry.videoId), latest);
+          final alias = await resolveIndexedMusicDetails(
+              localLibrary, db.forProfile(db.profileId), latest,
+              isCurrent: sameTrack);
+          if (!context.mounted || !sameTrack()) return;
+          await showMusicTrackDetails(context,
+              onDeviceEntry: alias ?? OnDeviceMusicEntry.device(latest),
+              library: localLibrary,
+              inPlayer: true);
         }
       } else if (action == _PlayingSongAction.shareFile && track != null) {
         await shareLocalMusicFile(context, localLibrary, track,

@@ -43,7 +43,8 @@ class _Storage extends DownloadStorage {
 
   @override
   Future<List<MusicFileProbe>> probeMusicFiles(
-          String profileId, Iterable<DownloadedVideo> downloads) async =>
+          String profileId, Iterable<DownloadedVideo> downloads,
+          {bool includeFileDates = false}) async =>
       [
         for (final file in downloads)
           if (proofs[file.videoId] case final proof?)
@@ -52,6 +53,8 @@ class _Storage extends DownloadStorage {
               uri: 'file:///tmp/\${file.videoId}.flac',
               identity: proof,
               byteLength: 93,
+              dateAdded: null,
+              dateModified: null,
             ),
       ];
 }

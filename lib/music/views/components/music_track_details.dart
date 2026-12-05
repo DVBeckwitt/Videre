@@ -5,11 +5,14 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_file_audio_format.dart';
+import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/on_device_music_downloads.dart';
 import 'package:clipious/music/models/music_recording_rating.dart';
 import 'package:clipious/music/services/music_recording_rating_store.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/utils.dart' show selectKeys;
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/pretty_bytes.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -26,12 +29,15 @@ Future<void> showMusicTrackDetails(
   BuildContext context, {
   Video? song,
   LocalMusicTrack? device,
+  OnDeviceMusicEntry? onDeviceEntry,
   LocalMusicLibrary? library,
   DownloadedVideo? download,
   String? downloadFileProof,
   bool inPlayer = false,
 }) async {
-  assert([song, device, download].nonNulls.length == 1);
+  assert([song, device, download, onDeviceEntry].nonNulls.length == 1);
+  device ??= onDeviceEntry?.deviceTrack;
+  download ??= onDeviceEntry?.download;
   final app = context.read<AppCubit>();
   final database = db;
   final profileId = database.profileId;
@@ -63,7 +69,11 @@ Future<void> showMusicTrackDetails(
       _known(download?.title ?? song?.title);
   final downloadFile = download == null
       ? null
-      : _probeDownload(download, profileId, downloadFileProof);
+      : _probeDownload(download, database,
+          onDeviceEntry?.downloadFileProof ?? downloadFileProof, current);
+  final deviceRow = device == null
+      ? null
+      : onDeviceEntry ?? OnDeviceMusicEntry.device(device);
   final deviceAudio = device == null
       ? null
       : (library ?? LocalMusicLibrary.instance)
@@ -128,18 +138,8 @@ Future<void> showMusicTrackDetails(
                   : null,
             ),
             (locals.musicTrackDetailsSize, _size(device.sizeBytes)),
-            if (device.dateAdded case final date?)
-              (
-                device.firstSeen
-                    ? locals.localMusicFirstSeen
-                    : locals.localMusicSortDateAdded,
-                material.formatMediumDate(date.toLocal()),
-              ),
-            if (device.dateModified case final date?)
-              (
-                locals.localMusicSortDateModified,
-                material.formatMediumDate(date.toLocal()),
-              ),
+            if (deviceRow != null)
+              ..._fileDateFields(locals, material, deviceRow),
           ],
           if (download != null)
             (locals.musicTrackDetailsFormat, downloadFormat),
@@ -165,8 +165,30 @@ typedef _DownloadFile = ({
   String? name,
   int bytes,
   MusicFileAudioFormat? audioFormat,
+  OnDeviceMusicEntry entry,
 });
 typedef _DetailField = (String, String?);
+
+String musicDateAddedLabel(AppLocalizations locals, OnDeviceMusicEntry entry) {
+  if (entry.dateAddedEstimated) return locals.localMusicEstimatedDateAdded;
+  if (entry.firstSeen) return locals.localMusicFirstSeen;
+  return locals.localMusicSortDateAdded;
+}
+
+List<_DetailField> _fileDateFields(AppLocalizations locals,
+        MaterialLocalizations material, OnDeviceMusicEntry entry) =>
+    [
+      if (entry.dateAdded case final date?)
+        (
+          musicDateAddedLabel(locals, entry),
+          material.formatMediumDate(date.toLocal())
+        ),
+      if (entry.dateModified case final date?)
+        (
+          locals.localMusicSortDateModified,
+          material.formatMediumDate(date.toLocal())
+        ),
+    ];
 
 List<_DetailField> _deviceTagFields(
   AppLocalizations locals,
@@ -226,21 +248,35 @@ List<_DetailField> _audioFormatFields(
 
 Future<_DownloadFile?> _probeDownload(
   DownloadedVideo download,
-  String profileId,
+  IDbClient database,
   String? expectedProof,
+  bool Function() isCurrent,
 ) async {
   try {
-    if (download.profileId != profileId) return null;
+    if (download.profileId != database.profileId) return null;
     final probe = await DownloadStorage()
         .inspectMusicFile(download, expectedIdentity: expectedProof)
         .timeout(const Duration(seconds: 3), onTimeout: () => null);
-    if (probe == null) return null;
+    if (probe == null || !isCurrent()) return null;
+    final entry = await resolveMusicDownloadEntry(
+        database,
+        (
+          download: download,
+          uri: probe.uri,
+          identity: probe.identity,
+          byteLength: probe.byteLength,
+          dateAdded: probe.dateAdded,
+          dateModified: probe.dateModified,
+        ),
+        isCurrent: isCurrent);
+    if (entry == null || !isCurrent()) return null;
     final uri = Uri.parse(probe.uri);
     return (
       name:
           uri.scheme == 'file' ? _fileName(uri.pathSegments.lastOrNull) : null,
       bytes: probe.byteLength,
       audioFormat: probe.audioFormat,
+      entry: entry,
     );
   } on Exception {
     return null;
@@ -394,6 +430,14 @@ class _TrackDetailsDialogState extends State<_TrackDetailsDialog> {
                                       locals.musicTrackDetailsSize,
                                       _size(snapshot.data?.bytes),
                                     ),
+                                    if (snapshot.data case final file?)
+                                      for (final (label, value)
+                                          in _fileDateFields(
+                                        locals,
+                                        MaterialLocalizations.of(context),
+                                        file.entry,
+                                      ))
+                                        field(label, value),
                                     for (final (label, value)
                                         in _audioFormatFields(
                                       locals,

@@ -1107,6 +1107,110 @@ void main() {
     expect(find.text('Late scan result'), findsNothing);
   });
 
+  testWidgets(
+      'date sorts mix downloads and device files and label estimated additions',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(480, 1100));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    DateTime day(int value) => DateTime.utc(2024, 5, value, 12);
+    consent = picked;
+    indexedFiles = [
+      {
+        ...first,
+        'title': 'Device song',
+        'addedMs': day(15).millisecondsSinceEpoch,
+        'firstSeen': true,
+        'modifiedMs': day(13).millisecondsSinceEpoch,
+      }
+    ];
+    DownloadedVideo file(String id, String title) => DownloadedVideo(
+        videoId: id,
+        title: title,
+        musicMetadata: MusicMetadata(title: title, artist: 'Artist'),
+        quality: 'audio',
+        audioOnly: true,
+        lengthSeconds: 60,
+        downloadComplete: true,
+        storageUri: 'content://test/document/$id',
+        folderUri: 'content://test/tree/music');
+    final completed =
+        file('completed', 'New download').copyWith(completedAt: day(10));
+    final legacy = file('legacy', 'Older download');
+    final unknown = file('undated', 'Undated download');
+    final files = [legacy, unknown, completed];
+    await tester.runAsync(() async {
+      for (final download in files) {
+        await database.upsertDownload(download);
+      }
+    });
+    const storage = MethodChannel('videre/download_storage');
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      expect(call.method, 'probeMusicFiles');
+      return {
+        for (final (i, download) in files.indexed)
+          download.videoId: {
+            'identity': ['a', 'b', 'c'][i] * 64,
+            'byteLength': 123,
+            if (download == legacy)
+              'modifiedMs': day(20).millisecondsSinceEpoch,
+            if (download == completed)
+              'modifiedMs': day(25).millisecondsSinceEpoch,
+          },
+      };
+    });
+    final manager = _Downloads(DownloadManagerState(videos: files));
+    final app = _App();
+    addTearDown(() => messenger.setMockMethodCallHandler(storage, null));
+    addTearDown(manager.close);
+    addTearDown(app.close);
+    await show(tester, settings: false, app: app, manager: manager);
+
+    Future<void> checkOrder(
+        String sort, String direction, List<String> titles) async {
+      await tester.tap(find.byTooltip('Sort by'));
+      await tester.pumpAndSettle();
+      for (final choice in [sort, direction, 'OK']) {
+        final target = find.descendant(
+            of: find.byType(BottomSheet), matching: find.text(choice));
+        await tester.ensureVisible(target);
+        await tester.pumpAndSettle();
+        await tester.tap(target);
+        await tester.pumpAndSettle();
+      }
+      expect(find.byType(BottomSheet), findsNothing);
+      final positions = titles
+          .map((title) => tester.getTopLeft(find.text(title)).dy)
+          .toList();
+      expect(positions, orderedEquals([...positions]..sort()),
+          reason: '$sort $direction');
+    }
+
+    const device = 'Device song';
+    await checkOrder('Date added', 'Ascending',
+        [completed.title, device, legacy.title, unknown.title]);
+    final material =
+        MaterialLocalizations.of(tester.element(find.text(device)));
+    String subtitle(String title) =>
+        (tester.widget<ListTile>(find.widgetWithText(ListTile, title)).subtitle!
+                as Text)
+            .data!;
+    String label(String name, int value) =>
+        '$name · ${material.formatMediumDate(day(value).toLocal())}';
+    expect(subtitle(completed.title), contains(label('Date added', 10)));
+    expect(subtitle(legacy.title), contains(label('Estimated date added', 20)));
+    expect(subtitle(device), contains(label('First seen by Videre', 15)));
+    expect(subtitle(unknown.title), isNot(contains('added')));
+    await checkOrder('Date added', 'Descending',
+        [legacy.title, device, completed.title, unknown.title]);
+    await checkOrder('Date modified', 'Ascending',
+        [device, legacy.title, completed.title, unknown.title]);
+    expect(subtitle(completed.title), contains(label('Date modified', 25)));
+    expect(subtitle(legacy.title), contains(label('Date modified', 20)));
+    expect(subtitle(unknown.title), isNot(contains('Date modified')));
+    await checkOrder('Date modified', 'Descending',
+        [completed.title, legacy.title, device, unknown.title]);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
   testWidgets('sort changes new playback order without rescanning',
       (tester) async {
     consent = picked;

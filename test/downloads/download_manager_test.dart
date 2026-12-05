@@ -190,7 +190,8 @@ class _AndroidDownloadStorage extends DownloadStorage {
 class _PrivateMusicProbeStorage extends _AndroidDownloadStorage {
   @override
   Future<List<MusicFileProbe>> probeMusicFiles(
-      String profileId, Iterable<DownloadedVideo> downloads) async {
+      String profileId, Iterable<DownloadedVideo> downloads,
+      {bool includeFileDates = false}) async {
     final probes = <MusicFileProbe>[];
     for (final download in downloads) {
       if (download.profileId != profileId ||
@@ -210,6 +211,8 @@ class _PrivateMusicProbeStorage extends _AndroidDownloadStorage {
         uri: file.uri.toString(),
         identity: sha256.convert(bytes).toString(),
         byteLength: bytes.length,
+        dateAdded: null,
+        dateModified: null,
       ));
     }
     return probes;
@@ -681,6 +684,7 @@ void main() {
         return readable();
       });
 
+      final started = DateTime.now().toUtc();
       expect(await manager.keepCachedMusicSong(server, song, policy: policy),
           KeepCachedMusicResult.saved);
       final saved = db.getDownloadByVideoId(song.videoId)!;
@@ -688,6 +692,9 @@ void main() {
       expect(saved.musicMetadata?.artist, song.artist);
       expect(saved.musicPolicy, policy);
       expect(saved.downloadComplete, isTrue);
+      expect(saved.completedAt!.isUtc, isTrue);
+      expect(saved.completedAt!.isBefore(started), isFalse);
+      expect(saved.completedAt!.isAfter(DateTime.now().toUtc()), isFalse);
       expect(saved.accountId, server.accountId);
       expect(saved.profileId, server.profileId);
       expect(saved.musicFormat, MusicDownloadFormat.opus);
@@ -1236,10 +1243,12 @@ void main() {
       expect(requests, [fit.videoId, outputTooLarge.videoId]);
       expect(await availableIds(db.profileId), [fit.videoId]);
       final completed = db.getDownloadByVideoId(fit.videoId)!;
+      expect(completed.completedAt!.isUtc, isTrue);
       expect(await File(await completed.effectivePath).length(), 8);
       for (final track in [outputTooLarge, inputTooLarge]) {
         final row = db.getDownloadByVideoId(track.videoId)!;
         expect(row.downloadFailed, isTrue);
+        expect(row.completedAt, isNull);
         expect(await File(await row.downloadPath).exists(), isFalse);
         expect(await File('${await row.stagingPath}.audio.part').exists(),
             isFalse);

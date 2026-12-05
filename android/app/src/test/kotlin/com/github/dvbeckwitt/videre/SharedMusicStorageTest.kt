@@ -6,6 +6,21 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class SharedMusicStorageTest {
+    @Test fun mediaStoreDatesUseSecondsAndSafProvidesOnlyModificationInMilliseconds() {
+        assertEquals(mapOf("addedMs" to 1000L, "modifiedMs" to 2000L), downloadProviderDates(true, 1L, 2L))
+        assertEquals(mapOf("modifiedMs" to 2001L), downloadProviderDates(false, null, 2001L))
+        assertTrue(downloadProviderDates(false, 99L, 0L).isEmpty())
+        assertTrue(downloadProviderDates(true, -1L, Long.MAX_VALUE).isEmpty())
+    }
+
+    @Test fun privateFileModificationTimeKeepsMillisecondsAndRejectsInvalidStatValues() {
+        assertEquals(1_018_123L, downloadFileModificationMs(1018, 123_999_999))
+        assertEquals(1_018_000L, downloadFileModificationMs(1018, 0))
+        assertNull(downloadFileModificationMs(0, 0))
+        assertNull(downloadFileModificationMs(1018, 1_000_000_000))
+        assertNull(downloadFileModificationMs(Long.MAX_VALUE, 0))
+    }
+
     @Test fun onlyIndividualPrimaryAudioRowsHaveSharedMusicIdentity() {
         val media = SharedMusicDownload.COLLECTION
         assertTrue(SharedMusicDownload.isItem("$media/81"))

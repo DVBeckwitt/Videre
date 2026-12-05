@@ -1440,6 +1440,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   int get playbackPositionGeneration => _progressGeneration;
   bool _isDisposing = false;
   bool _playerDragActive = false;
+  bool _requestedPortraitFullscreen = false;
   StreamSubscription<void>? _becomingNoisySubscription;
   StreamSubscription<MusicBluetoothOutputEvent>? _bluetoothOutputSubscription;
   StreamSubscription<bool>? _bluetoothSettingsSubscription;
@@ -1463,6 +1464,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   late final Future<void> _playerReady;
   static const _pipChannel = MethodChannel('videre/pip');
   SimplePip? _pip;
+  int _windowRevision = 0;
   MusicHomeWidget? _musicHomeWidget;
   MusicLibraryService? _musicPlaybackLibrary;
   MusicLyricsWidget? _musicLyricsWidget;
@@ -3981,12 +3983,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   @override
   void didChangeMetrics() {
-    var newOrientation = getOrientation();
-    if (newOrientation != state.orientation) {
-      emit(state.copyWith(orientation: newOrientation));
+    // PiP supplies the size of its floating window. Keep the ordinary player
+    // orientation so restoring that window does not count as a rotation.
+    if (isClosed || _isDisposing || state.isPip) return;
+    _windowRevision++;
+    _updateOrientation(getOrientation());
+  }
 
-      onOrientationChange();
-    }
+  void _updateOrientation(Orientation orientation) {
+    if (orientation == state.orientation) return;
+    emit(state.copyWith(orientation: orientation));
+    onOrientationChange(rotated: true);
   }
 
   @override
@@ -4778,10 +4785,26 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
   }
 
-  void _setPip(bool pip) {
-    if (isClosed) return;
+  Future<void> _setPip(bool pip) async {
+    if (isClosed || _isDisposing) return;
+    final revision = ++_windowRevision;
     // Keep the same decoder running when the window closes, including offline.
     emit(state.copyWith(isPip: pip));
+    if (pip) return;
+    // Restored metrics can arrive before the exit callback, or Flutter can
+    // still be reporting the floating window. Android supplies the orientation
+    // of the restored Activity in its PiP exit configuration.
+    try {
+      final restored =
+          await _pipChannel.invokeMethod<String>('orientationAfterPip');
+      if (isClosed || _isDisposing || _windowRevision != revision) return;
+      if (restored == 'portrait') _updateOrientation(Orientation.portrait);
+      if (restored == 'landscape') _updateOrientation(Orientation.landscape);
+    } on MissingPluginException {
+      // A detached Activity can only be reconciled on the next ordinary resize.
+    } on PlatformException catch (error) {
+      log.fine('Could not read orientation after picture-in-picture', error);
+    }
   }
 
   void _setMuted(bool muted) {
@@ -4796,6 +4819,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _suspendMusicForWatch(liveOnly: true);
     }
     _isDisposing = true;
+    _exitFullscreenIfNeeded();
     invalidateSponsorReplay();
     _clearVideoAutoplayCountdown();
     _videoAutoplayCountdown.dispose();
@@ -4920,7 +4944,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _pendingOpenedAudio = null;
     _currentOpenedAudio = null;
     _playerDragActive = false;
-    _exitFullscreenOnStop();
+    _exitFullscreenIfNeeded();
     _activeHistoryWrite?.cancel();
     _cancelMusicSelection();
     unawaited(_finishLearning());
@@ -5114,7 +5138,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final revoked = revokeAndroidMusicResumption();
     _pendingOpenedAudio = null;
     _currentOpenedAudio = null;
-    _exitFullscreenOnStop();
+    _exitFullscreenIfNeeded();
     _activeHistoryWrite?.cancel();
     _cancelMusicSelection();
     _adjacentMusic.reset(clearCooldown: changingProfile);
@@ -5155,7 +5179,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     // the UI can dispose before its queued pause event reaches AudioService.
     final clearingSession =
         changingProfile ? _mediaSessionHandler?.clearSession() : null;
-    emit(PlayerState.init(null));
+    emit(PlayerState.init(null).copyWith(orientation: state.orientation));
     _musicHomeWidget?.refresh();
     await Future.wait([
       learning,
@@ -5381,6 +5405,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   void showBigPlayer() {
     _playerDragActive = false;
+    final opening = state.isHidden ||
+        (state.isDragging ? state.dragStartMini : state.isMini);
     var mediaEvent = MediaEvent(
         state: MediaState.playing,
         type: MediaEventType.miniDisplayChanged,
@@ -5394,12 +5420,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         isDragging: false,
         dragDistance: 0,
         showMiniPlaceholder: false));
-    onOrientationChange();
+    if (opening) onOrientationChange();
   }
 
   void showMiniPlayer() {
     _playerDragActive = false;
     if (state.hasVideo || openingSongTitle != null) {
+      _exitFullscreenIfNeeded();
       var mediaEvent = MediaEvent(
           state: MediaState.playing,
           type: MediaEventType.miniDisplayChanged,
@@ -12265,13 +12292,21 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         mediaCommand: MediaCommand(MediaCommandType.pitch, value: pitch)));
   }
 
-  void _exitFullscreenOnStop() {
+  void _exitFullscreenIfNeeded() {
     if (state.fullScreenState == FullScreenState.fullScreen) {
       setFullScreen(FullScreenState.notFullScreen);
     }
   }
 
   void setFullScreen(FullScreenState fsState) {
+    _requestedPortraitFullscreen = fsState == FullScreenState.fullScreen &&
+        state.orientation == Orientation.portrait &&
+        !state.isAudio;
+    _applyFullScreen(fsState);
+  }
+
+  void _applyFullScreen(FullScreenState fsState) {
+    if (state.fullScreenState == fsState) return;
     emit(state.copyWith(
         fullScreenState: fsState,
         mediaCommand: MediaCommand(fsState == FullScreenState.notFullScreen
@@ -12481,23 +12516,28 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         musicQueueShuffled: musicQueueShuffled ?? state.musicQueueShuffled));
   }
 
-  void onOrientationChange() {
+  void onOrientationChange({bool rotated = false}) {
     // Music has its own responsive artwork/queue layout. Video fullscreen
     // would hide those controls when the phone turns or expands in landscape.
     final musicAudio = state.isAudio &&
         (state.currentlyPlaying?.musicMetadata ??
                 state.offlineCurrentlyPlaying?.musicMetadata) !=
             null;
-    // A PiP window resize is not a rotation of the phone.
-    if (!musicAudio &&
-        !state.isClosing &&
-        !state.isHidden &&
-        !state.isPip &&
-        getDeviceType() == DeviceType.phone &&
-        (state.orientation == Orientation.landscape) &&
-        !state.isMini &&
-        settings.state.fullscreenOnRotate) {
-      setFullScreen(FullScreenState.fullScreen);
+    if (musicAudio ||
+        isTv ||
+        state.isClosing ||
+        state.isHidden ||
+        state.isPip ||
+        state.isMini) {
+      return;
+    }
+    if (state.orientation == Orientation.landscape) {
+      if (getDeviceType() == DeviceType.phone &&
+          settings.state.fullscreenOnRotate) {
+        _applyFullScreen(FullScreenState.fullScreen);
+      }
+    } else if (rotated && !state.isAudio && !_requestedPortraitFullscreen) {
+      _exitFullscreenIfNeeded();
     }
   }
 

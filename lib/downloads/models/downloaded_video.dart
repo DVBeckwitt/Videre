@@ -44,6 +44,11 @@ Map<String, Object?>? _downloadSourcePlanToJson(DownloadSourcePlan? plan) =>
 int? downloadHttpStatus(Object? value) =>
     value is int && value >= 400 && value <= 599 ? value : null;
 
+DateTime? _readDownloadDate(Object? value) =>
+    value is String ? DateTime.tryParse(value)?.toUtc() : null;
+
+String? _writeDownloadDate(DateTime? value) => value?.toUtc().toIso8601String();
+
 /// The default profile keeps the original, unscoped download directory.
 List<String> privateDownloadFolderSegments(String profileId) {
   if (!DownloadedVideo.isSafeFileId(profileId)) {
@@ -214,6 +219,14 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
       // Keep it verbatim because saved playback fingerprints include this value.
       String? sponsorEditSignature,
       @Default(false) bool downloadComplete,
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? completedAt,
+      // Provider Date Added from an indexed row verified to be this file.
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? providerAddedAt,
+      // The first reliable file timestamp observed for a legacy Music download.
+      @JsonKey(fromJson: _readDownloadDate, toJson: _writeDownloadDate)
+      DateTime? estimatedAddedAt,
       @Default(false) bool downloadFailed,
       @JsonKey(unknownEnumValue: JsonKey.nullForUndefinedEnumValue)
       DownloadFailureReason? downloadFailureReason,
@@ -360,9 +373,16 @@ sealed class DownloadedVideo with _$DownloadedVideo implements IdedVideo {
     }
   }
 
-  /// Compares persisted values even when database reads decode new objects.
+  /// Legacy date enrichment can finish while the same saved file is opening.
   bool hasSameSavedData(DownloadedVideo? other) =>
-      const DeepCollectionEquality().equals(toJson(), other?.toJson());
+      other != null &&
+      const DeepCollectionEquality().equals(
+          toJson(),
+          other
+              .copyWith(
+                  providerAddedAt: providerAddedAt,
+                  estimatedAddedAt: estimatedAddedAt)
+              .toJson());
 
   static final _fileIdPattern = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
 

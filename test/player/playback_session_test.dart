@@ -5,6 +5,8 @@ import 'dart:io';
 import 'package:audio_session/audio_session.dart';
 import 'package:audio_service/audio_service.dart'
     show AudioProcessingState, MediaControl, MediaItem, PlaybackState;
+import 'package:back_button_interceptor/back_button_interceptor.dart'
+    show RouteInfo;
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/explicit_music_download.dart';
@@ -696,6 +698,17 @@ void main() {
           value: Duration(seconds: positionSeconds)));
     }
 
+    void mockPipExitOrientation(Orientation orientation) {
+      const channel = MethodChannel('videre/pip');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      messenger.setMockMethodCallHandler(
+          channel,
+          (call) async =>
+              call.method == 'orientationAfterPip' ? orientation.name : null);
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    }
+
     setUp(() async {
       db = await SembastSqfDb.createInMemory();
       service = _GuestService();
@@ -1056,6 +1069,170 @@ void main() {
       expect(player.state, before);
     });
 
+    group('fullscreen rotation', () {
+      final view =
+          TestWidgetsFlutterBinding.instance.platformDispatcher.implicitView!;
+      const phone = Size(390, 844);
+      const tablet = Size(800, 1280);
+      const full = FullScreenState.fullScreen;
+      const inline = FullScreenState.notFullScreen;
+
+      void rotate(Size size) {
+        view.physicalSize = size;
+        player.didChangeMetrics();
+      }
+
+      Future<void> pip(String method) {
+        const channel = MethodChannel('puntito.simple_pip_mode');
+        return TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .handlePlatformMessage(channel.name,
+                channel.codec.encodeMethodCall(MethodCall(method)), (_) {});
+      }
+
+      setUp(() async {
+        view.devicePixelRatio = 1;
+        view.physicalSize = phone;
+        addTearDown(view.resetDevicePixelRatio);
+        addTearDown(view.resetPhysicalSize);
+        await settings.setForceLandscapeFullScreen(false);
+        player.seedState(player.state.copyWith(
+            currentlyPlaying: const Video(videoId: 'watch'),
+            isHidden: false,
+            isMini: false,
+            orientation: Orientation.portrait));
+      });
+
+      test('an automatic landscape round trip restores expanded Watch', () {
+        rotate(phone.flipped);
+        expect(player.state.fullScreenState, full);
+        rotate(phone);
+        expect(player.state.fullScreenState, inline);
+        expect(
+            player.state.mediaCommand?.type, MediaCommandType.exitFullScreen);
+        expect(player.state.isMini, isFalse);
+      });
+
+      for (final device in [phone, tablet]) {
+        test('a landscape-only manual choice exits in portrait on $device',
+            () async {
+          await settings.saveSetting(
+              SettingsValue(fullScreenOnLandscapeSettingName, 'false'));
+          rotate(device.flipped);
+          expect(player.state.fullScreenState, inline);
+          player.setFullScreen(full);
+          expect(player.state.fullScreenState, full);
+          rotate(device);
+          expect(player.state.fullScreenState, inline);
+          expect(player.state.isMini, isFalse);
+        });
+      }
+
+      for (final back in [true, false]) {
+        test('a portrait choice lasts until ${back ? 'Back' : 'explicit exit'}',
+            () {
+          player.setFullScreen(full);
+          rotate(phone.flipped);
+          rotate(phone);
+          expect(player.state.fullScreenState, full);
+          if (back) {
+            expect(player.handleBackButton(false, RouteInfo()), isTrue);
+          } else {
+            player.setFullScreen(inline);
+          }
+          expect(player.state.fullScreenState, inline);
+          rotate(phone.flipped);
+          expect(player.state.fullScreenState, full);
+          rotate(phone);
+          expect(player.state.fullScreenState, inline);
+          expect(player.state.isMini, isFalse);
+        });
+      }
+
+      test('minimizing releases a portrait fullscreen choice', () {
+        player.setFullScreen(full);
+        player.showMiniPlayer();
+        expect(player.state.isMini, isTrue);
+        expect(player.state.fullScreenState, inline);
+        player.showBigPlayer();
+        rotate(phone.flipped);
+        expect(player.state.fullScreenState, full);
+        rotate(phone);
+        expect(player.state.fullScreenState, inline);
+      });
+
+      test(
+          'switching profiles clears fullscreen and keeps viewport orientation',
+          () async {
+        final other = await db.createProfile('Other viewer');
+        player.setFullScreen(full);
+        rotate(phone.flipped);
+        await player.prepareForProfileSwitch();
+        await db.useProfile(other.id);
+        await player.reloadForProfile();
+        expect(player.state.orientation, Orientation.landscape);
+        expect(player.state.fullScreenState, inline);
+        player.seedVideo(const Video(videoId: 'other-watch'));
+        player.showBigPlayer();
+        expect(player.state.fullScreenState, full);
+        rotate(phone);
+        expect(player.state.fullScreenState, inline);
+      });
+
+      test('a PiP window resize preserves fullscreen until device rotation',
+          () async {
+        rotate(phone.flipped);
+        expect(player.state.fullScreenState, full);
+        await pip('onPipEntered');
+        rotate(const Size(180, 320));
+        expect(player.state.fullScreenState, full);
+        rotate(phone.flipped);
+        await pip('onPipExited');
+        expect(player.state.fullScreenState, full);
+        rotate(phone);
+        expect(player.state.fullScreenState, inline);
+      });
+
+      test('restored portrait bounds arriving before PiP exit restore inline',
+          () async {
+        mockPipExitOrientation(Orientation.portrait);
+        rotate(phone.flipped);
+        await pip('onPipEntered');
+        rotate(const Size(320, 180));
+        rotate(phone);
+        expect(player.state.fullScreenState, full);
+        await pip('onPipExited');
+        await Future<void>.delayed(Duration.zero);
+        expect(player.state.fullScreenState, inline);
+        expect(player.state.orientation, Orientation.portrait);
+      });
+
+      test('cancelling a minimize drag preserves the landscape fullscreen exit',
+          () {
+        rotate(phone.flipped);
+        expect(player.state.fullScreenState, full);
+        player.setFullScreen(inline);
+        player.videoDragStarted(DragStartDetails());
+        player.videoDragged(DragUpdateDetails(
+            globalPosition: const Offset(10, 50), delta: const Offset(0, 50)));
+        expect(player.state.isMini, isTrue);
+        player.videoDragCancelled();
+        expect(player.state.isMini, isFalse);
+        expect(player.state.fullScreenState, inline);
+      });
+
+      test('a late rotation during player close cannot reenter fullscreen',
+          () async {
+        player.setFullScreen(full);
+        final closing = player.close();
+        rotate(phone.flipped);
+        try {
+          expect(player.state.fullScreenState, inline);
+        } finally {
+          await closing;
+        }
+      });
+    });
+
     for (final (name, audio, music, offline, fullscreen) in [
       ('online music', true, true, false, false),
       ('offline music', true, true, true, false),
@@ -1105,6 +1282,13 @@ void main() {
         expect(player.state.mediaCommand?.type,
             fullscreen ? MediaCommandType.enterFullScreen : isNull);
         expect(player.state.isMini, isFalse);
+        view.physicalSize = const Size(390, 844);
+        player.didChangeMetrics();
+        expect(
+            player.state.fullScreenState,
+            audio && fullscreen
+                ? FullScreenState.fullScreen
+                : FullScreenState.notFullScreen);
       });
     }
 
@@ -1167,6 +1351,7 @@ void main() {
     });
 
     test('resizing into PiP preserves the expanded portrait layout', () async {
+      mockPipExitOrientation(Orientation.portrait);
       final view =
           TestWidgetsFlutterBinding.instance.platformDispatcher.implicitView!;
       view.devicePixelRatio = 1;
@@ -1195,6 +1380,8 @@ void main() {
           channel.name,
           channel.codec.encodeMethodCall(const MethodCall('onPipExited')),
           (_) {});
+      await Future<void>.delayed(Duration.zero);
+      expect(player.state.fullScreenState, FullScreenState.notFullScreen);
       view.physicalSize = const Size(390, 844);
       player.didChangeMetrics();
       expect(player.state.fullScreenState, FullScreenState.notFullScreen);

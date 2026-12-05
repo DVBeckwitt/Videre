@@ -39,6 +39,8 @@ typedef DownloadFileProbe = ({
   String uri,
   String identity,
   int byteLength,
+  DateTime? dateAdded,
+  DateTime? dateModified,
 });
 typedef MusicFileProbe = DownloadFileProbe;
 
@@ -165,8 +167,19 @@ class DownloadStorage {
   /// Checks that completed owned files are still readable and captures an
   /// opaque native descriptor identity without reading their audio bytes.
   Future<List<MusicFileProbe>> probeMusicFiles(
-          String profileId, Iterable<DownloadedVideo> downloads) =>
-      _probeMusicFiles(profileId, downloads);
+      String profileId, Iterable<DownloadedVideo> downloads,
+      {bool includeFileDates = false}) {
+    String? privateFolder;
+    return _probeFiles(
+      profileId,
+      downloads.where((file) => _readyMusicFile(file, profileId)),
+      includeFileDates: includeFileDates,
+      privateUri: (file) async {
+        privateFolder ??= await _privateMusicFolder(profileId);
+        return _privateMusicUri(privateFolder!, file);
+      },
+    );
+  }
 
   /// Probes completed video files through the same owned storage descriptors.
   Future<List<DownloadedVideo>> probeVideoFiles(
@@ -180,7 +193,15 @@ class DownloadStorage {
   }
 
   /// Reads audio properties from the verified file for a single inspector.
-  Future<({String uri, int byteLength, MusicFileAudioFormat? audioFormat})?>
+  Future<
+          ({
+            String uri,
+            String identity,
+            int byteLength,
+            DateTime? dateAdded,
+            DateTime? dateModified,
+            MusicFileAudioFormat? audioFormat,
+          })?>
       inspectMusicFile(DownloadedVideo file, {String? expectedIdentity}) async {
     final profileId = file.profileId;
     if (kIsWeb ||
@@ -202,6 +223,7 @@ class DownloadStorage {
         {
           'profileId': profileId,
           'includeAudioFormat': true,
+          'includeFileDates': true,
           'files': [
             {
               'key': file.videoId,
@@ -224,7 +246,10 @@ class DownloadStorage {
       }
       return (
         uri: proof.uri,
+        identity: proof.identity,
         byteLength: proof.byteLength,
+        dateAdded: proof.dateAdded,
+        dateModified: proof.dateModified,
         audioFormat: MusicFileAudioFormat.fromChannel(value['audioFormat']),
       );
     } on Exception {
@@ -244,28 +269,29 @@ class DownloadStorage {
         } when _fileProof.stringMatch(id) == id && n > 0) {
       final expectedLength = file.playbackProvenance?.byteLength;
       if (expectedLength == null || expectedLength == n) {
-        return (download: file, uri: uri, identity: id, byteLength: n);
+        return (
+          download: file,
+          uri: uri,
+          identity: id,
+          byteLength: n,
+          dateAdded: _probeDate(value['addedMs']),
+          dateModified: _probeDate(value['modifiedMs']),
+        );
       }
     }
     return null;
   }
 
-  Future<List<MusicFileProbe>> _probeMusicFiles(
-      String profileId, Iterable<DownloadedVideo> downloads) {
-    String? privateFolder;
-    return _probeFiles(
-      profileId,
-      downloads.where((file) => _readyMusicFile(file, profileId)),
-      privateUri: (file) async {
-        privateFolder ??= await _privateMusicFolder(profileId);
-        return _privateMusicUri(privateFolder!, file);
-      },
-    );
-  }
+  static DateTime? _probeDate(Object? milliseconds) => milliseconds is int &&
+          milliseconds > 0 &&
+          milliseconds <= 8640000000000000
+      ? DateTime.fromMillisecondsSinceEpoch(milliseconds, isUtc: true)
+      : null;
 
   Future<List<DownloadFileProbe>> _probeFiles(
       String profileId, Iterable<DownloadedVideo> downloads,
       {required Future<String> Function(DownloadedVideo) privateUri,
+      bool includeFileDates = false,
       String? expectedSha256}) async {
     if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return [];
     final files = downloads.toList(growable: false);
@@ -288,6 +314,7 @@ class DownloadStorage {
         final available =
             await _channel.invokeMapMethod<String, dynamic>('probeMusicFiles', {
           'profileId': profileId,
+          if (includeFileDates) 'includeFileDates': true,
           'files': [
             for (final entry in batch.entries)
               {

@@ -2211,13 +2211,17 @@ void main() {
         download: verified,
         uri: 'file:///offline-song',
         identity: proof,
-        byteLength: 42
+        byteLength: 42,
+        dateAdded: null,
+        dateModified: null,
       ),
       (
         download: otherFile,
         uri: 'file:///offline-second',
         identity: 'b' * 64,
-        byteLength: 84
+        byteLength: 84,
+        dateAdded: null,
+        dateModified: null,
       ),
     ];
     downloads.report(

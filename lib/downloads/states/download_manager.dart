@@ -1042,9 +1042,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               playable.accountId != account.accountId ||
               await storage.musicFileProof(playable, verifyCompletion: true) ==
                   null ||
-              jsonEncode(
-                      library.getDownloadByVideoId(song.videoId)?.toJson()) !=
-                  jsonEncode(existing.toJson())) {
+              !existing.hasSameSavedData(
+                  library.getDownloadByVideoId(song.videoId))) {
             return KeepCachedMusicResult.conflictingDownload;
           }
           if (!current()) return KeepCachedMusicResult.unavailable;
@@ -1146,7 +1145,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       if (library.getDownloadByVideoId(song.videoId) != null) {
         return KeepCachedMusicResult.conflictingDownload;
       }
-      await library.upsertDownload(download);
+      await library.upsertDownload(
+          download.copyWith(completedAt: DateTime.now().toUtc()));
       committed = true;
       _musicDeletionIncarnations.remove(song.videoId);
       setVideos();
@@ -2151,6 +2151,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               sponsorSegments: edit == null ? savedSegments : const [],
               chapters: chapters,
               downloadComplete: true,
+              completedAt: video.audioOnly ? DateTime.now().toUtc() : null,
               downloadFailed: false,
               downloadFailureReason: null,
               downloadFailureHttpStatus: null,

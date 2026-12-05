@@ -379,6 +379,7 @@ class MusicLibrarySearch extends ChangeNotifier {
     if (!current()) return;
     final source = _deviceSource;
     await _downloads.refresh(_device, owner.profileId, candidates,
+        database: owner.database.forProfile(owner.profileId),
         isCurrent: current);
     if (!current()) return;
     _checkedSource = source;

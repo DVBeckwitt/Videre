@@ -59,6 +59,9 @@ _DownloadedVideo _$DownloadedVideoFromJson(Map<String, dynamic> json) =>
       chapters: const _VideoChaptersConverter().fromJson(json['chapters']),
       sponsorEditSignature: json['sponsorEditSignature'] as String?,
       downloadComplete: json['downloadComplete'] as bool? ?? false,
+      completedAt: _readDownloadDate(json['completedAt']),
+      providerAddedAt: _readDownloadDate(json['providerAddedAt']),
+      estimatedAddedAt: _readDownloadDate(json['estimatedAddedAt']),
       downloadFailed: json['downloadFailed'] as bool? ?? false,
       downloadFailureReason: $enumDecodeNullable(
           _$DownloadFailureReasonEnumMap, json['downloadFailureReason'],
@@ -111,6 +114,9 @@ Map<String, dynamic> _$DownloadedVideoToJson(_DownloadedVideo instance) =>
       'chapters': const _VideoChaptersConverter().toJson(instance.chapters),
       'sponsorEditSignature': instance.sponsorEditSignature,
       'downloadComplete': instance.downloadComplete,
+      'completedAt': _writeDownloadDate(instance.completedAt),
+      'providerAddedAt': _writeDownloadDate(instance.providerAddedAt),
+      'estimatedAddedAt': _writeDownloadDate(instance.estimatedAddedAt),
       'downloadFailed': instance.downloadFailed,
       'downloadFailureReason':
           _$DownloadFailureReasonEnumMap[instance.downloadFailureReason],

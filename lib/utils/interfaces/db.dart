@@ -263,6 +263,12 @@ abstract class IDbClient {
 
   Future<void> upsertDownload(DownloadedVideo vid);
 
+  /// Stores the first observed date of this kind for a matching legacy file.
+  Future<DateTime?> backfillMusicDownloadDate(
+          DownloadedVideo expected, DateTime date,
+          {bool fromProvider = false}) async =>
+      null;
+
   /// Adds metadata to a matching completed legacy video without writing media.
   Future<void> backfillDownloadChapters(
       DownloadedVideo expected, List<VideoChapter> chapters) async {}

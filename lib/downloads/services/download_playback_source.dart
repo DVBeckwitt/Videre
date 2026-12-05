@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import 'package:flutter/foundation.dart';
 
 import '../../player/media_source.dart';
@@ -289,8 +287,9 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
             : !BackendPlayback(server).matchesConnection(saved)) ||
         current == null ||
         // Chapter enrichment can complete while the same file is opening.
-        jsonEncode(current.copyWith(chapters: download.chapters).toJson()) !=
-            jsonEncode(download.toJson())) {
+        !current
+            .copyWith(chapters: download.chapters)
+            .hasSameSavedData(download)) {
       return null;
     }
     final uri = download.storageUri == null ? Uri.file(path).toString() : path;

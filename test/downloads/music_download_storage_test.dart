@@ -3,8 +3,10 @@ import 'dart:io';
 
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/models/music_download_format.dart';
+import 'package:clipious/downloads/services/download_storage.dart';
 import 'package:clipious/downloads/services/music_download_storage.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:path/path.dart' as p;
@@ -46,6 +48,54 @@ void main() {
     messenger.setMockMethodCallHandler(pathProvider, null);
     messenger.setMockMethodCallHandler(storage, null);
     await documents.delete(recursive: true);
+  });
+
+  test('verified Music probes expose only valid file timestamps', () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final dated = _song.copyWith(
+        downloadComplete: true, folderUri: _folder, storageUri: _document('a'));
+    final undated =
+        dated.copyWith(videoId: 'undated', storageUri: _document('b'));
+    final proof = 'b' * 64;
+    final dateRequests = <bool>[];
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      expect(call.method, 'probeMusicFiles');
+      final includeDates = call.arguments['includeFileDates'] == true;
+      dateRequests.add(includeDates);
+      return {
+        dated.videoId: {
+          'identity': proof,
+          'byteLength': 4,
+          if (includeDates) 'addedMs': 1720000000000,
+          if (includeDates) 'modifiedMs': 1720000000999,
+        },
+        undated.videoId: {
+          'identity': proof,
+          'byteLength': 4,
+          'addedMs': '123',
+          'modifiedMs': 8640000000000001,
+        },
+      };
+    });
+    final api = DownloadStorage();
+    final identities = await api.probeMusicFiles('person-a', [dated]);
+    expect(identities.single.identity, proof);
+    expect(identities.single.dateAdded, isNull);
+    expect(identities.single.dateModified, isNull);
+    final probes = await api.probeMusicFiles('person-a', [dated, undated],
+        includeFileDates: true);
+    expect(probes.first.dateAdded!.millisecondsSinceEpoch, 1720000000000);
+    expect(probes.first.dateModified!.millisecondsSinceEpoch, 1720000000999);
+    expect(probes.last.dateAdded, isNull);
+    expect(probes.last.dateModified, isNull);
+    final details = await api.inspectMusicFile(dated, expectedIdentity: proof);
+    expect(details!.identity, proof);
+    expect(details.dateAdded, probes.first.dateAdded);
+    expect(details.dateModified, probes.first.dateModified);
+    expect(
+        await api.inspectMusicFile(dated, expectedIdentity: 'c' * 64), isNull);
+    expect(dateRequests, [false, true, true, true]);
   });
 
   test(

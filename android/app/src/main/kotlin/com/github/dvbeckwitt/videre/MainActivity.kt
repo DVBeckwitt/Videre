@@ -41,6 +41,7 @@ class MainActivity : AudioServiceActivity() {
     private val fileWorker = Executors.newSingleThreadExecutor()
     private var fileChannel: MethodChannel? = null
     private var pipChannel: MethodChannel? = null
+    private var orientationAfterPip: String? = null
     private var backendChannel: MethodChannel? = null
     private var backendBrowser: BackendDiscoveryBrowser? = null
     private var gatewayChannel: MethodChannel? = null
@@ -102,7 +103,9 @@ class MainActivity : AudioServiceActivity() {
         }
         pipChannel = MethodChannel(messenger, "videre/pip").also {
             it.setMethodCallHandler { call, result ->
-                if (call.method != "configure") {
+                if (call.method == "orientationAfterPip") {
+                    result.success(orientationAfterPip)
+                } else if (call.method != "configure") {
                     result.notImplemented()
                 } else {
                     autoPip = call.argument<Boolean>("enabled") == true
@@ -413,6 +416,11 @@ class MainActivity : AudioServiceActivity() {
 
     override fun onPictureInPictureModeChanged(active: Boolean, newConfig: Configuration?) {
         super.onPictureInPictureModeChanged(active, newConfig)
+        orientationAfterPip = if (active) null else when (newConfig?.orientation) {
+            Configuration.ORIENTATION_PORTRAIT -> "portrait"
+            Configuration.ORIENTATION_LANDSCAPE -> "landscape"
+            else -> null
+        }
         callbackHelper.onPictureInPictureModeChanged(active)
     }
 

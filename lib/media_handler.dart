@@ -100,7 +100,7 @@ class MediaHandler extends BaseAudioHandler with SeekHandler {
       }
       if (!current()) return [];
       await downloads.refresh(library, profile, owner.getAllDownloads(),
-          isCurrent: current);
+          database: owner, isCurrent: current);
       if (!current()) return [];
       return [
         for (final entry in downloads.entries(library, profile))

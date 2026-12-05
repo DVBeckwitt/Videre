@@ -231,7 +231,8 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
     }
     _lastDownloadOwner = owner;
     _lastCandidates = candidates;
-    unawaited(_downloads.refresh(_library, profile, candidates));
+    unawaited(_downloads.refresh(_library, profile, candidates,
+        database: db.forProfile(profile)));
   }
 
   List<OnDeviceMusicEntry> _currentEntries() {
@@ -479,14 +480,14 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
   }
 
   Future<void> _chooseSort(LocalMusicTrackSort sort,
-      {required bool hasFirstSeen,
+      {required String? dateAddedHelp,
       required Future<void> Function(LocalMusicTrackSort) save}) async {
     final choice = await showModalBottomSheet<LocalMusicTrackSort>(
         context: context,
         useSafeArea: true,
         isScrollControlled: true,
         builder: (context) => _withSelectKeys(
-            _LocalMusicSortSheet(sort: sort, hasFirstSeen: hasFirstSeen)));
+            _LocalMusicSortSheet(sort: sort, dateAddedHelp: dateAddedHelp)));
     if (choice != null && choice.value != sort.value) await save(choice);
   }
 
@@ -697,10 +698,19 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
                 icon: const Icon(Icons.sort),
                 onPressed: tracks.isEmpty || savePreference == null
                     ? null
-                    : () => _chooseSort(sort,
-                        hasFirstSeen: tracks.any((track) => track.firstSeen),
-                        save: (choice) =>
-                            savePreference(sortKey, choice.value))),
+                    : () {
+                        final help = [
+                          if (tracks.any((track) => track.firstSeen))
+                            locals.localMusicFirstSeenHelp,
+                          if (tracks.any((track) => track.dateAddedEstimated))
+                            locals.localMusicEstimatedDateAddedHelp,
+                        ];
+                        unawaited(_chooseSort(sort,
+                            dateAddedHelp:
+                                help.isEmpty ? null : help.join('\n'),
+                            save: (choice) =>
+                                savePreference(sortKey, choice.value)));
+                      }),
             IconButton(
               tooltip: locals.refresh,
               icon: const Icon(Icons.refresh),
@@ -1094,13 +1104,9 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
             final latest = _currentEntries()
                 .where((row) => row.id == entry.id)
                 .firstOrNull;
-            if (latest?.deviceTrack case final device?) {
+            if (latest != null) {
               await showMusicTrackDetails(context,
-                  device: device, library: _library);
-            } else if (latest?.download case final download?) {
-              await showMusicTrackDetails(context,
-                  download: download,
-                  downloadFileProof: latest!.downloadFileProof);
+                  onDeviceEntry: latest, library: _library);
             }
           case _TrackAction.shareFile:
             final current = _entriesById()[entry.id];
@@ -1135,10 +1141,9 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
       LocalMusicTrackSortField.dateModified => entry.dateModified,
       _ => null,
     };
-    final dateLabel =
-        sort.field == LocalMusicTrackSortField.dateAdded && entry.firstSeen
-            ? locals.localMusicFirstSeen
-            : sort.field.label(locals);
+    final dateLabel = sort.field == LocalMusicTrackSortField.dateAdded
+        ? musicDateAddedLabel(locals, entry)
+        : sort.field.label(locals);
     final description = [
       if (entry.download != null) locals.localMusicDownloadedFile,
       if (showFileName && entry.fileName != entry.title) entry.fileName,
@@ -1926,10 +1931,10 @@ extension on LocalMusicTrackSortField {
 }
 
 class _LocalMusicSortSheet extends StatefulWidget {
-  const _LocalMusicSortSheet({required this.sort, required this.hasFirstSeen});
+  const _LocalMusicSortSheet({required this.sort, required this.dateAddedHelp});
 
   final LocalMusicTrackSort sort;
-  final bool hasFirstSeen;
+  final String? dateAddedHelp;
 
   @override
   State<_LocalMusicSortSheet> createState() => _LocalMusicSortSheetState();
@@ -1958,10 +1963,11 @@ class _LocalMusicSortSheetState extends State<_LocalMusicSortSheet> {
                   selected: field == _sort.field,
                   autofocus: isTv && field == widget.sort.field,
                   title: Text(field.label(locals)),
-                  subtitle: field == LocalMusicTrackSortField.dateAdded &&
-                          widget.hasFirstSeen
-                      ? Text(locals.localMusicFirstSeenHelp)
-                      : null,
+                  subtitle: switch ((field, widget.dateAddedHelp)) {
+                    (LocalMusicTrackSortField.dateAdded, final text?) =>
+                      Text(text),
+                    _ => null,
+                  },
                   trailing:
                       field == _sort.field ? const Icon(Icons.check) : null,
                   onTap: () => setState(() =>

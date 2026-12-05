@@ -1486,15 +1486,36 @@ class SembastSqfDb extends IDbClient {
     await _writeProfile((owner, txn) async {
       final record = owner.downloadedVideosStore.record(vid.videoId);
       final previous = await record.get(txn);
+      final saved =
+          previous == null ? null : owner._readDownload(vid.videoId, previous);
       final adoptedSnapshot = previous != null &&
           previous['notificationTicket'] is String &&
           vid.notificationTicket == null &&
-          IDbClient.isSameAudioDownloadJob(
-              DownloadedVideo.fromJson(previous), vid);
+          IDbClient.isSameAudioDownloadJob(saved!, vid);
       final previousChapters = previous?['chapters'];
       final preserveChapters = previousChapters is List &&
           vid.canBackfillChapters &&
-          vid.hasSameChapterSource(DownloadedVideo.fromJson(previous!));
+          vid.hasSameChapterSource(saved!);
+      if (!vid.downloadComplete) {
+        // Retries can reuse the file location. Their successful publication dates the new copy.
+        vid = vid.copyWith(
+            completedAt: null, providerAddedAt: null, estimatedAddedAt: null);
+      } else if (saved != null &&
+          saved.downloadComplete &&
+          IDbClient.isSameAudioDownloadJob(vid, saved) &&
+          (vid.notificationTicket == null ||
+              saved.notificationTicket == vid.notificationTicket)) {
+        final completedAt = saved.completedAt ?? vid.completedAt;
+        vid = vid.copyWith(
+          completedAt: completedAt,
+          providerAddedAt: completedAt == null
+              ? saved.providerAddedAt ?? vid.providerAddedAt
+              : null,
+          estimatedAddedAt: completedAt == null
+              ? saved.estimatedAddedAt ?? vid.estimatedAddedAt
+              : null,
+        );
+      }
       // Transfers save job snapshots that may predate an ownership change.
       await record.put(txn, {
         ...vid.toJson(),
@@ -1508,6 +1529,41 @@ class SembastSqfDb extends IDbClient {
       });
     });
   }
+
+  @override
+  Future<DateTime?> backfillMusicDownloadDate(
+          DownloadedVideo expected, DateTime date,
+          {bool fromProvider = false}) =>
+      _writeProfile((owner, txn) async {
+        if (expected.profileId != owner.profileId ||
+            date.millisecondsSinceEpoch <= 0) {
+          return null;
+        }
+        final record = owner.downloadedVideosStore.record(expected.videoId);
+        final previous = await record.get(txn);
+        if (previous == null) return null;
+        final current = owner._readDownload(expected.videoId, previous);
+        if (!current.downloadComplete ||
+            current.downloadFailed ||
+            current.authenticationRequired ||
+            current.storageFailed ||
+            current.completedAt != null ||
+            !current.hasSameMusicSource(expected)) {
+          return null;
+        }
+        if (current.providerAddedAt != null) {
+          return fromProvider ? current.providerAddedAt : null;
+        }
+        if (!fromProvider && current.estimatedAddedAt != null) {
+          return current.estimatedAddedAt;
+        }
+        final utc = date.toUtc();
+        await record.update(txn, {
+          fromProvider ? 'providerAddedAt' : 'estimatedAddedAt':
+              utc.toIso8601String()
+        });
+        return utc;
+      });
 
   @override
   Future<void> backfillDownloadChapters(

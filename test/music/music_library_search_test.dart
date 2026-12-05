@@ -44,7 +44,8 @@ class _Storage extends DownloadStorage {
 
   @override
   Future<List<MusicFileProbe>> probeMusicFiles(
-          String profileId, Iterable<DownloadedVideo> downloads) =>
+          String profileId, Iterable<DownloadedVideo> downloads,
+          {bool includeFileDates = false}) =>
       probe(profileId, downloads.toList(growable: false));
 }
 
@@ -89,6 +90,8 @@ void main() {
         uri: file.storageUri ?? 'file:///data/app/${file.videoId}.m4a',
         identity: identity,
         byteLength: 777,
+        dateAdded: null,
+        dateModified: null,
       );
 
   setUp(() async {
