@@ -4,10 +4,22 @@ import 'package:crypto/crypto.dart';
 
 import '../../network/youtube_privacy.dart';
 import '../../network/gateway_context.dart';
+import '../../network/media_companion.dart';
 import '../../settings/models/db/server.dart';
 import '../../videos/models/adaptive_format.dart';
 import '../../videos/models/video.dart';
 import '../media_source.dart';
+
+enum PlaybackCacheCompanionPolicy {
+  /// File provenance and existing offline selections keep their byte identity.
+  unchanged,
+
+  /// Streaming lookups isolate the selected companion's cached bytes.
+  scoped,
+
+  /// A switch or retry opens the stream directly from the network.
+  refresh,
+}
 
 /// Transient source metadata for the native playback cache, never HTTP headers.
 ///
@@ -24,7 +36,14 @@ Map<String, Object?>? playbackCacheIdentity({
   bool alternateMusicUpload = false,
   AdaptiveFormat? progressiveMusicAudio,
   Video? openingFor,
+  PlaybackCacheCompanionPolicy companionPolicy =
+      PlaybackCacheCompanionPolicy.unchanged,
 }) {
+  final networkOnly = companionPolicy == PlaybackCacheCompanionPolicy.refresh &&
+      hasChocolateMooCompanionSelector(server);
+  final companion = companionPolicy == PlaybackCacheCompanionPolicy.unchanged
+      ? null
+      : selectedChocolateMooCompanion(server);
   final serverUrl = parseMediaUrl(server.url);
   final admittedSource = alternateMusicUpload
       ? alternateMusicAudioUrl(sourceUrl, server)
@@ -69,7 +88,12 @@ Map<String, Object?>? playbackCacheIdentity({
 
   Map<String, Object?> sessionResource(String url) => {
         'url': url,
-        'key': jsonEncode(['session', sessionId, _digest(url)]),
+        'key': jsonEncode([
+          'session',
+          sessionId,
+          if (companion != null) companion,
+          _digest(url),
+        ]),
         'persistent': false,
         'manifest': manifests.contains(url) || _isManifestUrl(url),
       };
@@ -114,7 +138,8 @@ Map<String, Object?>? playbackCacheIdentity({
             clen: format.clen,
             lmt: format.lmt,
             type: format.type,
-            audioTrack: format.audioTrack?.id));
+            audioTrack: format.audioTrack?.id,
+            companion: companion));
   }
   if (!alternateMusicUpload) {
     for (final format in video.formatStreams ?? const []) {
@@ -129,7 +154,8 @@ Map<String, Object?>? playbackCacheIdentity({
               clen: _single(query, 'clen'),
               lmt: _single(query, 'lmt'),
               type: format.type,
-              audioTrack: format.audioTrack?.id));
+              audioTrack: format.audioTrack?.id,
+              companion: companion));
     }
   }
   if (alternateMusicUpload && !resources.containsKey(admittedSource)) {
@@ -142,7 +168,8 @@ Map<String, Object?>? playbackCacheIdentity({
   final byteLength = int.tryParse(progressiveMusicAudio?.clen ?? '');
   final mime =
       progressiveMusicAudio?.type.split(';').first.trim().toLowerCase();
-  final canPrepareOpening = !mediaCompanions &&
+  final canPrepareOpening = !networkOnly &&
+      !mediaCompanions &&
       video.isUpcoming != true &&
       music != null &&
       progressiveMusicAudio != null &&
@@ -178,6 +205,7 @@ Map<String, Object?>? playbackCacheIdentity({
     'origin': Uri.parse(serverUrl).origin,
     'contentId': video.videoId,
     'sessionId': sessionId,
+    if (networkOnly) 'networkOnly': true,
     // Unknown adaptive children are cacheable only with explicit VOD metadata.
     // A missing live flag is not evidence that a dynamic manifest is static.
     'adaptiveVod': !alternateMusicUpload && video.liveNow == false,
@@ -210,6 +238,7 @@ String? _representationKey({
   required String? lmt,
   required String type,
   String? audioTrack,
+  required int? companion,
 }) {
   final format = _positiveInteger(itag);
   final length = _positiveInteger(clen);
@@ -261,6 +290,11 @@ String? _representationKey({
     final values = query[name];
     if (values != null) trackDimensions[name] = values;
   }
+  // Keep the native representation schema unchanged. An explicitly routed
+  // stream must not share a cache entry with another companion or a legacy
+  // entry created before the route was included in the key.
+  final dimensions =
+      companion == null ? trackDimensions : [companion, trackDimensions];
   return jsonEncode([
     'representation',
     format,
@@ -268,7 +302,7 @@ String? _representationKey({
     modified,
     _digest(type),
     audioTrack == null ? null : _digest(audioTrack),
-    _digest(jsonEncode(trackDimensions)),
+    _digest(jsonEncode(dimensions)),
   ]);
 }
 

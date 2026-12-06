@@ -181,6 +181,22 @@ class PlaybackCacheDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun networkOnlyReadsNewBytesWithoutReplacingTheCachedSpan() {
+        val original = CountingFactory(mapOf("/videoplayback" to payload))
+        assertArrayEquals(payload, read(factory(original)).bytes)
+
+        val fresh = payload.reversedArray()
+        val upstream = CountingFactory(mapOf("/videoplayback" to fresh))
+        val playback = factory(upstream, descriptor() + ("networkOnly" to true))
+        assertArrayEquals(fresh, read(playback).bytes)
+        assertEquals(1, upstream.opens.get())
+        assertEquals(payload.size.toLong(), PlaybackMediaCache.status()["usedBytes"])
+
+        assertArrayEquals(payload, read(factory(upstream)).bytes)
+        assertEquals("A normal replay should still reuse the previous span", 1, upstream.opens.get())
+    }
+
+    @Test(timeout = 15000)
     fun stalePartialCannotPopulateTheRequestedCacheSpan() {
         val requests = AtomicInteger()
         val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard()).addInterceptor { chain ->

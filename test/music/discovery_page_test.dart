@@ -3736,7 +3736,6 @@ void main() {
     await show(tester, settings: settings);
     final listen = find.text('Listen now');
     final discover = find.text('Discover');
-    final edit = find.byKey(const ValueKey('music-home-edit'));
     expect(
         tester.getTopLeft(listen).dy, lessThan(tester.getTopLeft(discover).dy));
     await tester.runAsync(() => settings.setMusicLayout(
@@ -3752,7 +3751,6 @@ void main() {
     await tester.pumpAndSettle();
     expect(listen, findsNothing);
     expect(discover, findsNothing);
-    expect(edit, findsOneWidget);
   });
 
   for (final transition in ['server', 'revision', 'loading', 'recovery']) {

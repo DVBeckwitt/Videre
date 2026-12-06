@@ -235,6 +235,10 @@ class BackendPlayback {
   int get retries => _budget.retries;
   int get backendRetryLimit => _budget.limit;
 
+  bool get refreshesCompanionMedia =>
+      (manualSelection || retryIndex > 0) &&
+      hasChocolateMooCompanionSelector(server);
+
   /// A Watch details route can forward its fresh alternate once when playback
   /// begins. Queue entries and saved state cannot renew this admission.
   void allowInitialPlaybackHandoff() {

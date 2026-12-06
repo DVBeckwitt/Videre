@@ -8,7 +8,6 @@ import '../../../utils/motion.dart';
 import '../../../utils/views/components/external_link.dart';
 import '../../../utils/views/tv/components/tv_text_field.dart';
 import '../../models/db/server.dart';
-import '../../services/media_companion_probe.dart';
 import '../../states/server_settings.dart';
 
 Future<Set<String>?> chooseSetupMediaCompanions(

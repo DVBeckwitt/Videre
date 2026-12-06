@@ -626,21 +626,11 @@ class Service {
         // disable media proxying. There is no direct YouTube transport mode.
         'local': 'true',
       };
-      final selector = server.backendSelector;
-      if (baseUrl == urlGetVideo &&
-          selector != null &&
-          selector.preferenceField == 'current_companion' &&
-          const {
-            chocolateMooInstanceUrl,
-            'https://eu.yt.chocolatemoo53.com',
-          }.contains(mediaCompanionInstanceAddress(server))) {
-        final value = selector.selectedValue(server);
-        if (value != null && selector.labelFor(value) != null) {
-          // ChocolateMoo's video API expects a one-based companion number.
-          // An explicit companion bypasses the shared metadata cache on that
-          // server, including when Videre retries using another selection.
-          queryParameters['companion'] = (int.parse(value) + 1).toString();
-        }
+      final companion =
+          baseUrl == urlGetVideo ? selectedChocolateMooCompanion(server) : null;
+      if (companion != null) {
+        // Explicit selection bypasses ChocolateMoo's shared metadata cache.
+        queryParameters['companion'] = companion.toString();
       }
       if (queryParameters.isNotEmpty) {
         uri = uri.replace(queryParameters: queryParameters);

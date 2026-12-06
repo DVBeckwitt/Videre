@@ -14,6 +14,7 @@ import 'package:clipious/music/views/components/music_screen_privacy.dart';
 import 'package:clipious/music/views/components/suspended_music_controls.dart';
 import 'package:clipious/music/views/screens/music_discovery.dart';
 import 'package:clipious/music/views/screens/music.dart';
+import 'package:clipious/music/views/screens/music_layout_editor.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/podcasts/views/podcast_player_controls.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -520,6 +521,39 @@ class _TvHomeContentState extends State<_TvHomeContent> {
                                           ]),
                                         ),
                                       ),
+                                      if (music &&
+                                          _musicPage == MusicDestination.home)
+                                        Semantics(
+                                          label: homeState
+                                              ? null
+                                              : locals.musicHomeEdit,
+                                          button: true,
+                                          child: TvButton(
+                                            key: const ValueKey(
+                                                'tv-home-music-edit'),
+                                            onFocusChanged:
+                                                homeCubit.menuItemFocusChanged,
+                                            onPressed:
+                                                MusicLayoutEditor.openHome,
+                                            unfocusedColor: Colors.transparent,
+                                            child: Padding(
+                                              padding: const EdgeInsets.all(8),
+                                              child: Row(children: [
+                                                const Padding(
+                                                  padding:
+                                                      EdgeInsets.only(right: 8),
+                                                  child:
+                                                      Icon(Icons.tune_rounded),
+                                                ),
+                                                if (homeState)
+                                                  Expanded(
+                                                    child: MenuItemText(
+                                                        locals.musicHomeEdit),
+                                                  ),
+                                              ]),
+                                            ),
+                                          ),
+                                        ),
                                       TvButton(
                                         key: const ValueKey('tv-home-settings'),
                                         onFocusChanged:

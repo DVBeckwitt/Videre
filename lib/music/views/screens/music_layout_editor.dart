@@ -13,6 +13,18 @@ import '../components/local_music_folder.dart';
 import '../components/music_home_playlist_actions.dart';
 import '../components/music_home_playlists.dart';
 
+class MusicHomeEditButton extends StatelessWidget {
+  const MusicHomeEditButton({super.key});
+
+  @override
+  Widget build(BuildContext context) => IconButton(
+        key: const ValueKey('music-home-edit'),
+        tooltip: AppLocalizations.of(context)!.musicHomeEdit,
+        onPressed: () => MusicLayoutEditor.openHome(context),
+        icon: const Icon(Icons.tune_rounded),
+      );
+}
+
 class MusicLayoutEditor extends StatefulWidget {
   final bool includeSearchShortcut;
   final bool libraryCategoriesOnly;

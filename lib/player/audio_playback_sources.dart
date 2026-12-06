@@ -79,6 +79,16 @@ bool samePreparedAudioSource(
     _sameAudioSource(prepared?.sources.elementAtOrNull(index),
         active.sources.elementAtOrNull(index));
 
+bool _usesNetworkOnlyPlaybackCache(UriAudioSource source) {
+  final cache = switch (source) {
+    ProgressiveAudioSource(:final playbackCache) => playbackCache,
+    DashAudioSource(:final playbackCache) => playbackCache,
+    HlsAudioSource(:final playbackCache) => playbackCache,
+    _ => null,
+  };
+  return cache?['networkOnly'] == true;
+}
+
 bool _sameAudioSource(AudioSource? first, AudioSource? next) {
   if (first is ClippingAudioSource && next is ClippingAudioSource) {
     return first.start == next.start &&
@@ -89,6 +99,8 @@ bool _sameAudioSource(AudioSource? first, AudioSource? next) {
       next is! UriAudioSource ||
       first.runtimeType != next.runtimeType ||
       first.uri != next.uri ||
+      _usesNetworkOnlyPlaybackCache(first) !=
+          _usesNetworkOnlyPlaybackCache(next) ||
       !mapEquals(first.headers, next.headers) ||
       !const DeepCollectionEquality()
           .equals(first.mediaCompanions, next.mediaCompanions)) {
@@ -289,6 +301,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         ? mediaCompanionContext(mediaServer)
         : null;
     if (video == null) return null;
+    final refreshCompanionMedia = playback?.refreshesCompanionMedia == true;
     final music = watchAudio == null && video.musicMetadata != null;
     if (music) {
       menuRoute = playbackRoute;
@@ -298,6 +311,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     final local = isAlternate ||
             instanceFallback ||
             skipDownload ||
+            (refreshCompanionMedia && !video.downloadPlaybackOnly) ||
             qualityPreference != null
         ? null
         : await resolveDownloadPlaybackSource(
@@ -423,6 +437,9 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
                   ? _musicCacheSession(video)
                   : sessionId,
               mediaCompanions: companionGrant != null,
+              companionPolicy: refreshCompanionMedia
+                  ? PlaybackCacheCompanionPolicy.refresh
+                  : PlaybackCacheCompanionPolicy.scoped,
               alternateMusicUpload: isAlternate,
               openingFor: isAlternate ? video : null,
               progressiveMusicAudio:

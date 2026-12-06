@@ -13,7 +13,6 @@ import '../../videos/models/video.dart';
 import '../models/db/server.dart';
 
 const setupSampleVideoId = 'dQw4w9WgXcQ';
-const chocolateMooInstanceUrl = 'https://yt.chocolatemoo53.com';
 
 // The operator rotates these hosts independently of the sample video.
 // Only show them as candidates. The existing consent flow grants access.

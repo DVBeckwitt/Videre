@@ -35,7 +35,6 @@ import 'package:clipious/music/views/components/music_starter_artists.dart';
 import 'package:clipious/music/views/components/music_track_results.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
 import 'package:clipious/music/views/screens/music.dart';
-import 'package:clipious/music/views/screens/music_layout_editor.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/music/views/components/music_home_playlists.dart';
 import 'package:clipious/network/activity_instance_route.dart';
@@ -144,15 +143,6 @@ class MusicHomePageState extends State<MusicHomePage> {
             storageKey: 'music-home',
             controller: _scroll,
             children: [
-              Align(
-                alignment: AlignmentDirectional.centerEnd,
-                child: TextButton.icon(
-                  key: const ValueKey('music-home-edit'),
-                  icon: const Icon(Icons.tune_rounded),
-                  label: Text(locals.musicHomeEdit),
-                  onPressed: () => MusicLayoutEditor.openHome(context),
-                ),
-              ),
               for (final section in layout.homeSections)
                 if (section.playlistRef case final reference?)
                   MusicHomePlaylistSection(

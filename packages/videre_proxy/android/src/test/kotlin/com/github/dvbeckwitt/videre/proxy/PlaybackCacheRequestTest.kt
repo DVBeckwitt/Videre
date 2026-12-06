@@ -39,4 +39,11 @@ class PlaybackCacheRequestTest {
             }
         }
     }
+
+    @Test fun `network-only playback bypasses cache in every request role`() {
+        for (request in PlaybackCacheRequest.entries) {
+            assertEquals(PlaybackCacheRequest.BYPASS,
+                PlaybackMediaCache.admittedRequest(request, true, networkOnly = true))
+        }
+    }
 }

@@ -678,6 +678,75 @@ void main() {
     expect(source.uri, Uri.parse(file.storageUri!));
   });
 
+  test('explicit ChocolateMoo audio retries open fresh media', () async {
+    const origin = 'https://eu.yt.chocolatemoo53.com';
+    final selector = BackendSelector(
+      'PREFS',
+      const [BackendOption('0', 'First'), BackendOption('1', 'Second')],
+      preferenceField: 'current_companion',
+    );
+    final server = selector.withSelection(
+        const Server(url: origin).copyWith(backendSelector: selector), '0');
+    await db.upsertServer(server);
+    await db.useServer(server);
+    final selected = await db.getCurrentlySelectedServer();
+    AdaptiveFormat audio(String path) => AdaptiveFormat(
+        null,
+        '128000',
+        null,
+        '$origin$path?itag=140&clen=12345&lmt=1700000000000',
+        '140',
+        'audio/mp4',
+        '12345',
+        '1700000000000',
+        'RECTANGULAR',
+        'm4a',
+        'aac',
+        null,
+        null);
+
+    Future<AudioPlaybackSources> resolve(BackendPlayback route,
+            {String path = '/videoplayback'}) async =>
+        (await resolveAudioPlaybackSources(
+          video: Video(
+              videoId: 'companion-audio',
+              adaptiveFormats: [audio(path)],
+              backendPlayback: route),
+          offlineVideo: null,
+          sessionId: 'companion-audio',
+          isCurrent: () => true,
+        ))!;
+
+    final initial = BackendPlayback(selected);
+    final ordinary = await resolve(initial);
+    final ordinarySource = ordinary.sources.single as ProgressiveAudioSource;
+    expect(ordinarySource.playbackCache, isNotNull);
+    expect(ordinarySource.playbackCache!['networkOnly'], isNull);
+
+    final retried = await resolve(BackendPlayback.manual(selected, '0'));
+    final retriedSource = retried.sources.single as ProgressiveAudioSource;
+    expect(retriedSource.uri, ordinarySource.uri);
+    expect(retriedSource.headers, ordinarySource.headers);
+    expect(retriedSource.playbackCache!['networkOnly'], isTrue);
+    expect(samePreparedAudioSource(ordinary, retried), isFalse);
+
+    for (final route in [
+      BackendPlayback.manual(selected, null),
+      initial.next()!
+    ]) {
+      final refreshed =
+          (await resolve(route)).sources.single as ProgressiveAudioSource;
+      expect(refreshed.playbackCache!['networkOnly'], isTrue);
+    }
+
+    for (final path in ['/audio.mpd', '/audio.m3u8']) {
+      final ready = await resolve(initial, path: path);
+      final fresh =
+          await resolve(BackendPlayback.manual(selected, '0'), path: path);
+      expect(samePreparedAudioSource(ready, fresh), isFalse, reason: path);
+    }
+  });
+
   for (final music in [true, false]) {
     test(
         'edited audio verifies its output bytes and prepared descriptor (Music=$music)',

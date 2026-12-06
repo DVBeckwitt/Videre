@@ -101,6 +101,32 @@ String _sourceKey(String url) {
       .toString();
 }
 
+PlaybackCacheCompanionPolicy _watchCompanionCachePolicy(
+        BackendPlayback? route) =>
+    route?.refreshesCompanionMedia == true
+        ? PlaybackCacheCompanionPolicy.refresh
+        : PlaybackCacheCompanionPolicy.scoped;
+
+String? _buildWatchDashManifest(Video video, Server server, Uri manifestUri,
+        {bool allowCompanionTracks = false}) =>
+    buildAdaptiveDashManifest(
+      formats: video.adaptiveFormats ?? const [],
+      duration: Duration(seconds: video.lengthSeconds ?? 0),
+      resolveMediaUrl: (value) {
+        final url = parseMediaUrl(value);
+        if (url == null) return null;
+        final track = Uri.parse(url);
+        if (isMediaCompanionAccountRoute(track)) return null;
+        if (allowCompanionTracks && allowsMediaCompanion(server, track)) {
+          return url;
+        }
+        final target = validatedMediaUrl(proxyMediaUrl(url, server), server);
+        return target != null && sameMediaOrigin(Uri.parse(target), manifestUri)
+            ? target
+            : null;
+      },
+    );
+
 List<BetterPlayerDataSource> _buildPlaybackDataSources(
   Video video,
   Server server, {
@@ -113,6 +139,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   bool Function()? crossProfileIsCurrent,
 }) {
   final sources = <BetterPlayerDataSource>[];
+  final route = video.backendPlayback ?? video.playbackConnection;
   final mediaCompanions =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android
           ? mediaCompanionContext(server)
@@ -164,6 +191,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
               server: server,
               sourceUrl: url,
               mediaCompanions: mediaCompanions != null,
+              companionPolicy: _watchCompanionCachePolicy(route),
               sessionId: cacheSession)
           : null,
       useAsmsSubtitles: false,
@@ -180,9 +208,39 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
 
   final dash = admit(video.dashUrl, adaptive: true);
   void addDash() {
-    if (dash != null) {
-      add(dash, BetterPlayerVideoFormat.dash);
+    if (dash == null) return;
+    final index = sources.length;
+    add(dash, BetterPlayerVideoFormat.dash);
+    if (sources.length == index ||
+        sources.length >= _maxPlaybackSources ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        route?.server != server ||
+        selectedChocolateMooCompanion(server) == null ||
+        video.liveNow == true ||
+        video.isUpcoming == true ||
+        preferredAudioTrack != null ||
+        validatedMediaUrl(dash, server) == null) {
+      return;
     }
+    final manifestUri = Uri.parse(dash);
+    if (manifestUri.path != '/api/manifest/dash/id/${video.videoId}') return;
+    final audioTracks = video.adaptiveFormats
+        ?.where((format) => format.type.toLowerCase().startsWith('audio/'))
+        .map((format) => watchAudioTrackId(format.audioTrack))
+        .toSet();
+    // Generated manifests omit audio language labels. Keep the instance
+    // manifest for videos where those labels distinguish the audio tracks.
+    if ((audioTracks?.length ?? 0) > 1) return;
+    final inline = _buildWatchDashManifest(video, server, manifestUri,
+        allowCompanionTracks: mediaCompanions != null);
+    if (inline == null) return;
+    // The generic frontend manifest can redirect through a different
+    // companion. Use this attempt's tracks first and keep the remote
+    // manifest as a separate source if the decoder rejects the inline one.
+    final remote = sources[index];
+    sources.insert(index,
+        remote.copyWith(inlineDashManifest: inline, useAsmsAudioTracks: false));
   }
 
   final ordinaryStreams = <({String resolution, String url, bool isVideo})>[];
@@ -363,7 +421,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   Video? _qualityMetadata;
   Future<bool>? _qualityPreparation;
   Map<String, BetterPlayerDataSource> _onlineQualitySources = const {};
-  BetterPlayerDataSource? _qualityDashSource;
+  List<BetterPlayerDataSource> _qualityDashSources = const [];
   BetterPlayerDataSource? _savedQualitySource;
   VoidCallback? _qualityFailureFeedback;
   bool _qualityRollbackRefusedNetwork = false;
@@ -1258,29 +1316,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       String? generateManifest({bool allowCompanionTracks = false}) {
         final video = _qualityMetadata ?? state.video;
         if (!canUseInlineManifest || video == null) return null;
-        final manifestUri = Uri.parse(source.url);
-        return buildAdaptiveDashManifest(
-          formats: video.adaptiveFormats ?? const [],
-          duration: Duration(seconds: video.lengthSeconds ?? 0),
-          resolveMediaUrl: (value) {
-            final url = parseMediaUrl(value);
-            if (url == null) return null;
-            if (allowCompanionTracks) {
-              final track = Uri.parse(url);
-              if (allowsMediaCompanion(server, track) &&
-                  !isMediaCompanionAccountRoute(track)) {
-                return url;
-              }
-            }
-            final target =
-                validatedMediaUrl(proxyMediaUrl(url, server), server);
-            if (target == null ||
-                !sameMediaOrigin(Uri.parse(target), manifestUri)) {
-              return null;
-            }
-            return target;
-          },
-        );
+        return _buildWatchDashManifest(video, server, Uri.parse(source.url),
+            allowCompanionTracks: allowCompanionTracks);
       }
 
       // The onion API already supplies signed adaptive media URLs. Its browser
@@ -1373,6 +1410,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                 server: server,
                 sourceUrl: resolved ?? source.url,
                 mediaCompanions: source.mediaCompanions != null,
+                companionPolicy:
+                    _watchCompanionCachePolicy(_playbackOwner?.route),
                 sessionId: source.playbackCache?['sessionId'] as String? ??
                     '$generation',
               ),
@@ -1621,7 +1660,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
               .toList(),
           _videoQuality);
       final source = useDash
-          ? _qualityDashSource
+          ? _qualityDashSources.firstOrNull
           : progressive.elementAtOrNull(preferred ?? 0);
       if (source == null || !await _qualityRouteIsCurrent()) return;
       final generation = _playbackGeneration;
@@ -1875,6 +1914,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
               : null,
         );
         final local = _downloadReuseFailed ||
+                connection?.refreshesCompanionMedia == true ||
                 connection?.isInstanceFallback == true
             ? null
             : await resolveDownloadPlaybackSource(
@@ -2186,7 +2226,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _qualityPreparation = null;
     _qualityMetadata = null;
     _onlineQualitySources = const {};
-    _qualityDashSource = null;
+    _qualityDashSources = const [];
     _savedQualitySource = null;
     _qualityFailureFeedback = null;
     _qualityRollbackRefusedNetwork = false;
@@ -2254,10 +2294,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             choices.putIfAbsent('${height}p', () => source);
           }
         }
-        final dash = sources
+        final dashSources = sources
             .where(
                 (source) => source.videoFormat == BetterPlayerVideoFormat.dash)
-            .firstOrNull;
+            .toList();
+        final dash = dashSources.firstOrNull;
         if (dash != null) {
           for (final format in refreshed.adaptiveFormats ?? const []) {
             final height = videoQualityHeight(
@@ -2273,7 +2314,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         if (choices.isEmpty && dash == null) return false;
         _qualityMetadata = refreshed;
         _onlineQualitySources = choices;
-        _qualityDashSource = dash;
+        _qualityDashSources = dashSources;
         return true;
       } catch (_) {
         return false;
@@ -2301,6 +2342,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _qualityRollbackRefusedNetwork = false;
     _playbackSources = [
       source,
+      if (identical(source, _qualityDashSources.firstOrNull))
+        ..._qualityDashSources.skip(1),
       if (!_downloadReuseFailed && _savedQualitySource != null)
         _savedQualitySource!,
       ..._onlineQualitySources.values

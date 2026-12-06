@@ -2085,6 +2085,43 @@ void main() {
     expect(tester.testTextInput.isVisible, isTrue);
   });
 
+  for (final phone in [true, false]) {
+    testWidgets('Music Home editor is beside Settings (phone: $phone)',
+        (tester) async {
+      await _pumpHomepage(
+          tester, phone ? const Size(390, 844) : const Size(1024, 768));
+      if (phone) {
+        await _selectPhoneTab(tester, PhoneNavigationItem.music);
+      } else {
+        await tester.tap(find.descendant(
+            of: find.byType(NavigationRail), matching: find.text('Music')));
+        await tester.pumpAndSettle();
+      }
+
+      final action = find.byKey(const ValueKey('music-home-edit'));
+      expect(tester.widget(action), isA<IconButton>());
+      final appBar = find.ancestor(of: action, matching: find.byType(AppBar));
+      final settings =
+          find.descendant(of: appBar, matching: find.byTooltip('Settings'));
+      expect(settings, findsOneWidget);
+      expect(tester.getCenter(action).dy, tester.getCenter(settings).dy);
+      expect(tester.getRect(action).right,
+          closeTo(tester.getRect(settings).left, 8));
+      expect(find.text('Edit Home'), findsNothing);
+
+      final preferences = tester.element(action).read<SettingsCubit>();
+      await tester.runAsync(() => preferences.setMusicLayout(
+          preferences.state.musicLayout.copyWith(homeSections: const [])));
+      await tester.pumpAndSettle();
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      expect(find.text('Home sections'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(action.hitTestable(), findsOneWidget);
+    });
+  }
+
   testWidgets('Music may start first and move out of the primary bar',
       (tester) async {
     final layout =

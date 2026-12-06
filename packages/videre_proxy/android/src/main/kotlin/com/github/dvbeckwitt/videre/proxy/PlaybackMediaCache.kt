@@ -102,7 +102,7 @@ object PlaybackMediaCache {
         val networkUri = if (downloaded == null) sourceUri else downloaded.remoteUri
         val identity = values?.let { PlaybackCacheIdentity.parse(it, networkUri, companions) }
         val rendition = downloaded?.let { DownloadedRendition(context.applicationContext, checkNotNull(identity), it) }
-        val admittedRequest = admittedRequest(request, values?.get("adaptiveVod"))
+        val admittedRequest = admittedRequest(request, values?.get("adaptiveVod"), values?.get("networkOnly") == true)
         val gateway = companions?.gateway ?: identity?.gateway
         val admission = ReaderAdmission(identity?.profileKey, gateway, networkSource = downloaded == null)
         val metadata = values?.get("musicSong")
@@ -195,6 +195,7 @@ object PlaybackMediaCache {
     internal fun warmMusicOpening(uri: String, values: Map<*, *>, upstream: DataSource.Factory,
                                   cacheOnly: Boolean = false, checkCurrent: () -> Unit = {}): String {
         checkCurrent()
+        if (values["networkOnly"] == true) return "unavailable"
         val identity = PlaybackCacheIdentity.parse(values, uri)
         if (!identity.knownMediaResource(uri)) return "unavailable"
         val key = identity.key(uri) ?: return "unavailable"
@@ -336,9 +337,12 @@ object PlaybackMediaCache {
     // Missing live classification is not evidence of immutable segments.
     // Only positively identified VOD may cache previously unknown children;
     // other sources retain the earlier exact-representation-only behavior.
-    internal fun admittedRequest(request: PlaybackCacheRequest, adaptiveVod: Any?): PlaybackCacheRequest =
-        if (request == PlaybackCacheRequest.ADAPTIVE_MEDIA && adaptiveVod != true)
-            PlaybackCacheRequest.ADAPTIVE_UNTYPED else request
+    internal fun admittedRequest(request: PlaybackCacheRequest, adaptiveVod: Any?,
+                                 networkOnly: Boolean = false): PlaybackCacheRequest = when {
+        networkOnly -> PlaybackCacheRequest.BYPASS
+        request == PlaybackCacheRequest.ADAPTIVE_MEDIA && adaptiveVod != true -> PlaybackCacheRequest.ADAPTIVE_UNTYPED
+        else -> request
+    }
 
     private fun requireLocalAuthorization(context: GatewayContext?, deferKeyLookup: Boolean = false) {
         if (context != null && isNerdVpnOrigin(context.origin)) {

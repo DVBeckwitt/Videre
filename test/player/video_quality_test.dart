@@ -1498,6 +1498,155 @@ void main() {
       }
     });
 
+    group('ChocolateMoo selected companion track manifest', () {
+      const origin = 'https://eu.yt.chocolatemoo53.com';
+      const approved = 'https://media.example';
+      const unapproved = 'https://unapproved.example';
+      const audio = '$approved/videoplayback?sig=a%2Fb&part=1&part=2';
+      const picture = '$approved/videoplayback?sig=x%2By&part=2&part=1';
+      const signedManifest = '$approved/manifest.mpd?sig=a%2Fb&part=1&part=2';
+
+      Future<_VideoPlayer> open(List<AdaptiveFormat> formats,
+          {bool grant = true,
+          String? requested = '1',
+          bool live = false,
+          bool progressive = false}) async {
+        mockMediaCompanionTransport();
+        final selector = BackendSelector('PREFS',
+            const [BackendOption('0', 'First'), BackendOption('1', 'Second')],
+            preferenceField: 'current_companion');
+        final preferred = selector.withSelection(
+            const Server(
+                url: origin, customHeaders: {'X-Test-Instance': 'frontend'}),
+            '0');
+        await db.upsertServer(preferred);
+        await db.useServer(preferred);
+        if (grant) {
+          await db.setMediaCompanionOrigin(preferred, approved, enabled: true);
+        }
+        final saved = await db.getCurrentlySelectedServer();
+        await settings.setUseDash(!progressive);
+        service.httpClient.close();
+        service = Service(httpClient: MockClient((request) async {
+          manifestRequests.add(request.url);
+          if (requested != null) {
+            expect(Uri.decodeComponent(request.headers['cookie']!),
+                contains('"current_companion":1'));
+          }
+          return http.Response('', 302,
+              request: request, headers: {'location': signedManifest});
+        }));
+
+        final entry = Video(
+            videoId: 'startup',
+            lengthSeconds: 60,
+            liveNow: live,
+            dashUrl: '$origin$dashPath',
+            formatStreams: progressive
+                ? _video('startup', heights: [360], serverUrl: origin)
+                    .formatStreams
+                : [],
+            adaptiveFormats: formats,
+            backendPlayback: BackendPlayback.manual(saved, requested));
+        final video = await createWatch(entry);
+        await video.playVideo(false);
+        await _flush();
+        return video;
+      }
+
+      test('mounts admitted signed tracks without requesting the generic DASH',
+          () async {
+        final video = await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140'),
+          adaptive('$unapproved/videoplayback?itag=136', '136', height: 720),
+          adaptive('$approved/api/v1/auth/track', '251'),
+        ]);
+
+        expect(manifestRequests, isEmpty);
+        expect(nativeSources.single['uri'], '$origin$dashQuery');
+        expect(nativeSources.single['mediaCompanions']['origins'], [approved]);
+        expect(nativeSources.single['playbackCache']['networkOnly'], isTrue,
+            reason: 'The manual choice must test the new companion directly.');
+        final manifest =
+            video.videoController!.betterPlayerDataSource!.inlineDashManifest;
+        expect(manifest, contains(picture.replaceAll('&', '&amp;')));
+        expect(manifest, contains(audio.replaceAll('&', '&amp;')));
+        expect(manifest, isNot(contains(unapproved)));
+        expect(manifest, isNot(contains('/api/v1/auth/')));
+      });
+
+      test('mounts same-origin tracks without an external companion grant',
+          () async {
+        final video = await open([
+          adaptive('$origin/videoplayback?itag=134', '134', height: 360),
+          adaptive('$origin/videoplayback?itag=140', '140'),
+        ], grant: false);
+
+        expect(manifestRequests, isEmpty);
+        expect(nativeSources.single['mediaCompanions'], isNull);
+        expect(
+            video.videoController!.betterPlayerDataSource!.inlineDashManifest,
+            contains('$origin/videoplayback?itag=140'));
+      });
+
+      for (final caseName in [
+        'incomplete',
+        'unapproved',
+        'automatic',
+        'live'
+      ]) {
+        test('uses generic DASH when the attempt is $caseName', () async {
+          final video = await open([
+            adaptive(picture, '134', height: 360),
+            if (caseName != 'incomplete')
+              adaptive(
+                  caseName == 'unapproved'
+                      ? '$unapproved/videoplayback?itag=140'
+                      : audio,
+                  '140'),
+          ],
+              requested: caseName == 'automatic' ? null : '1',
+              live: caseName == 'live');
+
+          expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
+          expect(sources, [signedManifest]);
+          expect(nativeSources.single['headers'], isEmpty);
+          expect(
+              video.videoController!.betterPlayerDataSource!.inlineDashManifest,
+              isNull);
+        });
+      }
+
+      test('tries the generic manifest once after inline decoder rejection',
+          () async {
+        failedSources.add('$origin$dashQuery');
+        await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140'),
+        ]);
+
+        expect(sources, ['$origin$dashQuery', signedManifest]);
+        expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
+        expect(
+            nativeSources
+                .map((source) => source['playbackCache']['networkOnly']),
+            everyElement(isTrue));
+        expect(player.state.mediaEvent.state, isNot(MediaState.error));
+      });
+
+      test('keeps a preferred progressive rendition ahead of inline DASH',
+          () async {
+        await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140'),
+        ], progressive: true);
+
+        expect(manifestRequests, isEmpty);
+        expect(sources, ['$origin/startup-360.mp4']);
+      });
+    });
+
     for (final outcome in [
       'no signed source',
       'access denied',

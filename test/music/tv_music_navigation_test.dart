@@ -400,6 +400,43 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('TV remote opens the Music Home editor beside Settings',
+      (tester) async {
+    await mount(tester);
+    final edit = find.descendant(
+      of: find.byKey(const ValueKey('tv-home-music-edit')),
+      matching: find.byIcon(Icons.tune_rounded),
+    );
+    final gear = find.descendant(
+      of: find.byKey(const ValueKey('tv-home-settings')),
+      matching: find.byIcon(Icons.settings),
+    );
+
+    expect(edit, findsNothing);
+    await select(tester, modeIcon(HomeContentMode.music));
+    expect(edit, findsOneWidget);
+    expect(tester.getCenter(edit).dy, lessThan(tester.getCenter(gear).dy));
+
+    Focus.of(tester.element(gear)).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(edit)).hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(
+        tester
+            .widget<MusicLayoutEditor>(find.byType(MusicLayoutEditor))
+            .homeOnly,
+        isTrue);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(edit)).hasFocus, isTrue);
+    await select(tester, musicMenuIcon(MusicDestination.search));
+    expect(edit, findsNothing);
+  });
+
   testWidgets('TV remote opens Liked Songs from Music Home', (tester) async {
     await mount(tester);
     await select(tester, modeIcon(HomeContentMode.music));

@@ -6,6 +6,7 @@ import 'gateway_context.dart';
 import 'youtube_privacy.dart';
 
 const maxMediaCompanionOrigins = 8;
+const chocolateMooInstanceUrl = 'https://yt.chocolatemoo53.com';
 final _originPattern = RegExp(r'^https://([a-z0-9.-]+)(?::([0-9]{1,5}))?/?$',
     caseSensitive: false);
 final _dnsLabel = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
@@ -93,6 +94,22 @@ String? mediaCompanionInstanceAddress(Server server) {
   if (origin == null) return null;
   final path = Uri.parse(server.url).path.replaceFirst(RegExp(r'/+$'), '');
   return '$origin$path';
+}
+
+bool hasChocolateMooCompanionSelector(Server server) =>
+    server.backendSelector?.preferenceField == 'current_companion' &&
+    const {
+      chocolateMooInstanceUrl,
+      'https://eu.yt.chocolatemoo53.com',
+    }.contains(mediaCompanionInstanceAddress(server));
+
+/// The explicit companion number used by ChocolateMoo's video metadata API.
+int? selectedChocolateMooCompanion(Server server) {
+  if (!hasChocolateMooCompanionSelector(server)) return null;
+  final selector = server.backendSelector!;
+  final value = selector.selectedValue(server);
+  if (value == null || selector.labelFor(value) == null) return null;
+  return int.parse(value) + 1;
 }
 
 Set<String> trustedMediaCompanionOrigins(Server server) {

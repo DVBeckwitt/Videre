@@ -20,6 +20,7 @@ import 'package:logging/logging.dart';
 import '../../../notifications/notifications.dart';
 import '../../../player/views/components/mini_player_aware.dart';
 import '../../models/phone_navigation.dart';
+import '../../../music/views/screens/music_layout_editor.dart';
 import '../../../music/views/screens/music_mode.dart';
 import '../components/active_tab_refresh.dart';
 
@@ -182,6 +183,7 @@ class _MainScreenState extends State<MainContentScreen> {
                   onPressed:
                       onSearch ?? () => MusicModeScreen.openSearch(context),
                   icon: const Icon(Icons.search))),
+        const MusicHomeEditButton(),
         IconButton(
             tooltip: locals.settings,
             onPressed: () => openSettings(context),

@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import 'package:clipious/player/models/playback_cache_identity.dart';
+import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/format_stream.dart';
@@ -29,12 +30,15 @@ Map<String, Object?>? _identity({
   Server server = _server,
   String sourceUrl = _url,
   String sessionId = 'session-a',
+  PlaybackCacheCompanionPolicy companionPolicy =
+      PlaybackCacheCompanionPolicy.unchanged,
 }) =>
     playbackCacheIdentity(
         video: video ?? Video(videoId: 'song', adaptiveFormats: [_audio()]),
         server: server,
         sourceUrl: sourceUrl,
-        sessionId: sessionId);
+        sessionId: sessionId,
+        companionPolicy: companionPolicy);
 
 Map<String, Object?> _resource(Map<String, Object?> payload, String url) =>
     (payload['resources'] as List<Map<String, Object?>>)
@@ -91,6 +95,91 @@ void main() {
     expect(next['key'], old['key']);
     expect(next['url'], fresh);
     expect(next['key'], isNot(contains('sig')));
+  });
+
+  group('ChocolateMoo playback companion cache policy', () {
+    const origin = 'https://eu.yt.chocolatemoo53.com';
+    const originalUrl = '$origin/videoplayback?itag=140&sig=one';
+    const rotatedUrl = '$origin/videoplayback?itag=140&sig=two';
+    final selector = BackendSelector(
+      'PREFS',
+      const [BackendOption('0', 'A'), BackendOption('1', 'B')],
+      preferenceField: 'current_companion',
+    );
+    final frontend = _server.copyWith(url: origin, backendSelector: selector);
+    final first = selector.withSelection(frontend, '0');
+    final second = selector.withSelection(frontend, '1');
+
+    Map<String, Object?>? identity(
+      Server server, {
+      String url = originalUrl,
+      PlaybackCacheCompanionPolicy policy = PlaybackCacheCompanionPolicy.scoped,
+    }) =>
+        _identity(
+          server: server,
+          sourceUrl: url,
+          video: Video(videoId: 'song', adaptiveFormats: [_audio(url: url)]),
+          companionPolicy: policy,
+        );
+
+    test('companion changes cannot reuse legacy or another companion’s bytes',
+        () {
+      final firstResource = _resource(identity(first)!, originalUrl);
+      final rotatedResource =
+          _resource(identity(first, url: rotatedUrl)!, rotatedUrl);
+      final secondResource = _resource(identity(second)!, originalUrl);
+      final legacyResource = _resource(
+        identity(first, policy: PlaybackCacheCompanionPolicy.unchanged)!,
+        originalUrl,
+      );
+      expect(firstResource['persistent'], isTrue);
+      expect(secondResource['persistent'], isTrue);
+      expect(rotatedResource['key'], firstResource['key']);
+      expect(secondResource['key'], isNot(firstResource['key']));
+      expect(firstResource['key'], isNot(legacyResource['key']));
+      expect(secondResource['key'], isNot(legacyResource['key']));
+    });
+
+    test('explicit recovery bypasses cache for companion or automatic routing',
+        () {
+      for (final server in [first, frontend]) {
+        final refreshed =
+            identity(server, policy: PlaybackCacheCompanionPolicy.refresh)!;
+        expect(refreshed, {'networkOnly': true, ...identity(server)!});
+      }
+      expect(
+        identity(frontend),
+        identity(frontend, policy: PlaybackCacheCompanionPolicy.unchanged),
+      );
+      final unrelated = first.copyWith(url: _server.url);
+      expect(
+        identity(unrelated,
+            url: _url, policy: PlaybackCacheCompanionPolicy.refresh),
+        identity(unrelated,
+            url: _url, policy: PlaybackCacheCompanionPolicy.unchanged),
+      );
+    });
+
+    test('network-only attempts do not enroll Music cache entries', () {
+      final format = _audio(url: originalUrl);
+      final video = Video(
+        videoId: 'song',
+        lengthSeconds: 180,
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+        adaptiveFormats: [format],
+      );
+      final refreshed = playbackCacheIdentity(
+        video: video,
+        server: first,
+        sourceUrl: originalUrl,
+        sessionId: 'test-session',
+        progressiveMusicAudio: format,
+        companionPolicy: PlaybackCacheCompanionPolicy.refresh,
+      )!;
+      expect(refreshed['networkOnly'], isTrue);
+      expect(refreshed['musicSong'], isNull);
+      expect(refreshed['musicOpening'], isNull);
+    });
   });
 
   test('representation revisions and language tracks cannot share bytes', () {

@@ -19,6 +19,7 @@ import '../components/local_music_locations.dart';
 import '../components/suspended_music_controls.dart';
 import 'music.dart';
 import 'music_discovery.dart';
+import 'music_layout_editor.dart';
 import 'music_library.dart';
 
 @RoutePage()
@@ -114,7 +115,10 @@ class _MusicShortcutScreenState extends State<MusicShortcutScreen> {
 
   @override
   Widget build(BuildContext context) => MusicModeScreen(
-        appBar: AppBar(title: Text(AppLocalizations.of(context)!.music)),
+        appBar: AppBar(
+          title: Text(AppLocalizations.of(context)!.music),
+          actions: const [MusicHomeEditButton()],
+        ),
         initialDestination: widget.destination,
       );
 }
