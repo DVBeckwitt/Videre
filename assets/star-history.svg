@@ -1,6 +1,6 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="420" height="150" viewBox="0 0 420 150" role="img" aria-labelledby="title description">
-<title id="title">Videre star history — 49 stars</title>
-<desc id="description">Cumulative daily star counts for DVBeckwitt/Videre, from GitHub aggregate star history, fetched 2026-12-05 UTC. Daily buckets use GitHub boundaries. Historical totals before removed stars are not preserved.</desc>
+<title id="title">Videre star history — 50 stars</title>
+<desc id="description">Cumulative daily star counts for DVBeckwitt/Videre, from GitHub aggregate star history, fetched 2026-12-06 UTC. Daily buckets use GitHub boundaries. Historical totals before removed stars are not preserved.</desc>
 <style>
 .heading { fill: #242037; } .tick { fill: #5d586f; }
 @media (prefers-color-scheme: dark) { .heading { fill: #f4f1ff; } .tick { fill: #a9a4bc; } }
@@ -8,27 +8,29 @@
 <g font-family="Segoe UI, Helvetica, Arial, sans-serif">
 <g transform="translate(23 -1) scale(.065)"><path d="M112 116 H164 L282 338 L279 371 C269 392 243 392 233 371 Z" fill="#7C3AED"/><path d="M348 116 H400 L279 371 C273 384 261 389 249 386 L224 338 Z" fill="#B69CFF"/><path d="M222 135 Q222 129 228 132 L291 169 Q297 173 291 177 L228 214 Q222 217 222 211 Z" fill="#9B64F4"/></g>
 <text x="55" y="20" class="heading" font-size="15" font-weight="600">Star history</text>
-<text x="410" y="20" class="heading" font-size="15" font-weight="600" text-anchor="end">49 stars</text>
+<text x="410" y="20" class="heading" font-size="15" font-weight="600" text-anchor="end">50 stars</text>
 <line x1="30" y1="124.00" x2="410" y2="124.00" stroke="#827a9c" stroke-opacity=".22"/>
 <text x="24" y="128.00" class="tick" font-size="11" text-anchor="end">0</text>
-<line x1="30" y1="105.80" x2="410" y2="105.80" stroke="#827a9c" stroke-opacity=".22"/>
-<text x="24" y="109.80" class="tick" font-size="11" text-anchor="end">10</text>
-<line x1="30" y1="87.60" x2="410" y2="87.60" stroke="#827a9c" stroke-opacity=".22"/>
-<text x="24" y="91.60" class="tick" font-size="11" text-anchor="end">20</text>
-<line x1="30" y1="69.40" x2="410" y2="69.40" stroke="#827a9c" stroke-opacity=".22"/>
-<text x="24" y="73.40" class="tick" font-size="11" text-anchor="end">30</text>
-<line x1="30" y1="51.20" x2="410" y2="51.20" stroke="#827a9c" stroke-opacity=".22"/>
-<text x="24" y="55.20" class="tick" font-size="11" text-anchor="end">40</text>
+<line x1="30" y1="108.83" x2="410" y2="108.83" stroke="#827a9c" stroke-opacity=".22"/>
+<text x="24" y="112.83" class="tick" font-size="11" text-anchor="end">10</text>
+<line x1="30" y1="93.67" x2="410" y2="93.67" stroke="#827a9c" stroke-opacity=".22"/>
+<text x="24" y="97.67" class="tick" font-size="11" text-anchor="end">20</text>
+<line x1="30" y1="78.50" x2="410" y2="78.50" stroke="#827a9c" stroke-opacity=".22"/>
+<text x="24" y="82.50" class="tick" font-size="11" text-anchor="end">30</text>
+<line x1="30" y1="63.33" x2="410" y2="63.33" stroke="#827a9c" stroke-opacity=".22"/>
+<text x="24" y="67.33" class="tick" font-size="11" text-anchor="end">40</text>
+<line x1="30" y1="48.17" x2="410" y2="48.17" stroke="#827a9c" stroke-opacity=".22"/>
+<text x="24" y="52.17" class="tick" font-size="11" text-anchor="end">50</text>
 <line x1="30" y1="33.00" x2="410" y2="33.00" stroke="#827a9c" stroke-opacity=".22"/>
-<text x="24" y="37.00" class="tick" font-size="11" text-anchor="end">50</text>
+<text x="24" y="37.00" class="tick" font-size="11" text-anchor="end">60</text>
 <text x="30.00" y="142" class="tick" font-size="11" text-anchor="start">Jul 05</text>
-<text x="96.62" y="142" class="tick" font-size="11" text-anchor="middle">Aug 01</text>
-<text x="173.12" y="142" class="tick" font-size="11" text-anchor="middle">Sep 01</text>
-<text x="247.14" y="142" class="tick" font-size="11" text-anchor="middle">Oct 01</text>
-<text x="323.64" y="142" class="tick" font-size="11" text-anchor="middle">Nov 01</text>
-<text x="410.00" y="142" class="tick" font-size="11" text-anchor="end">Dec 05</text>
-<path d="M 30 124 H 57.14 V 120.36 H 123.77 V 118.54 H 126.23 V 116.72 H 145.97 V 114.90 H 180.52 V 113.08 H 185.45 V 111.26 H 195.32 V 109.44 H 224.94 V 107.62 H 227.40 V 105.80 H 264.42 V 103.98 H 279.22 V 102.16 H 281.69 V 100.34 H 286.62 V 96.70 H 298.96 V 94.88 H 301.43 V 85.78 H 306.36 V 80.32 H 308.83 V 76.68 H 311.30 V 67.58 H 316.23 V 63.94 H 318.70 V 60.30 H 321.17 V 56.66 H 323.64 V 53.02 H 328.57 V 51.20 H 338.44 V 49.38 H 358.18 V 47.56 H 363.12 V 45.74 H 370.52 V 43.92 H 372.99 V 42.10 H 375.45 V 40.28 H 395.19 V 38.46 H 402.60 V 36.64 H 405.06 V 34.82 H 410.00 V 34.82 L 410 124 Z" fill="#7c3aed" fill-opacity=".14"/>
-<path d="M 30 124 H 57.14 V 120.36 H 123.77 V 118.54 H 126.23 V 116.72 H 145.97 V 114.90 H 180.52 V 113.08 H 185.45 V 111.26 H 195.32 V 109.44 H 224.94 V 107.62 H 227.40 V 105.80 H 264.42 V 103.98 H 279.22 V 102.16 H 281.69 V 100.34 H 286.62 V 96.70 H 298.96 V 94.88 H 301.43 V 85.78 H 306.36 V 80.32 H 308.83 V 76.68 H 311.30 V 67.58 H 316.23 V 63.94 H 318.70 V 60.30 H 321.17 V 56.66 H 323.64 V 53.02 H 328.57 V 51.20 H 338.44 V 49.38 H 358.18 V 47.56 H 363.12 V 45.74 H 370.52 V 43.92 H 372.99 V 42.10 H 375.45 V 40.28 H 395.19 V 38.46 H 402.60 V 36.64 H 405.06 V 34.82 H 410.00 V 34.82" fill="none" stroke="#9b64f4" stroke-width="2" stroke-linejoin="round"/>
-<circle cx="410" cy="34.82" r="3" fill="#9b64f4"/>
+<text x="96.19" y="142" class="tick" font-size="11" text-anchor="middle">Aug 01</text>
+<text x="172.19" y="142" class="tick" font-size="11" text-anchor="middle">Sep 01</text>
+<text x="245.74" y="142" class="tick" font-size="11" text-anchor="middle">Oct 01</text>
+<text x="321.74" y="142" class="tick" font-size="11" text-anchor="middle">Nov 01</text>
+<text x="410.00" y="142" class="tick" font-size="11" text-anchor="end">Dec 06</text>
+<path d="M 30 124 H 56.97 V 120.97 H 123.16 V 119.45 H 125.61 V 117.93 H 145.23 V 116.42 H 179.55 V 114.90 H 184.45 V 113.38 H 194.26 V 111.87 H 223.68 V 110.35 H 226.13 V 108.83 H 262.90 V 107.32 H 277.61 V 105.80 H 280.06 V 104.28 H 284.97 V 101.25 H 297.23 V 99.73 H 299.68 V 92.15 H 304.58 V 87.60 H 307.03 V 84.57 H 309.48 V 76.98 H 314.39 V 73.95 H 316.84 V 70.92 H 319.29 V 67.88 H 321.74 V 64.85 H 326.65 V 63.33 H 336.45 V 61.82 H 356.06 V 60.30 H 360.97 V 58.78 H 368.32 V 57.27 H 370.77 V 55.75 H 373.23 V 54.23 H 392.84 V 52.72 H 400.19 V 51.20 H 402.65 V 49.68 H 405.10 V 48.17 H 410.00 V 48.17 L 410 124 Z" fill="#7c3aed" fill-opacity=".14"/>
+<path d="M 30 124 H 56.97 V 120.97 H 123.16 V 119.45 H 125.61 V 117.93 H 145.23 V 116.42 H 179.55 V 114.90 H 184.45 V 113.38 H 194.26 V 111.87 H 223.68 V 110.35 H 226.13 V 108.83 H 262.90 V 107.32 H 277.61 V 105.80 H 280.06 V 104.28 H 284.97 V 101.25 H 297.23 V 99.73 H 299.68 V 92.15 H 304.58 V 87.60 H 307.03 V 84.57 H 309.48 V 76.98 H 314.39 V 73.95 H 316.84 V 70.92 H 319.29 V 67.88 H 321.74 V 64.85 H 326.65 V 63.33 H 336.45 V 61.82 H 356.06 V 60.30 H 360.97 V 58.78 H 368.32 V 57.27 H 370.77 V 55.75 H 373.23 V 54.23 H 392.84 V 52.72 H 400.19 V 51.20 H 402.65 V 49.68 H 405.10 V 48.17 H 410.00 V 48.17" fill="none" stroke="#9b64f4" stroke-width="2" stroke-linejoin="round"/>
+<circle cx="410" cy="48.17" r="3" fill="#9b64f4"/>
 </g>
 </svg>
