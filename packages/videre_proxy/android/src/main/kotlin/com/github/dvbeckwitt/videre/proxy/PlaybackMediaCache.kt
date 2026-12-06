@@ -157,7 +157,8 @@ object PlaybackMediaCache {
             if (!enabled) return@synchronized emptyList()
             val current = cacheLocked()
             val prefix = "p:${owner.profileKey}:"
-            current.keys.asSequence().filter { it.startsWith(prefix) }
+            current.keys.asSequence().filter { it.startsWith(prefix) &&
+                (values["currentRangesOnly"] != true || PlaybackCacheOwner.usesGuardedRanges(it)) }
                 .sortedWith(compareBy<String> { !PlaybackCacheOwner.usesGuardedRanges(it) }.thenBy { it })
                 .mapNotNull { CachedMusicSong.complete(current, owner, it) }
                 .distinctBy { it.selection.contentId }.map(CachedMusicSong::toMap).toList()

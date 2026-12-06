@@ -17,6 +17,7 @@ import '../../../utils/models/paginated_list.dart';
 import '../../../videos/models/db/history_video_cache.dart';
 import '../../../videos/views/components/history.dart';
 import '../../../videos/views/components/video_list.dart';
+import '../../views/components/active_tab_refresh.dart';
 import '../../views/components/home.dart';
 
 part 'home_layout.g.dart';
@@ -154,20 +155,7 @@ enum HomeDataSource {
               })),
       (HomeDataSource.searchHistory) => SizedBox(
           height: small ? 40 : null,
-          child: ListView(
-            primary: nestedScroll ? true : null,
-            scrollDirection: small ? Axis.horizontal : Axis.vertical,
-            children: db
-                .getSearchHistory()
-                .map((e) => Padding(
-                      padding: EdgeInsets.symmetric(
-                          vertical: 8, horizontal: small ? 8 : 0),
-                      child: FilledButton.tonal(
-                          onPressed: () => HomeView.openSearch(context, e),
-                          child: Text(e)),
-                    ))
-                .toList(),
-          )),
+          child: _SearchHistoryList(small: small, nestedScroll: nestedScroll)),
       (HomeDataSource.history) => SizedBox(
           height: compactHeight,
           child: small
@@ -190,6 +178,50 @@ enum HomeDataSource {
         small ? const SizedBox.shrink() : const HomeView(),
       (_) => const SizedBox.shrink()
     };
+  }
+}
+
+class _SearchHistoryList extends StatefulWidget {
+  final bool small;
+  final bool nestedScroll;
+
+  const _SearchHistoryList({required this.small, required this.nestedScroll});
+
+  @override
+  State<_SearchHistoryList> createState() => _SearchHistoryListState();
+}
+
+class _SearchHistoryListState extends State<_SearchHistoryList> {
+  final _scroll = ScrollController();
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ActiveTabRefresh(
+      scrollController: widget.small || widget.nestedScroll ? null : _scroll,
+      onRefresh: () => setState(() {}),
+      child: ListView(
+        controller: widget.nestedScroll ? null : _scroll,
+        primary: widget.nestedScroll ? true : null,
+        scrollDirection: widget.small ? Axis.horizontal : Axis.vertical,
+        children: [
+          for (final entry in db.getSearchHistory())
+            Padding(
+              padding: EdgeInsets.symmetric(
+                  vertical: 8, horizontal: widget.small ? 8 : 0),
+              child: FilledButton.tonal(
+                onPressed: () => HomeView.openSearch(context, entry),
+                child: Text(entry),
+              ),
+            ),
+        ],
+      ),
+    );
   }
 }
 

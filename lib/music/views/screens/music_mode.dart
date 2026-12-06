@@ -34,6 +34,14 @@ class MainMusicTab extends StatelessWidget {
     }
   }
 
+  static void refreshActiveDestination(TabsRouter tabs) {
+    if (tabs.current.name == MainMusicRoute.name) {
+      GlobalObjectKey<_MusicModeScreenState>(tabs)
+          .currentState
+          ?._refreshActiveDestination();
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
     final tabs = AutoTabsRouter.of(context, watch: true);
@@ -111,6 +119,12 @@ class _MusicShortcutScreenState extends State<MusicShortcutScreen> {
       );
 }
 
+class MusicTabRefreshController {
+  _MusicModeScreenState? _screen;
+
+  void refreshActiveDestination() => _screen?._refreshActiveDestination();
+}
+
 class MusicModeScreen extends StatefulWidget {
   static void openSearch(BuildContext context) =>
       context.findAncestorStateOfType<_MusicModeScreenState>()?._openSearch();
@@ -120,6 +134,7 @@ class MusicModeScreen extends StatefulWidget {
   final Widget? mainNavigationRail;
   final bool inMainPager;
   final MusicDestination initialDestination;
+  final MusicTabRefreshController? refreshController;
 
   const MusicModeScreen({
     super.key,
@@ -128,6 +143,7 @@ class MusicModeScreen extends StatefulWidget {
     this.mainNavigationRail,
     this.inMainPager = false,
     this.initialDestination = MusicDestination.home,
+    this.refreshController,
   });
 
   @override
@@ -138,6 +154,8 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
   late List<MusicDestination> _order;
   late final PageController _pages;
   final _storage = PageStorageBucket();
+  final _home = GlobalKey<MusicHomePageState>();
+  final _library = GlobalKey<MusicLibraryPageState>();
   final _search = GlobalKey<MusicScreenState>();
   final _retained = {
     for (final destination in MusicDestination.values)
@@ -149,6 +167,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
   @override
   void initState() {
     super.initState();
+    widget.refreshController?._screen = this;
     _page = widget.initialDestination;
     _order = context.read<SettingsCubit>().state.musicLayout.destinations;
     _pages =
@@ -171,14 +190,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
   void _select(MusicDestination page) {
     if (_pages.positions.length != 1) return;
     if (page == _page && !_pages.position.isScrollingNotifier.value) {
-      final player = context.read<PlayerCubit?>()?.state;
-      final covered = player != null &&
-          (player.isPip || !player.isHidden && !player.isMini);
-      if (!covered &&
-          TickerMode.of(context) &&
-          ModalRoute.isCurrentOf(context) != false) {
-        _retained[page]?.currentState?.scrollToTop();
-      }
+      _refreshActiveDestination();
       return;
     }
     if (page == MusicDestination.search) {
@@ -186,6 +198,28 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
     } else {
       _show(page);
     }
+  }
+
+  void _refreshActiveDestination() {
+    if (!context.read<SettingsCubit>().state.refreshOnActiveTabTap ||
+        _pages.positions.length != 1 ||
+        _pages.position.isScrollingNotifier.value ||
+        !TickerMode.of(context) ||
+        ModalRoute.isCurrentOf(context) == false) {
+      return;
+    }
+    final player = context.read<PlayerCubit?>()?.state;
+    if (player != null &&
+        (player.isPip || !player.isHidden && !player.isMini)) {
+      return;
+    }
+    _retained[_page]?.currentState?.scrollToTop();
+    final refresh = switch (_page) {
+      MusicDestination.home => _home.currentState?.refresh(),
+      MusicDestination.library => _library.currentState?.refresh(),
+      MusicDestination.search => _search.currentState?.refreshSearch(),
+    };
+    if (refresh != null) unawaited(refresh);
   }
 
   Future<void> _show(MusicDestination page, {bool focusSearch = false}) async {
@@ -224,7 +258,21 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
   }
 
   @override
+  void didUpdateWidget(MusicModeScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.refreshController != widget.refreshController) {
+      if (identical(oldWidget.refreshController?._screen, this)) {
+        oldWidget.refreshController?._screen = null;
+      }
+      widget.refreshController?._screen = this;
+    }
+  }
+
+  @override
   void dispose() {
+    if (identical(widget.refreshController?._screen, this)) {
+      widget.refreshController?._screen = null;
+    }
     _pages.dispose();
     super.dispose();
   }
@@ -363,6 +411,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                                 active: destination == _page,
                                 child: switch (destination) {
                                   MusicDestination.home => MusicHomePage(
+                                      key: _home,
                                       showSearchShortcut: false,
                                       onSearch: () =>
                                           _show(MusicDestination.search),
@@ -371,7 +420,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                                   MusicDestination.search =>
                                     MusicScreen(key: _search, embedded: true),
                                   MusicDestination.library =>
-                                    const MusicLibraryPage(),
+                                    MusicLibraryPage(key: _library),
                                 },
                               ),
                           ],

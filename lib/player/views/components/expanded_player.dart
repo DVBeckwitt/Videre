@@ -24,11 +24,15 @@ import 'minimize_on_swipe_down.dart';
 class ExpandedPlayer extends StatefulWidget {
   final FlowWatchLayout watchLayout;
   final FlowWatchPanelPresenter? onOpenPanel;
+  final FlowWatchPanelPresenter? onOpenNotes;
+  final VoidCallback? onCloseNotes;
 
   const ExpandedPlayer({
     super.key,
     this.watchLayout = FlowWatchLayout.compact,
     this.onOpenPanel,
+    this.onOpenNotes,
+    this.onCloseNotes,
   });
 
   @override
@@ -121,6 +125,8 @@ class _ExpandedPlayerState extends State<ExpandedPlayer> {
                   showRelated: !wide,
                   relatedGrid: widget.watchLayout == FlowWatchLayout.medium,
                   onOpenPanel: widget.onOpenPanel,
+                  onOpenNotes: widget.onOpenNotes,
+                  onCloseNotes: widget.onCloseNotes,
                 ),
               ),
             ),

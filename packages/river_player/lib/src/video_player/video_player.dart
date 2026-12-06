@@ -39,6 +39,8 @@ class VideoPlayerValue {
     this.pitch = 1.0,
     this.errorDescription,
     this.backendRetryable = false,
+    this.instanceRetryable = false,
+    this.instanceRetryDisallowed = false,
     this.mediaOriginBlocked = false,
     this.nerdVpnRateLimited = false,
     this.isPip = false,
@@ -96,6 +98,12 @@ class VideoPlayerValue {
   /// failure. Unknown errors and unsupported platforms default to false.
   final bool backendRetryable;
 
+  /// Whether an eligible alternate instance may provide a working stream.
+  final bool instanceRetryable;
+
+  /// Whether an explicit transport refusal prevents trying another instance.
+  final bool instanceRetryDisallowed;
+
   /// Whether a media redirect or child request left the selected origin.
   final bool mediaOriginBlocked;
 
@@ -147,6 +155,8 @@ class VideoPlayerValue {
     double? volume,
     String? errorDescription,
     bool? backendRetryable,
+    bool? instanceRetryable,
+    bool? instanceRetryDisallowed,
     bool? mediaOriginBlocked,
     bool? nerdVpnRateLimited,
     double? speed,
@@ -168,6 +178,9 @@ class VideoPlayerValue {
       pitch: pitch ?? this.pitch,
       errorDescription: errorDescription ?? this.errorDescription,
       backendRetryable: backendRetryable ?? this.backendRetryable,
+      instanceRetryable: instanceRetryable ?? this.instanceRetryable,
+      instanceRetryDisallowed:
+          instanceRetryDisallowed ?? this.instanceRetryDisallowed,
       mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
       nerdVpnRateLimited: nerdVpnRateLimited ?? this.nerdVpnRateLimited,
       isPip: isPip ?? this.isPip,
@@ -320,6 +333,10 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
           errorDescription: e.message,
           backendRetryable:
               details is Map && details['backendRetryable'] == true,
+          instanceRetryable:
+              details is Map && details['instanceRetryable'] == true,
+          instanceRetryDisallowed:
+              details is Map && details['instanceRetryDisallowed'] == true,
           mediaOriginBlocked:
               details is Map && details['mediaOriginBlocked'] == true,
           nerdVpnRateLimited:
@@ -329,6 +346,8 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
         value = value.copyWith(
           errorDescription: object.toString(),
           backendRetryable: false,
+          instanceRetryable: false,
+          instanceRetryDisallowed: false,
           mediaOriginBlocked: false,
           nerdVpnRateLimited: false,
         );
@@ -658,7 +677,10 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   ///
   /// If [moment] is outside of the video's full range it will be automatically
   /// and silently clamped.
-  Future<void> seekTo(Duration? position) async {
+  /// With [previewKeyframe], supported decoders can display a nearby frame
+  /// sooner. Follow the previews with an ordinary seek to settle precisely.
+  Future<void> seekTo(Duration? position,
+      {bool previewKeyframe = false}) async {
     final duration = value.duration;
     if (_isDisposed ||
         position == null ||
@@ -669,8 +691,9 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     final sourceGeneration = _sourceGeneration;
     final seekRevision = ++_seekRevision;
     _timer?.cancel();
-    final shouldReplay = value.position.inMilliseconds >= duration.inMilliseconds &&
-        position.inMilliseconds == 0;
+    final shouldReplay =
+        value.position.inMilliseconds >= duration.inMilliseconds &&
+            position.inMilliseconds == 0;
     final playPauseGeneration = _playPauseGeneration;
 
     Duration positionToSeek = position;
@@ -681,7 +704,11 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     }
     _seekPosition = positionToSeek;
 
-    await _videoPlayerPlatform.seekTo(_textureId, positionToSeek);
+    if (previewKeyframe) {
+      await _videoPlayerPlatform.seekToPreviewFrame(_textureId, positionToSeek);
+    } else {
+      await _videoPlayerPlatform.seekTo(_textureId, positionToSeek);
+    }
     // A source change or newer seek owns the current position and play intent.
     // The previous native request may finish after either has been replaced.
     if (_isDisposed ||

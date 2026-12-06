@@ -16,11 +16,14 @@ internal class PlaybackCacheOwner private constructor(
 
     fun scope(contentId: String) = scopedDigest("1", contentId)
 
-    fun legacyPersistentKey(contentId: String, rendition: String) =
-        "p:$profileKey:${scope(contentId)}:$rendition"
+    // Earlier writers could accept a redirected slice as the complete recording.
+    // Keep their keys available only to explicitly selected offline renditions.
+    fun offlineKeys(contentId: String, rendition: String): List<String> {
+        val prefix = "p:$profileKey:${scope(contentId)}"
+        return listOf(persistentKey(contentId, rendition), "$prefix:r3:$rendition", "$prefix:r2:$rendition",
+            "$prefix:$rendition")
+    }
 
-    // Old byte ranges may have been written before the HTTP range guard existed.
-    // Keep the public rendition digest stable for saved, cache-only selections.
     fun persistentKey(contentId: String, rendition: String) =
         "p:$profileKey:${scope(contentId)}:$GUARDED_RANGES:$rendition"
 
@@ -30,7 +33,7 @@ internal class PlaybackCacheOwner private constructor(
     )
 
     companion object {
-        private const val GUARDED_RANGES = "r2"
+        private const val GUARDED_RANGES = "r4"
         fun usesGuardedRanges(key: String) = ":$GUARDED_RANGES:" in key
 
         fun parse(values: Map<*, *>): PlaybackCacheOwner {

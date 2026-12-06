@@ -3,11 +3,13 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/settings/models/search_history_control.dart';
 import 'package:clipious/settings/models/settings_search_entry.dart';
 import 'package:clipious/settings/views/components/community_filter_choice.dart';
+import 'package:clipious/settings/views/screens/browsing.dart';
 import 'package:clipious/settings/views/screens/community_filter_settings.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/settings/views/screens/network_proxy.dart';
 import 'package:clipious/settings/views/screens/search_history_settings.dart';
 import 'package:clipious/settings/views/screens/sponsor_block_settings.dart';
+import 'package:clipious/settings/views/screens/video_left_hold.dart';
 import 'package:clipious/settings/views/tv/screens/search_history_settings.dart';
 import 'package:clipious/settings/views/tv/screens/sponsor_block_settings.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
@@ -17,6 +19,43 @@ List<SettingsSearchEntry> generalSettingsSearchEntries(
   required bool television,
 }) {
   return [
+    if (!television)
+      SettingsSearchEntry(
+        id: 'refresh-on-active-tab-tap',
+        title: locals.refreshOnActiveTabTap,
+        category: locals.browsing,
+        description: locals.refreshOnActiveTabTapDescription,
+        keywords: [locals.homeTabs],
+        destination: (_, focusNode) =>
+            BrowsingSettingsScreen.focused(focusNode),
+      ),
+    if (!television)
+      SettingsSearchEntry(
+        id: 'show-subscription-groups',
+        title: locals.showSubscriptionGroups,
+        category: locals.browsing,
+        description: locals.showSubscriptionGroupsDescription,
+        keywords: [
+          locals.subscriptionGroupsManage,
+          locals.hideSubscriptionGroups
+        ],
+        destination: (_, focusNode) =>
+            BrowsingSettingsScreen.subscriptionGroups(focusNode),
+      ),
+    if (!television)
+      SettingsSearchEntry(
+        id: 'video-left-hold',
+        title: locals.videoLeftHold,
+        category: locals.videoPlayer,
+        description: locals.videoLeftHoldDescription,
+        keywords: [
+          locals.seeking,
+          locals.videoRewindHoldIndicator('2'),
+          locals.videoLeftHoldFastForward,
+        ],
+        destination: (_, focusNode) =>
+            VideoLeftHoldSettingsScreen(focusNode: focusNode),
+      ),
     SettingsSearchEntry(
       id: 'instances',
       title: locals.instances,

@@ -29,6 +29,21 @@ class PlaybackCacheIdentityTest {
         PlaybackCacheIdentity.parse(values, source)
 
     @Test
+    fun `historical spans are only available to explicit offline selections`() {
+        val identity = identity()
+        val owner = identity.owner
+        val rendition = PlaybackCacheIdentity.digest(checkNotNull(identity.persistentRepresentation(media)))
+        val prefix = "p:${owner.profileKey}:${owner.scope(identity.contentId)}"
+        val previous = listOf("$prefix:r3:$rendition", "$prefix:r2:$rendition", "$prefix:$rendition")
+        val selected = values() + mapOf("rendition" to rendition)
+        val streamed = checkNotNull(identity.key(media))
+        assertFalse(streamed in previous)
+        assertEquals(listOf(streamed) + previous, CachedMusicSelection.parse(selected).cacheKeys)
+        assertEquals(listOf(streamed), CachedMusicSelection.parse(selected + ("currentRangesOnly" to true)).cacheKeys)
+        assertFalse(previous.any { PlaybackCacheOwner.usesGuardedRanges(it) })
+    }
+
+    @Test
     fun `signed URL refresh keeps persistent bytes while changing transient routes`() {
         val fresh = "$origin/videoplayback?itag=140&sig=new-secret"
         val first = identity()

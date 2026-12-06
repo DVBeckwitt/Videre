@@ -1099,7 +1099,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     }
     if (stalled) {
       _beginPlaybackRecovery(current, const _AudioPlaybackStall(),
-          resumeAt: sample.position);
+          stalledAt: sample);
     }
   }
 
@@ -1338,7 +1338,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   }
 
   void _beginPlaybackRecovery(AudioPlayer current, Object error,
-      {Duration? resumeAt}) {
+      {NativePlaybackProgress? stalledAt}) {
     if (_loadingGeneration != null || _terminalErrorSent || isClosed) return;
     final generation = _playbackGeneration;
     final parentGeneration = player.backendPlaybackGeneration;
@@ -1350,8 +1350,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     unawaited(() async {
       // Error callbacks may arrive while the Dart animation still extrapolates
       // progress. Prefer the native playhead; never use a seek target as proof.
-      final initialPosition = resumeAt ?? current.position;
-      final sample = resumeAt == null
+      final initialPosition = stalledAt?.position ?? current.position;
+      final sample = stalledAt == null
           ? await _nativeProgress(current).timeout(const Duration(seconds: 3),
               onTimeout: () => (revision: sourceRevision, sample: null))
           : null;
@@ -1365,15 +1365,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               sample?.sample?.seekPending == false
           ? sample?.sample?.position
           : null;
-      final loaded = await _loadAudioSource(current, generation,
+      await _loadAudioSource(current, generation,
           offline: false,
-          startAt: resumeAt ?? measured ?? initialPosition,
+          startAt: measured ?? initialPosition,
+          stalledAt: stalledAt,
           firstError: error,
           preserveCrossfade: true,
           allowStreamRefresh: true);
-      if (loaded && !isClosed && generation == _playbackGeneration) {
-        super.playVideo(false);
-      }
     }());
   }
 
@@ -1571,7 +1569,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           _pendingSeek = null;
           seek(pending);
         }
-        if (_wantsToPlay && !current.playing) play();
+        if (_wantsToPlay &&
+            !current.playing &&
+            _completedSourceRevision != previousRevision) {
+          play();
+        }
       }
       return false;
     } finally {
@@ -1644,6 +1646,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   Future<bool> _loadAudioSource(AudioPlayer current, int generation,
       {required bool offline,
       required Duration? startAt,
+      NativePlaybackProgress? stalledAt,
       BackendPlayback? selectionRoute,
       String? requestedWatchTrack,
       _StandbyAudio? standby,
@@ -1666,6 +1669,17 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         !player.state.isHidden &&
         !player.state.isClosing;
     var captureCurrentPosition = selectionRoute != null && startAt == null;
+    final selectingAfterEof = captureCurrentPosition &&
+        _completedSourceRevision == _sourceLoadRevision &&
+        _seekAwayFromEofRevision != _sourceLoadRevision;
+    if (selectingAfterEof) {
+      // Choosing a rendition after completion is not a Play command.
+      _wantsToPlay = false;
+    }
+    var awaitingOutgoingSource = stalledAt != null ||
+        captureCurrentPosition &&
+            _sourceAdmitted &&
+            current.processingState != ProcessingState.completed;
     // A rendition can disappear or fail to decode after native ready. Re-admit
     // only still-untried renditions before considering a different upload.
     Set<Uri>? remainingAfterError = firstError is PlayerException &&
@@ -1694,6 +1708,25 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         (offline
             ? identical(state.offlineVideo, offlineVideo)
             : identical(state.video, video));
+
+    bool finishOutgoingSource({bool nativeCompleted = false}) {
+      if (!awaitingOutgoingSource || _pendingSeek != null) return false;
+      final completed = current.processingState == ProcessingState.completed;
+      if (!completed && !nativeCompleted) return false;
+      // Let the outgoing decoder finish rather than mounting a replacement
+      // at EOF. Its completion event may have already arrived during loading.
+      if (_backendMetadataGeneration == generation) {
+        _backendMetadataGeneration = null;
+      }
+      _loadingGeneration = null;
+      emit(state.copyWith(loading: false, error: null));
+      if (completed) {
+        onStateStreamChange(
+            PlayerState(current.playing, ProcessingState.completed));
+      }
+      return true;
+    }
+
     void checkFallbackRoute() {
       final connection = (instanceFallback ?? video)?.playbackConnection;
       final route = connection?.isInstanceFallback == true ||
@@ -1747,7 +1780,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 // the existing, separately bounded alternate-backend policy.
               }
             }
-            if (!active()) return false;
+            if (!active() || finishOutgoingSource()) return false;
             if (next == null && source.backendPlayback != null) {
               next = await service.retryVideoBackend(source, isCurrent: active,
                   onRetry: (request) {
@@ -1781,7 +1814,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               _backendMetadataGeneration = null;
             }
           }
-          if (!active()) return false;
+          if (!active() || finishOutgoingSource()) return false;
           if (next != null) {
             next = next.preservingMusicMetadataFrom(source);
             video = next;
@@ -1852,7 +1885,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 verifyPinnedCompletion: !continueOverlap,
                 onBlockedMediaOrigin: () => blockedMediaOrigin = true,
               );
-          if (!active() || plan == null) return false;
+          if (!active() || finishOutgoingSource() || plan == null) {
+            return false;
+          }
           final preparedIndex = manual?.sourceIndex ?? 0;
           final prepared = warmPlan != null &&
               current.playbackEvent.errorCode == null &&
@@ -1931,15 +1966,43 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               if (current.playing && !continuing) await current.pause();
               if (!active()) return false;
               await _setMusicGain(current, sources[index]);
-              if (!active()) return false;
+              if (!active() || finishOutgoingSource()) return false;
               // Keep the outgoing source's level until it stops, then apply
               // the new level before a recycled decoder can play again.
               _transition.primaryIsMusic = _selectedSourceIsMusic;
               _transition.applyStartVolume();
               if (captureCurrentPosition) {
-                startAt = current.position;
+                startAt = selectingAfterEof && _wantsToPlay
+                    ? Duration.zero
+                    : current.position;
                 captureCurrentPosition = false;
               }
+              // The old stream can resume while its replacement is fetching
+              // metadata. Read its paused playhead before replacing it.
+              final stall = stalledAt;
+              if (stall != null && _pendingSeek == null) {
+                final finalSample = await current
+                    .getNativePlaybackProgress()
+                    .timeout(const Duration(milliseconds: 350),
+                        onTimeout: () => null)
+                    .catchError((Object _) => null);
+                if (!active() || finishOutgoingSource()) return false;
+                if (finalSample != null &&
+                    finalSample.sourceRevision == stall.sourceRevision &&
+                    !finalSample.seekPending &&
+                    !finalSample.hasError) {
+                  if (finishOutgoingSource(
+                      nativeCompleted: finalSample.processingState ==
+                          ProcessingState.completed)) {
+                    return false;
+                  }
+                  if (finalSample.position > stall.position) {
+                    startAt = finalSample.position;
+                  }
+                }
+              }
+              awaitingOutgoingSource = false;
+              stalledAt = null;
               final previousRevision = _sourceLoadRevision++;
               if (preserveCrossfade) {
                 _transition.primarySourceReloaded(previousRevision);
@@ -2195,7 +2258,20 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 video, menuRoute, qualities, effective, streamingQuality);
           }
           final interrupted = _focusInterrupted || player.playbackInterrupted;
-          if (_wantsToPlay && player.shouldStartPlayback && !interrupted) {
+          final endedOnAdmission =
+              current.processingState == ProcessingState.completed;
+          if (endedOnAdmission) {
+            // An initial or deferred seek can open directly at EOF. Rewinding
+            // is reserved for a later Play command, not source admission.
+            _resumeAfterFocus = false;
+            _deferredFocusResume = false;
+            if (selectingAfterEof && !_wantsToPlay) {
+              // The preceding rendition already reported this occurrence's EOF.
+              _completedSourceRevision = _sourceLoadRevision;
+            }
+          } else if (_wantsToPlay &&
+              player.shouldStartPlayback &&
+              !interrupted) {
             play();
           } else if (interrupted) {
             // Preserve temporary-focus intent while preventing source setup
@@ -2214,13 +2290,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               player.rememberWatchAudioTrack(video, watchTrackId,
                   explicit: requestedWatchTrack != null);
             }
-            player.reportPlaybackRecoveryReady(video,
-                playing:
-                    _wantsToPlay && player.shouldStartPlayback && !interrupted);
-            player.reportBackendPlaybackReady(
-                video.videoId, video.backendPlayback,
-                playing:
-                    _wantsToPlay && player.shouldStartPlayback && !interrupted);
+            if (!endedOnAdmission) {
+              final playing =
+                  _wantsToPlay && player.shouldStartPlayback && !interrupted;
+              player.reportPlaybackRecoveryReady(video, playing: playing);
+              player.reportBackendPlaybackReady(
+                  video.videoId, video.backendPlayback,
+                  playing: playing);
+            }
           }
           final sourceRevision = _sourceLoadRevision;
           if (queueId != null &&
@@ -2235,6 +2312,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     !_terminalErrorSent &&
                     modeGeneration == player.playbackPositionGeneration &&
                     sourceRevision == _sourceLoadRevision));
+          }
+          if (active()) {
+            if (selectionRoute == null) super.playVideo(offline);
+            if (endedOnAdmission) {
+              onStateStreamChange(
+                  PlayerState(current.playing, ProcessingState.completed));
+            }
           }
           return true;
         } catch (error) {
@@ -2259,6 +2343,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       }
     } catch (error) {
       if (active()) {
+        if (finishOutgoingSource()) return false;
         PlaybackFailureReason? musicFailure;
         final source = video;
         final exhaustedSong = entry != null &&
@@ -2465,16 +2550,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     if (!player.state.hasEditedDownloadTimeline) {
       startAt ??= _resumePosition(videoId, audioLength.inSeconds);
     }
-    final loaded = await _loadAudioSource(current, generation,
+    await _loadAudioSource(current, generation,
         offline: offline,
         startAt: startAt,
         standby: standby,
         selection: selection,
         continueOverlap: ordinaryStart && overlap.continuing,
         resumePausedOverlap: ordinaryStart && overlap.resumeAt != null);
-    if (loaded && !isClosed && generation == _playbackGeneration) {
-      super.playVideo(offline);
-    }
   }
 
   @override

@@ -37,6 +37,7 @@ import 'package:clipious/music/views/components/music_collection_panes.dart';
 import 'package:clipious/music/views/components/music_collection_selection_bar.dart';
 import 'package:clipious/music/views/components/music_collection_sort_menu.dart';
 import 'package:clipious/music/views/components/music_details_dialog.dart';
+import 'package:clipious/music/views/components/music_home_playlists.dart';
 import 'package:clipious/music/views/components/music_download_removal.dart';
 import 'package:clipious/music/views/components/music_download_storage_summary.dart';
 import 'package:clipious/music/views/components/music_duration_label.dart';
@@ -125,13 +126,30 @@ class MusicLibraryPage extends StatefulWidget {
   final PlaylistReference? source;
   final LocalMusicLibrary? deviceLibrary;
 
-  const MusicLibraryPage({super.key, this.source, this.deviceLibrary});
+  final String? _songsProfile;
+
+  const MusicLibraryPage({super.key, this.source, this.deviceLibrary})
+      : _songsProfile = null;
+
+  const MusicLibraryPage._songs(this._songsProfile)
+      : source = null,
+        deviceLibrary = null;
+
+  static Future<void> openSavedSongs(BuildContext context) {
+    final profile = db.profileId;
+    return Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (context) => Scaffold(
+              appBar: AppBar(
+                  title: Text(AppLocalizations.of(context)!.musicSavedSongs)),
+              body: MusicLibraryPage._songs(profile),
+            )));
+  }
 
   @override
-  State<MusicLibraryPage> createState() => _MusicLibraryPageState();
+  State<MusicLibraryPage> createState() => MusicLibraryPageState();
 }
 
-class _MusicLibraryPageState extends State<MusicLibraryPage> {
+class MusicLibraryPageState extends State<MusicLibraryPage> {
   late _LibraryFilter _filter;
   bool _grid = !isTv;
   String? _playlistId;
@@ -183,7 +201,16 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
   void initState() {
     super.initState();
     final saved = context.read<SettingsCubit?>()?.state.musicLayout;
-    _filter = _defaultFilter(_categoryFilters(saved));
+    _filter = widget._songsProfile != null
+        ? _LibraryFilter.songs
+        : _defaultFilter(_categoryFilters(saved));
+  }
+
+  Future<void> refresh() async {
+    setState(() {});
+    if (_filter == _LibraryFilter.onDevice) {
+      await (widget.deviceLibrary ?? LocalMusicLibrary.instance).refresh();
+    }
   }
 
   List<_LibraryFilter> _categoryFilters(MusicLayout? layout) => [
@@ -1582,6 +1609,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                     reference: reference,
                     allowReorder: displayOrder.isSourceOrder,
                   ),
+                MusicHomePlaylistMenu(reference: reference),
                 if (canPin)
                   OutlinedButton.icon(
                     onPressed: () => _setPlaylistPinned(
@@ -3665,11 +3693,17 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
 
   @override
   Widget build(BuildContext context) => MusicScreenPrivacySurface(
-        active: widget.source != null,
+        active: widget.source != null || widget._songsProfile != null,
         child: _buildWithCategories(context),
       );
 
   Widget _buildWithCategories(BuildContext context) {
+    if (widget._songsProfile != null) {
+      if (context.watch<AppCubit>().state.profileId != widget._songsProfile) {
+        return const SizedBox.shrink();
+      }
+      return _buildLibrary(const [], canCustomize: false);
+    }
     if (widget.source != null || context.read<SettingsCubit?>() == null) {
       return _buildLibrary(_categoryFilters(null), canCustomize: false);
     }
@@ -3750,7 +3784,7 @@ class _MusicLibraryPageState extends State<MusicLibraryPage> {
                 builder: (context, _) => Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        if (showLibraryChrome)
+                        if (showLibraryChrome && widget._songsProfile == null)
                           Padding(
                             padding: const EdgeInsetsDirectional.only(
                                 start: 16, end: 6),

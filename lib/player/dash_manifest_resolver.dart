@@ -14,6 +14,7 @@ import '../network/youtube_privacy.dart';
 import '../settings/models/db/server.dart';
 import '../settings/models/errors/invidious_service_error.dart';
 import 'models/backend_playback.dart';
+import 'models/playback_recovery.dart';
 
 class _ManifestConsentWithdrawn implements Exception {
   const _ManifestConsentWithdrawn();
@@ -81,6 +82,10 @@ class DashManifestResolver {
     final retryAfter = _retryAfter(response);
     return InvidiousServiceError('DASH request failed',
         statusCode: response.statusCode,
+        responseWasHtml: response.headers['content-type']
+                ?.toLowerCase()
+                .contains('text/html') ==
+            true,
         retryAfter: retryAfter,
         retryAfterIsInvalid:
             response.headers.containsKey('retry-after') && retryAfter == null);
@@ -313,6 +318,10 @@ class DashManifestResolver {
       if (isBackendRetryable(failure)) {
         onRecoverableHttpFailure?.call(failure);
         if (throwRetryable) throw const BackendPlaybackFailure();
+      } else if (isPlaybackMetadataRetryable(failure)) {
+        // An ordinary 408/500 can use a configured backup. Do not give it the
+        // same-instance backend retry semantics of a gateway outage.
+        onRecoverableHttpFailure?.call(failure);
       }
     }
 

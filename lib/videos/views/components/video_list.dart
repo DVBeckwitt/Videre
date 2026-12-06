@@ -12,10 +12,12 @@ import 'package:clipious/utils/views/components/top_loading.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 
 import '../../../downloads/models/downloaded_video.dart';
+import '../../../home/views/components/active_tab_refresh.dart';
 import '../../../utils/models/paginated_list.dart';
 import 'community_browse.dart';
 import 'compact_video.dart';
 import 'public_feed_status.dart';
+import 'video_thumbnail.dart';
 
 const smallVideoAspectRatio = 0.76;
 const smallVideoViewHeight = 140.0;
@@ -102,7 +104,9 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
               ? 1
               : getGridCount(context);
           final gap = small ? 8.0 : 5.0;
-          return CommunityBrowse<T>(
+          final refresh =
+              state.itemList.hasRefresh() ? cubit.refreshItems : null;
+          final browse = CommunityBrowse<T>(
             items: items,
             match: communityBrowse
                 ? (item) =>
@@ -170,10 +174,9 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                                 padding:
                                     EdgeInsets.only(top: small ? 0.0 : 4.0),
                                 child: RefreshIndicator(
-                                  onRefresh: () async =>
-                                      !small && state.itemList.hasRefresh()
-                                          ? await cubit.refreshItems()
-                                          : Future.delayed(Duration.zero),
+                                  onRefresh: () async {
+                                    if (!small) await refresh?.call();
+                                  },
                                   child: LayoutBuilder(
                                       builder: (context, constraints) {
                                     final cardWidth = (constraints.maxWidth -
@@ -232,7 +235,7 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                                             offlineVideo = v;
                                           }
 
-                                          return VideoListItem(
+                                          final item = VideoListItem(
                                             small: small,
                                             showMetrics: showMetrics,
                                             key: ValueKey(
@@ -254,6 +257,10 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                                             layout: layout,
                                             showChannel: showChannel,
                                           );
+                                          return subscriptionVideoArtwork(
+                                              state.itemList,
+                                              onlineVideo,
+                                              item);
                                         }),
                                         if (canLoadMore && !state.loading)
                                           Center(
@@ -284,6 +291,13 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                 ),
               );
             },
+          );
+          return ActiveTabRefresh(
+            scrollController: !nestedScroll && scrollDirection == Axis.vertical
+                ? cubit.scrollController
+                : null,
+            onRefresh: refresh,
+            child: browse,
           );
         },
       ),

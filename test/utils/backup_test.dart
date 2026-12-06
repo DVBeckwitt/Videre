@@ -975,6 +975,17 @@ void main() {
 
   test('Music layout backup retains category order, visibility and shortcuts',
       () async {
+    final local = PlaylistReference(
+        kind: PlaylistSourceKind.local,
+        playlistId: 'local:mix',
+        profileId: source.profileId,
+        displayTitle: 'My mix');
+    final remote = PlaylistReference(
+        kind: PlaylistSourceKind.account,
+        playlistId: 'IVPprivate',
+        profileId: source.profileId,
+        accountId: 'original-account',
+        origin: 'https://music.example');
     final layout = MusicLayout(
       destinations: [
         MusicDestination.library,
@@ -984,6 +995,12 @@ void main() {
       shortcuts: [],
       libraryCategories: MusicLibraryCategory.values.reversed.toList(),
       hiddenLibraryCategories: {MusicLibraryCategory.channels},
+      homeSections: [
+        MusicHomeSection.playlist(remote),
+        MusicHomeSection.playlist(local),
+        const MusicHomeSection.listenNow(),
+      ],
+      homePins: [remote, local],
     );
     expect(
         UserBackup.validSetting(SettingsValue(
@@ -997,6 +1014,8 @@ void main() {
     await source
         .saveSetting(SettingsValue(musicLayoutSettingName, layout.encode()));
     final exported = await source.exportBackup();
+    expect(exported.encode(), isNot(contains('IVPprivate')));
+    expect(exported.encode(), isNot(contains('original-account')));
     final profile = await target.createProfile('Music layout destination');
     final previous = target.forProfile(target.profileId);
     await target.useProfile(profile.id);
@@ -1004,7 +1023,9 @@ void main() {
         replace: true);
     final restored = MusicLayout.tryDecode(
         target.getSettings(musicLayoutSettingName)?.value);
-    expect(restored, layout);
+    expect(restored, layout.forPortableProfile(profile.id));
+    expect(restored?.homeSections.first.playlistRef?.profileId, profile.id);
+    expect(restored?.homePins.single.displayTitle, 'My mix');
     expect(previous.getSettings(musicLayoutSettingName), isNull);
 
     final invalid = jsonDecode(exported.encode()) as Map<String, dynamic>;

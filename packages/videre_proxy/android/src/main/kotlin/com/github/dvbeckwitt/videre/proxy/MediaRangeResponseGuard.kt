@@ -1,23 +1,30 @@
 package com.github.dvbeckwitt.videre.proxy
 
 import java.io.EOFException
+import java.io.File
 import java.io.IOException
 import java.io.InterruptedIOException
+import java.io.RandomAccessFile
+import java.nio.channels.Channels
 import okhttp3.HttpUrl
 import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
 import okhttp3.ResponseBody
+import okhttp3.ResponseBody.Companion.asResponseBody
 import okio.Buffer
 import okio.ForwardingSource
 import okio.buffer
+import okio.source
 
 /** Distinguishes player loads from API calls for cancellation and byte-range validation. */
 internal object MediaCallScope
 internal object MediaRangeRetry
 
 /** Checks media byte offsets before Media3 forwards the response to the decoder and span cache. */
-internal class MediaRangeResponseGuard : Interceptor {
+internal class MediaRangeResponseGuard(
+    private val createScratchFile: () -> File = { File.createTempFile("videre-media-slice-", ".tmp") },
+) : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = chain.request()
         if (request.method != "GET" || request.tag(MediaCallScope::class.java) == null) {
@@ -44,12 +51,35 @@ internal class MediaRangeResponseGuard : Interceptor {
     private fun validated(request: Request, response: Response): Response? {
         // Media3 handles 416 and other errors itself. With a full 200 it skips to the requested offset.
         if (response.code !in 200..299) return response
-        val originalSlice = standalonePlaybackSlice(request.url)
+        val original = standalonePlaybackSlice(request.url)
+        val originalSlice = original?.bytes
         val destinationUrl = response.request.url
         val headers = response.headers.values("Content-Range")
         val opaqueRedirect = originalSlice != null && destinationUrl != request.url &&
             !isAccountRoute(destinationUrl) && mediaSliceParameters(destinationUrl).isEmpty()
-        val destinationSlice = if (destinationUrl == request.url) originalSlice else standalonePlaybackSlice(destinationUrl)
+        val destination = if (destinationUrl == request.url) original else standalonePlaybackSlice(destinationUrl)
+        val destinationSlice = destination?.bytes
+        // Media3 still addresses the original whole recording when a redirect adds a slice.
+        val redirectedWhole = if (destinationUrl != request.url &&
+            original == null && mediaSliceParameters(request.url).isEmpty()) {
+            val wholePlaybackRoute = isPlaybackRoute(request.url)
+            // A frontend's signed media URL can be opaque and still use
+            // the same explicit range query to select a slice.
+            val redirectedSlice = destination ?: if (wholePlaybackRoute && !isAccountRoute(destinationUrl) &&
+                (headers.isNotEmpty() || hasMediaBody(response))) {
+                parsePlaybackSlice(mediaSliceParameters(destinationUrl, includeContentLength = true))
+            } else null
+            val originalLength = if (wholePlaybackRoute) {
+                recordingLength(mediaSliceParameters(request.url, includeContentLength = true))
+            } else null
+            if (redirectedSlice == null || originalLength == null) redirectedSlice else {
+                if (redirectedSlice.recordingLength != null && originalLength != redirectedSlice.recordingLength) return null
+                val bytes = redirectedSlice.bytes
+                PlaybackSlice(bytes.first..minOf(bytes.last, originalLength - 1), originalLength)
+            }
+        } else null
+        if (original?.recordingLength != null && destination?.recordingLength != null &&
+            original.recordingLength != destination.recordingLength) return null
         val playbackSlice = if (destinationUrl == request.url) originalSlice else {
             if (originalSlice != null && destinationSlice != null) {
                 // Both URLs establish the byte-zero. A redirect can narrow the available
@@ -63,7 +93,18 @@ internal class MediaRangeResponseGuard : Interceptor {
                 originalSlice
             } else null
         }
+        if (playbackSlice?.isEmpty() == true || redirectedWhole?.bytes?.isEmpty() == true) return null
         if (response.code != 206 && headers.isEmpty()) {
+            if (response.code == 200 && redirectedWhole != null) {
+                val body = response.body ?: return null
+                val length = body.contentLength().takeIf { it >= 0 }
+                if (!redirectedWhole.confirmsWholeLength(length)) return null
+                val recordingLength = redirectedWhole.recordingLength
+                if (length == null && recordingLength != null) {
+                    return response.newBuilder().body(boundedBody(body, recordingLength)).build()
+                }
+                return response
+            }
             if (response.code != 200 || playbackSlice == null) return response
             return validateHeaderlessSlice(response, playbackSlice)
         }
@@ -81,7 +122,24 @@ internal class MediaRangeResponseGuard : Interceptor {
         val start = requested?.groupValues?.get(1)?.toLongOrNull()
         val endText = requested?.groupValues?.get(2).orEmpty()
         val end = endText.toLongOrNull()
+        if (redirectedWhole != null) {
+            if (response.code != 206 || start == null) {
+                // A slice described as 0..N in its own coordinates is not the whole
+                // recording. A 200 must also be safe for Media3 to skip from byte zero.
+                if (first != 0L || total != length || !redirectedWhole.confirmsWholeLength(total)) return null
+            } else {
+                val slice = redirectedWhole.bytes
+                val width = slice.last - slice.first
+                // On a nonzero slice, small offsets can name a different part of the
+                // recording. Require evidence that the header uses whole-file offsets.
+                if (slice.first != 0L && last <= width && !redirectedWhole.confirmsWholeLength(total)) return null
+                if (total != null && redirectedWhole.recordingLength != null && total != redirectedWhole.recordingLength) return null
+                if ((end == null || end > last) &&
+                    (total == null || last != total - 1 || !redirectedWhole.confirmsWholeLength(total))) return null
+            }
+        }
         val urlSlice = when {
+            redirectedWhole != null -> null
             ranges.isEmpty() -> playbackSlice ?: requestedUrlSlice(request.url, destinationUrl)
             start != null -> playbackSlice ?: originalSlice?.takeIf {
                 // A signed redirect can omit the slice entirely. Use the original
@@ -143,16 +201,38 @@ internal class MediaRangeResponseGuard : Interceptor {
     }
 
     private fun hasMediaBody(response: Response): Boolean {
-        val type = response.body?.contentType() ?: return "videoplayback" in response.request.url.pathSegments
+        // Signed media endpoints may omit Content-Type even when their path is opaque.
+        val type = response.body?.contentType() ?: return true
         return type.type == "audio" || type.type == "video" ||
-            (type.type == "application" && type.subtype == "octet-stream")
+            (type.type == "application" && type.subtype in setOf("octet-stream", "binary", "x-binary"))
     }
 
-    private fun standalonePlaybackSlice(url: HttpUrl): LongRange? {
-        if ("videoplayback" !in url.pathSegments || isAccountRoute(url)) return null
-        val fields = mediaSliceParameters(url)
-        return if (fields.size == 1) parseUrlSlice(fields["range"]) else null
+    private data class PlaybackSlice(val bytes: LongRange, val recordingLength: Long?) {
+        fun confirmsWholeLength(length: Long?): Boolean = if (recordingLength != null) {
+            length == recordingLength || (length == null && bytes.first == 0L && bytes.last == recordingLength - 1)
+        } else length != null && length > 0 && length - 1 > bytes.last - bytes.first
     }
+
+    private fun standalonePlaybackSlice(url: HttpUrl): PlaybackSlice? {
+        if (!isPlaybackRoute(url)) return null
+        return parsePlaybackSlice(mediaSliceParameters(url, includeContentLength = true))
+    }
+
+    private fun parsePlaybackSlice(fields: Map<String, List<String>>): PlaybackSlice? {
+        if (fields.keys.any { it != "range" && it != "clen" }) return null
+        val range = parseUrlSlice(fields["range"]) ?: return null
+        val length = recordingLength(fields)
+        // A final requested extent can reach past EOF. A whole recording can fit in
+        // that extent but cannot fit in the actual slice that begins at this offset.
+        return PlaybackSlice(if (length == null) range else range.first..minOf(range.last, length - 1), length)
+    }
+
+    private fun isPlaybackRoute(url: HttpUrl): Boolean =
+        "videoplayback" in url.pathSegments && !isAccountRoute(url)
+
+    private fun recordingLength(fields: Map<String, List<String>>): Long? =
+        fields["clen"]?.singleOrNull()?.takeIf { digits.matches(it) }
+            ?.toLongOrNull()?.takeIf { it > 0 }
 
     private fun parseUrlSlice(values: List<String>?): LongRange? {
         val match = values?.singleOrNull()?.let(urlRange::matchEntire) ?: return null
@@ -168,18 +248,94 @@ internal class MediaRangeResponseGuard : Interceptor {
         val maximum = distance + 1
         val length = body.contentLength()
         if (length >= 0) return response.takeIf { length <= maximum }
-        if (maximum > MAX_SLICE_LOOKAHEAD) return response
-        // An ignored URL slice can start at byte zero. Check for an extra byte before handing
-        // any to the decoder. Okio retains the bytes for normal playback, including short tails.
+        // A full response starts at the correct byte for a zero-offset slice. Limit it to
+        // that slice without buffering the recording or rejecting a short final slice.
+        if (slice.first == 0L && maximum > MAX_SLICE_LOOKAHEAD) {
+            return response.newBuilder().body(boundedBody(body, maximum, allowShort = true)).build()
+        }
+        // A later slice must be checked before any bytes reach the decoder or cache.
+        // Even a very large requested slice may return a small final tail.
         return try {
-            response.takeUnless { body.source().request(maximum + 1) }
+            val lookahead = minOf(maximum, MAX_SLICE_LOOKAHEAD)
+            when {
+                !body.source().request(lookahead + 1) -> response
+                maximum == lookahead -> null
+                else -> spoolHeaderlessSlice(response, maximum)
+            }
         } catch (error: IOException) {
             response.close()
             throw error
         }
     }
 
-    private fun boundedBody(body: ResponseBody, length: Long): ResponseBody = object : ResponseBody() {
+    private fun spoolHeaderlessSlice(response: Response, maximum: Long): Response? = response.use {
+        val body = response.body!!
+        val scratch = tryScratchIo(createScratchFile) ?: return null
+        var handle: RandomAccessFile? = null
+        var transferred = false
+        var linked = true
+        try {
+            val file = tryScratchIo { RandomAccessFile(scratch, "rw") } ?: return null
+            handle = file
+            // Reserve free space and cap actual bytes written even for unbounded URL extents.
+            // A larger unproven response gets the ordinary no-cache retry; a proved retry streams.
+            var remaining = minOf(maximum, MAX_SLICE_SPOOL)
+            val directory = checkNotNull(scratch.parentFile)
+            var spaceAllowance = 0L
+            // Android keeps the open descriptor valid. Process death cannot leave media behind.
+            linked = !scratch.delete()
+            val input = body.byteStream()
+            val buffer = ByteArray(16 * 1024)
+            while (true) {
+                val limit = if (remaining < buffer.size) remaining.toInt() + 1 else buffer.size
+                val count = input.read(buffer, 0, limit)
+                if (count == -1) break
+                if (count > remaining) return null
+                if (count > spaceAllowance) {
+                    // Other decoders and apps may consume the space while this body arrives.
+                    spaceAllowance = minOf(1024L * 1024, directory.usableSpace - MIN_FREE_SCRATCH_BYTES)
+                    if (count > spaceAllowance) return null
+                }
+                tryScratchIo { file.write(buffer, 0, count) } ?: return null
+                remaining -= count
+                spaceAllowance -= count
+            }
+            val storedLength = tryScratchIo {
+                file.seek(0)
+                file.length()
+            } ?: return null
+            val source = object : ForwardingSource(Channels.newInputStream(file.channel).source()) {
+                override fun close() {
+                    try {
+                        super.close()
+                    } finally {
+                        if (linked) scratch.delete()
+                    }
+                }
+            }
+            val result = response.newBuilder().body(source.buffer().asResponseBody(body.contentType(), storedLength)).build()
+            transferred = true
+            result
+        } finally {
+            if (!transferred) {
+                try {
+                    tryScratchIo { handle?.close() }
+                } finally {
+                    if (linked) scratch.delete()
+                }
+            }
+        }
+    }
+
+    // A proved retry can stream without scratch space. Leave network read errors
+    // and cancellation with the HTTP client rather than treating them as disk failures.
+    private inline fun <T> tryScratchIo(action: () -> T): T? = try {
+        action()
+    } catch (_: IOException) {
+        null
+    }
+
+    private fun boundedBody(body: ResponseBody, length: Long, allowShort: Boolean = false): ResponseBody = object : ResponseBody() {
         private val bounded = object : ForwardingSource(body.source()) {
             private var remaining = length
 
@@ -187,7 +343,10 @@ internal class MediaRangeResponseGuard : Interceptor {
                 if (byteCount == 0L) return 0L
                 if (remaining == 0L) return -1L
                 val count = super.read(sink, minOf(byteCount, remaining))
-                if (count == -1L) throw EOFException("Media byte range ended early.")
+                if (count == -1L) {
+                    if (allowShort) return -1L
+                    throw EOFException("Media byte range ended early.")
+                }
                 remaining -= count
                 return count
             }
@@ -200,8 +359,11 @@ internal class MediaRangeResponseGuard : Interceptor {
 
     private companion object {
         private const val MAX_SLICE_LOOKAHEAD = 64L * 1024
+        private const val MAX_SLICE_SPOOL = 64L * 1024 * 1024
+        private const val MIN_FREE_SCRATCH_BYTES = 64L * 1024 * 1024
         val requestRange = Regex("""bytes=([0-9]+)-([0-9]*)""", RegexOption.IGNORE_CASE)
         val urlRange = Regex("""([0-9]+)-([0-9]+)""")
+        val digits = Regex("""[0-9]+""")
         val responseRange = Regex("""bytes ([0-9]+)-([0-9]+)/([0-9]+|\*)""", RegexOption.IGNORE_CASE)
     }
 }

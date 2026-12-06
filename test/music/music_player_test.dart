@@ -5022,12 +5022,54 @@ void main() {
 
       await finishLocalCoverReads();
       verifyArtwork('music-player-artwork', Icons.music_note);
+      if (showsLocal) {
+        final decoded = find.byWidgetPredicate(
+            (widget) => widget is RawImage && widget.image != null);
+        for (final seconds in [145, 146]) {
+          await player.seed(
+              player.state.copyWith(position: Duration(seconds: seconds)));
+          // Inspect the tick itself. Settling would hide a one-frame fallback.
+          await tester.pump();
+          for (final key in [
+            'music-player-artwork',
+            'music-player-artwork-background'
+          ]) {
+            expect(
+                find.descendant(
+                    of: find.byKey(ValueKey(key)), matching: decoded),
+                findsOneWidget,
+                reason:
+                    '$key must retain the decoded cover on a position tick');
+          }
+        }
+      }
       expect(queue, findsOneWidget);
       verifyArtwork(queueKey, Icons.music_note);
       await pump(tester,
           child: const ServerScope(server: null, child: MusicMiniPlayer()));
       await finishLocalCoverReads();
       verifyArtwork('music-mini-artwork', Icons.music_note_rounded);
+      if (source == 'pinned download') {
+        // The file pin stays valid when new catalog artwork is saved.
+        final replacement = saved.copyWith(
+            musicMetadata: MusicMetadata(
+                title: 'Song',
+                artist: 'Singer',
+                thumbnails: [
+              ImageObject(
+                  null, 'https://lh3.googleusercontent.com/newcover', 512, 512)
+            ]));
+        await tester.runAsync(() async {
+          final path = (await replacement.songCoverFile)!.path;
+          coverFile = await coverFile!.copy(path);
+          await db.upsertDownload(replacement);
+        });
+        await player.seed(
+            player.state.copyWith(position: const Duration(seconds: 147)));
+        await tester.pump();
+        await finishLocalCoverReads();
+        verifyArtwork('music-mini-artwork', Icons.music_note_rounded);
+      }
       expect(tester.takeException(), isNull);
     });
   }

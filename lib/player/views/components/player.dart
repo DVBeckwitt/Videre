@@ -26,10 +26,12 @@ import 'package:clipious/utils/views/components/conditional_wrap.dart';
 import 'package:clipious/utils/views/components/device_widget.dart';
 import 'package:clipious/videos/views/components/add_to_playlist_button.dart';
 
+import '../../../app/states/app.dart';
 import '../../../utils.dart';
 import '../../../videos/models/video.dart';
 import '../../../videos/views/components/video_share_button.dart';
 import '../../../videos/views/components/watch_notes_button.dart';
+import '../../../videos/views/components/watch_notes_pane.dart';
 
 const double tabletMiniPlayerFraction = 0.25;
 
@@ -55,6 +57,7 @@ class _PlayerState extends State<Player> {
   bool _containsMusicFocus = false;
   int _focusRequest = 0;
   FlowWatchPanel? _watchPanel;
+  ({Object identity, String title, Widget child})? _watchNotes;
   double? _minimizeDrag;
   Object? _minimizeIdentity;
   Object? _musicMiniViewport;
@@ -213,6 +216,44 @@ class _PlayerState extends State<Player> {
             !isFullScreen;
         final queueId =
             context.select((PlayerCubit p) => p.state.currentQueueId);
+        final canEditWatchNotes = !isTv &&
+            !isAudio &&
+            !isMini &&
+            !isPip &&
+            fullScreen != FullScreenState.fullScreen &&
+            !isHidden &&
+            !isClosing &&
+            recordingId != null;
+        final occurrence =
+            context.select((PlayerCubit p) => p.playbackOccurrenceRevision);
+        final session = context.select((AppCubit? app) => app == null
+            ? null
+            : (app.state.profileId, app.state.sessionRevision));
+        final noteIdentity = (queueId, recordingId, occurrence, session);
+        if (!canEditWatchNotes || _watchNotes?.identity != noteIdentity) {
+          _watchNotes = null;
+        }
+        final notesPanel = _watchNotes;
+
+        void openWatchNotes(String title, Widget child, bool scrollable) {
+          if (!mounted ||
+              !canEditWatchNotes ||
+              cubit.state.currentQueueId != queueId ||
+              cubit.playbackOccurrenceRevision != occurrence) {
+            return;
+          }
+          setState(() {
+            _watchPanel = null;
+            _watchNotes = (identity: noteIdentity, title: title, child: child);
+          });
+        }
+
+        void closeWatchNotes() {
+          if (!mounted || _watchNotes?.identity != noteIdentity) return;
+          FocusManager.instance.primaryFocus?.unfocus();
+          setState(() => _watchNotes = null);
+        }
+
         final minimizeIdentity = (
           queueId,
           viewport,
@@ -291,6 +332,8 @@ class _PlayerState extends State<Player> {
         final keyboardInset = isMini && !isFullScreen
             ? MediaQuery.viewInsetsOf(context).bottom
             : 0.0;
+        final notesKeyboardInset =
+            notesPanel != null ? MediaQuery.viewInsetsOf(context).bottom : 0.0;
         final navigationInset = widget.navigationInset;
         final dockedMini = isMini && !isFullScreen && navigationInset > 0;
         final miniBottom =
@@ -423,9 +466,12 @@ class _PlayerState extends State<Player> {
                           ? 0
                           : isMini && isDragging && top != null
                               ? maxHeight - top - targetHeight
-                              : cubit.getBottom + miniBottom,
+                              : cubit.getBottom +
+                                  miniBottom +
+                                  notesKeyboardInset,
           duration: dragOffset != null ||
                   isDragging ||
+                  notesPanel != null ||
                   (isMini && miniViewportChanged) ||
                   (floating && _floatingMotion.interacting)
               ? Duration.zero
@@ -467,7 +513,9 @@ class _PlayerState extends State<Player> {
                               !isDragging &&
                               !floating &&
                               !dockedMini,
-                          top: flowWatch && !isMini && !isFullScreen,
+                          top: (flowWatch || notesPanel != null) &&
+                              !isMini &&
+                              !isFullScreen,
                           left: !isFullScreen && !floating,
                           right: !isFullScreen && !floating,
                           child: AnimatedContainer(
@@ -507,6 +555,7 @@ class _PlayerState extends State<Player> {
                                                         isPip ||
                                                         isFullScreen ||
                                                         flowWatch ||
+                                                        notesPanel != null ||
                                                         (needsInlineControls &&
                                                             chromeConstraints
                                                                     .maxHeight <
@@ -594,7 +643,11 @@ class _PlayerState extends State<Player> {
                                                                       : [
                                                                           if (offlineWatchId !=
                                                                               null)
-                                                                            WatchNotesButton(videoId: offlineWatchId),
+                                                                            WatchNotesButton(
+                                                                              videoId: offlineWatchId,
+                                                                              onOpenPanel: canEditWatchNotes ? openWatchNotes : null,
+                                                                              onClosePanel: canEditWatchNotes ? closeWatchNotes : null,
+                                                                            ),
                                                                           if (shareVideo !=
                                                                               null)
                                                                             VideoShareButton(
@@ -641,6 +694,8 @@ class _PlayerState extends State<Player> {
                                                         // The watch stage animates from the floating box.
                                                         // Wait until its supporting pane fits before mounting it.
                                                         final showWatchPane = wideWatch &&
+                                                            notesPanel ==
+                                                                null &&
                                                             rowConstraints
                                                                     .maxWidth >=
                                                                 2 * FlowWatchLayout.supportingPaneWidth +
@@ -680,6 +735,10 @@ class _PlayerState extends State<Player> {
                                                                     child: SizedBox(
                                                                         width: isMusic && isMini ? targetHeight * 16 / 9 : null,
                                                                         child: LayoutBuilder(builder: (context, stageConstraints) {
+                                                                          // Reserve room for the editor even on a short screen with a keyboard.
+                                                                          final videoHeight = notesPanel == null
+                                                                              ? expandedVideoHeight
+                                                                              : min(expandedVideoHeight, stageConstraints.maxHeight * .48);
                                                                           // Defer the legacy toolbar and bottom bar until they fit
                                                                           // alongside the video in the growing stage.
                                                                           final inlineVideoHeight = min(
@@ -707,7 +766,7 @@ class _PlayerState extends State<Player> {
                                                                                     width: isFullScreen || floating || expandedAudio ? double.infinity : null,
                                                                                     // SafeArea takes effect before the floating
                                                                                     // bounds finish animating into the watch page.
-                                                                                    constraints: BoxConstraints(maxHeight: min(stageConstraints.maxHeight, isMini ? miniBounds?.height ?? targetHeight : expandedVideoHeight)),
+                                                                                    constraints: BoxConstraints(maxHeight: min(stageConstraints.maxHeight, isMini ? miniBounds?.height ?? targetHeight : videoHeight)),
                                                                                     child: MinimizeOnSwipeDown(
                                                                                       enabled: canSwipeDownToMinimize,
                                                                                       onSwipeDown: cubit.showMiniPlayer,
@@ -750,7 +809,16 @@ class _PlayerState extends State<Player> {
                                                                                       ),
                                                                                     )),
                                                                               ),
-                                                                              if (!isFullScreen && !floating && showControls)
+                                                                              if (notesPanel != null)
+                                                                                Expanded(
+                                                                                  child: WatchNotesPane(
+                                                                                    key: const ValueKey('watch-notes-pane'),
+                                                                                    title: notesPanel.title,
+                                                                                    onClose: closeWatchNotes,
+                                                                                    child: notesPanel.child,
+                                                                                  ),
+                                                                                )
+                                                                              else if (!isFullScreen && !floating && showControls)
                                                                                 ConditionalWrap(
                                                                                     wrapIf: !isMini,
                                                                                     wrapper: (child) => Expanded(child: child),
@@ -760,6 +828,8 @@ class _PlayerState extends State<Player> {
                                                                                             ? ExpandedPlayer(
                                                                                                 watchLayout: wideWatch && !showWatchPane ? FlowWatchLayout.medium : watchLayout,
                                                                                                 onOpenPanel: showWatchPane ? openWatchPanel : null,
+                                                                                                onOpenNotes: canEditWatchNotes ? openWatchNotes : null,
+                                                                                                onCloseNotes: canEditWatchNotes ? closeWatchNotes : null,
                                                                                               )
                                                                                             : DeviceWidget(orientation: orientation, portraitTabletAsPhone: true, tablet: const TabletExpandedPlayer(), phone: const ExpandedPlayer()))
                                                                             ],
@@ -796,7 +866,9 @@ class _PlayerState extends State<Player> {
                                                             if (!flowWatch &&
                                                                 !isFullScreen &&
                                                                 !isMini &&
-                                                                !isMusic)
+                                                                !isMusic &&
+                                                                notesPanel ==
+                                                                    null)
                                                               DeviceWidget(
                                                                   orientation:
                                                                       orientation,

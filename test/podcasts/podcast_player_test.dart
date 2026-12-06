@@ -487,6 +487,62 @@ void main() {
     expect(handler.playbackState.value.playing, isFalse);
   });
 
+  test('play after seeking back from EOF preserves the requested position',
+      () async {
+    await start();
+    await _flush();
+    final native = platform.players.single;
+    native.report(
+        ProcessingStateMessage.completed, const Duration(seconds: 60));
+    await _flush();
+    expect(player.playing, isFalse);
+
+    final hold = native.delayNextSeek = Completer<void>();
+    const target = Duration(seconds: 42);
+    final seeking = player.seek(target);
+    await _flush();
+    final replaying = player.resume();
+    await _flush();
+    hold.complete();
+    await Future.wait([seeking, replaying]);
+    await _flush();
+
+    expect(native.seeks, [target]);
+    expect(player.position.inMilliseconds, closeTo(target.inMilliseconds, 250));
+    expect(player.playing, isTrue);
+  });
+
+  test('a decoder already ready after seeking does not rewind on Play',
+      () async {
+    final store = PodcastProgressStore.forProfile(progressDatabase, profile);
+    await start();
+    await _flush();
+    final native = platform.players.single;
+    const end = Duration(seconds: 60);
+    const target = Duration(seconds: 42);
+    native.report(ProcessingStateMessage.completed, end);
+    await _flush();
+    await player.seek(target);
+    await _flush();
+
+    native.report(ProcessingStateMessage.completed, end);
+    await _flush();
+    native.report(ProcessingStateMessage.ready, target);
+    await _flush();
+    await player.pause();
+    await player.resume();
+    await _flush();
+
+    expect(native.seeks, [target]);
+    expect(player.position.inMilliseconds, closeTo(target.inMilliseconds, 250));
+    expect(player.playing, isTrue);
+    await player.saveProgress();
+    final checkpoint = (await store.read(_episode.id))!;
+    expect(checkpoint.completed, isFalse);
+    expect(checkpoint.position.inMilliseconds,
+        closeTo(target.inMilliseconds, 250));
+  });
+
   test('an old replay seek cannot restart a paused replacement episode',
       () async {
     await start();

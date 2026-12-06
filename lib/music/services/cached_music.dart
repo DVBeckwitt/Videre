@@ -97,10 +97,14 @@ class CachedMusicSong {
       );
 }
 
-Future<List<CachedMusicSong>> listCachedMusicSongs(Server server) async {
+Future<List<CachedMusicSong>> listCachedMusicSongs(Server server,
+    {bool currentRangesOnly = false}) async {
   final owner = musicCacheOwnerDescriptor(server);
   if (owner == null) return const [];
-  final values = await PlaybackCache.cachedMusicSongs(owner);
+  final values = await PlaybackCache.cachedMusicSongs({
+    ...owner,
+    if (currentRangesOnly) 'currentRangesOnly': true,
+  });
   final songs = <String, CachedMusicSong>{};
   for (final value in values) {
     final song = CachedMusicSong._parse(value);
@@ -126,8 +130,10 @@ class CachedMusicPlayback {
   final String owner;
   final String rendition;
   final WatchVideoAccount? account;
+  final bool currentRangesOnly;
 
-  const CachedMusicPlayback(this.owner, this.rendition, {this.account});
+  const CachedMusicPlayback(this.owner, this.rendition,
+      {this.account, this.currentRangesOnly = false});
 
   static CachedMusicPlayback? of(Video? video) =>
       switch (video?.playbackSourceId) {
@@ -139,6 +145,8 @@ class CachedMusicPlayback {
     if (value is! Map) return null;
     final account = WatchVideoAccount.tryParse(value['account']);
     if (value.containsKey('account') && account == null) return null;
+    final currentRangesOnly = value['currentRangesOnly'] ?? false;
+    if (currentRangesOnly is! bool) return null;
     if (value
         case {
           'owner': final String owner,
@@ -146,7 +154,8 @@ class CachedMusicPlayback {
         }
         when _digest.stringMatch(owner) == owner &&
             _digest.stringMatch(rendition) == rendition) {
-      return CachedMusicPlayback(owner, rendition, account: account);
+      return CachedMusicPlayback(owner, rendition,
+          account: account, currentRangesOnly: currentRangesOnly);
     }
     return null;
   }
@@ -155,6 +164,7 @@ class CachedMusicPlayback {
         'owner': owner,
         'rendition': rendition,
         if (account case final binding?) 'account': binding.toJson(),
+        if (currentRangesOnly) 'currentRangesOnly': true,
       };
 
   Uri get uri =>
@@ -173,6 +183,7 @@ class CachedMusicPlayback {
         ...musicCacheOwnerDescriptor(server)!,
         'contentId': videoId,
         'rendition': rendition,
+        if (currentRangesOnly) 'currentRangesOnly': true,
       },
     };
   }

@@ -31,6 +31,7 @@ import 'package:clipious/player/views/components/subtitle_size_picker.dart';
 import 'package:clipious/player/views/components/subtitle_timing_picker.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
 import 'package:clipious/player/views/components/watch_local_subtitle_actions.dart';
+import 'package:clipious/settings/models/video_left_hold.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/videos/views/components/watch_chapter_list.dart';
@@ -555,6 +556,8 @@ class _PlayerControlsState extends State<PlayerControls> {
 
             bool screenControlsEnabled = context.select(
                 (SettingsCubit settings) => settings.state.screenControls);
+            final leftHold = context.select(
+                (SettingsCubit settings) => settings.state.videoLeftHold);
 
             String videoTitle = context.select((PlayerCubit cubit) =>
                 cubit.state.currentlyPlaying?.title ??
@@ -604,6 +607,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                     (PlayerCubit player) => player.canOpenOfflineChapters);
             final canLockTouch = flowGestures && fullscreenVideo;
             final touchLocked = canLockTouch && _touchLocked;
+            final centerExitsFullscreen = flowGestures && fullscreenVideo;
             final zoom = FullscreenVideoZoomScope.maybeOf(context);
             final indicatorStyle = Theme.of(context).textTheme.bodySmall;
             final indicatorLineHeight = MediaQuery.textScalerOf(context)
@@ -716,6 +720,10 @@ class _PlayerControlsState extends State<PlayerControls> {
                               ? (forward) =>
                                   player.skipFullscreenChapter(forward: forward)
                               : null,
+                          exitFullscreen: centerExitsFullscreen
+                              ? () => player
+                                  .setFullScreen(FullScreenState.notFullScreen)
+                              : null,
                           rewind: cubit.doubleTapRewind,
                           fastForward: cubit.doubleTapFastForward,
                           seek: (position) => cubit
@@ -723,7 +731,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                           child: child,
                         )
                     : null,
-                speedBoostPlayer: !touchLocked &&
+                leftHold: flowGestures ? leftHold : VideoLeftHold.fastForward,
+                holdPlayer: !touchLocked &&
                         !isMini &&
                         !isPip &&
                         isPlaying &&
@@ -770,6 +779,9 @@ class _PlayerControlsState extends State<PlayerControls> {
                             top: 0,
                             bottom: 0,
                             child: Row(
+                              textDirection: centerExitsFullscreen
+                                  ? TextDirection.ltr
+                                  : null,
                               children: [
                                 Expanded(
                                     child: GestureDetector(
@@ -814,6 +826,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                                             opacity: playerState
                                                 .doubleTapRewindedOpacity,
                                             icon: Icons.fast_rewind))),
+                                if (centerExitsFullscreen) const Spacer(),
                                 Expanded(
                                     child: GestureDetector(
                                         onVerticalDragStart:
@@ -1507,7 +1520,8 @@ class _PlayerSurface extends StatefulWidget {
     required this.videoPlayer,
     required this.lockedChild,
     required this.wrapVideoGestures,
-    required this.speedBoostPlayer,
+    required this.holdPlayer,
+    required this.leftHold,
     required this.onVerticalDragStart,
     required this.onVerticalDragUpdate,
     required this.onVerticalDragEnd,
@@ -1518,7 +1532,8 @@ class _PlayerSurface extends StatefulWidget {
   final VideoPlayerCubit? videoPlayer;
   final Widget? lockedChild;
   final Widget Function(Widget)? wrapVideoGestures;
-  final VideoPlayerCubit? speedBoostPlayer;
+  final VideoPlayerCubit? holdPlayer;
+  final VideoLeftHold leftHold;
   final GestureDragStartCallback? onVerticalDragStart;
   final GestureDragUpdateCallback? onVerticalDragUpdate;
   final GestureDragEndCallback? onVerticalDragEnd;
@@ -1530,38 +1545,57 @@ class _PlayerSurface extends StatefulWidget {
 }
 
 class _PlayerSurfaceState extends State<_PlayerSurface> {
-  VoidCallback? _restoreSpeed;
+  ({VoidCallback stop, bool left, double? rewindRate})? _hold;
 
-  void _startSpeedBoost(LongPressStartDetails details) {
-    final restore = widget.speedBoostPlayer?.startSpeedBoost(onEnded: () {
-      if (mounted && _restoreSpeed != null) {
-        setState(() => _restoreSpeed = null);
+  bool _holdsLeft(Offset position) => position.dx < context.size!.width / 3;
+
+  void _startHold(LongPressStartDetails details) {
+    final left = _holdsLeft(details.localPosition);
+    final mode = left ? widget.leftHold : VideoLeftHold.fastForward;
+    if (mode == VideoLeftHold.off) return;
+    final rewindRate = mode.rewindRate;
+    var ended = false;
+    VoidCallback? stop;
+    void onEnded() {
+      ended = true;
+      if (mounted && stop != null && identical(_hold?.stop, stop)) {
+        setState(() => _hold = null);
       }
-    });
-    if (restore != null) setState(() => _restoreSpeed = restore);
+    }
+
+    final player = widget.holdPlayer;
+    final stopHold = rewindRate == null
+        ? player?.startSpeedBoost(onEnded: onEnded)
+        : player?.startRewindHold(rate: rewindRate, onEnded: onEnded);
+    stop = stopHold;
+    if (stopHold != null && !ended) {
+      setState(
+          () => _hold = (stop: stopHold, left: left, rewindRate: rewindRate));
+    }
   }
 
-  void _restorePlaybackSpeed() {
-    final restore = _restoreSpeed;
-    _restoreSpeed = null;
-    restore?.call();
+  void _stopHold() {
+    final hold = _hold;
+    _hold = null;
+    hold?.stop();
   }
 
-  void _endSpeedBoost() {
-    if (_restoreSpeed != null) setState(_restorePlaybackSpeed);
+  void _endHold() {
+    if (_hold != null) setState(_stopHold);
   }
 
   @override
   void didUpdateWidget(covariant _PlayerSurface oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.speedBoostPlayer != oldWidget.speedBoostPlayer) {
-      _restorePlaybackSpeed();
+    if (widget.holdPlayer != oldWidget.holdPlayer ||
+        (_hold?.left == true && widget.leftHold != oldWidget.leftHold)) {
+      _stopHold();
     }
   }
 
   @override
   void dispose() {
-    _restorePlaybackSpeed();
+    _stopHold();
     super.dispose();
   }
 
@@ -1571,11 +1605,13 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
     if (widget.lockedChild case final lockedChild?) return lockedChild;
 
     // Keep the recognizer above the overlays so auto-hide cannot end the hold.
-    final canBoost = widget.speedBoostPlayer != null;
+    final canHold = widget.holdPlayer != null;
+    final hold = _hold;
+    final rewindRate = hold?.rewindRate;
     final controls = RawGestureDetector(
       behavior: HitTestBehavior.translucent,
       gestures: {
-        if (canBoost)
+        if (canHold)
           LongPressGestureRecognizer:
               GestureRecognizerFactoryWithHandlers<LongPressGestureRecognizer>(
             // A deliberate hold should respond sooner than the platform's
@@ -1586,15 +1622,17 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
               ..gestureSettings = MediaQuery.maybeGestureSettingsOf(context)
               ..onLongPressDown = (details) {
                 final width = context.size!.width;
-                final x = details.localPosition.dx;
-                // Reject before the deadline can take a center-button tap.
-                if (x >= width / 3 && x <= width * 2 / 3) {
+                final point = details.localPosition;
+                final left = _holdsLeft(point);
+                // Keep center taps and gestures on a disabled side available.
+                if ((!left && point.dx <= width * 2 / 3) ||
+                    (left && widget.leftHold == VideoLeftHold.off)) {
                   recognizer.resolve(GestureDisposition.rejected);
                 }
               }
-              ..onLongPressStart = _startSpeedBoost
-              ..onLongPressUp = _endSpeedBoost
-              ..onLongPressCancel = _endSpeedBoost,
+              ..onLongPressStart = _startHold
+              ..onLongPressUp = _endHold
+              ..onLongPressCancel = _endHold,
           ),
       },
       child: GestureDetector(
@@ -1607,21 +1645,28 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
           fit: StackFit.passthrough,
           children: [
             widget.wrapVideoGestures?.call(widget.child) ?? widget.child,
-            if (_restoreSpeed != null)
-              const Positioned.fill(
+            if (hold != null)
+              Positioned.fill(
                 child: IgnorePointer(
                   child: Align(
-                    alignment: Alignment(0, -0.55),
+                    alignment: const Alignment(0, -0.55),
                     child: DecoratedBox(
-                      decoration: BoxDecoration(
+                      decoration: const BoxDecoration(
                         color: Colors.black54,
                         borderRadius: BorderRadius.all(Radius.circular(20)),
                       ),
                       child: Padding(
-                        padding:
-                            EdgeInsets.symmetric(horizontal: 12, vertical: 4),
-                        child:
-                            Text('2×', style: TextStyle(color: Colors.white)),
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 12, vertical: 4),
+                        child: Text(
+                          rewindRate == null
+                              ? '2×'
+                              : AppLocalizations.of(context)!
+                                  .videoRewindHoldIndicator(
+                                      MaterialLocalizations.of(context)
+                                          .formatDecimal(rewindRate.toInt())),
+                          style: const TextStyle(color: Colors.white),
+                        ),
                       ),
                     ),
                   ),

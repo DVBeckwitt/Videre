@@ -88,7 +88,12 @@ extension on PlayerCubit {
         download: video.explicitMusicDownload,
         cache: cached == null
             ? null
-            : (cached.owner, cached.rendition, cached.account),
+            : (
+                cached.owner,
+                cached.rendition,
+                cached.account,
+                cached.currentRangesOnly
+              ),
       );
     }
 

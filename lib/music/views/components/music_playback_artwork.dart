@@ -58,7 +58,9 @@ class MusicPlaybackArtwork extends StatelessWidget {
       return download == null
           ? placeholder
           : _LocalSongCover(
-              key: ValueKey(download),
+              // The database reconstructs the record on each playback tick.
+              // The pin identifies its owner and file, and the URL its cover.
+              key: ValueKey((fingerprint, download.songCoverUrl)),
               download: download,
               placeholder: placeholder,
               artworkImageBuilder: artworkImageBuilder);

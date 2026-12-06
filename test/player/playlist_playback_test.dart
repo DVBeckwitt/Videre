@@ -1542,6 +1542,75 @@ void main() {
     });
   }
 
+  group('Next while Repeat song waits for another page', () {
+    late List<Video> songs;
+    late _Pages pages;
+    const playhead = Duration(seconds: 8);
+
+    setUp(() async {
+      await settings.setRepeatMode(PlayerRepeat.repeatOne);
+      songs = assignPlaylistEntryIds([
+        for (final song in entries.take(2))
+          song.copyWith(
+              adaptiveFormats: const [],
+              formatStreams: const [],
+              musicMetadata: MusicMetadata(title: song.videoId, artist: 'Band'))
+      ]);
+      pages = _Pages(
+          Playlist(
+              title: 'Waiting',
+              playlistId: reference.playlistId,
+              author: '',
+              videoCount: songs.length,
+              videos: [songs.first]),
+          reference);
+      addTearDown(pages.controller.close);
+      await player.playPlaylist(pages.videos,
+          audio: true, reference: reference, playlistLoader: pages);
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      await player.onProgress(playhead);
+    });
+
+    for (final (reachesEnd, autoplay) in [
+      (false, true),
+      (true, true),
+      (true, false)
+    ]) {
+      test(
+          'advances once the next page arrives '
+          '(EOF: $reachesEnd, autoplay: $autoplay)', () async {
+        await settings.setAutoplayQueue(autoplay);
+        player.playNext();
+        expect(player.state.position, playhead);
+        if (reachesEnd) {
+          player.setEvent(const MediaEvent(state: MediaState.completed));
+          await Future<void>.delayed(Duration.zero);
+          expect(player.state.position, playhead);
+        }
+        expect(player.state.playedVideos, isEmpty);
+
+        final next = player.stream.firstWhere(
+            (state) => state.currentQueueId == playbackQueueId(songs.last));
+        pages.publish(songs, complete: true);
+        await next.timeout(const Duration(seconds: 2));
+        expect(player.state.playedVideos, [playbackQueueId(songs.first)]);
+      });
+    }
+
+    test('a newer Previous cancels the pending Next', () async {
+      player.playNext();
+      expect(player.state.position, playhead);
+      player.playPrevious();
+      expect(player.state.position, Duration.zero);
+      pages.publish(songs, complete: true);
+      await Future<void>.delayed(Duration.zero);
+      expect(player.state.currentQueueId, playbackQueueId(songs.first));
+      expect(player.state.playedVideos, isEmpty);
+      expect(player.state.playQueue, [playbackQueueId(songs.last)]);
+    });
+  });
+
   group('Music waiting for a playlist page', () {
     late List<Video> songs;
     late _Pages pages;

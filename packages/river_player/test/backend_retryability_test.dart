@@ -171,18 +171,24 @@ void main() {
       () {
     final initial = VideoPlayerValue(duration: null);
     expect(initial.backendRetryable, isFalse);
+    expect(initial.instanceRetryable, isFalse);
+    expect(initial.instanceRetryDisallowed, isFalse);
     expect(initial.mediaOriginBlocked, isFalse);
     final retryable = initial.copyWith(
       errorDescription: 'Source error',
-      backendRetryable: true,
+      instanceRetryable: true,
     );
     expect(
-        retryable.copyWith(position: Duration.zero).backendRetryable, isTrue);
-    expect(
-        retryable.copyWith(backendRetryable: false).backendRetryable, isFalse);
-    final blocked = initial.copyWith(mediaOriginBlocked: true);
+        retryable.copyWith(position: Duration.zero).instanceRetryable, isTrue);
+    expect(retryable.copyWith(instanceRetryable: false).instanceRetryable,
+        isFalse);
+    expect(retryable.backendRetryable, isFalse);
+    final blocked = initial.copyWith(
+        mediaOriginBlocked: true, instanceRetryDisallowed: true);
     expect(
         blocked.copyWith(position: Duration.zero).mediaOriginBlocked, isTrue);
+    expect(blocked.copyWith(position: Duration.zero).instanceRetryDisallowed,
+        isTrue);
     expect(blocked.copyWith(mediaOriginBlocked: false).mediaOriginBlocked,
         isFalse);
   });
@@ -202,11 +208,13 @@ void main() {
     ));
     final native = controller.videoPlayerController!;
 
-    for (final (retryable, blocked) in [
-      (true, false),
-      (false, true),
-      ('true', 'true'),
-      (null, null),
+    for (final (retryable, alternate, disallowed, blocked) in [
+      (true, true, false, false),
+      (false, true, false, false),
+      (false, false, true, true),
+      (false, false, true, false),
+      ('true', 'true', 'true', 'true'),
+      (null, null, null, null),
     ]) {
       final changed = Completer<void>();
       void listener() {
@@ -217,16 +225,25 @@ void main() {
       platform.streams[native.textureId]!.addError(PlatformException(
         code: 'VideoError',
         message: 'Source error',
-        details: {'backendRetryable': retryable, 'mediaOriginBlocked': blocked},
+        details: {
+          'backendRetryable': retryable,
+          'instanceRetryable': alternate,
+          'instanceRetryDisallowed': disallowed,
+          'mediaOriginBlocked': blocked,
+        },
       ));
       await changed.future;
       native.removeListener(listener);
       expect(native.value.backendRetryable, retryable == true);
+      expect(native.value.instanceRetryable, alternate == true);
+      expect(native.value.instanceRetryDisallowed, disallowed == true);
       expect(native.value.mediaOriginBlocked, blocked == true);
       final error = events.lastWhere((event) =>
           event.betterPlayerEventType == BetterPlayerEventType.exception);
       expect(error.parameters?['exception'], 'Source error');
       expect(error.parameters?['backendRetryable'], retryable == true);
+      expect(error.parameters?['instanceRetryable'], alternate == true);
+      expect(error.parameters?['instanceRetryDisallowed'], disallowed == true);
       expect(error.parameters?['mediaOriginBlocked'], blocked == true);
     }
 
@@ -236,6 +253,8 @@ void main() {
       videoFormat: BetterPlayerVideoFormat.other,
     ));
     expect(native.value.backendRetryable, isFalse);
+    expect(native.value.instanceRetryable, isFalse);
+    expect(native.value.instanceRetryDisallowed, isFalse);
     expect(native.value.mediaOriginBlocked, isFalse);
     expect(native.value.hasError, isFalse);
     controller.dispose();

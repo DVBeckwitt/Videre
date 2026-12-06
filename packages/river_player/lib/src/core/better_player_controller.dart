@@ -941,6 +941,9 @@ class BetterPlayerController {
           parameters: <String, dynamic>{
             "exception": currentVideoPlayerValue.errorDescription,
             "backendRetryable": currentVideoPlayerValue.backendRetryable,
+            "instanceRetryable": currentVideoPlayerValue.instanceRetryable,
+            "instanceRetryDisallowed":
+                currentVideoPlayerValue.instanceRetryDisallowed,
             "nerdVpnRateLimited": currentVideoPlayerValue.nerdVpnRateLimited,
             "mediaOriginBlocked": currentVideoPlayerValue.mediaOriginBlocked,
           },

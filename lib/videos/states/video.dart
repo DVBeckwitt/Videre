@@ -326,7 +326,7 @@ class VideoCubit extends Cubit<VideoState> {
             local != null ||
             request == null ||
             request.manualSelection ||
-            !isBackendRetryable(error)) {
+            !isPlaybackMetadataRetryable(error)) {
           rethrow;
         }
         emit(state.copyWith(retryingVideo: true));

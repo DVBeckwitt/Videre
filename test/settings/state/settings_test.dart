@@ -37,6 +37,7 @@ import 'package:clipious/settings/models/music_settings_group.dart';
 import 'package:clipious/settings/states/app_customizer.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/theme_palette.dart';
+import 'package:clipious/settings/models/video_left_hold.dart';
 import 'package:clipious/settings/views/screens/settings.dart';
 import 'package:clipious/settings/views/screens/appearance.dart';
 import 'package:clipious/settings/views/screens/video_player.dart';
@@ -87,6 +88,109 @@ Future<void> main() async {
     messenger.setMockMethodCallHandler(pathProvider, null);
     await documents.delete(recursive: true);
     WorkmanagerPlatform.instance = originalWorkmanager;
+  });
+
+  test('refresh on active tab tap defaults on and is portable per profile',
+      () async {
+    final other = await db.createProfile('Other viewer');
+    expect(settingsCubit.state.refreshOnActiveTabTap, isTrue);
+
+    await settingsCubit.setRefreshOnActiveTabTap(false);
+    expect(settingsCubit.state.refreshOnActiveTabTap, isFalse);
+    expect(SettingsState.init().refreshOnActiveTabTap, isFalse);
+    final backup = UserBackup.parse((await db.exportBackup()).encode());
+    await db.useProfile(other.id);
+    expect(SettingsState.init().refreshOnActiveTabTap, isTrue);
+    await db.restoreBackup(backup, replace: true);
+    expect(SettingsState.init().refreshOnActiveTabTap, isFalse);
+
+    final invalid = SettingsValue(refreshOnActiveTabTapSettingName, 'invalid');
+    expect(UserBackup.validSetting(invalid), isFalse);
+    await db.saveSetting(invalid);
+    expect(SettingsState.init().refreshOnActiveTabTap, isTrue);
+  });
+
+  test('subscription group visibility defaults on and transfers with a backup',
+      () async {
+    final other = await db.createProfile('Other viewer');
+    expect(settingsCubit.state.showSubscriptionGroups, isTrue);
+
+    await settingsCubit.setShowSubscriptionGroups(false);
+    expect(settingsCubit.state.showSubscriptionGroups, isFalse);
+    expect(SettingsState.init().showSubscriptionGroups, isFalse);
+
+    final backup = UserBackup.parse((await db.exportBackup()).encode());
+    await db.useProfile(other.id);
+    expect(SettingsState.init().showSubscriptionGroups, isTrue);
+    await db.restoreBackup(backup, replace: true);
+    expect(SettingsState.init().showSubscriptionGroups, isFalse);
+  });
+
+  test('left-side video hold defaults to 2× rewind and is portable per profile',
+      () async {
+    final other = await db.createProfile('Other viewer');
+    expect(settingsCubit.state.videoLeftHold, VideoLeftHold.rewind2x);
+    expect(VideoLeftHold.rewind2x.rewindRate, 2);
+
+    await settingsCubit.setVideoLeftHold(VideoLeftHold.rewind4x);
+    expect(settingsCubit.state.videoLeftHold, VideoLeftHold.rewind4x);
+    expect(SettingsState.init().videoLeftHold, VideoLeftHold.rewind4x);
+    final backup = UserBackup.parse((await db.exportBackup()).encode());
+    await db.useProfile(other.id);
+    expect(SettingsState.init().videoLeftHold, VideoLeftHold.rewind2x);
+    await db.restoreBackup(backup, replace: true);
+    expect(SettingsState.init().videoLeftHold, VideoLeftHold.rewind4x);
+
+    final invalid = SettingsValue(videoLeftHoldSettingName, 'rewind8x');
+    expect(UserBackup.validSetting(invalid), isFalse);
+    await db.saveSetting(invalid);
+    expect(SettingsState.init().videoLeftHold, VideoLeftHold.rewind2x);
+  });
+
+  testWidgets('the Video player settings allow choosing a left-hold action',
+      (tester) async {
+    tester.view.physicalSize = const Size(520, 1500);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
+      value: settingsCubit,
+      child: const MaterialApp(
+        locale: Locale('en'),
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: VideoPlayerSettingsScreen(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+
+    final setting = find.byKey(const ValueKey('video-left-hold-settings'));
+    await tester.ensureVisible(setting);
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: setting, matching: find.text('Rewind 2×')),
+        findsOneWidget);
+    await tester.tap(setting);
+    await tester.pumpAndSettle();
+    expect(find.text('Rewind 1×'), findsOneWidget);
+    expect(find.text('Rewind 4×'), findsOneWidget);
+    expect(find.text('Fast-forward 2×'), findsOneWidget);
+    final off = find.byKey(const ValueKey('video-left-hold-off'));
+    await tester.runAsync(() async {
+      await tester.tap(off);
+      for (var attempt = 0; attempt < 100; attempt++) {
+        if (settingsCubit.state.videoLeftHold == VideoLeftHold.off) return;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(off).selected, isTrue);
+    expect(SettingsState.init().videoLeftHold, VideoLeftHold.off);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: setting, matching: find.text('Off')),
+        findsOneWidget);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   test('song transitions persist per profile and reject unusable durations',

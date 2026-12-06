@@ -14,6 +14,7 @@ import 'package:clipious/utils/views/components/top_loading.dart';
 
 import '../../../app/states/app.dart';
 import '../../../globals.dart';
+import '../../../home/views/components/active_tab_refresh.dart';
 import '../../../utils/views/components/placeholders.dart';
 import '../../models/playlist_reference.dart';
 import '../../services/playlist_library_service.dart';
@@ -50,7 +51,9 @@ class PlaylistList extends StatelessWidget {
       child: BlocBuilder<PlaylistListCubit, PlaylistListState>(
         builder: (context, state) {
           final cubit = context.read<PlaylistListCubit>();
-          return ListenableBuilder(
+          final refresh =
+              state.paginatedList.hasRefresh() ? cubit.refreshPlaylists : null;
+          final list = ListenableBuilder(
             listenable:
                 Listenable.merge([if (library != null) library.changes]),
             builder: (context, _) {
@@ -85,10 +88,7 @@ class PlaylistList extends StatelessWidget {
                             child: MotionAnimation.fadeIn(
                               child: RefreshIndicator(
                                 onRefresh: () async {
-                                  if (!small &&
-                                      state.paginatedList.hasRefresh()) {
-                                    await cubit.refreshPlaylists();
-                                  }
+                                  if (!small) await refresh?.call();
                                 },
                                 child: NotificationListener<ScrollNotification>(
                                   onNotification: (notice) {
@@ -149,6 +149,12 @@ class PlaylistList extends StatelessWidget {
                 ],
               );
             },
+          );
+          return ActiveTabRefresh(
+            scrollController:
+                small || nestedScroll ? null : cubit.scrollController,
+            onRefresh: refresh,
+            child: list,
           );
         },
       ),

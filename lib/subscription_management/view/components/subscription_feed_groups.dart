@@ -2,9 +2,11 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../settings/states/settings.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/models/paginated_list.dart';
 import '../../models/subscription_group.dart';
@@ -13,7 +15,8 @@ import 'subscription_group_editor.dart';
 class SubscriptionFeedGroups extends StatelessWidget {
   final bool autofocus;
   final Widget Function(
-      BuildContext context, SubscriptionVideoList feed, Widget filters) builder;
+          BuildContext context, SubscriptionVideoList feed, Widget? filters)
+      builder;
 
   const SubscriptionFeedGroups(
       {super.key, required this.builder, this.autofocus = false});
@@ -21,26 +24,34 @@ class SubscriptionFeedGroups extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final profileId = db.profileId;
+    final showGroups = context.select((SettingsCubit? settings) =>
+        settings?.state.showSubscriptionGroups ?? true);
     return _ProfileSubscriptionFeedGroups(
         key: ValueKey(profileId),
         database: db.forProfile(profileId),
         autofocus: autofocus,
+        showGroups: showGroups,
         builder: builder);
   }
 }
 
 enum _BuiltInFilter { all, ungrouped }
 
+enum _GroupMenuAction { create, hide }
+
 class _ProfileSubscriptionFeedGroups extends StatefulWidget {
   final IDbClient database;
   final bool autofocus;
+  final bool showGroups;
   final Widget Function(
-      BuildContext context, SubscriptionVideoList feed, Widget filters) builder;
+          BuildContext context, SubscriptionVideoList feed, Widget? filters)
+      builder;
 
   const _ProfileSubscriptionFeedGroups(
       {super.key,
       required this.database,
       required this.autofocus,
+      required this.showGroups,
       required this.builder});
 
   @override
@@ -61,6 +72,15 @@ class _ProfileSubscriptionFeedGroupsState
   void initState() {
     super.initState();
     _watchGroups();
+  }
+
+  @override
+  void didUpdateWidget(_ProfileSubscriptionFeedGroups oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (!widget.showGroups && oldWidget.showGroups) {
+      _selected = _BuiltInFilter.all;
+      _updateFilter();
+    }
   }
 
   void _watchGroups() {
@@ -127,7 +147,10 @@ class _ProfileSubscriptionFeedGroupsState
 
   @override
   Widget build(BuildContext context) {
+    if (!widget.showGroups) return widget.builder(context, _feed, null);
+
     final locals = AppLocalizations.of(context)!;
+    final settings = context.read<SettingsCubit?>();
     final filters = Shortcuts(
       shortcuts: const {
         SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
@@ -156,20 +179,37 @@ class _ProfileSubscriptionFeedGroupsState
                 onPressed: _retryGroups,
                 tooltip: locals.retry,
                 icon: const Icon(Icons.refresh)),
-          PopupMenuButton<String>(
+          PopupMenuButton<Object>(
             tooltip: locals.subscriptionGroupsManage,
             icon: const Icon(Icons.edit),
-            onSelected: (id) {
+            onSelected: (selection) async {
+              if (selection == _GroupMenuAction.hide) {
+                await settings?.setShowSubscriptionGroups(false);
+                return;
+              }
               final group =
-                  _groups.where((group) => group.id == id).firstOrNull;
-              if (id.isEmpty || group != null) {
-                showSubscriptionGroupEditor(context,
+                  _groups.where((group) => group.id == selection).firstOrNull;
+              if (selection == _GroupMenuAction.create || group != null) {
+                await showSubscriptionGroupEditor(context,
                     database: widget.database, group: group);
               }
             },
             itemBuilder: (context) => [
               PopupMenuItem(
-                  value: '', child: Text(locals.subscriptionGroupNew)),
+                  value: _GroupMenuAction.create,
+                  child: Text(locals.subscriptionGroupNew)),
+              if (settings != null)
+                PopupMenuItem(
+                  value: _GroupMenuAction.hide,
+                  child: Row(
+                    spacing: 12,
+                    children: [
+                      const Icon(Icons.visibility_off_outlined),
+                      Flexible(child: Text(locals.hideSubscriptionGroups)),
+                    ],
+                  ),
+                ),
+              if (_groups.isNotEmpty) const PopupMenuDivider(),
               for (final group in _groups)
                 PopupMenuItem(value: group.id, child: Text(group.name)),
             ],

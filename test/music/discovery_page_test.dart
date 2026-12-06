@@ -22,6 +22,7 @@ import 'package:clipious/music/models/music_artist_page.dart';
 import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_layout.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
@@ -30,7 +31,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
-import 'package:clipious/music/views/components/music_recommendation_shelves.dart';
+import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/screens/music_discovery.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -502,6 +503,13 @@ void main() {
     }
   }
 
+  Future<void> selectFilter(WidgetTester tester, String filter) async {
+    final choice = find.byKey(ValueKey('music-home-filter-$filter'));
+    await tester.ensureVisible(choice);
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+  }
+
   void expectSongQueue(List<String> ids, int selected) {
     final args = router.pushed!.args as MusicRouteArgs;
     expect(args.videoId, ids[selected]);
@@ -823,7 +831,9 @@ void main() {
     expect(dismiss, findsOneWidget);
     expect(find.descendant(of: section, matching: find.byTooltip('Close')),
         findsOneWidget);
-    final nextShelf = find.byType(MusicRecommendationShelves);
+    final nextShelf = find.byKey(const ValueKey('music-discovery-empty'));
+    final originalOffset = tester.getTopLeft(nextShelf).dy;
+    final occupiedHeight = tester.getSize(section).height;
     final sectionTop = tester.getTopLeft(section).dy;
     expect(tester.getTopLeft(nextShelf).dy, greaterThan(sectionTop));
     await tester.tap(dismiss);
@@ -832,7 +842,8 @@ void main() {
     expect(section, findsNothing);
     expect(find.text('Edit starter artists'), findsNothing);
     expect(starterControl('music-starter-artists-dialog'), findsNothing);
-    expect(tester.getTopLeft(nextShelf).dy, closeTo(sectionTop, 0.01));
+    expect(originalOffset - tester.getTopLeft(nextShelf).dy,
+        closeTo(occupiedHeight, 0.01));
 
     await switchDiscoveryProfile(tester);
     await tester.pumpAndSettle();
@@ -967,12 +978,15 @@ void main() {
       _discovered,
     ]);
     await tester.pumpAndSettle();
-    final shelf = starterControl('music-starter-artist-matches');
+    final shelf = starterControl('music-starter-artist-matches-view');
     expect(shelf, findsOneWidget);
-    expect(starterControl('music-starter-artist-matches-starterhist'),
-        findsOneWidget);
-    expect(starterControl('music-starter-artist-matches-otherhist01'),
-        findsNothing);
+    await tester.ensureVisible(shelf);
+    await tester.tap(shelf);
+    await tester.pumpAndSettle();
+    expect(find.text('starterhist'), findsOneWidget);
+    expect(find.text('otherhist01'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     expect(catalog.discoveryArtists, [null]);
 
     final discover = starterControl('music-discovery-${_discovered.videoId}');
@@ -999,6 +1013,7 @@ void main() {
     final settings = TestSettingsCubit(SettingsState.init(), app);
     addTearDown(settings.close);
     await show(tester, settings: settings);
+    await selectFilter(tester, 'charts');
     expect(catalog.chartRequests, [
       musicCharts.singleWhere((chart) => chart.countryCode == 'US').playlistId
     ]);
@@ -1043,6 +1058,9 @@ void main() {
     catalog.chartTracks = [_discovered];
     await show(tester);
     expect(find.text(oldRelease.title), findsOneWidget);
+    expect(catalog.chartRequests, isEmpty);
+    await selectFilter(tester, 'charts');
+    expect(find.text(oldRelease.title), findsNothing);
     expect(find.text(_discovered.title), findsOneWidget);
 
     catalog.artistReleases[artistId] =
@@ -1055,8 +1073,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(oldRelease.title), findsNothing);
     expect(find.text(_discovered.title), findsNothing);
-    expect(find.text(newRelease.title), findsOneWidget);
     expect(find.text('New chart song'), findsOneWidget);
+    await selectFilter(tester, 'forYou');
+    expect(find.text(newRelease.title), findsOneWidget);
     expect(catalog.chartRequests, hasLength(2));
     expect(catalog.artistReleaseRequests, [artistId, artistId]);
   });
@@ -1077,6 +1096,7 @@ void main() {
       _discovered,
     ];
     await show(tester);
+    await selectFilter(tester, 'charts');
     expect(find.text('Listed chart song 0'), findsOneWidget);
     expect(find.text(_discovered.title), findsNothing);
 
@@ -1100,6 +1120,7 @@ void main() {
         uploaderChannelId: musicListedUploader);
     catalog.chartTracks = [hiddenTrack];
     await show(tester);
+    await selectFilter(tester, 'charts');
     expect(find.text(hiddenTrack.title), findsNothing);
 
     await tester.runAsync(() =>
@@ -1114,6 +1135,7 @@ void main() {
     catalog.chartFailure = InvidiousServiceError('Too many requests',
         statusCode: 429, retryAfter: const Duration(minutes: 1));
     await show(tester);
+    await selectFilter(tester, 'charts');
     final retry = find.byKey(const ValueKey('music-home-fresh-retry'));
     expect(tester.widget<TextButton>(retry).onPressed, isNull);
     expect(find.byKey(const ValueKey('music-home-fresh-browse-offline')),
@@ -1137,6 +1159,7 @@ void main() {
       (tester) async {
     catalog.chartFailure = TimeoutException('Connection timed out');
     await show(tester);
+    await selectFilter(tester, 'charts');
 
     expect(
         find.byKey(const ValueKey('music-home-fresh-retry')), findsOneWidget);
@@ -1144,11 +1167,30 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets('returning to Charts retries a failed initial load',
+      (tester) async {
+    catalog.chartFailure = TimeoutException('Connection timed out');
+    await show(tester);
+    await selectFilter(tester, 'charts');
+    expect(
+        find.byKey(const ValueKey('music-home-fresh-retry')), findsOneWidget);
+    expect(catalog.chartRequests, hasLength(1));
+
+    await selectFilter(tester, 'forYou');
+    catalog.chartFailure = null;
+    catalog.chartTracks = [_discovered];
+    await selectFilter(tester, 'charts');
+
+    expect(catalog.chartRequests, hasLength(2));
+    expect(find.byKey(const ValueKey('music-home-chart')), findsOneWidget);
+  });
+
   testWidgets('changing chart region respects the active instance cooldown',
       (tester) async {
     catalog.chartFailure = InvidiousServiceError('Too many requests',
         statusCode: 429, retryAfter: const Duration(minutes: 1));
     await show(tester);
+    await selectFilter(tester, 'charts');
     expect(catalog.chartRequests, hasLength(1));
     await show(tester, active: false);
     await tester
@@ -1275,9 +1317,10 @@ void main() {
           subtitle: 'Artist'));
     });
     await show(tester);
-    expect(find.text('Quick picks'), findsOneWidget);
-    final first = find.byKey(const ValueKey('music-quick-pick-quickpick01'));
-    final second = find.byKey(const ValueKey('music-quick-pick-quickpick02'));
+    expect(find.text('Listen now'), findsOneWidget);
+    expect(find.text('First pick'), findsOneWidget);
+    final first = find.byKey(const ValueKey('music-listen-now-quickpick01'));
+    final second = find.byKey(const ValueKey('music-listen-now-quickpick02'));
     expect(tester.getRect(first).top, lessThan(tester.getRect(second).top));
     expect(requests.first['domain'], 'music');
     expect(requests.first['surface'], 'quick_picks');
@@ -1377,9 +1420,9 @@ void main() {
           HistoryVideoCache('videohist01', 'Video history', 'Creator', ''));
     });
     await show(tester);
-    expect(find.text('Keep listening'), findsOneWidget);
+    expect(find.text('Listen now'), findsOneWidget);
     expect(find.text('Video history'), findsNothing);
-    final card = find.byKey(const ValueKey('music-keep-listening-listenagain'));
+    final card = find.byKey(const ValueKey('music-listen-now-listenagain'));
     expect(find.descendant(of: card, matching: find.text('Listened song')),
         findsOneWidget);
     await tester.ensureVisible(card);
@@ -1391,7 +1434,8 @@ void main() {
     await switchDiscoveryProfile(tester);
     await tester.pumpAndSettle();
     expect(find.text('Listened song'), findsNothing);
-    expect(find.text('Keep listening'), findsNothing);
+    expect(find.byKey(const ValueKey('music-listen-now-listenagain')),
+        findsNothing);
     expect(catalog.searchCalls, 0);
     expect(catalog.discoveryCalls, 2);
   });
@@ -1437,9 +1481,9 @@ void main() {
         }
       });
       await show(tester);
-      final shelf = find.byKey(const ValueKey('music-quick-picks'));
+      final shelf = find.byKey(const ValueKey('music-listen-now-tracks'));
       Finder pick(int index) =>
-          find.byKey(ValueKey('music-quick-pick-${ids[index]}'));
+          find.byKey(ValueKey('music-listen-now-${ids[index]}'));
       final leading = tester.getTopLeft(pick(0)).dx;
       Future<void> swipe(double distance) async {
         await tester.fling(shelf, Offset(distance, 0), 2400);
@@ -1523,7 +1567,7 @@ void main() {
       await saveLearnedTracks(tester);
       await show(tester);
       Finder pickTitle(int number) => find.descendant(
-          of: find.byKey(ValueKey('music-quick-pick-learnmusic$number')),
+          of: find.byKey(ValueKey('music-listen-now-learnmusic$number')),
           matching: find.text('Learned track $number'));
       final played = pickTitle(6);
       final navigator = Navigator.of(tester.element(played));
@@ -1543,6 +1587,15 @@ void main() {
           HistoryVideoCache('learnmusic6', 'Learned track 6', 'Artist', '',
               musicMetadata: const MusicMetadata(
                   title: 'Learned track 6', artist: 'Artist'))));
+      if (!retainsSong) {
+        await tester.runAsync(() async {
+          for (var i = 3; i <= 7; i++) {
+            await library.remove(MusicLibraryKind.song, 'learnmusic$i');
+          }
+          await db.saveFilter(
+              VideoFilter(value: 'Learned track 6')..hideFromFeed = true);
+        });
+      }
       playbackHistoryRevision.value++;
       await tester.pumpAndSettle();
       await tester.binding.handlePopRoute();
@@ -1587,16 +1640,14 @@ void main() {
     expect(find.text('Your evening rotation'), findsOneWidget);
     expect(
         find.byKey(const ValueKey('music-rotation-learnmusic2')), findsNothing);
-    final first = find.byKey(const ValueKey('music-on-repeat-learnmusic2'));
-    final second = find.byKey(const ValueKey('music-on-repeat-learnmusic1'));
-    expect(tester.getTopLeft(first).dx, lessThan(tester.getTopLeft(second).dx));
+    final first = find.byKey(const ValueKey('music-listen-now-learnmusic2'));
+    final second = find.byKey(const ValueKey('music-listen-now-learnmusic1'));
+    expect(tester.getTopLeft(first).dy, lessThan(tester.getTopLeft(second).dy));
     await tester.ensureVisible(second);
     await tester.pumpAndSettle();
     await tester.tap(second);
-    expect(player.plays.single.ids, ['learnmusic1']);
-    expect(player.plays.single.startIndex, 0);
-    expect(player.plays.single.audio, isTrue);
-    expect(player.plays.single.fromMusic, isTrue);
+    expectSongQueue(['learnmusic1'], 0);
+    expect(find.text('Learned track 1'), findsOneWidget);
     expect(catalog.relatedSeeds, isEmpty);
     expect(
         catalog.discoveryArtists, [null, 'Artist 7', 'Artist 6', 'Artist 5']);
@@ -1855,7 +1906,8 @@ void main() {
         RecommendationService.forProfile(db, db.profileId)
             .setLearningEnabled(RecommendationDomain.music, false));
     await show(tester, settings: settings);
-    expect(find.text('Keep listening'), findsNothing);
+    expect(find.byKey(const ValueKey('music-listen-now-listenagain')),
+        findsNothing);
     await tester.runAsync(() => db.recordPlaybackHistory(
         PlaybackHistoryOrigin.music,
         HistoryVideoCache('listenagain', 'Newly listened song', 'Artist', '',
@@ -1863,23 +1915,22 @@ void main() {
                 title: 'Newly listened song', artist: 'Artist'))));
     playbackHistoryRevision.value++;
     await tester.pumpAndSettle();
-    expect(find.text('Keep listening'), findsOneWidget);
+    expect(find.text('Listen now'), findsOneWidget);
     final historyCard =
-        find.byKey(const ValueKey('music-keep-listening-listenagain'));
+        find.byKey(const ValueKey('music-listen-now-listenagain'));
     expect(
         find.descendant(
             of: historyCard, matching: find.text('Newly listened song')),
         findsOneWidget);
-    expect(find.byKey(const ValueKey('music-speed-dial-listenagain')),
-        findsOneWidget);
-    final shortcuts = find.byKey(const ValueKey('music-home-shortcuts'));
+    expect(find.text('Newly listened song'), findsOneWidget);
+    final shortcuts = find.byKey(const ValueKey('music-home-search'));
     final original = settings.state.musicLayout;
     await tester.runAsync(() =>
         settings.setMusicLayout(original.copyWith(showRecentActivity: false)));
     await tester.pumpAndSettle();
-    expect(historyCard, findsNothing);
-    expect(find.byKey(const ValueKey('music-speed-dial-listenagain')),
-        findsOneWidget);
+    // Recent activity no longer boosts its position, but the same recording
+    // remains available as a local candidate in Listen now.
+    expect(historyCard, findsOneWidget);
     expect(shortcuts, findsOneWidget);
     await tester.runAsync(() =>
         settings.setMusicLayout(original.copyWith(showHomeShortcuts: false)));
@@ -1897,7 +1948,10 @@ void main() {
     expect(find.byKey(const ValueKey('music-home-shortcuts')), findsOneWidget);
     expect(find.text('Saved songs'), findsOneWidget);
     expect(find.text('Search suggestions'), findsNothing);
-    expect(find.text('Save songs to build your music home.'), findsOneWidget);
+    expect(find.text('Listen now'), findsOneWidget);
+    expect(find.text('Discover'), findsOneWidget);
+    expect(catalog.genres, isEmpty);
+    expect(catalog.chartRequests, isEmpty);
     expect(find.text('Trending music'), findsNothing);
     expect(find.byType(CircularProgressIndicator), findsNothing);
     expect(catalog.trendingCalls, 0);
@@ -1905,72 +1959,51 @@ void main() {
     expect(catalog.discoveryCalls, 1);
   });
 
-  testWidgets('slow initial sections use their shelf layouts and one status', (
-    tester,
-  ) async {
-    const artistId = 'UCaaaaaaaaaaaaaaaaaaaaaa';
-    const release = MusicCollection(id: 'OLAK5uy_loading', title: 'New album');
-    await tester.runAsync(
-      () => library.save(
-        const MusicLibraryEntry(
-          kind: MusicLibraryKind.artist,
-          id: artistId,
-          title: 'Saved artist',
-        ),
-      ),
-    );
-    catalog.artistReleases[artistId] = const MusicArtistReleases(
-      releases: [release],
-    );
+  testWidgets('only the active Discover filter loads and announces progress',
+      (tester) async {
+    catalog.holdDiscovery = catalog.holdGenres = true;
     final chart = catalog.chartResponse = Completer<List<MusicTrack>>();
-    catalog.holdGenres = catalog.holdDiscovery = true;
     await show(tester, settle: false);
-
+    final status = find.bySemanticsLabel('Finding music…');
     final discovery = find.byKey(const ValueKey('music-discovery-loading'));
-    final releases = find.byKey(const ValueKey('music-home-releases-loading'));
     final charts = find.byKey(const ValueKey('music-home-chart-loading'));
     final explore = find.byKey(const ValueKey('music-explore-loading'));
-    final grid = find.descendant(of: explore, matching: find.byType(Wrap));
-    final shelf = find.descendant(
-      of: charts,
-      matching: find.byType(MusicCatalogShelf),
-    );
-    final status = find.bySemanticsLabel('Finding music…');
     expect(discovery, findsOneWidget);
-    expect(releases, findsOneWidget);
-    expect(shelf, findsOneWidget);
-    expect(tester.widget<Wrap>(grid).children, hasLength(4));
-    expect(find.bySemanticsLabel('Explore music'), findsNothing);
-    expect(find.bySemanticsLabel('Releases from saved artists'), findsNothing);
-    expect(status, findsOneWidget);
-    final liveStatus = tester.getSemantics(status);
-    expect(liveStatus, containsSemantics(isLiveRegion: true));
-    final statusId = liveStatus.id;
-    final shelfSize = tester.getSize(shelf);
+    expect(charts, findsNothing);
+    expect(explore, findsNothing);
+    expect(catalog.genres, isEmpty);
+    expect(catalog.chartRequests, isEmpty);
+    expect(tester.getSemantics(status), containsSemantics(isLiveRegion: true));
 
+    catalog.discoveries.single.complete([_discovered]);
+    await tester.pumpAndSettle();
+    expect(status, findsNothing);
+    expect(find.text(_discovered.title), findsOneWidget);
+
+    await selectFilter(tester, 'charts');
+    final shelf =
+        find.descendant(of: charts, matching: find.byType(MusicCatalogShelf));
+    expect(shelf, findsOneWidget);
+    final shelfSize = tester.getSize(shelf);
+    expect(status, findsOneWidget);
+    expect(catalog.chartRequests, hasLength(1));
+    expect(catalog.genres, isEmpty);
+    expect(find.text(_discovered.title), findsNothing);
     chart.complete([
-      const MusicTrack(videoId: 'chartTrack1', title: 'Regional recording'),
+      const MusicTrack(videoId: 'chartTrack1', title: 'Regional recording')
     ]);
     await tester.pumpAndSettle();
-    expect(releases, findsNothing);
     expect(charts, findsNothing);
-    expect(find.text(release.title), findsOneWidget);
-    expect(
-      tester.getSize(find.byKey(const ValueKey('music-home-chart'))),
-      shelfSize,
-    );
-    expect(discovery, findsOneWidget);
-    expect(tester.getSemantics(status).id, statusId);
+    expect(tester.getSize(find.byKey(const ValueKey('music-home-chart'))),
+        shelfSize);
+    expect(status, findsNothing);
 
-    catalog.discoveries.first.complete([_discovered]);
-    await tester.pumpAndSettle();
-    catalog.discoveries.last.complete([]);
-    await tester.pumpAndSettle();
-    expect(discovery, findsNothing);
-    expect(find.text(_discovered.title), findsOneWidget);
+    await selectFilter(tester, 'genres');
     expect(explore, findsOneWidget);
-    expect(tester.getSemantics(status).id, statusId);
-
+    final grid = find.descendant(of: explore, matching: find.byType(Wrap));
+    expect(tester.widget<Wrap>(grid).children, hasLength(4));
+    expect(status, findsOneWidget);
+    expect(find.text('Regional recording'), findsNothing);
     for (final _ in _genres) {
       catalog.genreResponses.last.complete([]);
       await tester.pumpAndSettle();
@@ -2388,7 +2421,7 @@ void main() {
     expect(router.pushed, isNull);
     await tester.pumpAndSettle();
     expect(card, findsNothing);
-    expect(find.byKey(const ValueKey('music-home-discover')), findsNothing);
+    expect(find.byKey(const ValueKey('music-home-discover')), findsOneWidget);
     expect(catalog.discoveryCalls, 1);
   });
 
@@ -2418,7 +2451,7 @@ void main() {
     await tester.pump();
   }
 
-  testWidgets('Home pull refreshes a short page and its remote shelves',
+  testWidgets('Home pull refreshes For you without loading Genres or Charts',
       (tester) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 900);
@@ -2429,28 +2462,18 @@ void main() {
     await finishDiscovery(tester, []);
     await tester.pumpAndSettle();
     expect(homePosition(tester).maxScrollExtent, 0);
-    final chartId = catalog.chartRequests.single;
-    final genres = List.of(catalog.genres);
 
     await pullHome(tester);
     expect(catalog.discoveryArtists, [null, null]);
-    expect(catalog.chartRequests, [chartId]);
-    catalog.chartTracks = const [
-      MusicTrack(videoId: 'newchart001', title: 'New chart song')
-    ];
     await finishDiscovery(tester, [_discovered]);
     await tester.pumpAndSettle();
-
     expect(find.text(_discovered.title), findsOneWidget);
-    expect(find.text('New chart song'), findsOneWidget);
-    expect(catalog.chartRequests, [chartId, chartId]);
-    expect(catalog.genres, genres);
+    expect(catalog.chartRequests, isEmpty);
+    expect(catalog.genres, isEmpty);
     expect(catalog.relatedSeeds, isEmpty);
     expect(catalog.artistReleaseRequests, isEmpty);
     expect(catalog.searchCalls, 0);
     expect(catalog.trendingCalls, 0);
-    expect(searches, 0);
-    expect(libraryVisits, 0);
   });
 
   testWidgets('Home pull waits for a different seed then refreshes its own',
@@ -2462,17 +2485,16 @@ void main() {
     await show(tester, settle: false);
     await finishDiscovery(tester, [_discovered]);
     expect(catalog.discoveryArtists, [null, 'Saved artist']);
-    final chartId = catalog.chartRequests.single;
 
     await pullHome(tester);
     expect(catalog.discoveryArtists, [null, 'Saved artist']);
     expect(find.text(_discovered.title), findsOneWidget);
-    expect(catalog.chartRequests, [chartId]);
+    expect(catalog.chartRequests, isEmpty);
 
     await finishDiscovery(tester, [artistSong]);
     expect(catalog.discoveryArtists, [null, 'Saved artist', null]);
     expect(find.text(_discovered.title), findsOneWidget);
-    expect(catalog.chartRequests, [chartId]);
+    expect(catalog.chartRequests, isEmpty);
 
     await finishDiscovery(tester, [refreshed]);
     await tester.pumpAndSettle();
@@ -2480,7 +2502,7 @@ void main() {
     expect(tester.widget<ChoiceChip>(allMusic).selected, isTrue);
     expect(find.text(refreshed.title), findsOneWidget);
     expect(find.text(_discovered.title), findsNothing);
-    expect(catalog.chartRequests, [chartId, chartId]);
+    expect(catalog.chartRequests, isEmpty);
   });
 
   testWidgets('Home pull joins active work and keeps the selected artist',
@@ -2513,23 +2535,8 @@ void main() {
     expect(tester.widget<ChoiceChip>(choice).selected, isTrue);
     expect(find.text(artistSong.title), findsOneWidget);
     expect(catalog.discoveryArtists, [null, 'Saved artist']);
-    final chartId = catalog.chartRequests.single;
-
-    final chart = find.byKey(const ValueKey('music-home-chart'));
-    await tester.ensureVisible(chart);
-    await tester.drag(chart, const Offset(-240, 0));
-    await tester.pumpAndSettle();
-    expect(catalog.chartRequests, [chartId]);
-    expect(catalog.discoveryCalls, 2);
-
-    final chartRefresh = find.byKey(const ValueKey('music-home-fresh-refresh'));
     final discoveryRefresh =
         find.byKey(const ValueKey('music-discovery-refresh'));
-    final pendingChart = Completer<List<MusicTrack>>();
-    catalog.chartResponse = pendingChart;
-    await tester.ensureVisible(chartRefresh);
-    await tester.tap(chartRefresh);
-    await tester.pump();
     await tester.ensureVisible(discoveryRefresh);
     await tester.tap(discoveryRefresh);
     await tester.pump();
@@ -2537,23 +2544,15 @@ void main() {
     await tester.pump();
     await pullHome(tester);
     expect(catalog.discoveryArtists, [null, 'Saved artist', 'Saved artist']);
-    expect(catalog.chartRequests, [chartId, chartId]);
+    expect(catalog.chartRequests, isEmpty);
     expect(find.text(artistSong.title), findsOneWidget);
     expect(find.text(oldRelease.title), findsOneWidget);
 
-    // The chart can finish first. It still satisfies the Home refresh.
     catalog.artistReleases[artistId] =
         const MusicArtistReleases(releases: [newRelease]);
-    catalog.chartResponse = null;
-    pendingChart.complete(
-        const [MusicTrack(videoId: 'newchart001', title: 'New chart song')]);
-    await tester.pump();
-    await tester.pump();
-    expect(find.text(newRelease.title), findsOneWidget);
-    expect(find.text(artistSong.title), findsOneWidget);
     await finishDiscovery(tester, [refreshed]);
     await tester.pumpAndSettle();
-    expect(catalog.chartRequests, [chartId, chartId]);
+    expect(catalog.chartRequests, isEmpty);
     expect(catalog.artistReleaseRequests, [artistId, artistId]);
     expect(tester.widget<ChoiceChip>(choice).selected, isTrue);
     expect(find.text(refreshed.title), findsOneWidget);
@@ -2570,12 +2569,12 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(refreshed.title), findsOneWidget);
     expect(tester.widget<ChoiceChip>(choice).selected, isTrue);
-    expect(find.text('New chart song'), findsOneWidget);
+    expect(find.text('New chart song'), findsNothing);
     expect(find.text(newRelease.title), findsOneWidget);
     await pullHome(tester);
     await tester.pumpAndSettle();
     expect(catalog.discoveryCalls, 4);
-    expect(catalog.chartRequests, [chartId, chartId]);
+    expect(catalog.chartRequests, isEmpty);
     expect(catalog.artistReleaseRequests, [artistId, artistId]);
 
     final allMusic = artistChip('All music');
@@ -2604,7 +2603,7 @@ void main() {
     catalog.holdDiscovery = true;
     await show(tester, settle: false);
     expect(catalog.discoveryArtists, [null]);
-    expect(discoverShortcut, findsNothing);
+    expect(discoverShortcut, findsOneWidget);
     expect(artistChip('FOURTH'), findsNothing);
 
     await finishDiscovery(tester, [_discovered]);
@@ -2651,7 +2650,7 @@ void main() {
     await show(tester, settle: false);
     await finishDiscovery(tester, []);
     expect(catalog.discoveryArtists, [null, 'Saved artist']);
-    expect(discoverShortcut, findsNothing);
+    expect(discoverShortcut, findsOneWidget);
     expect(artistChip('Saved artist'), findsNothing);
     await finishDiscovery(tester, [artistSong]);
     expect(discoverShortcut, findsOneWidget);
@@ -2706,7 +2705,7 @@ void main() {
     await tester.pumpAndSettle();
     final retry = find.byKey(const ValueKey('music-discovery-retry'));
     expect(tester.widget<FilledButton>(retry).onPressed, isNull);
-    expect(discoverShortcut, findsNothing);
+    expect(discoverShortcut, findsOneWidget);
     expect(catalog.discoveryArtists, [null]);
     await show(tester, active: false);
     await show(tester);
@@ -2756,7 +2755,7 @@ void main() {
     catalog.discoveries.last.completeError(StateError('Unavailable'));
     await tester.pumpAndSettle();
     expect(catalog.discoveryArtists, [null, 'Saved artist']);
-    expect(discoverShortcut, findsNothing);
+    expect(discoverShortcut, findsOneWidget);
     expect(artistChip('Saved artist'), findsNothing);
     final retry = find.byKey(const ValueKey('music-discovery-retry'));
     await tester.ensureVisible(retry);
@@ -2788,7 +2787,7 @@ void main() {
 
     expect(find.byKey(const ValueKey('music-discovery-discover001')),
         findsNothing);
-    expect(discoverShortcut, findsNothing);
+    expect(discoverShortcut, findsOneWidget);
     expect(find.byKey(const ValueKey('music-discovery-empty')), findsNothing);
     final toggle = find.textContaining('Show hidden results');
     await tester.ensureVisible(toggle);
@@ -3253,7 +3252,9 @@ void main() {
     expect(searches, 1);
     expect(libraryVisits, 1);
     await tester.tap(find.byKey(const ValueKey('music-home-saved-library')));
-    expect(libraryVisits, 2);
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicLibraryPage), findsOneWidget);
+    expect(libraryVisits, 1);
   });
 
   testWidgets('Liked Songs opens only the active profile’s local collection',
@@ -3370,16 +3371,17 @@ void main() {
     await tester.pump();
     expect(artistChip('Saved artist'), findsNothing);
     expect(find.text(artistSong.title), findsNothing);
-    expect(discoverShortcut, findsNothing);
+    expect(discoverShortcut, findsOneWidget);
     expect(catalog.discoveryArtists, [null, 'Saved artist', null]);
     await finishDiscovery(tester, []);
-    expect(discoverShortcut, findsNothing);
+    expect(discoverShortcut, findsOneWidget);
   });
 
   testWidgets('genre tiles appear in order after their songs are prepared',
       (tester) async {
     catalog.holdGenres = true;
     await show(tester);
+    await selectFilter(tester, 'genres');
     for (var index = 0; index < _genres.length; index++) {
       expect(catalog.genres, _genres.take(index + 1).toList());
       expect(find.byKey(ValueKey('music-explore-$index')), findsNothing);
@@ -3421,6 +3423,7 @@ void main() {
       (tester) async {
     catalog.holdGenres = true;
     await show(tester);
+    await selectFilter(tester, 'genres');
     catalog.genreResponses.single.completeError(Exception('Unavailable'));
     await tester.pumpAndSettle();
     expect(catalog.genres, ['pop', 'jazz']);
@@ -3442,6 +3445,7 @@ void main() {
     await show(tester, active: false);
     expect(catalog.genres, isEmpty);
     await show(tester);
+    await selectFilter(tester, 'genres');
     final current = catalog.genreGuards.single!;
     expect(current(), isTrue);
     await show(tester, active: false);
@@ -3461,6 +3465,7 @@ void main() {
       (tester) async {
     catalog.holdGenres = true;
     await show(tester);
+    await selectFilter(tester, 'genres');
     catalog.genreFailures.single!(InvidiousServiceError('Try later',
         statusCode: 429, retryAfter: const Duration(minutes: 2)));
     catalog.genreResponses.single.complete(_genreTracks('pop'));
@@ -3482,6 +3487,7 @@ void main() {
       (tester) async {
     catalog.holdGenres = true;
     await show(tester);
+    await selectFilter(tester, 'genres');
     final original = catalog.genreResponses.single;
     final current = catalog.genreGuards.single!;
     await app.change(
@@ -3505,22 +3511,21 @@ void main() {
     expect(find.text('pop recording 1'), findsNothing);
   });
 
-  testWidgets('saved songs refresh locally and open their identifiers',
+  testWidgets('saving and removing a song updates Listen now in place',
       (tester) async {
     await show(tester);
     await tester.runAsync(() => library.save(_saved));
     await tester.pumpAndSettle();
-    final savedRow = find.byKey(ValueKey('music-home-saved-${_saved.id}'));
+    final savedRow = find.byKey(ValueKey('music-listen-now-${_saved.id}'));
     expect(savedRow, findsOneWidget);
-    expect(find.byKey(const ValueKey('music-home-saved-empty')), findsNothing);
+    expect(find.text(_saved.title), findsOneWidget);
     await tester.ensureVisible(savedRow);
     await tester.tap(savedRow);
     expect((router.pushed!.args as MusicRouteArgs).videoId, _saved.id);
     await tester.runAsync(() => library.remove(_saved.kind, _saved.id));
     await tester.pumpAndSettle();
     expect(find.text('Saved recording'), findsNothing);
-    expect(
-        find.byKey(const ValueKey('music-home-saved-empty')), findsOneWidget);
+    expect(savedRow, findsNothing);
     expect(catalog.trendingCalls, 0);
   });
 
@@ -3533,7 +3538,7 @@ void main() {
       expect(player.musicSelectionFeedback.value?.occurrence.id, _saved.id);
       return closed.future;
     };
-    final row = find.byKey(ValueKey('music-home-saved-${_saved.id}'));
+    final row = find.byKey(ValueKey('music-listen-now-${_saved.id}'));
     await tester.ensureVisible(row);
     await tester.tap(row);
     await tester.pump();
@@ -3556,46 +3561,41 @@ void main() {
     expect(player.plays, isEmpty);
   });
 
-  testWidgets('Speed dial opens the selected song and Random pick opens one',
+  testWidgets(
+      'Listen now opens the selected recording and Random pick opens one',
       (tester) async {
     const second = MusicLibraryEntry(
         kind: MusicLibraryKind.song,
         id: 'secondmusic',
         title: 'Second recording');
-    final shelf = find.byKey(const ValueKey('music-speed-dial'));
+    final shelf = find.byKey(const ValueKey('music-listen-now-tracks'));
     final random = find.byKey(const ValueKey('music-random-pick'));
-    final empty = find.text('No songs to pick from yet.');
     await show(tester);
     expect(shelf, findsNothing);
     expect(random, findsNothing);
-    expect(empty, findsOneWidget);
+    expect(find.text('Listen now'), findsOneWidget);
 
     await tester.runAsync(() async {
       await library.save(_saved);
       await library.save(second);
     });
     await tester.pumpAndSettle();
-    expect(empty, findsNothing);
-    final card = find.byKey(ValueKey('music-speed-dial-${_saved.id}'));
+    expect(shelf, findsOneWidget);
+    final card = find.byKey(ValueKey('music-listen-now-${_saved.id}'));
     await tester.ensureVisible(card);
     await tester.tap(card);
     expectSongQueue([_saved.id], 0);
     final launched = router.pushed!;
     final args = launched.args as MusicRouteArgs;
-    expect(args.queueTitle, 'Speed dial');
-    expect(args.cardOrigin, (
-      surface: MusicCardSurface.speedDial,
-      collectionId: null,
-      entryId: _saved.id,
-    ));
+    expect(args.queueTitle, 'Listen now');
+    expect(args.cardOrigin?.entryId, _saved.id);
+    expect(find.text(_saved.title), findsOneWidget);
 
     Finder pauseIcon(Finder target) =>
         find.descendant(of: target, matching: find.byIcon(Icons.pause_rounded));
-    final savedRow = find.byKey(ValueKey('music-home-saved-${_saved.id}'));
     player.setCardPlaying(args.cardOrigin!);
     await tester.pumpAndSettle();
     expect(pauseIcon(card), findsOneWidget);
-    expect(pauseIcon(savedRow), findsNothing);
 
     await tester.tap(card);
     await tester.pumpAndSettle();
@@ -3608,15 +3608,6 @@ void main() {
     expect(pauseIcon(card), findsOneWidget);
     expect(player.cardToggles, 2);
     expect(router.pushed, same(launched));
-
-    await tester.ensureVisible(savedRow);
-    await tester.tap(savedRow);
-    expect((router.pushed!.args as MusicRouteArgs).cardOrigin, (
-      surface: MusicCardSurface.savedSongs,
-      collectionId: null,
-      entryId: _saved.id,
-    ));
-    expect(player.cardToggles, 2);
 
     // Apply the filter before the button rebuilds to exercise tap admission.
     await tester.runAsync(
@@ -3633,122 +3624,27 @@ void main() {
       (tester) async {
     await tester.runAsync(() => library.save(_saved));
     await show(tester);
-    final speedDial = tester.widget<MusicCatalogCard>(
-        find.byKey(ValueKey('music-speed-dial-${_saved.id}')));
+    final row = find.byKey(ValueKey('music-listen-now-${_saved.id}'));
+    final stale = tester
+        .widget<ListTile>(
+            find.descendant(of: row, matching: find.byType(ListTile)))
+        .onTap!;
     final random = tester
         .widget<TextButton>(find.byKey(const ValueKey('music-random-pick')));
 
     final next = (await tester.runAsync(() => db.createProfile('Second')))!;
     await tester.runAsync(() => db.useProfile(next.id));
     await app.change(tester, app.state.copyWith(profileId: next.id));
-    speedDial.onOpen();
+    stale();
     random.onPressed!();
     expect(router.pushed, isNull);
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey('music-speed-dial')), findsNothing);
+    expect(row, findsNothing);
     expect(find.byKey(const ValueKey('music-random-pick')), findsNothing);
-    expect(find.text('No songs to pick from yet.'), findsOneWidget);
+    expect(find.text('Listen now'), findsOneWidget);
   });
 
-  testWidgets('saved song rows retain their existing library actions',
-      (tester) async {
-    await tester.runAsync(() => library.save(_saved));
-    await show(tester);
-    final actions = find.descendant(
-        of: find.byKey(ValueKey('music-home-saved-${_saved.id}')),
-        matching: find.byTooltip('Music actions'));
-    await tester.ensureVisible(actions);
-    await tester.pumpAndSettle();
-    await tester.tap(actions);
-    await tester.pumpAndSettle();
-    expect(find.text('Remove saved song'), findsOneWidget);
-    expect(find.text('Save to playlist'), findsOneWidget);
-    await tester.runAsync(() async {
-      final removed = Completer<void>();
-      void onChanged() {
-        if (library.entries.isEmpty && !removed.isCompleted) removed.complete();
-      }
-
-      library.changes.addListener(onChanged);
-      try {
-        await tester.tap(find.text('Remove saved song'));
-        await tester.pumpAndSettle();
-        await removed.future.timeout(const Duration(seconds: 5));
-      } finally {
-        library.changes.removeListener(onChanged);
-      }
-    });
-    await tester.pumpAndSettle();
-    expect(library.entries, isEmpty);
-    expect(find.text('Saved recording'), findsNothing);
-    expect(
-        find.byKey(const ValueKey('music-home-saved-empty')), findsOneWidget);
-    expect(catalog.discoveryArtists, [null, 'Saved artist']);
-  });
-
-  testWidgets('Home removes only confirmed selected Saved Songs',
-      (tester) async {
-    await tester.runAsync(() async {
-      for (var index = 1; index <= 3; index++) {
-        await library.save(MusicLibraryEntry(
-            kind: MusicLibraryKind.song,
-            id: 'savedmusic$index',
-            title: 'Saved track $index'));
-      }
-    });
-    await show(tester);
-    final first = find.byKey(const ValueKey('music-home-saved-savedmusic3'));
-    final last = find.byKey(const ValueKey('music-home-saved-savedmusic1'));
-    await tester.ensureVisible(first);
-    await tester.longPress(first);
-    await tester.pumpAndSettle();
-    await tester.ensureVisible(last);
-    await tester.tap(last);
-    await tester.pumpAndSettle();
-    expect(find.text('2 selected'), findsOneWidget);
-
-    Future<void> openRemoval() async {
-      final actions = find.byTooltip('Actions for selected songs');
-      await tester.ensureVisible(actions);
-      await tester.tap(actions);
-      await tester.pumpAndSettle();
-      await tester.tap(find.text('Remove from Saved Songs'));
-      await tester.pumpAndSettle();
-      expect(
-          find.text('Remove these 2 songs from Saved Songs?'), findsOneWidget);
-    }
-
-    await openRemoval();
-    await tester.tap(find.text('Cancel'));
-    await tester.pumpAndSettle();
-    expect(library.entries, hasLength(3));
-    expect(find.text('2 selected'), findsOneWidget);
-    await openRemoval();
-    await tester.runAsync(() async {
-      final removed = Completer<void>();
-      void onChanged() {
-        if (library.entries.length == 1 && !removed.isCompleted) {
-          removed.complete();
-        }
-      }
-
-      library.changes.addListener(onChanged);
-      try {
-        await tester
-            .tap(find.widgetWithText(FilledButton, 'Remove from Saved Songs'));
-        await tester.pumpAndSettle();
-        await removed.future.timeout(const Duration(seconds: 5));
-      } finally {
-        library.changes.removeListener(onChanged);
-      }
-    });
-    await tester.pumpAndSettle();
-    expect(library.entries.map((entry) => entry.id), ['savedmusic2']);
-    expect(find.byType(MusicSongSelectionBar), findsNothing);
-    expect(router.pushed, isNull);
-  });
-
-  testWidgets('Home limits its preview while keeping the full library',
+  testWidgets('Saved songs opens the full profile collection in one tap',
       (tester) async {
     await tester.runAsync(() async {
       for (var index = 0; index < 14; index++) {
@@ -3761,53 +3657,102 @@ void main() {
           kind: MusicLibraryKind.album, id: 'MPREold', title: 'Legacy album'));
     });
     await show(tester);
-    final shelf = find.byKey(const ValueKey('music-home-saved'));
-    await tester.ensureVisible(shelf);
+    final shortcut = find.byKey(const ValueKey('music-home-saved-library'));
+    expect(shortcut, findsOneWidget);
+    expect(find.byKey(const ValueKey('music-home-saved')), findsNothing);
+    await tester.ensureVisible(shortcut);
+    await tester.tap(shortcut);
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Song 12'));
-    expectSongQueue(['saved12'], 0);
-    await playFromMenu(
-        tester, find.byKey(const ValueKey('music-home-saved-saved12')));
-    expectSongQueue(['saved12'], 0);
-    await tester.drag(shelf, const Offset(-1500, 0));
-    await tester.pumpAndSettle();
-    expect(find.text('Song 2'), findsOneWidget);
-    expect(find.text('Song 1'), findsNothing);
-    expect(find.text('Song 0'), findsNothing);
-    expect(library.entries.length, 15);
+    final songs = find.byType(MusicLibraryPage);
+    expect(songs, findsOneWidget);
     expect(find.text('Legacy album'), findsNothing);
-    await tester
-        .ensureVisible(find.byKey(const ValueKey('music-home-saved-library')));
+    expect(library.entries, hasLength(15));
+    await tester.scrollUntilVisible(find.text('Song 0'), 320,
+        scrollable: find
+            .descendant(of: songs, matching: find.byType(Scrollable))
+            .first);
+    expect(find.text('Song 0'), findsOneWidget);
+
+    await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('music-home-saved-library')));
-    expect(libraryVisits, 1);
+    expect(shortcut, findsOneWidget);
   });
 
-  testWidgets('saved music and stale actions cannot cross profiles',
+  testWidgets(
+      'a Saved songs shortcut stays bound to the profile that opened it',
       (tester) async {
     await tester.runAsync(() => library.save(_saved));
     await show(tester);
-    final stale = tester.widget<InkWell>(find
-        .descendant(
-            of: find.byKey(ValueKey('music-home-saved-${_saved.id}')),
-            matching: find.byType(InkWell))
-        .first);
-    final next = (await tester.runAsync(() => db.createProfile('Second')))!;
-    await tester.runAsync(() => db.useProfile(next.id));
-    await app.change(tester, app.state.copyWith(profileId: next.id));
-    stale.onTap!();
-    expect(router.pushed, isNull);
+    final shortcut = find.byKey(const ValueKey('music-home-saved-library'));
+    await tester.ensureVisible(shortcut);
+    await tester.tap(shortcut);
     await tester.pumpAndSettle();
-    expect(find.text('Saved recording'), findsNothing);
-    expect(library.entries.single.id, _saved.id);
-    final nextLibrary = MusicLibraryService.forProfile(db, next.id);
-    await tester.runAsync(() => nextLibrary.save(const MusicLibraryEntry(
+    expect(find.byType(MusicLibraryPage), findsOneWidget);
+    expect(find.text(_saved.title), findsOneWidget);
+
+    await switchDiscoveryProfile(tester);
+    final other = MusicLibraryService.forProfile(db, db.profileId);
+    await tester.runAsync(() => other.save(const MusicLibraryEntry(
         kind: MusicLibraryKind.song,
-        id: 'second',
-        title: 'Second profile song')));
+        id: 'nextmusic01',
+        title: 'New profile music')));
     await tester.pumpAndSettle();
-    expect(find.text('Second profile song'), findsOneWidget);
-    expect(find.text('Saved recording'), findsNothing);
+    expect(find.text(_saved.title), findsNothing);
+    expect(find.text('New profile music'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(shortcut);
+    await tester.tap(shortcut);
+    await tester.pumpAndSettle();
+    expect(find.text('New profile music'), findsOneWidget);
+    expect(find.text(_saved.title), findsNothing);
+  });
+
+  testWidgets('a familiar recording suggested by For you appears only once',
+      (tester) async {
+    const familiar = MusicTrack(videoId: 'familiar001', title: 'Familiar song');
+    await tester.runAsync(() => db.recordPlaybackHistory(
+        PlaybackHistoryOrigin.music,
+        HistoryVideoCache(familiar.videoId, familiar.title, 'Artist', '',
+            musicMetadata:
+                MusicMetadata(title: familiar.title, artist: 'Artist'))));
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await finishDiscovery(tester, [familiar, _discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(familiar.title), findsOneWidget);
+    expect(find.byKey(ValueKey('music-listen-now-${familiar.videoId}')),
+        findsOneWidget);
+    expect(find.byKey(ValueKey('music-discovery-${familiar.videoId}')),
+        findsNothing);
+    expect(find.byKey(ValueKey('music-discovery-${_discovered.videoId}')),
+        findsOneWidget);
+  });
+
+  testWidgets('section order and visibility follow the profile layout',
+      (tester) async {
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    addTearDown(settings.close);
+    await show(tester, settings: settings);
+    final listen = find.text('Listen now');
+    final discover = find.text('Discover');
+    final edit = find.byKey(const ValueKey('music-home-edit'));
+    expect(
+        tester.getTopLeft(listen).dy, lessThan(tester.getTopLeft(discover).dy));
+    await tester.runAsync(() => settings.setMusicLayout(
+            settings.state.musicLayout.copyWith(homeSections: const [
+          MusicHomeSection.discover(),
+          MusicHomeSection.listenNow()
+        ])));
+    await tester.pumpAndSettle();
+    expect(
+        tester.getTopLeft(discover).dy, lessThan(tester.getTopLeft(listen).dy));
+    await tester.runAsync(() => settings.setMusicLayout(
+        settings.state.musicLayout.copyWith(homeSections: const [])));
+    await tester.pumpAndSettle();
+    expect(listen, findsNothing);
+    expect(discover, findsNothing);
+    expect(edit, findsOneWidget);
   });
 
   for (final transition in ['server', 'revision', 'loading', 'recovery']) {
@@ -3815,6 +3760,7 @@ void main() {
         (tester) async {
       catalog.useGenreTracks = true;
       await show(tester);
+      await selectFilter(tester, 'genres');
       final stale =
           tester.widget<InkWell>(find.byKey(const ValueKey('music-explore-0')));
       await app.change(
@@ -3859,14 +3805,16 @@ void main() {
       (tester) async {
     await tester.runAsync(() => library.save(_saved));
     await show(tester);
-    final title = find.descendant(
-        of: find.byKey(ValueKey('music-home-saved-${_saved.id}')),
-        matching: find.text('Saved recording'));
-    Focus.of(tester.element(title)).requestFocus();
+    final shortcut = find.byKey(const ValueKey('music-home-saved-library'));
+    await tester.ensureVisible(shortcut);
+    final label =
+        find.descendant(of: shortcut, matching: find.text('Saved songs'));
+    Focus.of(tester.element(label)).requestFocus();
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
-    await tester.pump();
-    expect((router.pushed!.args as MusicRouteArgs).videoId, _saved.id);
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicLibraryPage), findsOneWidget);
+    expect(find.text(_saved.title), findsOneWidget);
   });
 
   testWidgets('Home fits 320px with large text and long saved titles',
@@ -3882,6 +3830,7 @@ void main() {
         title: 'A recording with a very long title that needs multiple lines',
         subtitle: 'A channel with a similarly long display name')));
     await show(tester, textScale: 2.5);
+    await selectFilter(tester, 'genres');
     expect(find.byKey(const ValueKey('music-random-pick')), findsOneWidget);
     expect(tester.takeException(), isNull);
     await tester.ensureVisible(find.byKey(const ValueKey('music-explore-3')));
@@ -3897,6 +3846,7 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     await show(tester, textScale: 1.6);
+    await selectFilter(tester, 'genres');
     Focus.of(tester.element(find.text('Electronic'))).requestFocus();
     await tester.pumpAndSettle();
     final tile = tester.getRect(find.byKey(const ValueKey('music-explore-3')));

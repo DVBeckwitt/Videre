@@ -210,7 +210,7 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
             }
             SEEK_TO_METHOD -> {
                 val location = (call.argument<Any>(LOCATION_PARAMETER) as Number?)!!.toInt()
-                player.seekTo(location)
+                player.seekTo(location, previewKeyframe = call.argument<Boolean>("previewKeyframe") == true)
                 result.success(null)
             }
             POSITION_METHOD -> {

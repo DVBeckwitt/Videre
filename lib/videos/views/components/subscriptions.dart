@@ -21,7 +21,7 @@ class Subscriptions extends StatelessWidget {
         return Column(
           mainAxisSize: isTv ? MainAxisSize.min : MainAxisSize.max,
           children: [
-            filters,
+            if (filters != null) filters,
             if (isTv)
               TvHorizontalVideoList(
                 paginatedVideoList: feed,

@@ -104,12 +104,13 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     final account = WatchVideoAccount.fromServer(server);
     if (cached?.owner != pin.owner ||
         cached?.rendition != pin.rendition ||
+        cached?.currentRangesOnly != pin.currentRangesOnly ||
         cached?.account != account) {
       // The cache account controls byte access. Keep the catalog origin for
       // saved songs and any later uncached playback.
       song.source = entry.copyWith(
-          playbackSourceId:
-              CachedMusicPlayback(pin.owner, pin.rendition, account: account));
+          playbackSourceId: CachedMusicPlayback(pin.owner, pin.rendition,
+              account: account, currentRangesOnly: pin.currentRangesOnly));
     }
     song.stage = true;
     _publish();
@@ -269,7 +270,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         return MusicPreparationStatus.failed;
       }
       final exact = await PlaybackCache.musicOpening(owner, entry.videoId,
-          rendition: explicit.rendition);
+          rendition: explicit.rendition,
+          currentRangesOnly: explicit.currentRangesOnly);
       if (!current()) return MusicPreparationStatus.deferred;
       if (exact != MusicOpeningState.complete)
         return MusicPreparationStatus.failed;
@@ -314,7 +316,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
                   entry,
                   selected,
                   CachedMusicPlayback(ownerId,
-                      sha256.convert(utf8.encode(representation)).toString()));
+                      sha256.convert(utf8.encode(representation)).toString(),
+                      currentRangesOnly: true));
             }
           }
           return result;
@@ -328,13 +331,18 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     final state = await PlaybackCache.musicOpening(owner, entry.videoId);
     if (!current()) return MusicPreparationStatus.deferred;
     if (state == MusicOpeningState.complete) {
-      final complete = (await listCachedMusicSongs(selected))
-          .where((s) => s.videoId == entry.videoId)
-          .firstOrNull;
+      final complete =
+          (await listCachedMusicSongs(selected, currentRangesOnly: true))
+              .where((s) => s.videoId == entry.videoId)
+              .firstOrNull;
       if (!current()) return MusicPreparationStatus.deferred;
       if (complete != null && ownerId != null) {
-        _admitCached(song, entry, selected,
-            CachedMusicPlayback(ownerId, complete.rendition));
+        _admitCached(
+            song,
+            entry,
+            selected,
+            CachedMusicPlayback(ownerId, complete.rendition,
+                currentRangesOnly: true));
         return MusicPreparationStatus.offline;
       }
     }

@@ -40,6 +40,7 @@ import '../../../videos/views/components/recommendation_actions.dart';
 import '../../models/db/home_layout.dart';
 import '../../models/home_tabs_layout.dart';
 import '../screens/home_tabs_editor.dart';
+import 'active_tab_refresh.dart';
 import 'offline_video_home_shelf.dart';
 
 /// Flow's HomeScreen/HomeFeedGrid at 565d1f7 is the presentation reference.
@@ -164,6 +165,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       RecommendationCandidates(db, isCurrent: () => _sessionCurrent);
   late final _subscriptionSource = SubscriptionRecommendationSource(db);
   final ScrollController _scroll = ScrollController();
+  final ScrollController _resumeScroll = ScrollController();
   final Set<Key> _impressionKeys = {};
   final Map<String, Timer> _visibleDwell = {};
   final Set<String> _seenInViewport = {};
@@ -1256,6 +1258,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     recommendationSubscriptionRevision.removeListener(_subscriptionsChanged);
     NetworkProxy.instance.removeBeforeApply(_resetForProxy);
     _scroll.dispose();
+    _resumeScroll.dispose();
     super.dispose();
   }
 
@@ -1741,13 +1744,15 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final selected = enabledIds.contains(_selectedTab);
     final resumeOnly = continuing.isEmpty
         ? const SizedBox.expand()
-        : SingleChildScrollView(child: _continueWatching(continuing));
+        : SingleChildScrollView(
+            controller: _resumeScroll, child: _continueWatching(continuing));
     if (widget.television) {
       return selected
           ? feed
           : Column(children: [strip, Expanded(child: resumeOnly)]);
     }
-    return Column(children: [
+    final showingFeed = selected && _selectedTab != HomeTabsLayout.yourFeeds;
+    final home = Column(children: [
       strip,
       Expanded(
         child: IndexedStack(
@@ -1780,5 +1785,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         ),
       ),
     ]);
+    return ActiveTabRefresh(
+      scrollController: showingFeed
+          ? _scroll
+          : selected
+              ? null
+              : _resumeScroll,
+      onRefresh: showingFeed ? _refreshFeed : null,
+      child: home,
+    );
   }
 }

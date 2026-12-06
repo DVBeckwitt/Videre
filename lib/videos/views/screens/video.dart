@@ -18,10 +18,12 @@ import 'package:clipious/videos/views/components/inner_view.dart';
 import 'package:clipious/videos/views/components/inner_view_tablet.dart';
 import 'package:clipious/videos/views/components/video_share_button.dart';
 
+import '../../../app/states/app.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/minimize_on_swipe_down.dart';
 import '../../../player/views/components/video_retry_notice.dart';
 import '../../../utils.dart';
+import '../../models/video.dart';
 import '../../models/watch_video_selection.dart';
 import '../components/backend_status.dart';
 import '../components/watch_recording_failure.dart';
@@ -30,9 +32,10 @@ import '../components/flow_watch_body.dart';
 import '../components/play_button.dart';
 import '../components/video_thumbnail.dart';
 import '../components/watch_notes_button.dart';
+import '../components/watch_notes_pane.dart';
 
 @RoutePage()
-class VideoScreen extends StatelessWidget {
+class VideoScreen extends StatefulWidget {
   final String videoId;
   final bool? playNow;
   final Duration? startAt;
@@ -44,6 +47,118 @@ class VideoScreen extends StatelessWidget {
       this.playNow,
       this.startAt,
       this.selection});
+
+  @override
+  State<VideoScreen> createState() => _VideoScreenState();
+}
+
+class _VideoScreenState extends State<VideoScreen> {
+  ({String title, Widget panel})? _notes;
+
+  void _openNotes(String title, Widget panel, bool _) =>
+      setState(() => _notes = (title: title, panel: panel));
+
+  void _closeNotes() {
+    if (_notes == null) return;
+    FocusManager.instance.primaryFocus?.unfocus();
+    setState(() => _notes = null);
+  }
+
+  Widget _preview(BuildContext context, Video video, VideoCubit cubit,
+      {bool inNotes = false}) {
+    final restart = context.select(
+        (PlayerCubit p) => p.state.currentlyPlaying?.videoId == video.videoId);
+    final play = PlayButton(
+      watchStyle: true,
+      icon: restart ? Icons.refresh : null,
+      hasAudio: video.liveNow != true,
+      onPressed: (audio) {
+        if (inNotes) _closeNotes();
+        if (restart) {
+          cubit.restartVideo(audio);
+        } else {
+          cubit.playVideo(audio);
+        }
+      },
+    );
+    return VideoThumbnailView(
+      videoId: video.videoId,
+      images: video.deArrowThumbnailUrl == null ? video.videoThumbnails : null,
+      thumbnails: video.deArrowThumbnailUrl == null
+          ? ImageObject.getThumbnailUrlsByPreferredOrder(video.videoThumbnails)
+          : [video.deArrowThumbnailUrl!],
+      musicThumbnails: video.musicMetadata?.thumbnails,
+      decoration: const BoxDecoration(color: Colors.black),
+      child: inNotes
+          ? Center(child: FittedBox(fit: BoxFit.scaleDown, child: play))
+          : Stack(
+              alignment: Alignment.center,
+              children: [
+                play,
+                Positioned(
+                  left: 6,
+                  top: 6,
+                  child: IconButton(
+                    tooltip:
+                        MaterialLocalizations.of(context).backButtonTooltip,
+                    onPressed: () => AutoRouter.of(context).maybePop(),
+                    style: IconButton.styleFrom(
+                      backgroundColor: Colors.black54,
+                      foregroundColor: Colors.white,
+                    ),
+                    icon: const Icon(Icons.arrow_back_rounded),
+                  ),
+                ),
+                Positioned(
+                  right: 5,
+                  bottom: 3,
+                  child: AddToQueueButton(videos: [video]),
+                ),
+              ],
+            ),
+    );
+  }
+
+  Widget _notesView(BuildContext context, Widget? preview,
+      ({String title, Widget panel}) notes) {
+    return Scaffold(
+      backgroundColor: Theme.of(context).colorScheme.surface,
+      body: BlocListener<AppCubit, AppState>(
+        listenWhen: (previous, current) =>
+            previous.sessionRevision != current.sessionRevision ||
+            previous.profileId != current.profileId ||
+            (!previous.globalLoading && current.globalLoading) ||
+            (!previous.sessionRecoveryRequired &&
+                current.sessionRecoveryRequired),
+        listener: (_, __) => _closeNotes(),
+        child: SafeArea(
+          child: LayoutBuilder(
+            builder: (context, constraints) => Column(
+              key: const ValueKey('watch-preview-notes'),
+              crossAxisAlignment: CrossAxisAlignment.stretch,
+              children: [
+                if (preview != null)
+                  Center(
+                    child: ConstrainedBox(
+                      constraints:
+                          BoxConstraints(maxHeight: constraints.maxHeight / 2),
+                      child: preview,
+                    ),
+                  ),
+                Expanded(
+                  child: WatchNotesPane(
+                    title: notes.title,
+                    onClose: _closeNotes,
+                    child: notes.panel,
+                  ),
+                ),
+              ],
+            ),
+          ),
+        ),
+      ),
+    );
+  }
 
   void downloadVideo(BuildContext context, VideoState state) {
     var cubit = context.read<VideoCubit>();
@@ -86,23 +201,23 @@ class VideoScreen extends StatelessWidget {
       providers: [
         BlocProvider(
             create: (BuildContext context) => VideoCubit(
-                VideoState.init(videoId: videoId),
+                VideoState.init(videoId: widget.videoId),
                 downloadManager,
                 player,
                 settings,
-                startAt: startAt,
-                selection: selection)),
+                startAt: widget.startAt,
+                selection: widget.selection)),
       ],
       child: BlocConsumer<VideoCubit, VideoState>(
         listenWhen: (previous, current) =>
-            (playNow ?? settings.state.autoplayVideoOnLoad) &&
+            (widget.playNow ?? settings.state.autoplayVideoOnLoad) &&
             current.video != null &&
             previous.video == null,
         listener: (context, state) {
           AutoRouter.of(context).maybePop();
           context
               .read<VideoCubit>()
-              .playVideo(false, selectedByUser: playNow == true);
+              .playVideo(false, selectedByUser: widget.playNow == true);
         },
         builder: (context, videoState) {
           final content = OrientationBuilder(builder: (context, orientation) {
@@ -115,13 +230,20 @@ class VideoScreen extends StatelessWidget {
                 ? null
                 : (Duration position) =>
                     cubit.playVideo(false, startAt: position);
+            if (_notes case final notes?) {
+              return _notesView(
+                context,
+                video == null
+                    ? null
+                    : _preview(context, video, cubit, inNotes: true),
+                notes,
+              );
+            }
             if (deviceType == DeviceType.phone &&
                 orientation == Orientation.portrait &&
                 video != null &&
                 !videoState.loadingVideo &&
                 videoState.error.isEmpty) {
-              final restart = context.select((PlayerCubit p) =>
-                  p.state.currentlyPlaying?.videoId == video.videoId);
               final downloadInLibrary = videoState.isDownloaded ||
                   videoState.downloading ||
                   videoState.downloadFailed;
@@ -136,50 +258,7 @@ class VideoScreen extends StatelessWidget {
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        VideoThumbnailView(
-                          videoId: video.videoId,
-                          images: video.deArrowThumbnailUrl == null
-                              ? video.videoThumbnails
-                              : null,
-                          thumbnails: video.deArrowThumbnailUrl == null
-                              ? ImageObject.getThumbnailUrlsByPreferredOrder(
-                                  video.videoThumbnails)
-                              : [video.deArrowThumbnailUrl!],
-                          musicThumbnails: video.musicMetadata?.thumbnails,
-                          decoration: const BoxDecoration(color: Colors.black),
-                          child: Stack(
-                            alignment: Alignment.center,
-                            children: [
-                              PlayButton(
-                                watchStyle: true,
-                                icon: restart ? Icons.refresh : null,
-                                hasAudio: video.liveNow != true,
-                                onPressed: restart
-                                    ? cubit.restartVideo
-                                    : cubit.playVideo,
-                              ),
-                              Positioned(
-                                left: 6,
-                                top: 6,
-                                child: IconButton(
-                                  tooltip: MaterialLocalizations.of(context)
-                                      .backButtonTooltip,
-                                  onPressed: () =>
-                                      AutoRouter.of(context).maybePop(),
-                                  style: IconButton.styleFrom(
-                                      backgroundColor: Colors.black54,
-                                      foregroundColor: Colors.white),
-                                  icon: const Icon(Icons.arrow_back_rounded),
-                                ),
-                              ),
-                              Positioned(
-                                right: 5,
-                                bottom: 3,
-                                child: AddToQueueButton(videos: [video]),
-                              ),
-                            ],
-                          ),
-                        ),
+                        _preview(context, video, cubit),
                         VideoBackendStatus(state: videoState),
                         FlowWatchBody(
                           key: ValueKey(video.videoId),
@@ -187,6 +266,8 @@ class VideoScreen extends StatelessWidget {
                           dislikes: videoState.dislikes,
                           estimatedLikes: videoState.estimatedLikes,
                           onStartAt: onStartAt,
+                          onOpenNotes: _openNotes,
+                          onCloseNotes: _closeNotes,
                           onDownload: downloadInLibrary
                               ? () => openDownloadManager(context)
                               : () => downloadVideo(context, videoState),
@@ -265,10 +346,20 @@ class VideoScreen extends StatelessWidget {
                       appBar: AppBar(
                         actions: videoState.loadingVideo ||
                                 videoState.video == null
-                            ? [WatchNotesButton(videoId: videoId)]
+                            ? [
+                                WatchNotesButton(
+                                  videoId: widget.videoId,
+                                  onOpenPanel: _openNotes,
+                                  onClosePanel: _closeNotes,
+                                )
+                              ]
                             : [
                                 WatchNotesButton(
-                                    videoId: videoId, onStartAt: onStartAt),
+                                  videoId: widget.videoId,
+                                  onStartAt: onStartAt,
+                                  onOpenPanel: _openNotes,
+                                  onClosePanel: _closeNotes,
+                                ),
                                 AnimatedSwitcher(
                                     duration: AppMotion.duration(context),
                                     child: videoState.downloading
@@ -416,7 +507,7 @@ class VideoScreen extends StatelessWidget {
                                                     portraitTabletAsPhone: true,
                                                     phone: VideoInnerView(
                                                       video: videoState.video!,
-                                                      playNow: playNow,
+                                                      playNow: widget.playNow,
                                                       videoController:
                                                           videoState,
                                                       child: child,
@@ -424,7 +515,7 @@ class VideoScreen extends StatelessWidget {
                                                     tablet:
                                                         VideoTabletInnerView(
                                                       video: videoState.video!,
-                                                      playNow: playNow,
+                                                      playNow: widget.playNow,
                                                       videoController:
                                                           videoState,
                                                       tabController: controller,

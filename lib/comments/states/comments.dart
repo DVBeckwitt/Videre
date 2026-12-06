@@ -48,6 +48,16 @@ class CommentsCubit extends Cubit<CommentsState> {
     if (state.continuation != null) await getComments();
   }
 
+  /// Keep the preview's Top page in step with its separately mounted panel.
+  void retainTopPage(VideoComments page) {
+    if (isClosed || page.videoId != state.video.videoId) return;
+    emit(state.copyWith(
+        comments: page,
+        continuation: page.continuation,
+        loadingComments: false,
+        error: ''));
+  }
+
   Future<void> getComments() async {
     if (_loading || isClosed) return;
     _loading = true;
@@ -66,7 +76,9 @@ class CommentsCubit extends Cubit<CommentsState> {
               continuation: previous.continuation,
               sortBy: previous.sortBy,
               source: previous.source);
-      if (isClosed) return;
+      // Opening the panel before the preview finished may already have
+      // supplied a newer page to this cubit.
+      if (isClosed || !state.loadingComments) return;
       emit(state.copyWith(
           comments: VideoComments(
               comments.commentCount ?? previous.comments.commentCount,
@@ -76,7 +88,7 @@ class CommentsCubit extends Cubit<CommentsState> {
           loadingComments: false,
           continuation: comments.continuation));
     } catch (err) {
-      if (!isClosed) {
+      if (!isClosed && state.loadingComments) {
         // Leave the current page and continuation available for retry.
         emit(state.copyWith(
             loadingComments: false,

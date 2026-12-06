@@ -6,18 +6,23 @@ import '../../../app/states/app.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
+import '../../../playlists/models/playlist_reference.dart';
 import '../../../settings/states/settings.dart';
 import '../../models/music_layout.dart';
 import '../components/local_music_folder.dart';
+import '../components/music_home_playlist_actions.dart';
+import '../components/music_home_playlists.dart';
 
 class MusicLayoutEditor extends StatefulWidget {
   final bool includeSearchShortcut;
   final bool libraryCategoriesOnly;
+  final bool homeOnly;
 
   const MusicLayoutEditor({
     super.key,
     this.includeSearchShortcut = false,
     this.libraryCategoriesOnly = false,
+    this.homeOnly = false,
   });
 
   static Future<void> open(
@@ -30,6 +35,10 @@ class MusicLayoutEditor extends StatefulWidget {
                 includeSearchShortcut: includeSearchShortcut,
                 libraryCategoriesOnly: libraryCategoriesOnly,
               )));
+
+  static Future<void> openHome(BuildContext context) =>
+      Navigator.of(context).push(MaterialPageRoute<void>(
+          builder: (_) => const MusicLayoutEditor(homeOnly: true)));
 
   @override
   State<MusicLayoutEditor> createState() => _MusicLayoutEditorState();
@@ -96,6 +105,119 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
     ];
   }
 
+  Future<void> _addPlaylist({required bool asSection}) async {
+    if (!_current(context.read<AppCubit>().state)) return;
+    final selected = await pickMusicHomePlaylist(context, asSection: asSection);
+    if (selected == null ||
+        !mounted ||
+        !_current(context.read<AppCubit>().state) ||
+        !musicHomePlaylistChoices(db).contains(selected)) {
+      return;
+    }
+    await _save((layout) {
+      if (asSection) {
+        final section = MusicHomeSection.playlist(selected);
+        if (layout.homeSections.contains(section)) return layout;
+        return layout.copyWith(homeSections: [...layout.homeSections, section]);
+      }
+      return addMusicHomePin(layout, selected);
+    });
+  }
+
+  Widget _homeEditor(MusicLayout layout, bool enabled) {
+    final locals = AppLocalizations.of(context)!;
+    final heading = Theme.of(context).textTheme.titleMedium;
+    const listenNow = MusicHomeSection.listenNow();
+    const discover = MusicHomeSection.discover();
+    final titles = {
+      if (enabled)
+        for (final playlist in musicHomePlaylistChoices(db))
+          playlist: playlist.displayTitle ?? playlist.playlistId,
+    };
+    String title(PlaylistReference playlist) =>
+        titles[playlist] ?? playlist.displayTitle ?? playlist.playlistId;
+    return Scaffold(
+      appBar: AppBar(title: Text(locals.musicHomeEdit)),
+      body: SafeArea(
+        child: ListView(padding: const EdgeInsets.all(16), children: [
+          if (enabled) ...[
+            Text(locals.musicHomeSections, style: heading),
+            _ButtonOrder<MusicHomeSection>(
+              keyPrefix: 'music-home-section',
+              items: layout.homeSections,
+              itemKey: (item) => item.playlistRef?.key ?? item.kind.name,
+              label: (item) => switch (item.kind) {
+                MusicHomeSectionKind.listenNow => locals.musicHomeListenNow,
+                MusicHomeSectionKind.discover => locals.musicHomeDiscover,
+                MusicHomeSectionKind.playlist => title(item.playlistRef!),
+              },
+              enabled: enabled,
+              onToggle: (item, _) => _save((layout) => layout.copyWith(
+                  homeSections: [...layout.homeSections]..remove(item))),
+              onChanged: (items) =>
+                  _save((layout) => layout.copyWith(homeSections: items)),
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: MenuAnchor(
+                menuChildren: [
+                  for (final (section, label) in [
+                    (listenNow, locals.musicHomeListenNow),
+                    (discover, locals.musicHomeDiscover),
+                  ])
+                    if (!layout.homeSections.contains(section))
+                      MenuItemButton(
+                        onPressed: () => _save((layout) =>
+                            layout.homeSections.contains(section)
+                                ? layout
+                                : layout.copyWith(homeSections: [
+                                    ...layout.homeSections,
+                                    section
+                                  ])),
+                        child: Text(label),
+                      ),
+                  MenuItemButton(
+                    onPressed: () => _addPlaylist(asSection: true),
+                    child: Text(locals.musicHomePlaylistSection),
+                  ),
+                ],
+                builder: (context, controller, child) => TextButton.icon(
+                  key: const ValueKey('music-home-add-section'),
+                  onPressed:
+                      controller.isOpen ? controller.close : controller.open,
+                  icon: const Icon(Icons.add),
+                  label: Text(locals.musicHomeAddSection),
+                ),
+              ),
+            ),
+            const Divider(),
+            Text(locals.musicHomePinnedPlaylists, style: heading),
+            _ButtonOrder<PlaylistReference>(
+              keyPrefix: 'music-home-pin',
+              items: layout.homePins,
+              itemKey: (item) => item.key,
+              label: title,
+              enabled: enabled,
+              onToggle: (item, _) => _save((layout) => layout.copyWith(
+                  homePins: [...layout.homePins]..remove(item))),
+              onChanged: (items) =>
+                  _save((layout) => layout.copyWith(homePins: items)),
+            ),
+            Align(
+              alignment: AlignmentDirectional.centerStart,
+              child: TextButton.icon(
+                key: const ValueKey('music-home-add-shortcut'),
+                onPressed: () => _addPlaylist(asSection: false),
+                icon: const Icon(Icons.add),
+                label: Text(locals.musicHomeAddShortcut),
+              ),
+            ),
+          ],
+        ]),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
@@ -103,6 +225,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
     final saved =
         context.select((SettingsCubit cubit) => cubit.state.musicLayout);
     final layout = _pending ?? saved;
+    if (widget.homeOnly) return _homeEditor(layout, current);
     final onlyCategories = widget.libraryCategoriesOnly;
     final visible = layout.shortcuts.where(_shortcutAvailable).toList();
     final hidden = MusicShortcut.values
@@ -127,11 +250,18 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
         child: ListView(padding: const EdgeInsets.all(16), children: [
           if (!onlyCategories) ...[
             Text(locals.musicLayoutHelp),
+            ListTile(
+              leading: const Icon(Icons.home_outlined),
+              title: Text(locals.musicHomeEdit),
+              trailing: const Icon(Icons.chevron_right),
+              onTap: current ? () => MusicLayoutEditor.openHome(context) : null,
+            ),
             const SizedBox(height: 16),
             Text(locals.musicLayoutDestinations, style: heading),
             _ButtonOrder<MusicDestination>(
               keyPrefix: 'music-destination',
               items: layout.destinations,
+              itemKey: (item) => item.name,
               label: (item) => item.label(locals),
               enabled: current,
               onChanged: (items) =>
@@ -142,6 +272,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
             _ButtonOrder<MusicShortcut>(
               keyPrefix: 'music-shortcut',
               items: visible,
+              itemKey: (item) => item.name,
               label: (item) => item.label(locals),
               enabled: current,
               onToggle: toggle,
@@ -169,6 +300,7 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
           _ButtonOrder<MusicLibraryCategory>(
             keyPrefix: 'music-library-category',
             items: categories.toList(),
+            itemKey: (item) => item.name,
             label: (item) => item.label(locals),
             enabled: current,
             isChecked: (item) => !layout.hiddenLibraryCategories.contains(item),
@@ -305,10 +437,11 @@ class _MusicLayoutEditorState extends State<MusicLayoutEditor> {
   }
 }
 
-class _ButtonOrder<T extends Enum> extends StatelessWidget {
+class _ButtonOrder<T> extends StatelessWidget {
   final String keyPrefix;
   final List<T> items;
   final String Function(T) label;
+  final String Function(T) itemKey;
   final bool enabled;
   final ValueChanged<List<T>> onChanged;
   final void Function(T item, bool show)? onToggle;
@@ -318,6 +451,7 @@ class _ButtonOrder<T extends Enum> extends StatelessWidget {
     required this.keyPrefix,
     required this.items,
     required this.label,
+    required this.itemKey,
     required this.enabled,
     required this.onChanged,
     this.onToggle,
@@ -342,7 +476,7 @@ class _ButtonOrder<T extends Enum> extends StatelessWidget {
       onReorder: (from, to) => _move(from, to > from ? to - 1 : to),
       itemBuilder: (context, index) {
         final item = items[index];
-        final key = '$keyPrefix-${item.name}';
+        final key = '$keyPrefix-${itemKey(item)}';
         return Row(key: ValueKey(key), children: [
           ReorderableDragStartListener(
             index: index,

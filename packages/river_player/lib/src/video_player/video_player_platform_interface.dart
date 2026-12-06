@@ -136,6 +136,10 @@ abstract class VideoPlayerPlatform {
     throw UnimplementedError('seekTo() has not been implemented.');
   }
 
+  /// Seeks to a decoder-friendly preview frame when the platform supports it.
+  Future<void> seekToPreviewFrame(int? textureId, Duration position) =>
+      seekTo(textureId, position);
+
   /// Gets the video position as [Duration] from the start.
   Future<Duration> getPosition(int? textureId) {
     throw UnimplementedError('getPosition() has not been implemented.');

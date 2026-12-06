@@ -78,11 +78,12 @@ abstract final class PlaybackCache {
   /// Checks the current spans for an account's song before resolving its URL.
   static Future<MusicOpeningState> musicOpening(
           Map<String, Object?> owner, String contentId,
-          {String? rendition}) =>
+          {String? rendition, bool currentRangesOnly = false}) =>
       _opening('musicOpening', {
         ...owner,
         'contentId': contentId,
         if (rendition != null) 'rendition': rendition,
+        if (currentRangesOnly) 'currentRangesOnly': true,
       });
 
   /// Uses the same progressive representation and byte cache as playback.

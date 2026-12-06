@@ -321,6 +321,37 @@ void main() {
     expect(commentsPanel, findsNothing);
   });
 
+  testWidgets('reopening Watch comments retains the loaded Top pages',
+      (tester) async {
+    await _pumpComments(
+      tester,
+      const FlowWatchBody(video: _video, inPlayer: true, showRelated: false),
+      playingVideo: _video,
+    );
+    fakeService.responses.single.complete(
+      VideoComments(2, _video.videoId, 'next', [_comment('First page')]),
+    );
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(openComments);
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    final loadMore = find.text('Load more');
+    await tester.ensureVisible(loadMore);
+    await tester.tap(loadMore);
+    fakeService.responses.last.complete(
+      VideoComments(2, _video.videoId, null, [_comment('Second page')]),
+    );
+    await tester.pumpAndSettle();
+    expect(find.text('Second page'), findsOneWidget);
+    Navigator.of(tester.element(commentsPanel)).pop();
+    await tester.pumpAndSettle();
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    expect(find.text('Second page'), findsOneWidget);
+    expect(loadMore, findsNothing);
+    expect(fakeService.requests, hasLength(2));
+  });
+
   testWidgets('Watch side panel can flick a short timed comments list',
       (tester) async {
     tester.view.physicalSize = const Size(1080, 720);

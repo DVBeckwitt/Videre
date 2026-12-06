@@ -22,7 +22,21 @@ import 'community_filter_settings.dart';
 
 @RoutePage()
 class BrowsingSettingsScreen extends StatelessWidget {
-  const BrowsingSettingsScreen({super.key});
+  final FocusNode? _refreshOnActiveTabTapFocus;
+  final FocusNode? _subscriptionGroupsFocus;
+
+  const BrowsingSettingsScreen({super.key})
+      : _refreshOnActiveTabTapFocus = null,
+        _subscriptionGroupsFocus = null;
+
+  const BrowsingSettingsScreen.focused(FocusNode focusNode, {super.key})
+      : _refreshOnActiveTabTapFocus = focusNode,
+        _subscriptionGroupsFocus = null;
+
+  const BrowsingSettingsScreen.subscriptionGroups(FocusNode focusNode,
+      {super.key})
+      : _refreshOnActiveTabTapFocus = null,
+        _subscriptionGroupsFocus = focusNode;
 
   customizeApp(BuildContext context) {
     if (getDeviceType() == DeviceType.phone) {
@@ -197,6 +211,19 @@ class BrowsingSettingsScreen extends StatelessWidget {
                     description: Text(locals.recommendationLearningHint),
                     onPressed: showRecommendationSettings,
                   ),
+                  CustomSettingsTile(
+                    child: SwitchListTile.adaptive(
+                      key: const ValueKey('refresh-on-active-tab-tap'),
+                      focusNode: _refreshOnActiveTabTapFocus,
+                      contentPadding:
+                          const EdgeInsetsDirectional.only(start: 24, end: 8),
+                      secondary: const Icon(Icons.refresh),
+                      title: Text(locals.refreshOnActiveTabTap),
+                      subtitle: Text(locals.refreshOnActiveTabTapDescription),
+                      value: state.refreshOnActiveTabTap,
+                      onChanged: cubit.setRefreshOnActiveTabTap,
+                    ),
+                  ),
                   SettingsTile(
                     leading: const Icon(Icons.public),
                     title: Text(locals.country),
@@ -280,6 +307,19 @@ class BrowsingSettingsScreen extends StatelessWidget {
                         Text(locals.hideWatchedSubscriptionsDescription),
                     initialValue: state.hideWatchedSubscriptions,
                     onToggle: cubit.setHideWatchedSubscriptions,
+                  ),
+                  CustomSettingsTile(
+                    child: SwitchListTile.adaptive(
+                      key: const ValueKey('show-subscription-groups'),
+                      focusNode: _subscriptionGroupsFocus,
+                      contentPadding:
+                          const EdgeInsetsDirectional.only(start: 24, end: 8),
+                      secondary: const Icon(Icons.folder_outlined),
+                      title: Text(locals.showSubscriptionGroups),
+                      subtitle: Text(locals.showSubscriptionGroupsDescription),
+                      value: state.showSubscriptionGroups,
+                      onChanged: cubit.setShowSubscriptionGroups,
+                    ),
                   ),
                   SettingsTile.navigation(
                     leading: const Icon(Icons.adjust),

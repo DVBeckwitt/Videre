@@ -97,6 +97,7 @@ void main() {
   late List<int?> initialDashHeights;
   late List<int> trackHeights;
   late Set<String> failedSources;
+  late Set<String> deniedSources;
   late Set<String> transientSources;
   late Set<String> rateLimitedSources;
   late Map<String, Completer<void>> heldSources;
@@ -123,6 +124,7 @@ void main() {
     initialDashHeights = [];
     trackHeights = [];
     failedSources = {};
+    deniedSources = {};
     transientSources = {};
     rateLimitedSources = {};
     heldSources = {};
@@ -150,6 +152,10 @@ void main() {
         if (transientSources.contains(uri)) {
           throw PlatformException(
               code: 'VideoError', details: {'backendRetryable': true});
+        }
+        if (deniedSources.contains(uri)) {
+          throw PlatformException(
+              code: 'VideoError', details: {'instanceRetryDisallowed': true});
         }
         if (failedSources.contains(uri)) {
           throw PlatformException(code: 'VideoError');
@@ -286,7 +292,7 @@ void main() {
           expect(PlaybackReliability.account(db, selected).attempts, 1);
           expect(PlaybackReliability.account(db, backup).attempts, 1);
         } else {
-          (outcome == 'rate limited' ? rateLimitedSources : failedSources)
+          (outcome == 'rate limited' ? rateLimitedSources : deniedSources)
               .add(primaryUrl);
           if (mixedFailures) transientSources.add(primaryUrls.last);
           await video.playVideo(false);

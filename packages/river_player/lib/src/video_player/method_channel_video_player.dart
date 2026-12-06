@@ -233,6 +233,18 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
   }
 
   @override
+  Future<void> seekToPreviewFrame(int? textureId, Duration position) {
+    return _channel.invokeMethod<void>(
+      'seekTo',
+      <String, dynamic>{
+        'textureId': textureId,
+        'location': position.inMilliseconds,
+        'previewKeyframe': true,
+      },
+    );
+  }
+
+  @override
   Future<Duration> getPosition(int? textureId) async {
     return Duration(
         milliseconds: await _channel.invokeMethod<int>(

@@ -8,6 +8,7 @@ import 'package:clipious/settings/views/screens/settings.dart';
 import 'package:clipious/utils.dart';
 import 'package:settings_ui/settings_ui.dart';
 import '../components/playback_cache_settings.dart';
+import 'video_left_hold.dart';
 
 @RoutePage()
 class VideoPlayerSettingsScreen extends StatelessWidget {
@@ -108,6 +109,14 @@ class VideoPlayerSettingsScreen extends StatelessWidget {
               ),
             ]),
             SettingsSection(title: Text(locals.seeking), tiles: [
+              SettingsTile.navigation(
+                key: const ValueKey('video-left-hold-settings'),
+                leading: const Icon(Icons.fast_rewind),
+                title: Text(locals.videoLeftHold),
+                description:
+                    Text(videoLeftHoldLabel(locals, state.videoLeftHold)),
+                onPressed: VideoLeftHoldSettingsScreen.open,
+              ),
               SettingsTile(
                 leading: const Icon(Icons.fast_forward),
                 title: Text(locals.skipStep),

@@ -400,7 +400,8 @@ class _AdjacentMusicPreparation {
       final available = owner != null &&
           cached.source(selected, source.videoId) != null &&
           await PlaybackCache.musicOpening(owner, source.videoId,
-                  rendition: cached.rendition) ==
+                  rendition: cached.rendition,
+                  currentRangesOnly: cached.currentRangesOnly) ==
               MusicOpeningState.complete;
       return available &&
               activity.isCurrentPrimary() &&

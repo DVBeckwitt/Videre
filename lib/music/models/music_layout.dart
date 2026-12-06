@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../playlists/models/playlist_reference.dart';
 
 enum MusicDestination {
   home(Icons.home_outlined),
@@ -78,7 +79,49 @@ enum MusicGridSize {
 
 enum MusicSongTitleLines { automatic, one, two }
 
+enum MusicHomeSectionKind { listenNow, discover, playlist }
+
+class MusicHomeSection {
+  final MusicHomeSectionKind kind;
+  final PlaylistReference? playlistRef;
+
+  const MusicHomeSection.listenNow()
+      : kind = MusicHomeSectionKind.listenNow,
+        playlistRef = null;
+  const MusicHomeSection.discover()
+      : kind = MusicHomeSectionKind.discover,
+        playlistRef = null;
+  const MusicHomeSection.playlist(PlaylistReference ref)
+      : kind = MusicHomeSectionKind.playlist,
+        playlistRef = ref;
+
+  Object toJson() => playlistRef?.toJson() ?? kind.name;
+
+  static MusicHomeSection? _parse(Object? raw) {
+    if (raw == 'listenNow') return const MusicHomeSection.listenNow();
+    if (raw == 'discover') return const MusicHomeSection.discover();
+    final playlist = PlaylistReference.tryParse(raw);
+    return playlist == null ? null : MusicHomeSection.playlist(playlist);
+  }
+
+  @override
+  bool operator ==(Object other) =>
+      other is MusicHomeSection &&
+      kind == other.kind &&
+      playlistRef == other.playlistRef;
+
+  @override
+  int get hashCode => Object.hash(kind, playlistRef);
+}
+
 class MusicLayout {
+  static const _maxEncodedLength = 5 * 1024 * 1024;
+  static const _defaultHome = [
+    MusicHomeSection.listenNow(),
+    MusicHomeSection.discover(),
+  ];
+  final List<MusicHomeSection> homeSections;
+  final List<PlaylistReference> homePins;
   final List<MusicDestination> destinations;
   final List<MusicShortcut> shortcuts;
   final List<MusicLibraryCategory> libraryCategories;
@@ -93,6 +136,8 @@ class MusicLayout {
   MusicLayout({
     required List<MusicDestination> destinations,
     required List<MusicShortcut> shortcuts,
+    List<MusicHomeSection> homeSections = _defaultHome,
+    List<PlaylistReference> homePins = const [],
     List<MusicLibraryCategory> libraryCategories = MusicLibraryCategory.values,
     Set<MusicLibraryCategory> hiddenLibraryCategories = const {},
     this.gridSize = MusicGridSize.medium,
@@ -101,11 +146,15 @@ class MusicLayout {
     this.slimNavigation = false,
     this.showHomeShortcuts = true,
     this.showRecentActivity = true,
-  })  : destinations = List.unmodifiable(destinations),
+  })  : homeSections = List.unmodifiable(homeSections),
+        homePins = List.unmodifiable(homePins),
+        destinations = List.unmodifiable(destinations),
         shortcuts = List.unmodifiable(shortcuts),
         libraryCategories = List.unmodifiable(libraryCategories),
         hiddenLibraryCategories = Set.unmodifiable(hiddenLibraryCategories) {
-    if (destinations.length != MusicDestination.values.length ||
+    if (homeSections.toSet().length != homeSections.length ||
+        homePins.toSet().length != homePins.length ||
+        destinations.length != MusicDestination.values.length ||
         destinations.toSet().length != destinations.length ||
         shortcuts.toSet().length != shortcuts.length ||
         libraryCategories.length != MusicLibraryCategory.values.length ||
@@ -115,7 +164,9 @@ class MusicLayout {
   }
 
   const MusicLayout.defaults()
-      : destinations = MusicDestination.values,
+      : homeSections = _defaultHome,
+        homePins = const [],
+        destinations = MusicDestination.values,
         shortcuts = MusicShortcut.values,
         libraryCategories = MusicLibraryCategory.values,
         hiddenLibraryCategories = const {},
@@ -131,6 +182,8 @@ class MusicLayout {
           .where((item) => !hiddenLibraryCategories.contains(item));
 
   MusicLayout copyWith({
+    List<MusicHomeSection>? homeSections,
+    List<PlaylistReference>? homePins,
     List<MusicDestination>? destinations,
     List<MusicShortcut>? shortcuts,
     List<MusicLibraryCategory>? libraryCategories,
@@ -143,6 +196,8 @@ class MusicLayout {
     bool? showRecentActivity,
   }) =>
       MusicLayout(
+        homeSections: homeSections ?? this.homeSections,
+        homePins: homePins ?? this.homePins,
         destinations: destinations ?? this.destinations,
         shortcuts: shortcuts ?? this.shortcuts,
         libraryCategories: libraryCategories ?? this.libraryCategories,
@@ -164,37 +219,48 @@ class MusicLayout {
         MusicSongTitleLines.two => 2,
       };
 
-  String encode() => jsonEncode({
-        'version': 3,
-        'destinations': destinations.map((item) => item.name).toList(),
-        'shortcuts': shortcuts.map((item) => item.name).toList(),
-        'libraryCategories':
-            libraryCategories.map((item) => item.name).toList(),
-        'hiddenLibraryCategories': [
-          for (final item in libraryCategories)
-            if (hiddenLibraryCategories.contains(item)) item.name,
-        ],
-        'gridSize': gridSize.name,
-        'songTitleLines': songTitleLines.name,
-        'compactRows': compactRows,
-        'slimNavigation': slimNavigation,
-        'showHomeShortcuts': showHomeShortcuts,
-        'showRecentActivity': showRecentActivity,
-      });
+  String encode() {
+    final value = jsonEncode({
+      'version': 4,
+      'homeSections': homeSections.map((section) => section.toJson()).toList(),
+      'homePins': homePins.map((ref) => ref.toJson()).toList(),
+      'destinations': destinations.map((item) => item.name).toList(),
+      'shortcuts': shortcuts.map((item) => item.name).toList(),
+      'libraryCategories': libraryCategories.map((item) => item.name).toList(),
+      'hiddenLibraryCategories': [
+        for (final item in libraryCategories)
+          if (hiddenLibraryCategories.contains(item)) item.name,
+      ],
+      'gridSize': gridSize.name,
+      'songTitleLines': songTitleLines.name,
+      'compactRows': compactRows,
+      'slimNavigation': slimNavigation,
+      'showHomeShortcuts': showHomeShortcuts,
+      'showRecentActivity': showRecentActivity,
+    });
+    if (value.length > _maxEncodedLength) {
+      throw StateError('Music Home layout is too large.');
+    }
+    return value;
+  }
 
   static MusicLayout decode(String? raw) =>
       tryDecode(raw) ?? const MusicLayout.defaults();
 
   static MusicLayout? tryDecode(String? raw) {
-    if (raw == null || raw.length > 2048) return null;
+    if (raw == null || raw.length > _maxEncodedLength) return null;
     try {
       final data = jsonDecode(raw);
-      if (data is! Map<String, dynamic>) return null;
+      if (data is! Map<String, dynamic> ||
+          (data['version'] != 4 && raw.length > 2048)) {
+        return null;
+      }
       final sections = switch ((data['version'], data.length)) {
         (1, 3) => (categories: false, appearance: false),
         (2, 5) => (categories: true, appearance: false),
         (2, 9) => (categories: false, appearance: true),
         (3, 11) => (categories: true, appearance: true),
+        (4, 13) => (categories: true, appearance: true),
         _ => null,
       };
       if (sections == null) return null;
@@ -208,6 +274,13 @@ class MusicLayout {
       }
       var layout =
           MusicLayout(destinations: destinations, shortcuts: shortcuts);
+      if (data['version'] == 4) {
+        final homeSections =
+            _uniqueItems(data['homeSections'], MusicHomeSection._parse);
+        final pins = _uniqueItems(data['homePins'], PlaylistReference.tryParse);
+        if (homeSections == null || pins == null) return null;
+        layout = layout.copyWith(homeSections: homeSections, homePins: pins);
+      }
       if (sections.categories) {
         final categories =
             _items(data['libraryCategories'], MusicLibraryCategory.values);
@@ -261,18 +334,51 @@ class MusicLayout {
   static List<T>? _items<T extends Enum>(Object? raw, List<T> values) {
     if (raw is! List || raw.length > values.length) return null;
     final byName = values.asNameMap();
-    final result = <T>[];
-    for (final name in raw) {
-      final item = byName[name];
-      if (item == null || result.contains(item)) return null;
-      result.add(item);
+    return _uniqueItems(raw, (name) => byName[name]);
+  }
+
+  static List<T>? _uniqueItems<T>(Object? raw, T? Function(Object?) parse) {
+    if (raw is! List) return null;
+    final result = <T>{};
+    for (final value in raw) {
+      final item = parse(value);
+      if (item == null || !result.add(item)) return null;
     }
-    return result;
+    return result.toList();
+  }
+
+  /// Backups carry local and public playlists to the recipient profile.
+  /// Account-owned references stay on the device with their owning account.
+  MusicLayout forPortableProfile(String profileId) {
+    PlaylistReference rebind(PlaylistReference ref) => PlaylistReference(
+        kind: ref.kind,
+        playlistId: ref.playlistId,
+        profileId: profileId,
+        displayTitle: ref.displayTitle);
+    final sections = <MusicHomeSection>{};
+    for (final section in homeSections) {
+      final ref = section.playlistRef;
+      if (ref == null) {
+        sections.add(section);
+      } else if (ref.kind != PlaylistSourceKind.account) {
+        sections.add(MusicHomeSection.playlist(rebind(ref)));
+      }
+    }
+    return copyWith(
+      homeSections: sections.toList(),
+      homePins: homePins
+          .where((ref) => ref.kind != PlaylistSourceKind.account)
+          .map(rebind)
+          .toSet()
+          .toList(),
+    );
   }
 
   @override
   bool operator ==(Object other) =>
       other is MusicLayout &&
+      listEquals(homeSections, other.homeSections) &&
+      listEquals(homePins, other.homePins) &&
       listEquals(destinations, other.destinations) &&
       listEquals(shortcuts, other.shortcuts) &&
       listEquals(libraryCategories, other.libraryCategories) &&
@@ -286,6 +392,8 @@ class MusicLayout {
 
   @override
   int get hashCode => Object.hash(
+        Object.hashAll(homeSections),
+        Object.hashAll(homePins),
         Object.hashAll(destinations),
         Object.hashAll(shortcuts),
         Object.hashAll(libraryCategories),

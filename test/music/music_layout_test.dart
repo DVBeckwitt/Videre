@@ -1,11 +1,102 @@
 import 'dart:convert';
 
 import 'package:clipious/music/models/music_layout.dart';
+import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
+  const personal = PlaylistReference(
+      kind: PlaylistSourceKind.local,
+      playlistId: 'local:workout',
+      profileId: 'active',
+      displayTitle: 'Workout');
+  const public = PlaylistReference(
+      kind: PlaylistSourceKind.public,
+      playlistId: 'PLtrip',
+      profileId: 'active',
+      displayTitle: 'Road trip');
+  const homeDefaults = [
+    MusicHomeSection.listenNow(),
+    MusicHomeSection.discover(),
+  ];
+
+  test('Home sections and pins retain independent order and titles', () {
+    final sections = [
+      const MusicHomeSection.playlist(public),
+      const MusicHomeSection.listenNow(),
+    ];
+    final pins = [personal, public];
+    final saved = const MusicLayout.defaults()
+        .copyWith(homeSections: sections, homePins: pins);
+    sections.clear();
+    pins.clear();
+    final restored = MusicLayout.tryDecode(saved.encode());
+    expect(restored, saved);
+    expect(restored?.hashCode, saved.hashCode);
+    expect(restored?.homeSections.first.playlistRef?.displayTitle, 'Road trip');
+    expect(restored?.homePins.first.displayTitle, 'Workout');
+    expect(restored?.homeSections, hasLength(2));
+    expect(restored?.homePins, [personal, public]);
+    final hidden = saved.copyWith(homeSections: []);
+    expect(MusicLayout.decode(hidden.encode()).homeSections, isEmpty);
+  });
+
+  test('v3 layout keeps its preferences and gains the two default sections',
+      () {
+    final old = const MusicLayout.defaults()
+        .copyWith(shortcuts: [MusicShortcut.charts], showRecentActivity: false);
+    final data = jsonDecode(old.encode()) as Map<String, dynamic>;
+    data
+      ..['version'] = 3
+      ..remove('homeSections')
+      ..remove('homePins');
+    final restored = MusicLayout.tryDecode(jsonEncode(data));
+    expect(restored, old);
+    expect(restored?.homeSections, homeDefaults);
+    expect(restored?.homePins, isEmpty);
+  });
+
+  test('a personal shortcut collection can exceed the legacy setting size', () {
+    final pins = [
+      for (var i = 0; i < 40; i++)
+        PlaylistReference(
+            kind: PlaylistSourceKind.local,
+            playlistId: 'local:playlist-$i',
+            profileId: 'person',
+            displayTitle: 'Playlist number $i'),
+    ];
+    final layout = const MusicLayout.defaults().copyWith(homePins: pins);
+    expect(layout.encode().length, greaterThan(2048));
+    expect(MusicLayout.tryDecode(layout.encode())?.homePins, pins);
+  });
+
+  test('rejects duplicate Home sections and malformed playlist shortcuts', () {
+    final data = jsonDecode(const MusicLayout.defaults().encode())
+        as Map<String, dynamic>;
+    final repeated = [...data['homeSections'] as List, 'listenNow'];
+    for (final invalid in [
+      {...data, 'homeSections': repeated},
+      {
+        ...data,
+        'homeSections': ['unspecified']
+      },
+      {
+        ...data,
+        'homePins': ['not a playlist']
+      },
+      {
+        ...data,
+        'homePins': [personal.toJson(), personal.toJson()]
+      },
+    ]) {
+      expect(MusicLayout.tryDecode(jsonEncode(invalid)), isNull);
+    }
+  });
+
   test('profiles without a saved layout use the default Music order', () {
     final layout = MusicLayout.decode(null);
+    expect(layout.homeSections, homeDefaults);
+    expect(layout.homePins, isEmpty);
     expect(layout.destinations, [
       MusicDestination.home,
       MusicDestination.search,

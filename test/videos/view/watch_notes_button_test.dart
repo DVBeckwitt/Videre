@@ -60,6 +60,7 @@ const _download = DownloadedVideo(
 const _first = Duration(seconds: 15);
 const _second = Duration(milliseconds: 42321);
 const _testTimeout = Timeout(Duration(seconds: 45));
+const _pictureKey = ValueKey('watch-note-test-picture');
 
 void main() {
   setUp(() async {
@@ -73,6 +74,7 @@ void main() {
     DownloadedVideo? download,
     bool isAudio = false,
     Future<void> Function(Duration)? onStartAt,
+    bool inline = false,
   }) async {
     await tester.pumpWidget(const SizedBox.shrink());
     final app = _NotesApp(db.profileId);
@@ -86,6 +88,7 @@ void main() {
         mediaEvent: const MediaEvent(state: MediaState.pause),
       ),
     );
+    Widget? panel;
     await tester.pumpWidget(
       MultiBlocProvider(
         providers: [
@@ -95,13 +98,35 @@ void main() {
         child: MaterialApp(
           localizationsDelegates: AppLocalizations.localizationsDelegates,
           supportedLocales: AppLocalizations.supportedLocales,
-          home: Scaffold(
-            body: WatchNotesButton(
+          home: StatefulBuilder(builder: (context, setState) {
+            final button = WatchNotesButton(
               videoId: _videoId,
               labeled: true,
               onStartAt: onStartAt,
-            ),
-          ),
+              onOpenPanel: inline
+                  ? (_, child, __) => setState(() => panel = child)
+                  : null,
+              onClosePanel: inline ? () => setState(() => panel = null) : null,
+            );
+            return Scaffold(
+              body: inline
+                  ? Column(
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        const SizedBox(
+                          height: 160,
+                          child:
+                              ColoredBox(key: _pictureKey, color: Colors.black),
+                        ),
+                        if (panel case final child?)
+                          Expanded(child: child)
+                        else
+                          button,
+                      ],
+                    )
+                  : button,
+            );
+          }),
         ),
       ),
     );
@@ -119,7 +144,9 @@ void main() {
 
   Future<void> saveNote(WidgetTester tester, String body) async {
     await tester.enterText(find.byType(TextField), body);
-    await tester.pump();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Save'));
+    await tester.pumpAndSettle();
     final store = WatchNotes.forVideo(db, _videoId);
     final saved = await tester.runAsync(() async {
       await tester.tap(find.text('Save')).timeout(const Duration(seconds: 3));
@@ -133,6 +160,57 @@ void main() {
     expect(saved, isTrue, reason: 'The note should save to the local profile.');
     await tester.pumpAndSettle();
   }
+
+  testWidgets(
+    'inline notes keep the video visible while typing and saving',
+    (tester) async {
+      tester.view.physicalSize = const Size(390, 610);
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetViewInsets);
+      try {
+        final player = await mount(tester, video: _video, inline: true);
+        player.seek(_second);
+        await tap(tester, find.text('Notes'));
+        await tap(tester, find.text('Add note'));
+        final picture = find.byKey(_pictureKey);
+        final textField = find.byType(TextField);
+
+        tester.view.viewInsets = const FakeViewPadding(bottom: 310);
+        await tester.pumpAndSettle();
+        expect(find.byType(AlertDialog), findsNothing);
+        expect(picture.hitTestable(), findsOneWidget);
+        expect(textField.hitTestable(), findsOneWidget);
+        expect(tester.getTopLeft(textField).dy,
+            greaterThanOrEqualTo(tester.getBottomLeft(picture).dy));
+        expect(tester.testTextInput.isVisible, isTrue);
+
+        await tester.enterText(textField, 'Saved while watching');
+        tester.testTextInput.hide();
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(find.text('Saved while watching'), findsOneWidget);
+        await tap(tester, textField);
+        expect(tester.testTextInput.isVisible, isTrue);
+        tester.view.viewInsets = const FakeViewPadding(bottom: 310);
+        await tester.pumpAndSettle();
+
+        player.seek(const Duration(seconds: 70));
+        await saveNote(tester, 'Saved while watching');
+        tester.view.resetViewInsets();
+        await tester.pumpAndSettle();
+        expect(find.text('Saved while watching'), findsOneWidget);
+        await tap(tester, find.text('00:42'));
+        expect(player.state.position, _second);
+        expect(find.text('Notes'), findsOneWidget);
+        expect(picture.hitTestable(), findsOneWidget);
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+    },
+    timeout: _testTimeout,
+  );
 
   testWidgets(
     'restores two notes in the download player and seeks the second',

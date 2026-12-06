@@ -164,9 +164,13 @@ class PodcastPlayer extends ChangeNotifier {
               _position = _duration;
               unawaited(saveProgress());
             }
-          } else if (_sourceReady && !state.playing) {
-            // Includes headphone removal and native audio-focus pauses.
-            unawaited(saveProgress());
+          } else if (_sourceReady) {
+            final leftEof = _completed &&
+                state.processingState == audio.ProcessingState.ready &&
+                current.processingState == audio.ProcessingState.ready;
+            if (leftEof) _completed = false;
+            // Also correct a checkpoint written by a delayed EOF event.
+            if (leftEof || !state.playing) unawaited(saveProgress());
           }
           _loading = !_sourceReady ||
               state.processingState == audio.ProcessingState.loading ||
@@ -306,7 +310,9 @@ class PodcastPlayer extends ChangeNotifier {
     if (!_sourceReady || _interrupted) return;
     final generation = _generation;
     final current = _audio;
-    if (_processing == audio.ProcessingState.completed) {
+    // An explicit seek clears completion before the decoder reports READY.
+    if (_completed &&
+        current?.processingState == audio.ProcessingState.completed) {
       await seek(Duration.zero);
     }
     // Replay seeks can outlive a later Pause, interruption, or replacement.

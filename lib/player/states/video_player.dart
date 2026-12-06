@@ -346,6 +346,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   bool _sourceBackendRetryable = false;
   InvidiousServiceError? _lastManifestHttpFailure;
   bool? _nativeStartupTransportFailure;
+  bool _sourceInstanceRetryable = false;
   bool _instanceFallbackDisqualified = false;
   bool _decoderOutcomeRecorded = false;
   bool _sourceMediaOriginBlocked = false;
@@ -355,6 +356,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   bool _requestedPlaying = true;
   double _playbackSpeed = 1;
   VoidCallback? _endSpeedBoost;
+  VoidCallback? _cancelRewindHold;
   int _playbackPitchSemitones = 0;
   String? _qualityVideoId;
   int? _videoQuality;
@@ -437,6 +439,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   Future<void> stopForProxyChange() => _stopDecoder();
 
   Future<void> _stopDecoder({bool detachImmediately = false}) async {
+    _cancelRewindHold?.call();
     _localSubtitlePlayback = null;
     _localSubtitleSource = null;
     _localSubtitleSelected = false;
@@ -469,6 +472,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   void disposeControllers() {
+    _cancelRewindHold?.call();
     _mountedLocalSubtitlePlayback = null;
     unawaited(_nativePositionSubscription?.cancel());
     _nativePositionSubscription = null;
@@ -521,7 +525,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       case BetterPlayerEventType.progress:
         EasyThrottle.throttle(
             'video-player-progress', const Duration(seconds: 1), () {
-          if (isClosed || _terminalErrorSent || _backendRecoveryPending) return;
+          if (isClosed ||
+              _terminalErrorSent ||
+              _backendRecoveryPending ||
+              _cancelRewindHold != null) {
+            return;
+          }
           player.setEvent(MediaEvent(
               state: MediaState.playing,
               type: MediaEventType.progress,
@@ -595,6 +604,23 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   void onVideoListener(BetterPlayerEvent event) {
     if (isClosed || _backendRecoveryPending || _terminalErrorSent) return;
+    if (_cancelRewindHold != null) {
+      switch (event.betterPlayerEventType) {
+        case BetterPlayerEventType.progress:
+        case BetterPlayerEventType.seekTo:
+        case BetterPlayerEventType.bufferingStart:
+        case BetterPlayerEventType.bufferingEnd:
+          // Temporary native pause and seeks do not represent forward playback.
+          return;
+        case BetterPlayerEventType.play:
+        case BetterPlayerEventType.pause:
+        case BetterPlayerEventType.finished:
+        case BetterPlayerEventType.exception:
+          _cancelRewindHold?.call();
+        default:
+          break;
+      }
+    }
     if (event.betterPlayerEventType ==
         BetterPlayerEventType.subtitleLoadFailed) {
       final source =
@@ -629,6 +655,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         return;
       }
       final retryable = event.parameters?['backendRetryable'] == true;
+      final instanceRetryable =
+          retryable || event.parameters?['instanceRetryable'] == true;
+      _instanceFallbackDisqualified |=
+          event.parameters?['instanceRetryDisallowed'] == true;
       _sourceMediaOriginBlocked |=
           event.parameters?['mediaOriginBlocked'] == true;
       if (_playbackSourceIndex < _playbackSources.length &&
@@ -645,6 +675,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           : _sourceBackendRetryable || retryable;
       if (!_playbackInitialized) {
         _nativeStartupTransportFailure = retryable;
+        _sourceInstanceRetryable |= instanceRetryable;
+      } else {
+        _sourceInstanceRetryable = instanceRetryable;
       }
       if (_playbackInitialized &&
           !_usingSavedRendition &&
@@ -662,12 +695,15 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         _continueAfterBlockedMedia();
         return;
       }
-      if (_playbackInitialized && (_playbackOffline || !retryable)) {
+      if (_playbackInitialized && (_playbackOffline || !instanceRetryable)) {
         _emitTerminalPlaybackError();
       } else if (_playbackInitialized) {
         final generation = _playbackGeneration;
         final sourceIndex = _playbackSourceIndex;
-        unawaited(_recoverPlayback(generation, sourceIndex).then((recovered) {
+        final recovery = retryable
+            ? _recoverPlayback(generation, sourceIndex)
+            : _recoverBackend(generation, sourceIndex);
+        unawaited(recovery.then((recovered) {
           if (!recovered && _isCurrentAttempt(generation, sourceIndex)) {
             _emitTerminalPlaybackError();
           }
@@ -837,6 +873,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       return;
     }
     _terminalErrorSent = true;
+    _cancelRewindHold?.call();
     final route = _playbackOwner?.route ??
         state.video?.playbackConnection ??
         state.video?.backendPlayback;
@@ -983,15 +1020,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _sourceFailurePending = false;
     final source = _playbackSources[sourceIndex];
     final savedSource = source.playbackCache?['download'] is Map;
-    if (_sourceMediaOriginBlocked ||
-        (_nativeStartupTransportFailure == false &&
-            !savedSource &&
-            source.type == BetterPlayerDataSourceType.network &&
-            parseMediaUrl(source.url) != null)) {
+    if (_sourceMediaOriginBlocked) {
       // Keep trying admitted representations on this instance. A later
       // transient error cannot override a refusal for cross-instance retry.
       _instanceFallbackDisqualified = true;
     }
+    _sourceInstanceRetryable |= _sourceBackendRetryable;
     if (savedSource) {
       _downloadReuseFailed = true;
       _savedQualitySource = null;
@@ -1011,8 +1045,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           !_instanceFallbackDisqualified) {
         _recordDecoderOutcome(generation, sourceIndex, success: false);
       }
-      final recovered = _recoveringInitializedPlayback ||
-              state.video?.downloadPlaybackOnly == true
+      final refresh = _sourceBackendRetryable &&
+          (_recoveringInitializedPlayback ||
+              state.video?.downloadPlaybackOnly == true);
+      final recovered = refresh
           ? await _recoverPlayback(generation, sourceIndex)
           : await _recoverBackend(generation, sourceIndex);
       if (!recovered && _isCurrentAttempt(generation, sourceIndex)) {
@@ -1071,7 +1107,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       if (!active()) return true;
       // Access denials, cooldowns and privacy refusals never authorize another
       // route. Only classified transient failures may use the existing budget.
-      tryAlternate = isBackendRetryable(error);
+      tryAlternate = isPlaybackMetadataRetryable(error);
       if (!tryAlternate && _finishManifestRecoveryWithMetadataError(error)) {
         return true;
       }
@@ -1093,7 +1129,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     final controller = videoController;
     if (!_isCurrentAttempt(generation, sourceIndex)) return true;
     if (_backendRecoveryPending) return true;
-    if (_playbackOffline || !_sourceBackendRetryable || video == null) {
+    if (_playbackOffline ||
+        (!_sourceBackendRetryable && !_sourceInstanceRetryable) ||
+        video == null) {
       return false;
     }
     bool active() =>
@@ -1104,7 +1142,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     final resumeAt = _resumePosition;
     _backendRecoveryPending = true;
     try {
-      if (video.backendPlayback != null) {
+      if (_sourceBackendRetryable && video.backendPlayback != null) {
         Video? replacement;
         try {
           replacement = await service.retryVideoBackend(
@@ -1121,7 +1159,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             },
           );
         } catch (error) {
-          if (!isBackendRetryable(error)) {
+          if (!isPlaybackMetadataRetryable(error)) {
             return !active() || _finishManifestRecoveryWithMetadataError(error);
           }
         }
@@ -1180,6 +1218,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     unawaited(_nativePositionSubscription?.cancel());
     _nativePositionSubscription = null;
     if (!_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex)) return;
+    _cancelRewindHold?.call();
     player.beginSponsorPlaybackSource();
     _sourceBackendRetryable = false;
     _nativeStartupTransportFailure = null;
@@ -1260,6 +1299,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                 onRecoverableHttpFailure: (failure) {
                   if (_isCurrentAttempt(generation, sourceIndex)) {
                     _lastManifestHttpFailure = failure;
+                    _sourceInstanceRetryable = true;
                   }
                 },
                 isCurrent: _isCrossProfileFallback(_playbackOwner?.route)
@@ -1433,6 +1473,15 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             (videoController?.videoPlayerController?.value.backendRetryable ??
                 false);
         _sourceBackendRetryable |= retryable;
+        _sourceInstanceRetryable |= retryable ||
+            (details is Map && details['instanceRetryable'] == true) ||
+            (videoController?.videoPlayerController?.value.instanceRetryable ??
+                false);
+        _instanceFallbackDisqualified |=
+            (details is Map && details['instanceRetryDisallowed'] == true) ||
+                (videoController?.videoPlayerController?.value
+                        .instanceRetryDisallowed ??
+                    false);
         if (!_playbackInitialized) {
           _nativeStartupTransportFailure = retryable;
         }
@@ -1486,7 +1535,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             !_playbackInitialized ||
             _waitingForInitialSeek ||
             _terminalErrorSent ||
-            _backendRecoveryPending) {
+            _backendRecoveryPending ||
+            _cancelRewindHold != null) {
           return;
         }
         final value = native.value;
@@ -1634,6 +1684,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     if (player.state.isAudio) {
       return;
     }
+    _cancelRewindHold?.call();
     _endSpeedBoost?.call();
     dismissSubtitleFailure();
     _backendRecoveryPending = false;
@@ -1663,6 +1714,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _playbackInitialized = false;
     _decoderOutcomeRecorded = false;
     _terminalErrorSent = false;
+    _sourceBackendRetryable = false;
+    _sourceInstanceRetryable = false;
     _sourceMediaOriginBlocked = false;
     _sourceFailurePending = false;
     _failedSubtitle = null;
@@ -1885,13 +1938,22 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         }
         if (sources.isEmpty) {
           _playbackSources = const [];
+          _sourceMediaOriginBlocked = blockedMediaOrigin;
           if (newState.video?.downloadPlaybackOnly == true) {
             _downloadReuseFailed = true;
             emit(newState);
             _sourceBackendRetryable = true;
             if (await _recoverPlayback(generation, 0)) return;
+          } else if (!blockedMediaOrigin &&
+              isKnownPublicRecording(newState.video!) &&
+              (connection?.activityRoute?.hasBackups ??
+                  (PlaybackInstanceFallback.preference(db) != null))) {
+            // A successful metadata response can still have no media to open.
+            // Try the admitted backup before showing an unusable-source error.
+            emit(newState);
+            _sourceInstanceRetryable = true;
+            if (await _recoverBackend(generation, 0)) return;
           }
-          _sourceMediaOriginBlocked = blockedMediaOrigin;
           _emitTerminalPlaybackError();
           return;
         }
@@ -2022,6 +2084,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   void pause() {
+    _cancelRewindHold?.call();
     _endSpeedBoost?.call();
     _requestedPlaying = false;
     final controller = videoController;
@@ -2032,6 +2095,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   void play() {
+    _cancelRewindHold?.call();
     if (_terminalErrorSent) {
       unawaited(_retryAfterFailure());
       return;
@@ -2044,6 +2108,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   Future<void> seek(Duration position) async {
+    _cancelRewindHold?.call();
     final controller = videoController;
     final nativeDuration = controller?.videoPlayerController?.value.duration;
     final generation = _playbackGeneration;
@@ -2687,12 +2752,153 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     videoController?.setVolume(soundOn ? 1 : 0);
   }
 
+  /// Steps backward while held, then continues at the last requested position.
+  VoidCallback? startRewindHold({required double rate, VoidCallback? onEnded}) {
+    final controller = videoController;
+    final decoder = controller?.videoPlayerController;
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
+    final start = position();
+    if (controller == null ||
+        decoder == null ||
+        !_playbackInitialized ||
+        !_isCurrentAttempt(generation, sourceIndex) ||
+        _terminalErrorSent ||
+        _backendRecoveryPending ||
+        _waitingForInitialSeek ||
+        _pendingSeek != null ||
+        _endSpeedBoost != null ||
+        _cancelRewindHold != null ||
+        !_shouldPlay ||
+        !decoder.value.isPlaying ||
+        decoder.value.isLiveStream ||
+        (decoder.value.duration ?? Duration.zero) <= Duration.zero ||
+        start <= Duration.zero ||
+        !rate.isFinite ||
+        rate <= 0 ||
+        rate > 4) {
+      return null;
+    }
+
+    const interval = Duration(milliseconds: 250);
+    final seekRevision = _seekRevision;
+    var operation = Future<void>.value();
+    Timer? timer;
+    var seeking = false;
+    var released = false;
+    var elapsedTicks = 0;
+    var requestedTick = 0;
+    late final VoidCallback cancel;
+    bool ownsHold() => identical(_cancelRewindHold, cancel);
+    bool sourceIsCurrent() =>
+        _isCurrentAttempt(generation, sourceIndex) &&
+        !player.state.isAudio &&
+        !_terminalErrorSent &&
+        !_backendRecoveryPending &&
+        identical(videoController, controller) &&
+        identical(controller.videoPlayerController, decoder);
+
+    late final Future<void> Function() resumeAfterSeek;
+
+    void finish({required bool resume}) {
+      if (!ownsHold()) return;
+      timer?.cancel();
+      if (!resume) _cancelRewindHold = null;
+      if (!released) {
+        released = true;
+        if (resume) unawaited(resumeAfterSeek());
+        onEnded?.call();
+      }
+    }
+
+    Future<void> seekStep(Duration target, {required bool preview}) async {
+      try {
+        await decoder.seekTo(target, previewKeyframe: preview);
+        if (!ownsHold() || !sourceIsCurrent()) return;
+        player.reportVideoRewindPosition(target);
+        if (target == Duration.zero) timer?.cancel();
+      } on PlatformException catch (error) {
+        log.fine('Could not rewind video (${error.code})');
+        finish(resume: true);
+      } finally {
+        seeking = false;
+      }
+    }
+
+    Duration targetAt(int ticks) {
+      final target = start - interval * (rate * ticks);
+      return target.isNegative ? Duration.zero : target;
+    }
+
+    resumeAfterSeek = () async {
+      await operation;
+      if (!ownsHold()) return;
+      // Preview seeks can land on earlier keyframes. Settle at the selected
+      // timestamp with a normal seek, even if the last preview requested it.
+      if (elapsedTicks > 0 && sourceIsCurrent() && _shouldPlay) {
+        await seekStep(targetAt(elapsedTicks), preview: false);
+      }
+      if (!ownsHold()) return;
+      _cancelRewindHold = null;
+      if (sourceIsCurrent() &&
+          _seekRevision == seekRevision &&
+          _shouldPlay &&
+          !decoder.value.isPlaying) {
+        try {
+          await controller.play();
+        } on PlatformException catch (error) {
+          log.fine('Could not resume after rewind (${error.code})');
+        }
+      }
+    };
+
+    void step(int ticks) {
+      if (!ownsHold() || released) return;
+      elapsedTicks = ticks;
+      if (!sourceIsCurrent() || !_shouldPlay) {
+        finish(resume: false);
+        return;
+      }
+      // Give a paused decoder time to render after a seek. A buffering event
+      // can remain active until the next seek or play, so do not wait forever.
+      if (seeking ||
+          (requestedTick != 0 &&
+              decoder.value.isBuffering &&
+              ticks - requestedTick < 3)) {
+        return;
+      }
+      requestedTick = ticks;
+      seeking = true;
+      operation = seekStep(targetAt(ticks), preview: true);
+    }
+
+    Future<void> begin() async {
+      try {
+        // Pause the decoder directly so the hold does not change user intent.
+        await decoder.pause();
+        if (!ownsHold() || released) return;
+        timer = Timer.periodic(interval, (timer) => step(timer.tick + 1));
+        step(1);
+      } on PlatformException catch (error) {
+        log.fine('Could not pause for rewind (${error.code})');
+        finish(resume: true);
+      }
+    }
+
+    cancel = () => finish(resume: false);
+    _cancelRewindHold = cancel;
+    player.invalidateSponsorReplay();
+    operation = begin();
+    return () => finish(resume: true);
+  }
+
   /// Plays at 2× until the returned callback is called or playback changes.
   VoidCallback? startSpeedBoost({VoidCallback? onEnded}) {
     final decoder = videoController?.videoPlayerController;
     if (decoder == null ||
         !_playbackInitialized ||
         !isPlaying() ||
+        _cancelRewindHold != null ||
         _endSpeedBoost != null ||
         _terminalErrorSent ||
         _backendRecoveryPending ||

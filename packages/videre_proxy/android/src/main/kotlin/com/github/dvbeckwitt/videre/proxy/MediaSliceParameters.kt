@@ -7,11 +7,16 @@ private val rawMimePair = Regex("""/mime/(\w+)/(\w+)""")
 
 /** Invidious accepts both query fields and /videoplayback/key/value pairs.
  * Keep duplicates so a caller checking an absolute byte range can reject ambiguity. */
-internal fun mediaSliceParameters(url: HttpUrl): Map<String, List<String>> {
+internal fun mediaSliceParameters(url: HttpUrl): Map<String, List<String>> =
+    mediaSliceParameters(url, includeContentLength = false)
+
+internal fun mediaSliceParameters(url: HttpUrl, includeContentLength: Boolean): Map<String, List<String>> {
     val fields = mutableMapOf<String, MutableList<String>>()
     fun add(name: String, value: String?) {
         val field = name.lowercase()
-        if (field in sliceFields) fields.getOrPut(field) { mutableListOf() }.add(value.orEmpty())
+        if (field in sliceFields || (includeContentLength && field == "clen")) {
+            fields.getOrPut(field) { mutableListOf() }.add(value.orEmpty())
+        }
     }
     for (i in 0 until url.querySize) add(url.queryParameterName(i), url.queryParameterValue(i))
     val route = url.pathSegments.indexOf("videoplayback")

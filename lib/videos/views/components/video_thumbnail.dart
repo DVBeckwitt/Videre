@@ -3,9 +3,24 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/utils/views/components/selected_server.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
 import 'package:clipious/utils/models/image_object.dart';
+import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:flutter/material.dart';
 
 import '../../models/video.dart';
+
+Widget subscriptionVideoArtwork(
+    PaginatedList<Object?> list, Video? video, Widget child) {
+  if (list is! SubscriptionVideoList || video == null) return child;
+  final account = list.artworkAccount(video);
+  return account == null
+      ? child
+      : ServerScope(
+          key: ObjectKey(video),
+          server: account.resolve(db),
+          requireExactEndpoint: true,
+          child: child,
+        );
+}
 
 /// Keeps relative artwork on the saved account that admitted these details.
 class WatchArtworkScope extends StatelessWidget {

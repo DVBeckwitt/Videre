@@ -617,7 +617,8 @@ void main() {
 
   test('mixed offline collection retains cache, download and device proofs',
       () {
-    final cache = CachedMusicPlayback('1' * 64, '2' * 64);
+    final cache =
+        CachedMusicPlayback('1' * 64, '2' * 64, currentRangesOnly: true);
     final fingerprint = 'v2:${'3' * 64}:${'4' * 64}';
     final deviceId = 'device:playlist:${'5' * 64}';
     const music = MusicMetadata(title: 'Song', artist: 'Artist');

@@ -30,6 +30,7 @@ import 'package:uuid/uuid.dart';
 
 import '../settings/states/settings.dart';
 import '../music/models/deleted_music_playlist.dart';
+import '../music/models/music_layout.dart';
 import '../music/services/music_playlist_covers.dart';
 import '../network/media_companion.dart';
 import '../player/models/playback_session.dart';
@@ -41,6 +42,7 @@ import '../playlists/models/playlist.dart';
 import '../playlists/models/playlist_reference.dart';
 import '../playlists/models/saved_playlist.dart';
 import '../recommendations/subscription_revision.dart';
+import '../videos/models/watch_video_selection.dart';
 import 'backup.dart';
 
 const maxLogs = 1000;
@@ -48,6 +50,7 @@ const singleId = 1;
 const _musicHistoryRecordingPaused = 'music-history-recording-paused';
 const _musicListeningEvents = 'musicListeningEvents';
 const _subscriptionGroups = 'subscriptionGroups';
+const _watchCommentPages = 'watchCommentPages';
 
 class _AbandonedAccountSetup implements Exception {}
 
@@ -96,6 +99,8 @@ class SembastSqfDb extends IDbClient {
       stringMapStoreFactory.store('dearrow'); // use video id as key
   StoreRef<String, Map<String, Object?>> get historyVideoCacheStore =>
       stringMapStoreFactory.store(_storeName('historyVideoCache'));
+  StoreRef<String, Map<String, Object?>> get watchCommentPagesStore =>
+      stringMapStoreFactory.store(_storeName(_watchCommentPages));
   StoreRef<String, Map<String, Object?>> playbackHistoryStore(
           PlaybackHistoryOrigin origin) =>
       stringMapStoreFactory.store(_storeName('${origin.name}PlaybackHistory'));
@@ -335,6 +340,7 @@ class SembastSqfDb extends IDbClient {
           _authoredMusicLyrics,
           'videoFilters',
           'historyVideoCache',
+          _watchCommentPages,
           for (final origin in PlaybackHistoryOrigin.values)
             '${origin.name}PlaybackHistory',
           _musicListeningEvents,
@@ -481,6 +487,7 @@ class SembastSqfDb extends IDbClient {
       final account = _mediaAccount(row);
       if (account != null) await _revokeMediaCompanions(account);
       await record.delete(txn);
+      await owner._clearWatchCommentPages(txn, accountId: server.accountId);
     });
   }
 
@@ -1100,6 +1107,21 @@ class SembastSqfDb extends IDbClient {
     }
   }
 
+  Future<void> _clearWatchCommentPages(DatabaseClient txn,
+      {String? videoId, String? accountId}) async {
+    final store = watchCommentPagesStore;
+    if (videoId != null || accountId != null) {
+      final header = await store.record('active').get(txn);
+      if (videoId != null && header?['videoId'] != videoId) return;
+      if (accountId != null &&
+          WatchVideoAccount.tryParse(header?['account'])?.accountId !=
+              accountId) {
+        return;
+      }
+    }
+    await store.delete(txn);
+  }
+
   @override
   Future<void> deletePlaybackHistory(
       PlaybackHistoryOrigin origin, String videoId) {
@@ -1107,8 +1129,10 @@ class SembastSqfDb extends IDbClient {
       return removeMusicListeningTracks({videoId});
     }
     _cancelPendingHistory(origin: origin, videoId: videoId);
-    return _writeProfile((owner, txn) =>
-        owner.playbackHistoryStore(origin).record(videoId).delete(txn));
+    return _writeProfile((owner, txn) async {
+      await owner.playbackHistoryStore(origin).record(videoId).delete(txn);
+      await owner._clearWatchCommentPages(txn, videoId: videoId);
+    });
   }
 
   @override
@@ -1117,8 +1141,10 @@ class SembastSqfDb extends IDbClient {
       return removeMusicListeningTracks(null);
     }
     _cancelPendingHistory(origin: origin);
-    return _writeProfile(
-        (owner, txn) => owner.playbackHistoryStore(origin).delete(txn));
+    return _writeProfile((owner, txn) async {
+      await owner.playbackHistoryStore(origin).delete(txn);
+      await owner._clearWatchCommentPages(txn);
+    });
   }
 
   @override
@@ -1130,6 +1156,7 @@ class SembastSqfDb extends IDbClient {
     Future<void> remove(Transaction txn) async {
       await ensureProfileExists(txn);
       await historyVideoCacheStore.record(videoId).delete(txn);
+      await _clearWatchCommentPages(txn, videoId: videoId);
       for (final origin in PlaybackHistoryOrigin.values) {
         await playbackHistoryStore(origin).record(videoId).delete(txn);
       }
@@ -1162,6 +1189,7 @@ class SembastSqfDb extends IDbClient {
     Future<void> remove(Transaction txn) async {
       await ensureProfileExists(txn);
       await historyVideoCacheStore.delete(txn);
+      await _clearWatchCommentPages(txn);
       for (final origin in PlaybackHistoryOrigin.values) {
         await playbackHistoryStore(origin).delete(txn);
       }
@@ -1296,6 +1324,14 @@ class SembastSqfDb extends IDbClient {
             }
           }
           if (!replace && await entry.value.record(key).exists(txn)) continue;
+          if (entry.key == 'settings' && key == musicLayoutSettingName) {
+            final layout = MusicLayout.decode(row['value'] as String)
+                .forPortableProfile(profileId);
+            await settingsStore
+                .record(key)
+                .put(txn, SettingsValue(key, layout.encode()).toJson());
+            continue;
+          }
           await entry.value.record(key).put(
               txn,
               entry.key == _musicListeningEvents
@@ -1408,7 +1444,10 @@ class SembastSqfDb extends IDbClient {
             SettingsValue(playlistLibrarySettingName, bookmarkValue).toJson());
         await settingsStore.record(playbackSessionSetting).delete(txn);
         await settingsStore.record(suspendedMusicSessionSetting).delete(txn);
-        if (replace) await _resetPlaylistProgress(txn);
+        if (replace) {
+          await _clearWatchCommentPages(txn);
+          await _resetPlaylistProgress(txn);
+        }
       }
     }
 

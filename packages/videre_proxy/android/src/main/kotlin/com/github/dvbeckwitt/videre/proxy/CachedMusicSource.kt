@@ -16,10 +16,11 @@ internal data class CachedMusicSelection(
     val owner: PlaybackCacheOwner,
     val contentId: String,
     val rendition: String,
+    val currentRangesOnly: Boolean = false,
 ) {
     val uri = "videre-cache://music/$rendition"
     val key = owner.persistentKey(contentId, rendition)
-    val cacheKeys = listOf(key, owner.legacyPersistentKey(contentId, rendition))
+    val cacheKeys = if (currentRangesOnly) listOf(key) else owner.offlineKeys(contentId, rendition)
 
     fun completeIn(cache: SimpleCache): CachedMusicSong? =
         cacheKeys.firstNotNullOfOrNull { CachedMusicSong.complete(cache, owner, it) }
@@ -31,7 +32,9 @@ internal data class CachedMusicSelection(
             if (!contentIdPattern.matches(contentId) || !renditionPattern.matches(rendition)) {
                 throw CachedMusicUnavailable()
             }
-            return CachedMusicSelection(PlaybackCacheOwner.parse(values), contentId, rendition)
+            val currentRangesOnly = values["currentRangesOnly"] ?: false
+            if (currentRangesOnly !is Boolean) throw CachedMusicUnavailable()
+            return CachedMusicSelection(PlaybackCacheOwner.parse(values), contentId, rendition, currentRangesOnly)
                 .also { if (uri != null && it.uri != uri) throw CachedMusicUnavailable() }
         }
     }

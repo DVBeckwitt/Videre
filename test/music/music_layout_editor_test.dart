@@ -3,6 +3,8 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_layout.dart';
+import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/views/screens/music_layout_editor.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -45,7 +47,7 @@ void main() {
   });
 
   Future<void> mount(WidgetTester tester,
-      {bool tv = false, double textScale = 1}) async {
+      {bool tv = false, double textScale = 1, bool home = false}) async {
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
         BlocProvider<AppCubit>.value(value: app),
@@ -59,7 +61,7 @@ void main() {
               .copyWith(textScaler: TextScaler.linear(textScale)),
           child: child!,
         ),
-        home: MusicLayoutEditor(includeSearchShortcut: tv),
+        home: MusicLayoutEditor(includeSearchShortcut: tv, homeOnly: home),
       ),
     ));
     await tester.pumpAndSettle();
@@ -163,6 +165,81 @@ void main() {
     expect(settings.state.musicLayout.encode(),
         const MusicLayout.defaults().encode());
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'Edit Home reorders sections, hides both, and restores either section',
+      (tester) async {
+    const listen = MusicHomeSection.listenNow();
+    const discover = MusicHomeSection.discover();
+    await mount(tester);
+    await tap(tester, find.text('Edit Home'));
+    await tap(tester, control('music-home-section-discover-move'));
+    await tap(tester, find.text('Move earlier'));
+    await settleSave(tester);
+    expect(settings.state.musicLayout.homeSections, [discover, listen]);
+    await tap(tester, control('music-home-section-discover-toggle'));
+    await tap(tester, control('music-home-section-listenNow-toggle'));
+    await settleSave(tester);
+    expect(settings.state.musicLayout.homeSections, isEmpty);
+    await tap(tester, control('music-home-add-section'));
+    await tap(tester, find.text('Discover'));
+    await settleSave(tester);
+    expect(settings.state.musicLayout.homeSections, [discover]);
+  });
+
+  testWidgets(
+      'add a playlist shortcut and a separate playlist section, reopen and remove the shortcut',
+      (tester) async {
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await tester.runAsync(() => library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.playlist,
+        id: 'PLworkout123',
+        title: 'Workout')));
+    await mount(tester, home: true);
+    await tap(tester, control('music-home-section-listenNow-toggle'));
+    await tap(tester, control('music-home-add-shortcut'));
+    await tap(tester, find.text('Workout'));
+    await settleSave(tester);
+    final pin = settings.state.musicLayout.homePins.single;
+    expect(pin.playlistId, 'PLworkout123');
+    expect(settings.state.musicLayout.homeSections.last,
+        const MusicHomeSection.listenNow());
+    await tap(tester, control('music-home-add-section'));
+    await tap(tester, find.text('Playlist'));
+    await tap(tester, control('music-home-choice-${pin.key}'));
+    await settleSave(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await settings.close();
+    settings = _Settings(app);
+    await mount(tester, home: true);
+    expect(settings.state.musicLayout.homePins, [pin]);
+    expect(settings.state.musicLayout.homeSections.last,
+        MusicHomeSection.playlist(pin));
+    await tap(tester, control('music-home-pin-${pin.key}-toggle'));
+    await settleSave(tester);
+    expect(settings.state.musicLayout.homePins, isEmpty);
+    expect(settings.state.musicLayout.homeSections.last,
+        MusicHomeSection.playlist(pin));
+  });
+
+  testWidgets(
+      'switching profiles closes access to the previous playlist picker',
+      (tester) async {
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await tester.runAsync(() => library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.playlist, id: 'PLprivate', title: 'Evening')));
+    await mount(tester, home: true);
+    await tap(tester, control('music-home-add-shortcut'));
+    expect(find.text('Evening'), findsOneWidget);
+    await tester.runAsync(() async {
+      final other = await db.createProfile('Other listener');
+      await db.useProfile(other.id);
+      app.switchSession();
+    });
+    await tester.pumpAndSettle();
+    expect(find.text('Evening'), findsNothing);
+    expect(db.getSettings(musicLayoutSettingName), isNull);
   });
 
   testWidgets(

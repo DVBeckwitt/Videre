@@ -1613,6 +1613,16 @@
   "premieresIn": "Premieres in {formattedDuration}",
   "screenControls": "Screen controls",
   "screenControlsExplanation": "When watching a video in full screen, Vertically dragging from the left or the right will adjust the brightness or volume respectively",
+  "videoLeftHold": "Left-side video hold",
+  "videoLeftHoldDescription": "Choose what happens when you hold the left side of a video.",
+  "videoRewindHoldIndicator": "Rewind {rate}×",
+  "@videoRewindHoldIndicator": {
+    "placeholders": {
+      "rate": { "type": "String" }
+    }
+  },
+  "videoLeftHoldFastForward": "Fast-forward 2×",
+  "videoLeftHoldOff": "Off",
   "transcript": "Transcript",
   "@transcript": {
     "description": "Title and tooltip for the video transcript"
@@ -1961,6 +1971,8 @@
   "openOnCurrentInstance": "Open on current instance",
   "unfamiliarLinkPrompt": "This address contains a content ID from an unfamiliar site. Open the item using your current Invidious instance?",
   "searchAsText": "Search as text",
+  "refreshOnActiveTabTap": "Refresh when tapping the active tab",
+  "refreshOnActiveTabTapDescription": "Tap the selected tab to return to the top and refresh its content.",
   "homeTabs": "Home tabs",
   "homeTabsDescription": "Choose and arrange the tabs shown on Home.",
   "homeTabsHelp": "Drag tabs to rearrange them, or use their menu. Turn off any tab, or all of them. Changes save automatically.",
@@ -3521,6 +3533,9 @@
     }
   },
   "subscriptionGroupsManage": "Manage channel groups",
+  "showSubscriptionGroups": "Show subscription groups",
+  "showSubscriptionGroupsDescription": "Show group filters in the Subscriptions feed.",
+  "hideSubscriptionGroups": "Hide subscription groups",
   "subscriptionGroupNew": "New group",
   "subscriptionGroupsAll": "All",
   "subscriptionGroupsUngrouped": "Ungrouped",
@@ -3769,5 +3784,20 @@
   "flowHomeOnlineRefresh": "Back online. Refresh",
   "flowHomeDownloadUnavailable": "This download is no longer available.",
   "musicPlayingAnotherUpload": "Playing another upload",
-  "musicChooseAnotherVersion": "Choose another version"
+  "musicChooseAnotherVersion": "Choose another version",
+  "musicHomeListenNow": "Listen now",
+  "musicHomeDiscover": "Discover",
+  "musicHomeForYou": "For you",
+  "musicHomeGenres": "Genres",
+  "musicHomeCharts": "Charts",
+  "musicHomeEdit": "Edit Home",
+  "musicHomeAddSection": "Add section",
+  "musicHomePinPlaylist": "Pin to Home",
+  "musicHomeUnpinPlaylist": "Unpin from Home",
+  "musicHomePlaylistSection": "Playlist",
+  "musicHomeAddShortcut": "Add playlist shortcut",
+  "musicHomeSections": "Home sections",
+  "musicHomePinnedPlaylists": "Pinned playlists",
+  "musicHomeRemoveSection": "Remove from Home",
+  "musicHomeNoPlaylistsToAdd": "No more saved playlists to add."
 }

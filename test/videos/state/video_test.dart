@@ -529,6 +529,27 @@ void main() {
             (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
       });
 
+      test('Watch advances past metadata 500 and 408 failures', () async {
+        await saveVideoRoute(
+            first: primary, backups: [firstBackup, secondBackup]);
+        statuses['watch-a.example'] = 500;
+        statuses['watch-b.example'] = 408;
+
+        final state = await open(
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: recording, isListed: true)));
+
+        expect(state.error, isEmpty);
+        expect(state.video?.playbackConnection?.server.accountId,
+            secondBackup.accountId);
+        expect(getWatchRequests().map((uri) => uri.host), [
+          'watch-a.example',
+          'watch-a.example',
+          'watch-b.example',
+          'watch-c.example',
+        ]);
+      });
+
       test('a public Watch 404 offers the named video backup for one tap',
           () async {
         await saveVideoRoute(

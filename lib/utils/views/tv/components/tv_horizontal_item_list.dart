@@ -4,6 +4,7 @@ import 'package:clipious/videos/models/community_video_filter.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/community_browse.dart';
 import 'package:clipious/videos/views/components/public_feed_status.dart';
+import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/utils/states/item_list.dart';
@@ -165,18 +166,21 @@ class TvHorizontalVideoList extends StatelessWidget {
       getPlaceholder: () => const TvVideoItemPlaceHolder(),
       paginatedList: paginatedVideoList,
       communityMatch: communityBrowse ? videoCommunityMatches : null,
-      buildItem: (context, index, e) => TvVideoItem(
-        key: ValueKey('video-item-${e.videoId}'),
-        video: e,
-        showCommunityLabels: communityBrowse,
-        publicRecordingSource:
-            publicRecordingSource || paginatedVideoList is PublicVideoFeedList,
-        autoFocus: index == autoFocusedIndex,
-        onSelect: onSelect,
-        onFocusChange: onItemFocus != null
-            ? (focus) => onItemFocus!(e, index, focus)
-            : null,
-      ),
+      buildItem: (context, index, e) => subscriptionVideoArtwork(
+          paginatedVideoList,
+          e,
+          TvVideoItem(
+            key: ValueKey('video-item-${e.videoId}'),
+            video: e,
+            showCommunityLabels: communityBrowse,
+            publicRecordingSource: publicRecordingSource ||
+                paginatedVideoList is PublicVideoFeedList,
+            autoFocus: index == autoFocusedIndex,
+            onSelect: onSelect,
+            onFocusChange: onItemFocus != null
+                ? (focus) => onItemFocus!(e, index, focus)
+                : null,
+          )),
     );
   }
 }

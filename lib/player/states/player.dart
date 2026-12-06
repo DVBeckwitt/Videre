@@ -4692,7 +4692,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           if (!state.isClosing && !stopAtEnd && intendsPlayback) {
             if (settings.state.autoplayQueue) {
               _advanceAfterSongEnd();
-            } else if (!_preparingSelectedSong) {
+            } else if (!_preparingSelectedSong &&
+                !_waitingForPlaylistUserSkip) {
               pause();
             }
           }
@@ -4786,7 +4787,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         _requestedPlaying == false) return;
     if (settings.state.autoplayQueue) {
       _advanceAfterSongEnd();
-    } else if (!_preparingSelectedSong) {
+    } else if (!_preparingSelectedSong && !_waitingForPlaylistUserSkip) {
       pause();
     }
   }
@@ -5846,7 +5847,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   bool get _mayAdvanceMusic => _hasAutomaticMusicIntent && !playbackInterrupted;
 
   PlayerRepeat? get _musicReplayMode {
-    if (!_inMusicQueue) return null;
+    if (!_inMusicQueue || _waitingForPlaylistUserSkip) return null;
     final mode = _queueRepeatMode;
     return mode == PlayerRepeat.repeatOne ||
             (mode == PlayerRepeat.repeatAll &&
@@ -6214,8 +6215,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   Future<void> _playNextNow(
       {bool userInitiated = false, bool skipUnavailable = false}) async {
     _clearVideoAutoplayCountdown();
-    final automatic = !userInitiated && !_waitingForPlaylistUserSkip;
-    final skipKnownFailures = automatic || _inMusicQueue;
+    final skipped = userInitiated || _waitingForPlaylistUserSkip;
+    final skipKnownFailures = !skipped || _inMusicQueue;
     final next = _firstPlayableUpcomingId(state, automatic: skipKnownFailures);
     if (hasMusicRequestSuccessor && next == null) {
       final generation = _videoSwitchGeneration;
@@ -6230,21 +6231,23 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final repeat = skipUnavailable && _queueRepeatMode == PlayerRepeat.repeatOne
         ? PlayerRepeat.noRepeat
         : _queueRepeatMode;
-    if (repeat != PlayerRepeat.repeatOne && next == null && !playlistComplete) {
+    final skippingRepeatedSong = skipped && _inMusicQueue;
+    if (next == null &&
+        !playlistComplete &&
+        (repeat != PlayerRepeat.repeatOne || skippingRepeatedSong)) {
       // The end of a loaded page is not the end of the playlist. Keep the
       // current item until more metadata arrives or the user retries a failure.
       _waitingForPlaylist = true;
-      _waitingForPlaylistUserSkip |= userInitiated;
+      _waitingForPlaylistUserSkip = skipped;
       playlistLoadingRevision.value++;
       return;
     }
-    if (next == null && repeat == PlayerRepeat.noRepeat) return;
-    final skipped = userInitiated || _waitingForPlaylistUserSkip;
     _waitingForPlaylistUserSkip = false;
+    if (next == null && repeat == PlayerRepeat.noRepeat) return;
     final pauseAtRepeat = !skipUnavailable && !skipped && _pauseAtMusicRepeat;
     final keepPaused = skipped && _keepMusicPausedOnSkip;
     final repeatsCurrent = repeat == PlayerRepeat.repeatOne &&
-        (!skipped || !_inMusicQueue || next == null);
+        (!skippingRepeatedSong || next == null);
     if (repeatsCurrent || (pauseAtRepeat && _musicReplayMode != null)) {
       if (pauseAtRepeat) pause();
       final IdedVideo? entry =
@@ -6409,6 +6412,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   void playPrevious() {
     _cancelMusicSelection();
     _clearMusicHandoff();
+    _waitingForPlaylist = false;
+    _waitingForPlaylistUserSkip = false;
     Future<void> previous() async {
       final keepPaused = _keepMusicPausedOnSkip;
       final toPlay = state.playedVideos.where(_canOpenQueueId).lastOrNull;
@@ -7468,9 +7473,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               resolved, result.playbackConnection?.server);
     } catch (error) {
       final attempt = primaryAttempt;
-      if (backendRequest != null ||
-          attempt == null ||
-          !isBackendRetryable(error)) {
+      final retryable = music
+          ? isBackendRetryable(error)
+          : isPlaybackMetadataRetryable(error);
+      if (backendRequest != null || attempt == null || !retryable) {
         rethrow;
       }
       final fallback = await _loadPlaybackInstanceFallback(
@@ -12016,27 +12022,37 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       Duration? seekLimit,
       bool sponsorTransport = false}) {
     if (!canSeekCurrentMedia) return;
-    if (!sponsorTransport) invalidateSponsorReplay();
-    _clearVideoAutoplayCountdown();
-    _clearMusicHandoff(endAudioWait: true);
-    _interruptPlaybackClocks();
-    _recoveryProgressPosition = null;
     final end = seekLimit ?? _seekLimit;
     if (position.isNegative || end.isNegative) {
       position = Duration.zero;
     } else if (position > end) {
       position = end;
     }
+    _prepareSeek(position, sponsorTransport: sponsorTransport);
+    emit(state.copyWith(
+        position: position,
+        mediaCommand: MediaCommand(MediaCommandType.seek,
+            value: position, canExecute: canExecute)));
+  }
+
+  /// Publish a seek already applied by the video decoder during a rewind hold.
+  void reportVideoRewindPosition(Duration position) {
+    if (isClosed || state.isClosing || state.isAudio) return;
+    _prepareSeek(position, sponsorTransport: false);
+    emit(state.copyWith(position: position));
+  }
+
+  void _prepareSeek(Duration position, {required bool sponsorTransport}) {
+    if (!sponsorTransport) invalidateSponsorReplay();
+    _clearVideoAutoplayCountdown();
+    _clearMusicHandoff(endAudioWait: true);
+    _interruptPlaybackClocks();
+    _recoveryProgressPosition = null;
     if (!sponsorTransport) _sponsorSkipFloorMs = position.inMilliseconds;
     if (position < state.position) {
       _trackSponsorRewind(
           state.position.inMilliseconds, position.inMilliseconds);
     }
-
-    emit(state.copyWith(
-        position: position,
-        mediaCommand: MediaCommand(MediaCommandType.seek,
-            value: position, canExecute: canExecute)));
   }
 
   void fastForward() {

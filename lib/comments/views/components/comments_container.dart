@@ -32,12 +32,14 @@ class CommentsPanelDismissal extends InheritedWidget {
 class CommentsContainer extends StatelessWidget {
   final Video video;
   final VideoComments? topPage;
+  final ValueChanged<VideoComments>? onTopPageLoaded;
   final bool watchStyle;
 
   const CommentsContainer({
     super.key,
     required this.video,
     this.topPage,
+    this.onTopPageLoaded,
     this.watchStyle = false,
   });
 
@@ -103,13 +105,19 @@ class CommentsContainer extends StatelessWidget {
                       ],
                     ),
                     Expanded(
-                      child: dismiss == null
-                          ? list
-                          : MinimizeOnSwipeDown.scrollablePanel(
-                              key: ValueKey(state.sortBy),
-                              onSwipeDown: dismiss,
-                              child: list,
-                            ),
+                      child: BlocListener<CommentsCubit, CommentsState>(
+                        listenWhen: (_, next) =>
+                            !next.loadingComments && next.error.isEmpty,
+                        listener: (_, next) =>
+                            onTopPageLoaded?.call(next.comments),
+                        child: dismiss == null
+                            ? list
+                            : MinimizeOnSwipeDown.scrollablePanel(
+                                key: ValueKey(state.sortBy),
+                                onSwipeDown: dismiss,
+                                child: list,
+                              ),
+                      ),
                     ),
                   ],
                 ),

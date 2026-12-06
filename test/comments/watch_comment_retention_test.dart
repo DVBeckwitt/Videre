@@ -1,0 +1,237 @@
+import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
+
+import 'package:clipious/comments/models/comment.dart';
+import 'package:clipious/comments/models/video_comments.dart';
+import 'package:clipious/globals.dart';
+import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+import 'package:sembast/sembast_io.dart';
+
+const _first = 'aaaaaaaaaaa';
+const _second = 'bbbbbbbbbbb';
+const _accountUrl = 'https://instance.example';
+const _account = Server(url: _accountUrl, id: 'main');
+
+http.Response _page(Uri uri, {String? text, String? next, int? total}) {
+  final comments = [
+    if (text != null)
+      Comment('Author', [], 'channel', '/channel/channel', false, text, 'today',
+          1, text, false, null, null),
+  ];
+  final page = VideoComments(total, uri.pathSegments.last, next, comments);
+  return http.Response(jsonEncode(page), 200);
+}
+
+Iterable<String> _texts(VideoComments page) =>
+    page.comments.map((comment) => comment.content);
+
+Service _api(FutureOr<http.Response> Function(Uri uri) handler) {
+  final client = MockClient((request) async => handler(request.url));
+  addTearDown(client.close);
+  return Service(httpClient: client);
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+
+  late String path;
+  Future<void> openDatabase() async {
+    db = SembastSqfDb(await databaseFactoryIo.openDatabase(path));
+    await db.getProfiles();
+  }
+
+  setUp(() async {
+    final directory = await Directory.systemTemp.createTemp('videre-comments-');
+    path = '${directory.path}/comments.db';
+    await openDatabase();
+    addTearDown(() async {
+      await db.close();
+      await directory.delete(recursive: true);
+    });
+    await db.upsertServer(_account);
+  });
+
+  test('reopening restores loaded Top pages, New and replies without HTTP',
+      () async {
+    final requests = <Uri>[];
+    final online = _api((uri) {
+      requests.add(uri);
+      return switch ((
+        uri.queryParameters['sort_by'],
+        uri.queryParameters['continuation']
+      )) {
+        ('new', _) => _page(uri, text: 'Newest'),
+        (_, 'next') => _page(uri, text: 'More', next: 'unread'),
+        (_, 'reply') => _page(uri, text: 'Reply'),
+        _ => _page(uri, text: 'First', next: 'next', total: 9),
+      };
+    });
+
+    await online.getComments(_first, source: 'youtube', sortBy: 'top');
+    await online.getComments(_first, sortBy: 'top', continuation: 'next');
+    await online.getComments(_first, sortBy: 'new');
+    await online.getComments(_first, continuation: 'reply');
+    expect(requests, hasLength(4));
+
+    await db.close();
+    await openDatabase();
+    var reopenedRequests = 0;
+    final reopened = _api((uri) {
+      reopenedRequests++;
+      return _page(uri, text: 'Unexpected request');
+    });
+    final top = await reopened.getComments(_first);
+    expect(_texts(top), ['First', 'More']);
+    expect(top.commentCount, 9);
+    expect(top.continuation, 'unread');
+    expect(
+        _texts(await reopened.getComments(_first, sortBy: 'new')), ['Newest']);
+    expect(_texts(await reopened.getComments(_first, continuation: 'reply')),
+        ['Reply']);
+    expect(reopenedRequests, 0);
+  });
+
+  test('opening the comments panel while its preview loads shares the request',
+      () async {
+    final response = Completer<http.Response>();
+    final pending = Completer<Uri>();
+    var calls = 0;
+    final api = _api((uri) {
+      calls++;
+      if (!pending.isCompleted) pending.complete(uri);
+      return response.future;
+    });
+    final video = Video(
+        videoId: _first, watchSource: WatchVideoAccount.fromServer(_account));
+    final preview =
+        api.getPlaybackComments(video, source: 'youtube', sortBy: 'top');
+    final panel =
+        api.getPlaybackComments(video, source: 'youtube', sortBy: 'top');
+    response.complete(_page(await pending.future, text: 'Shared'));
+
+    for (final page in await Future.wait([preview, panel])) {
+      expect(_texts(page), ['Shared']);
+    }
+    expect(calls, 1);
+  });
+
+  test('a late response cannot replace the newly reopened video', () async {
+    final started = Completer<void>();
+    final latePage = Completer<http.Response>();
+    final requests = <String>[];
+    late Uri firstUri;
+    final api = _api((uri) async {
+      final id = uri.pathSegments.last;
+      requests.add(id);
+      if (requests.length == 1) {
+        firstUri = uri;
+        started.complete();
+        return latePage.future;
+      }
+      return _page(uri, text: 'Current $id');
+    });
+    final original = api.getComments(_first);
+    await started.future;
+    expect(_texts(await api.getComments(_second)), ['Current $_second']);
+    expect(_texts(await api.getComments(_first)), ['Current $_first']);
+    latePage.complete(_page(firstUri, text: 'Obsolete'));
+    await original;
+    expect(_texts(await api.getComments(_first)), ['Current $_first']);
+    expect(requests, [_first, _second, _first]);
+  });
+
+  test('failed requests retry and a successful empty page is retained',
+      () async {
+    var calls = 0;
+    final api = _api((uri) {
+      calls++;
+      return calls == 1
+          ? http.Response('{"error":"Unavailable"}', 503)
+          : _page(uri, total: 0);
+    });
+    await expectLater(
+        api.getComments(_first),
+        throwsA(isA<InvidiousServiceError>()
+            .having((error) => error.statusCode, 'statusCode', 503)));
+    expect((await api.getComments(_first)).commentCount, 0);
+    expect((await api.getComments(_first)).comments, isEmpty);
+    expect(calls, 2);
+  });
+
+  test('accounts on the same instance keep their own comments', () async {
+    const secondAccount = Server(url: _accountUrl, id: 'other');
+    await db.upsertServer(secondAccount);
+    final recording = Video(
+        videoId: _first, watchSource: WatchVideoAccount.fromServer(_account));
+    var calls = 0;
+    final api = _api((uri) => _page(uri, text: 'Thread ${++calls}'));
+    expect(_texts(await api.getPlaybackComments(recording)), ['Thread 1']);
+    await db.useServer(secondAccount);
+    expect(_texts(await api.getComments(_first)), ['Thread 2']);
+    expect(_texts(await api.getComments(_first)), ['Thread 2']);
+    await db.deleteServerById(_account);
+    await expectLater(
+        api.getPlaybackComments(recording), throwsA(isStateError));
+    expect(calls, 2);
+  });
+
+  test('changing account access invalidates the saved comment thread',
+      () async {
+    const header = 'x-fixture-session';
+    const original = 'fixture-original';
+    const replacement = 'fixture-replacement';
+    final requests = <String?>[];
+    final client = MockClient((request) async {
+      final session = request.headers[header];
+      requests.add(session);
+      return _page(request.url, text: 'Thread for $session');
+    });
+    addTearDown(client.close);
+    await db.upsertServer(db
+        .getAccount(_account.accountId)!
+        .copyWith(customHeaders: {header: original}));
+    expect(_texts(await Service(httpClient: client).getComments(_first)),
+        ['Thread for $original']);
+
+    await db.upsertServer(db
+        .getAccount(_account.accountId)!
+        .copyWith(customHeaders: {header: replacement}));
+    await db.close();
+    await openDatabase();
+
+    final reopened = Service(httpClient: client);
+    expect(_texts(await reopened.getComments(_first)),
+        ['Thread for $replacement']);
+    expect(_texts(await reopened.getComments(_first)),
+        ['Thread for $replacement']);
+    expect(requests, [original, replacement]);
+  });
+
+  test('comments with no-store are not retained across reopening', () async {
+    var calls = 0;
+    final client = MockClient((request) async {
+      final page = _page(request.url, text: 'Thread ${++calls}');
+      return http.Response(page.body, 200,
+          headers: {'cache-control': 'private, no-store'});
+    });
+    addTearDown(client.close);
+    expect(_texts(await Service(httpClient: client).getComments(_first)),
+        ['Thread 1']);
+
+    await db.close();
+    await openDatabase();
+
+    expect(_texts(await Service(httpClient: client).getComments(_first)),
+        ['Thread 2']);
+    expect(calls, 2);
+  });
+}

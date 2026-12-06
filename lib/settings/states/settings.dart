@@ -46,6 +46,7 @@ import '../../utils/models/country.dart';
 import '../models/db/settings.dart';
 import '../models/music_unavailable_song_action.dart';
 import '../models/theme_palette.dart';
+import '../models/video_left_hold.dart';
 
 part 'settings.freezed.dart';
 
@@ -755,6 +756,9 @@ class SettingsCubit extends Cubit<SettingsState> {
     playbackHistoryRevision.value++;
   }
 
+  Future<void> setShowSubscriptionGroups(bool visible) =>
+      _saveSettingInOrder(showSubscriptionGroupsSettingName, visible.toString);
+
   setBackgroundNotificationFrequency(int i) async =>
       await _set(backgroundCheckFrequency, i);
 
@@ -774,6 +778,12 @@ class SettingsCubit extends Cubit<SettingsState> {
       await _set(fullScreenOnLandscapeSettingName, b);
 
   setScreenControls(bool b) async => await _set(screenControlsSettingName, b);
+
+  Future<void> setRefreshOnActiveTabTap(bool enabled) =>
+      _set(refreshOnActiveTabTapSettingName, enabled);
+
+  Future<void> setVideoLeftHold(VideoLeftHold value) =>
+      _set(videoLeftHoldSettingName, value.name);
 
   setReturnYoutubeDislikeUrl(String url) async =>
       await _set(returnYoutubeDislikeUrlSettingName, url);
@@ -938,6 +948,13 @@ sealed class SettingsState with _$SettingsState {
 
   bool get screenControls =>
       (_get(screenControlsSettingName)?.value ?? 'true') == 'true';
+
+  bool get refreshOnActiveTabTap =>
+      _get(refreshOnActiveTabTapSettingName)?.value != 'false';
+
+  VideoLeftHold get videoLeftHold =>
+      VideoLeftHold.parse(_get(videoLeftHoldSettingName)?.value) ??
+      VideoLeftHold.rewind2x;
 
   bool get forceTvUi =>
       (_get(forceTvUiSettingName)?.value ?? 'false') == 'true';
@@ -1139,6 +1156,9 @@ sealed class SettingsState with _$SettingsState {
 
   bool get hideWatchedSubscriptions =>
       _get(hideWatchedSubscriptionsSettingName)?.value == 'true';
+
+  bool get showSubscriptionGroups =>
+      _get(showSubscriptionGroupsSettingName)?.value != 'false';
 
   bool get backgroundNotifications =>
       _get(backgroundNotificationsSettingName)?.value == 'true';

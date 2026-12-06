@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:awesome_notifications/awesome_notifications.dart';
@@ -19,6 +21,7 @@ import '../../../notifications/notifications.dart';
 import '../../../player/views/components/mini_player_aware.dart';
 import '../../models/phone_navigation.dart';
 import '../../../music/views/screens/music_mode.dart';
+import '../components/active_tab_refresh.dart';
 
 enum _HomeUtility { profiles, subscriptions }
 
@@ -33,6 +36,8 @@ class MainContentScreen extends StatefulWidget {
 }
 
 class _MainScreenState extends State<MainContentScreen> {
+  final _musicTabRefresh = MusicTabRefreshController();
+  ActiveTabRefreshController _activeTabRefresh = ActiveTabRefreshController();
   TabsRouter? _initializedTabsRouter;
   HomeDataSource? _activePage;
   bool? _musicSelected;
@@ -313,6 +318,7 @@ class _MainScreenState extends State<MainContentScreen> {
         _musicVisited = false;
         _videoVisited = false;
         _videoStorage = PageStorageBucket();
+        _activeTabRefresh = ActiveTabRefreshController();
       }
       final phoneNavigation = (settings.savedPhoneNavigation ??
               PhoneNavigation.fromLegacy(
@@ -364,6 +370,19 @@ class _MainScreenState extends State<MainContentScreen> {
         selectedIndex = 0;
       }
 
+      void selectTab(TabsRouter tabs, int index, {required bool wasVisible}) {
+        if (index != tabs.activeIndex) {
+          tabs.setActiveIndex(index);
+        } else if (wasVisible && settings.refreshOnActiveTabTap) {
+          final route = tabs.current.name;
+          if (route == MainMusicRoute.name) {
+            MainMusicTab.refreshActiveDestination(tabs);
+          } else {
+            unawaited(_activeTabRefresh.refresh(route));
+          }
+        }
+      }
+
       void select(BuildContext context, PhoneNavigationItem item) {
         if (phone) {
           final tabs = _initializedTabsRouter;
@@ -376,13 +395,17 @@ class _MainScreenState extends State<MainContentScreen> {
           final index = tabItems.indexOf(item);
           if (index < 0) {
             _openItem(context, item);
-          } else {
-            _initializedTabsRouter?.setActiveIndex(index);
+          } else if (tabs != null) {
+            selectTab(tabs, index, wasVisible: true);
           }
           return;
         }
         if (item == PhoneNavigationItem.music) {
-          if (!musicTabSelected) setState(() => _musicSelected = true);
+          if (!musicTabSelected) {
+            setState(() => _musicSelected = true);
+          } else if (settings.refreshOnActiveTabTap) {
+            _musicTabRefresh.refreshActiveDestination();
+          }
           return;
         }
         final source = item.source;
@@ -399,7 +422,7 @@ class _MainScreenState extends State<MainContentScreen> {
         }
         final router = _initializedTabsRouter;
         if (router != null && index < router.pageCount) {
-          router.setActiveIndex(index);
+          selectTab(router, index, wasVisible: !musicTabSelected);
         }
       }
 
@@ -540,17 +563,20 @@ class _MainScreenState extends State<MainContentScreen> {
                                                   PhoneNavigationItem.music
                                           ? 0
                                           : innerHorizontalPadding),
-                              child: phoneMusicTab
-                                  ? NotificationListener<
-                                      ScrollUpdateNotification>(
-                                      onNotification: (update) =>
-                                          _keepMusicPageInteractive(
-                                              update,
-                                              tabItems.indexOf(
-                                                  PhoneNavigationItem.music)),
-                                      child: child,
-                                    )
-                                  : child,
+                              child: ActiveTabRefreshScope(
+                                controller: _activeTabRefresh,
+                                child: phoneMusicTab
+                                    ? NotificationListener<
+                                        ScrollUpdateNotification>(
+                                        onNotification: (update) =>
+                                            _keepMusicPageInteractive(
+                                                update,
+                                                tabItems.indexOf(
+                                                    PhoneNavigationItem.music)),
+                                        child: child,
+                                      )
+                                    : child,
+                              ),
                             ),
                           ),
                         ],
@@ -571,6 +597,7 @@ class _MainScreenState extends State<MainContentScreen> {
                 child: _musicVisited && !phoneMusicTab
                     ? MusicModeScreen(
                         key: ValueKey(sessionKey),
+                        refreshController: _musicTabRefresh,
                         appBar: _musicAppBar(context, showSearch: !hasMusicTab),
                         mainNavigationRail: hasMusicTab && tablet
                             ? _tabletRail(

@@ -11,6 +11,7 @@ import '../../../utils/views/components/app_icon.dart';
 import '../../../utils/motion.dart';
 import '../../../recommendations/recommendation_service.dart';
 import '../screens/home_tabs_editor.dart';
+import 'active_tab_refresh.dart';
 import 'flow_video_home.dart';
 
 class HomeView extends StatefulWidget {
@@ -67,7 +68,30 @@ class _ConfiguredHomeView extends StatefulWidget {
 class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
   final _nested = GlobalKey<NestedScrollViewState>();
   final _compactFeeds = GlobalKey();
+  final _scroll = ScrollController();
+  final _summaryScroll = ScrollController();
   bool _scrolled = false;
+
+  void _scrollToTop() {
+    final outer = _nested.currentState?.outerController;
+    if (outer != null && outer.hasClients) {
+      final position = outer.position;
+      if (position.hasContentDimensions) {
+        // Jumping the outer position also resets the coordinated inner body.
+        position.jumpTo(position.minScrollExtent);
+      }
+    }
+    jumpToScrollStart(_scroll);
+    jumpToScrollStart(_summaryScroll);
+    if (_scrolled) setState(() => _scrolled = false);
+  }
+
+  @override
+  void dispose() {
+    _scroll.dispose();
+    _summaryScroll.dispose();
+    super.dispose();
+  }
 
   @override
   void didUpdateWidget(_ConfiguredHomeView oldWidget) {
@@ -139,7 +163,8 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
       child: Column(children: summaries),
     );
     if (!showBigSource) {
-      return CustomScrollView(
+      final summariesView = CustomScrollView(
+        controller: _scroll,
         slivers: [
           if (shelf != null) SliverToBoxAdapter(child: shelf),
           if (summaries.isNotEmpty)
@@ -154,6 +179,10 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
             ),
         ],
       );
+      return ActiveTabRefresh(
+        onScrollToTop: _scrollToTop,
+        child: summariesView,
+      );
     }
 
     final heading = Padding(
@@ -166,7 +195,7 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
     );
     // History can add or remove the resume shelf while another feed is on a
     // later page. Keep the paginated body and its scroll position mounted.
-    return LayoutBuilder(builder: (context, constraints) {
+    final feedView = LayoutBuilder(builder: (context, constraints) {
       return Column(children: [
         if (shelf == null) ...[
           if (summaries.isNotEmpty)
@@ -178,8 +207,8 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
               firstChild: ConstrainedBox(
                 constraints:
                     BoxConstraints(maxHeight: constraints.maxHeight * 0.6),
-                child:
-                    SingleChildScrollView(primary: false, child: smallSources),
+                child: SingleChildScrollView(
+                    controller: _summaryScroll, child: smallSources),
               ),
               secondChild: const SizedBox(width: double.infinity),
             ),
@@ -221,5 +250,6 @@ class _ConfiguredHomeViewState extends State<_ConfiguredHomeView> {
         )),
       ]);
     });
+    return ActiveTabRefresh(onScrollToTop: _scrollToTop, child: feedView);
   }
 }

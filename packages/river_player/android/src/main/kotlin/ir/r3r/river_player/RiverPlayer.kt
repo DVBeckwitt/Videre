@@ -108,6 +108,7 @@ import androidx.media3.common.C
 //import com.google.android.exoplayer2.ExoPlayer
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.SeekParameters
 
 //import com.google.android.exoplayer2.LoadControl
 import androidx.media3.exoplayer.LoadControl
@@ -119,6 +120,7 @@ import androidx.media3.exoplayer.DefaultLoadControl
 
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Timeline
@@ -304,7 +306,11 @@ internal class RiverPlayer(
         } catch (error: Exception) {
             if (inlineDashManifest == null) throw error
             // Parser errors can contain signed media URLs from the manifest.
-            result.error("InvalidDashManifest", "Could not open the supplied DASH manifest.", null)
+            result.error(
+                "InvalidDashManifest",
+                "Could not open the supplied DASH manifest.",
+                if (error is ParserException) mapOf("instanceRetryable" to true) else null
+            )
             return
         }
         val playbackSource = if (overriddenDuration != 0L) {
@@ -657,11 +663,14 @@ internal class RiverPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val retry = BackendRetryability.classify(error)
                 eventSink.error(
                     "VideoError",
                     "Video player had error $error",
                     mapOf(
-                        "backendRetryable" to BackendRetryability.isRetryable(error),
+                        "backendRetryable" to retry.backendRetryable,
+                        "instanceRetryable" to retry.instanceRetryable,
+                        "instanceRetryDisallowed" to retry.instanceRetryDisallowed,
                         "nerdVpnRateLimited" to NerdVpnMediaLoadErrorPolicy.isRateLimited(error),
                         "mediaOriginBlocked" to MediaOriginFailure.isBlocked(error),
                     )
@@ -759,8 +768,21 @@ internal class RiverPlayer(
         trackSelector.setParameters(parametersBuilder)
     }
 
-    fun seekTo(location: Int) {
-        exoPlayer?.seekTo(location.toLong())
+    fun seekTo(location: Int, previewKeyframe: Boolean = false) {
+        val player = exoPlayer ?: return
+        if (!previewKeyframe) {
+            player.seekTo(location.toLong())
+            return
+        }
+        // A paused preview can display the preceding keyframe without
+        // decoding frames up to the exact position on every rewind tick.
+        val seekParameters = player.seekParameters
+        player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
+        try {
+            player.seekTo(location.toLong())
+        } finally {
+            player.setSeekParameters(seekParameters)
+        }
     }
 
     val position: Long

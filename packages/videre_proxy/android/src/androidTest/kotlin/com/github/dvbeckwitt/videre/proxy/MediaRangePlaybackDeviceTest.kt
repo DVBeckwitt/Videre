@@ -148,6 +148,32 @@ class MediaRangePlaybackDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun media3ReadsAWholeRecordingRedirectWithLengthOnTheOriginalUrl() {
+        val full = Uri.parse("https://instance.example/videoplayback?clen=12")
+        for (resume in listOf(false, true)) for (chunked in listOf(false, true)) {
+            val requests = mutableListOf<String?>()
+            val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    requests.add(request.header("Range"))
+                    val target = request.newBuilder()
+                        .url("https://instance.example/videoplayback?range=0-11").build()
+                    val body = if (chunked) object : ResponseBody() {
+                        private val buffer = Buffer().writeUtf8("0123456789ab0123")
+                        override fun contentType() = null
+                        override fun contentLength() = -1L
+                        override fun source() = buffer
+                    } else "0123456789ab".toResponseBody()
+                    Response.Builder().request(target).protocol(Protocol.HTTP_1_1)
+                        .message("fixture").code(200).body(body).build()
+                }.build()
+            val spec = DataSpec.Builder().setUri(full).apply { if (resume) setPosition(4).setLength(4) }
+            assertEquals(if (resume) "4567" else "0123456789ab", read(client, spec.build()))
+            assertEquals(listOf(if (resume) "bytes=4-7" else null), requests)
+        }
+    }
+
+    @Test(timeout = 15000)
     fun media3CannotReadRepeatedBytesAppendedPastAChunkedRange() {
         val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
             .addInterceptor { chain ->
@@ -162,6 +188,35 @@ class MediaRangePlaybackDeviceTest {
                     }).build()
             }.build()
         assertEquals("bbbb", read(client, DataSpec.Builder().setUri(uri).setPosition(4).build()))
+    }
+
+    @Test(timeout = 15000)
+    fun media3KeepsWholeRecordingOffsetsAcrossSignedSliceRedirect() {
+        val full = Uri.parse("https://instance.example/videoplayback?clen=12")
+        for (resume in listOf(false, true)) {
+            val requests = mutableListOf<String?>()
+            val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val retry = request.cacheControl.noCache
+                    requests.add(request.header("Range"))
+                    val target = request.newBuilder()
+                        .url("https://instance.example/signed-audio?range=4-11&ticket=fixture").build()
+                    val payload = when {
+                        resume && retry -> "4567"
+                        resume -> "89ab"
+                        retry -> "0123456789ab"
+                        else -> "456789ab"
+                    }
+                    Response.Builder().request(target).protocol(Protocol.HTTP_1_1).message("fixture")
+                        .code(if (resume) 206 else 200)
+                        .apply { if (resume) header("Content-Range", if (retry) "bytes 4-7/12" else "bytes 4-7/8") }
+                        .body(payload.toResponseBody()).build()
+                }.build()
+            val spec = DataSpec.Builder().setUri(full).apply { if (resume) setPosition(4).setLength(4) }
+            assertEquals(if (resume) "4567" else "0123456789ab", read(client, spec.build()))
+            assertEquals(List(2) { if (resume) "bytes=4-7" else null }, requests)
+        }
     }
 
     private fun read(client: OkHttpClient, spec: DataSpec): String {

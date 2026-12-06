@@ -116,6 +116,7 @@ void main() {
         path: '/',
       ),
       AutoRoute(page: TvTextFieldRoute.page),
+      AutoRoute(page: BrowsingSettingsRoute.page),
       AutoRoute(page: VideoPlayerSettingsRoute.page),
       AutoRoute(page: SponsorBlockSettingsRoute.page),
       AutoRoute(page: TvSponsorBlockSettingsRoute.page),
@@ -175,6 +176,86 @@ void main() {
       await tester.pump(const Duration(milliseconds: 100));
     }
   }
+
+  testWidgets(
+      'active tab refresh can be disabled from Browsing settings search',
+      (tester) async {
+    await mountSettings(tester);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'refresh active tab');
+    await tester.pumpAndSettle();
+    await tester.tap(searchResult('refresh-on-active-tab-tap'));
+    await tester.pumpAndSettle();
+
+    final toggle = find.byKey(const ValueKey('refresh-on-active-tab-tap'));
+    expect(find.text('Browsing'), findsOneWidget);
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(hasPrimaryFocus(tester, toggle), isTrue);
+    await tester.runAsync(() async {
+      await tester.tap(toggle);
+      for (var attempt = 0; attempt < 100; attempt++) {
+        if (!settings.state.refreshOnActiveTabTap) return;
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+      }
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(SettingsState.init().refreshOnActiveTabTap, isFalse);
+
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Browsing'));
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+  });
+
+  testWidgets('subscription groups can be shown again from settings search',
+      (tester) async {
+    await mountSettings(tester);
+    await tester.runAsync(() => settings.setShowSubscriptionGroups(false));
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'subscription groups');
+    await tester.pumpAndSettle();
+    await tester.tap(searchResult('show-subscription-groups'));
+    await tester.pumpAndSettle();
+
+    final toggle = find.byKey(const ValueKey('show-subscription-groups'));
+    expect(find.text('Browsing'), findsOneWidget);
+    expect(toggle.hitTestable(), findsOneWidget);
+    expect(hasPrimaryFocus(tester, toggle), isTrue);
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    await tester.runAsync(() async {
+      final saved =
+          settings.stream.firstWhere((state) => state.showSubscriptionGroups);
+      await tester.tap(toggle);
+      await saved.timeout(const Duration(seconds: 2));
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    expect(SettingsState.init().showSubscriptionGroups, isTrue);
+  });
+
+  testWidgets('rewind search opens the left-side hold options', (tester) async {
+    await mountSettings(tester);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'rewind');
+    await tester.pumpAndSettle();
+
+    final rewind = searchResult('video-left-hold');
+    expect(rewind, findsOneWidget);
+    await tester.tap(rewind);
+    await tester.pumpAndSettle();
+    final defaultOption =
+        find.byKey(const ValueKey('video-left-hold-rewind2x'));
+    expect(defaultOption, findsOneWidget);
+    expect(tester.widget<ListTile>(defaultOption).selected, isTrue);
+    expect(hasPrimaryFocus(tester, defaultOption), isTrue);
+  });
 
   testWidgets('phone opens Instances from Settings and from the backup alias',
       (tester) async {
@@ -264,6 +345,24 @@ void main() {
     expect(target, findsOneWidget);
     expect(hasPrimaryFocus(tester, target), isTrue);
   }
+
+  testWidgets('TV subscription groups setting toggles with Select',
+      (tester) async {
+    await mountSettings(tester, television: true);
+    final row = find.byKey(const ValueKey('show-subscription-groups'));
+    final toggle = find.descendant(of: row, matching: find.byType(Switch));
+    await moveFocusTo(tester, row);
+    expect(tester.widget<Switch>(toggle).value, isTrue);
+    await tester.runAsync(() async {
+      final saved =
+          settings.stream.firstWhere((state) => !state.showSubscriptionGroups);
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await saved.timeout(const Duration(seconds: 2));
+    });
+    await tester.pumpAndSettle();
+    expect(hasPrimaryFocus(tester, row), isTrue);
+    expect(tester.widget<Switch>(toggle).value, isFalse);
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   Future<void> openMusic(WidgetTester tester) async {
     await scrollTo(tester, musicEntry);

@@ -322,6 +322,18 @@ class TVSettingsScreen extends StatelessWidget {
                       onChanged: (value) {},
                       value: state.hideWatchedSubscriptions),
                 ),
+                SettingsTile(
+                  key: const ValueKey('show-subscription-groups'),
+                  title: locals.showSubscriptionGroups,
+                  description: locals.showSubscriptionGroupsDescription,
+                  onSelected: (_) => cubit
+                      .setShowSubscriptionGroups(!state.showSubscriptionGroups),
+                  trailing: ExcludeFocus(
+                    child: Switch(
+                        onChanged: cubit.setShowSubscriptionGroups,
+                        value: state.showSubscriptionGroups),
+                  ),
+                ),
                 SettingsTitle(title: locals.servers),
                 SettingsTile(
                   title: locals.profiles,

@@ -240,6 +240,8 @@ void main() {
   late Server preferred;
   late List<Map<dynamic, dynamic>> sources;
   late Map<String, bool> failedUrls;
+  late Set<String> instanceRetryableUrls;
+  late Set<String> blockedInstanceRetryUrls;
   late Map<String, Completer<void>> heldSources;
   late Map<int, Completer<void>> heldSeeks;
   late List<int> seeks;
@@ -251,7 +253,10 @@ void main() {
   late int nativePosition;
 
   Future<void> error(
-          {required bool retryable, bool mediaOriginBlocked = false}) =>
+          {required bool retryable,
+          bool instanceRetryable = false,
+          bool instanceRetryDisallowed = false,
+          bool mediaOriginBlocked = false}) =>
       messenger.handlePlatformMessage(
           events.name,
           const StandardMethodCodec().encodeErrorEnvelope(
@@ -259,6 +264,8 @@ void main() {
               message: 'Playback failed',
               details: {
                 'backendRetryable': retryable,
+                'instanceRetryable': instanceRetryable,
+                'instanceRetryDisallowed': instanceRetryDisallowed,
                 'mediaOriginBlocked': mediaOriginBlocked,
               }),
           (_) {});
@@ -289,6 +296,8 @@ void main() {
     player = _RecoveryPlayer(PlayerState.init(null), settings);
     sources = [];
     failedUrls = {};
+    instanceRetryableUrls = {};
+    blockedInstanceRetryUrls = {};
     heldSources = {};
     heldSeeks = {};
     seeks = [];
@@ -331,7 +340,12 @@ void main() {
           if (held != null) await held.future;
           final retryable = failedUrls[source['uri']];
           if (retryable != null) {
-            await error(retryable: retryable);
+            await error(
+                retryable: retryable,
+                instanceRetryable:
+                    instanceRetryableUrls.contains(source['uri']),
+                instanceRetryDisallowed:
+                    blockedInstanceRetryUrls.contains(source['uri']));
           } else {
             final initialPosition = source['initialPositionMs'] as int?;
             if (initialPosition != null) nativePosition = initialPosition;
@@ -996,94 +1010,109 @@ void main() {
     expect(manual.next(), isNull);
   });
 
-  test('Watch admits two ordered decoder backups at the intended position',
-      () async {
-    const first = Server(
-        id: 'activity-a',
-        url: 'https://first.example',
-        customHeaders: {'X-Activity-Account': 'A'});
-    const next = Server(
-        id: 'activity-b',
-        url: 'https://second.example',
-        customHeaders: {'X-Activity-Account': 'B'});
-    const last = Server(
-        id: 'activity-c',
-        url: 'https://third.example',
-        customHeaders: {'X-Activity-Account': 'C'});
-    for (final server in [first, next, last]) {
-      await db.upsertServer(server);
-    }
-    await InstanceActivityPreferences.save(
-        db,
-        InstanceActivity.video,
-        InstanceActivityPreference(
-            primaryChoice: InstanceActivityPreferences.choiceId(first),
-            backups: [
-              InstanceActivityPreferences.choiceId(next),
-              InstanceActivityPreferences.choiceId(last),
-            ]));
-    const id = 'recording01';
-    final requests = <(String, String?)>[];
-    final client = MockClient((request) async {
-      expect(request.url.path, '/api/v1/videos/$id');
-      requests.add((request.url.origin, request.headers['X-Activity-Account']));
-      final video =
-          _video(id, null).copyWith(adaptiveFormats: [], formatStreams: [
-        FormatStream('${request.url.origin}/media.mp4', '18', 'video/mp4',
-            'medium', 'mp4', 'h264', '360p', '360p', '640x360'),
-      ]);
-      return http.Response(jsonEncode(video.toJson()), 200,
-          request: request, headers: {'content-type': 'application/json'});
+  for (final (label, firstMissing, nextMissing) in [
+    ('after both decoder opens fail', false, false),
+    ('when neither first instance advertises a playable rendition', true, true),
+    (
+      'when the decoder fails and the first backup has no rendition',
+      false,
+      true
+    ),
+  ]) {
+    test('Watch admits two ordered backups at the intended position $label',
+        () async {
+      const first = Server(
+          id: 'activity-a',
+          url: 'https://first.example',
+          customHeaders: {'X-Activity-Account': 'A'});
+      const next = Server(
+          id: 'activity-b',
+          url: 'https://second.example',
+          customHeaders: {'X-Activity-Account': 'B'});
+      const last = Server(
+          id: 'activity-c',
+          url: 'https://third.example',
+          customHeaders: {'X-Activity-Account': 'C'});
+      for (final server in [first, next, last]) {
+        await db.upsertServer(server);
+      }
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(first),
+              backups: [
+                InstanceActivityPreferences.choiceId(next),
+                InstanceActivityPreferences.choiceId(last),
+              ]));
+      const id = 'recording01';
+      final requests = <(String, String?)>[];
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/v1/videos/$id');
+        requests
+            .add((request.url.origin, request.headers['X-Activity-Account']));
+        final missing = request.url.origin == first.url && firstMissing ||
+            request.url.origin == next.url && nextMissing;
+        final video =
+            _video(id, null).copyWith(adaptiveFormats: [], formatStreams: [
+          if (!missing)
+            FormatStream('${request.url.origin}/media.mp4', '18', 'video/mp4',
+                'medium', 'mp4', 'h264', '360p', '360p', '640x360'),
+        ]);
+        return http.Response(jsonEncode(video.toJson()), 200,
+            request: request, headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final primary = await service.getActivityVideo(id, plan);
+      failedUrls['${first.url}/media.mp4'] = true;
+      failedUrls['${next.url}/media.mp4'] = true;
+      player.emit(
+          player.state.copyWith(currentlyPlaying: primary, isHidden: false));
+      final controller = _VideoWithoutAutostart(
+          VideoPlayerState(
+              video: primary,
+              colors: ColorScheme.fromSeed(seedColor: Colors.blue),
+              overFlowTextColor: Colors.white,
+              key: GlobalKey()),
+          player,
+          settings);
+      try {
+        await controller.playVideo(false, startAt: const Duration(seconds: 23));
+        await _flush();
+        expect(requests, [(first.url, 'A'), (next.url, 'B'), (last.url, 'C')]);
+        expect(sources.map((source) => source['uri']), [
+          if (!firstMissing) '${first.url}/media.mp4',
+          if (!nextMissing) '${next.url}/media.mp4',
+          '${last.url}/media.mp4',
+        ]);
+        expect(sources.last['initialPositionMs'], 23000);
+        expect(nativePlaying, isTrue);
+        expect(player.state.currentlyPlaying!.videoId, id);
+        expect(
+            player.state.currentlyPlaying!.playbackConnection!.server.accountId,
+            last.accountId);
+        expect((await db.getCurrentlySelectedServer()).accountId,
+            preferred.accountId);
+        expect(plan.hasBackups, isFalse);
+        final listen = await resolveAudioPlaybackSources(
+            video: player.state.currentlyPlaying,
+            offlineVideo: null,
+            watchAudio: (trackId: null, progressiveUrl: null),
+            sessionId: 'listen-handoff',
+            isCurrent: () => true);
+        final audio = listen!.sources.single as UriAudioSource;
+        expect(audio.uri.toString(), '${last.url}/media.mp4');
+        expect(audio.headers?['X-Activity-Account'], 'C');
+        expect(requests, hasLength(3));
+      } finally {
+        await controller.close();
+      }
     });
-    addTearDown(client.close);
-    service = Service(httpClient: client);
-    final plan = await ActivityInstanceRoute.resolve(db, InstanceActivity.video,
-        publicContent: true);
-    final primary = await service.getActivityVideo(id, plan);
-    failedUrls['${first.url}/media.mp4'] = true;
-    failedUrls['${next.url}/media.mp4'] = true;
-    player.emit(
-        player.state.copyWith(currentlyPlaying: primary, isHidden: false));
-    final controller = _VideoWithoutAutostart(
-        VideoPlayerState(
-            video: primary,
-            colors: ColorScheme.fromSeed(seedColor: Colors.blue),
-            overFlowTextColor: Colors.white,
-            key: GlobalKey()),
-        player,
-        settings);
-    try {
-      await controller.playVideo(false, startAt: const Duration(seconds: 23));
-      await _flush();
-      expect(requests, [(first.url, 'A'), (next.url, 'B'), (last.url, 'C')]);
-      expect(sources.map((source) => source['uri']), [
-        '${first.url}/media.mp4',
-        '${next.url}/media.mp4',
-        '${last.url}/media.mp4',
-      ]);
-      expect(sources.last['initialPositionMs'], 23000);
-      expect(nativePlaying, isTrue);
-      expect(player.state.currentlyPlaying!.videoId, id);
-      expect(
-          player.state.currentlyPlaying!.playbackConnection!.server.accountId,
-          last.accountId);
-      expect((await db.getCurrentlySelectedServer()).accountId,
-          preferred.accountId);
-      expect(plan.hasBackups, isFalse);
-      final listen = await resolveAudioPlaybackSources(
-          video: player.state.currentlyPlaying,
-          offlineVideo: null,
-          watchAudio: (trackId: null, progressiveUrl: null),
-          sessionId: 'listen-handoff',
-          isCurrent: () => true);
-      final audio = listen!.sources.single as UriAudioSource;
-      expect(audio.uri.toString(), '${last.url}/media.mp4');
-      expect(audio.headers?['X-Activity-Account'], 'C');
-      expect(requests, hasLength(3));
-    } finally {
-      await controller.close();
-    }
-  });
+  }
 
   test('Watch metadata and backend recovery share the instance budget',
       () async {
@@ -1134,6 +1163,136 @@ void main() {
       backups[1].url,
     ]);
   });
+
+  test('opening a queued public video retries HTTP 500 on its backup',
+      () async {
+    player.audioSession = await AudioSession.instance;
+    app_main.mediaHandler = MediaHandler(player);
+    const backup = Server(id: 'queue-backup', url: 'https://backup.example');
+    await db.upsertServer(backup);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            backups: [InstanceActivityPreferences.choiceId(backup)]));
+    const id = 'recording01';
+    final selected = Video(videoId: id, isListed: true, queueEntryId: 'queued');
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      const headers = {'content-type': 'application/json'};
+      if (request.url.path != '/api/v1/videos/$id') {
+        return http.Response('[]', 200, request: request, headers: headers);
+      }
+      final host = request.url.origin;
+      requests.add(host);
+      return host == backup.url
+          ? http.Response(
+              jsonEncode(_video(id, null).copyWith(
+                  title: 'Loaded on backup', adaptiveFormats: []).toJson()),
+              200,
+              request: request,
+              headers: headers)
+          : http.Response('{"error":"Could not open this video"}', 500,
+              request: request, headers: headers);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client, wait: (_) async {});
+
+    await player.playVideo([selected], audio: false);
+
+    expect(requests, [preferred.url, preferred.url, backup.url]);
+    expect(player.state.currentQueueId, 'queued');
+    expect(player.state.currentlyPlaying?.title, 'Loaded on backup');
+    expect(player.state.currentlyPlaying?.playbackConnection?.server.accountId,
+        backup.accountId);
+    expect(
+        (await db.getCurrentlySelectedServer()).accountId, preferred.accountId);
+  });
+
+  for (final (transportFirst, allowOtherFailure, explicitRefusal) in [
+    (true, false, false),
+    (false, false, false),
+    (false, true, false),
+    (false, false, true),
+  ]) {
+    test(
+        'Watch separates retryable video failures from access refusals '
+        '(transport first: $transportFirst, other eligible: $allowOtherFailure, '
+        'refusal: $explicitRefusal)', () async {
+      const first = Server(id: 'video-primary', url: 'https://primary.example');
+      const next = Server(id: 'video-backup', url: 'https://backup.example');
+      await db.upsertServer(first);
+      await db.upsertServer(next);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(first),
+              backups: [InstanceActivityPreferences.choiceId(next)]));
+      const id = 'recording01';
+      const primaryFirst = 'https://primary.example/first.m3u8?local=true';
+      const primarySecond = 'https://primary.example/second.mp4';
+      const backupMedia = 'https://backup.example/backup.mp4';
+      FormatStream stream(String url, String tag, String resolution) =>
+          FormatStream(url, tag, 'video/mp4', 'medium', 'mp4', 'h264',
+              resolution, resolution, '640x360');
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/v1/videos/$id');
+        requests.add(request.url.origin);
+        final backup = request.url.origin == next.url;
+        final sources = [
+          stream(backup ? backupMedia : primarySecond, '18', '360p')
+        ];
+        return http.Response(
+            jsonEncode(_video(id, null)
+                .copyWith(
+                    hlsUrl: backup ? null : primaryFirst,
+                    adaptiveFormats: [],
+                    formatStreams: sources)
+                .toJson()),
+            200,
+            request: request,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final primary = await service.getActivityVideo(id, plan);
+      failedUrls[primaryFirst] = transportFirst;
+      failedUrls[primarySecond] = !transportFirst;
+      if (allowOtherFailure) {
+        instanceRetryableUrls
+            .add(transportFirst ? primarySecond : primaryFirst);
+      }
+      if (explicitRefusal) {
+        blockedInstanceRetryUrls
+            .add(transportFirst ? primarySecond : primaryFirst);
+      }
+      player.emit(
+          player.state.copyWith(currentlyPlaying: primary, isHidden: false));
+      final controller = _VideoWithoutAutostart(
+          VideoPlayerState(
+              video: primary,
+              colors: ColorScheme.fromSeed(seedColor: Colors.blue),
+              overFlowTextColor: Colors.white,
+              key: GlobalKey()),
+          player,
+          settings);
+      try {
+        await controller.playVideo(false);
+        await _flush();
+        expect(requests, [first.url, if (!explicitRefusal) next.url]);
+        expect(sources.map((source) => source['uri']),
+            [primaryFirst, primarySecond, if (!explicitRefusal) backupMedia]);
+        expect(nativePlaying, !explicitRefusal);
+      } finally {
+        await controller.close();
+      }
+    });
+  }
 
   test('reliability ranks retries without changing an admitted backup',
       () async {

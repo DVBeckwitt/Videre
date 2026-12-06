@@ -236,6 +236,7 @@ class _NativeAudio implements AudioPlayer {
   void Function()? onLoad;
   Completer<void>? loadGate;
   Completer<void>? speedGate;
+  Duration loadDuration = const Duration(minutes: 2);
   Completer<void>? progressGate;
   Object? progressError;
   int progressCalls = 0;
@@ -291,7 +292,7 @@ class _NativeAudio implements AudioPlayer {
     nativePosition = initialPosition ?? Duration.zero;
     await loadGate?.future;
     if (errors.isNotEmpty) throw errors.removeAt(0);
-    return nativeDuration = const Duration(minutes: 2);
+    return nativeDuration = loadDuration;
   }
 
   @override
@@ -1796,6 +1797,112 @@ void main() {
         player.recoveryProgress, isNot(contains(const Duration(seconds: 80))));
   });
 
+  test('stall recovery preserves audio played while refreshing the stream',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    player.refreshGate = Completer<void>();
+    player.refreshedVideo =
+        audio.state.video!.copyWith(playbackSourceId: Object());
+    for (final sample in [
+      _progress(0, 10),
+      _progress(2, 12),
+      for (var time = 4; time <= 22; time += 2) _progress(time, 12),
+    ]) {
+      native.progressSamples.add(sample);
+      await audio.checkForStalledPlayback();
+    }
+    expect(player.refreshCalls, 1);
+    expect(native.nativePlaying, isTrue);
+
+    // Buffering cleared while metadata was pending. The decoder played
+    // eight more seconds before the replacement stream became available.
+    native.progressSamples.add(_progress(32, 20));
+    player.refreshGate!.complete();
+    await _flush();
+
+    expect(native.sourcePositions.last, const Duration(seconds: 20));
+    expect(native.nativePlaying, isTrue);
+  });
+
+  for (final seekDuringRecovery in [false, true]) {
+    test('stall recovery handles EOF without replay, seek=$seekDuringRecovery',
+        () async {
+      final native = _NativeAudio();
+      final audio = create(native);
+      await audio.playVideo(false);
+      player.refreshGate = Completer<void>();
+      player.refreshedVideo =
+          audio.state.video!.copyWith(playbackSourceId: Object());
+      for (final sample in [
+        _progress(0, 88),
+        _progress(2, 90),
+        for (var time = 4; time <= 22; time += 2) _progress(time, 90),
+      ]) {
+        native.progressSamples.add(sample);
+        await audio.checkForStalledPlayback();
+      }
+      expect(player.refreshCalls, 1);
+      native.nativePosition = const Duration(seconds: 120);
+      native.nativeProcessingState = ProcessingState.completed;
+      const completed = ProcessingState.completed;
+      final completion = native_audio.PlayerState(true, completed);
+      audio.onStateStreamChange(completion);
+      native.progressSamples.add(_progress(60, 120, processing: completed));
+      if (seekDuringRecovery) {
+        audio.seek(const Duration(seconds: 63));
+        native.onLoad =
+            () => native.nativeProcessingState = ProcessingState.ready;
+      }
+      player.refreshGate!.complete();
+      await _flush();
+      // A queued duplicate from the original decoder is harmless in either case.
+      audio.onStateStreamChange(completion);
+      expect(
+          player.events.where((event) => event.state == MediaState.completed),
+          hasLength(seekDuringRecovery ? 0 : 1));
+      expect(native.sources, hasLength(seekDuringRecovery ? 2 : 1));
+      expect(native.position, Duration(seconds: seekDuringRecovery ? 63 : 120));
+    });
+  }
+
+  test('native EOF stops stall recovery before Dart receives the state event',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    player.refreshGate = Completer<void>();
+    player.refreshedVideo =
+        audio.state.video!.copyWith(playbackSourceId: Object());
+    for (final sample in [
+      _progress(0, 88),
+      _progress(2, 90),
+      for (var time = 4; time <= 22; time += 2) _progress(time, 90),
+    ]) {
+      native.progressSamples.add(sample);
+      await audio.checkForStalledPlayback();
+    }
+    expect(player.refreshCalls, 1);
+
+    const completed = ProcessingState.completed;
+    native.progressSamples.add(_progress(60, 120, processing: completed));
+    player.refreshGate!.complete();
+    await _flush();
+    expect(native.sources, hasLength(1));
+    expect(player.events.where((event) => event.state == MediaState.completed),
+        isEmpty);
+
+    native.nativePosition = const Duration(seconds: 120);
+    native.nativeProcessingState = completed;
+    final completion = native_audio.PlayerState(false, completed);
+    audio.onStateStreamChange(completion);
+    audio.onStateStreamChange(completion);
+    expect(player.events.where((event) => event.state == MediaState.completed),
+        hasLength(1));
+    expect(native.seeks, isEmpty);
+  });
+
   test(
       'native progress probes are single flight and a paused late sample is discarded',
       () async {
@@ -2287,6 +2394,120 @@ void main() {
     expect(await audio.selectWatchAudioTrack('unverified'), isFalse);
     expect(native.sources, hasLength(3));
   });
+
+  for (final seekDuringSelection in [false, true]) {
+    test('an audio track selection respects EOF, seek=$seekDuringSelection',
+        () async {
+      final native = _NativeAudio();
+      final audio = create(native, video: multilingualWatch());
+      player.emit(player.state.copyWith(isHidden: false));
+      await audio.playVideo(false, startAt: const Duration(seconds: 117));
+
+      final database = db;
+      final held = _HeldServerDb(database);
+      db = held;
+      addTearDown(() => db = database);
+      final switching = audio.selectWatchAudioTrack('es.1');
+      await held.requested.future.timeout(const Duration(seconds: 5));
+      native.nativePosition = const Duration(seconds: 120);
+      native.nativeProcessingState = ProcessingState.completed;
+      final completed =
+          native_audio.PlayerState(true, ProcessingState.completed);
+      audio.onStateStreamChange(completed);
+      if (seekDuringSelection) {
+        audio.seek(const Duration(seconds: 65));
+        native.onLoad =
+            () => native.nativeProcessingState = ProcessingState.ready;
+      }
+      held.selected.complete(preferred);
+      final switched = await switching;
+      audio.onStateStreamChange(completed);
+      expect(
+          native.position, Duration(seconds: seekDuringSelection ? 65 : 120));
+      expect(native.seeks, isEmpty);
+      expect(switched, seekDuringSelection);
+      expect(native.sources, hasLength(seekDuringSelection ? 2 : 1));
+      expect(
+          player.events.where((event) => event.state == MediaState.completed),
+          hasLength(seekDuringSelection ? 0 : 1));
+    });
+  }
+
+  test('audio admitted at a deferred seek to EOF waits for explicit replay',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native, video: multilingualWatch());
+    player.emit(player.state.copyWith(isHidden: false));
+    await audio.playVideo(false, startAt: const Duration(seconds: 117));
+
+    final database = db;
+    final held = _HeldServerDb(database);
+    db = held;
+    addTearDown(() => db = database);
+    final switching = audio.selectWatchAudioTrack('es.1');
+    await held.requested.future.timeout(const Duration(seconds: 5));
+    const end = Duration(seconds: 120);
+    audio.seek(end);
+    native.onLoad =
+        () => native.nativeProcessingState = ProcessingState.completed;
+    held.selected.complete(preferred);
+
+    expect(await switching, isTrue);
+    expect(native.sourcePositions.last, end);
+    expect(native.position, end);
+    expect(native.seeks, isEmpty);
+    expect(native.nativePlaying, isFalse);
+    expect(player.events.where((event) => event.state == MediaState.completed),
+        hasLength(1));
+
+    audio.play();
+    expect(native.seeks, [Duration.zero]);
+    expect(native.nativePlaying, isTrue);
+  });
+
+  for (final (longer, playDuringSelection) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    test(
+        'changing an ended audio track keeps explicit transport, longer=$longer play=$playDuringSelection',
+        () async {
+      final native = _NativeAudio();
+      final audio = create(native, video: multilingualWatch());
+      player.emit(player.state.copyWith(isHidden: false));
+      await audio.playVideo(false, startAt: const Duration(seconds: 117));
+
+      const end = Duration(seconds: 120);
+      native.nativePosition = end;
+      native.nativeProcessingState = ProcessingState.completed;
+      audio.onStateStreamChange(
+          native_audio.PlayerState(true, ProcessingState.completed));
+      // At the terminal queue boundary the parent's Play intent can outlive
+      // the completed decoder. Changing tracks alone must still stay paused.
+      expect(player.shouldStartPlayback, isTrue);
+      native.loadDuration = longer ? const Duration(seconds: 130) : end;
+      native.onLoad = () => native.nativeProcessingState =
+          longer ? ProcessingState.ready : ProcessingState.completed;
+
+      final database = db;
+      final held = _HeldServerDb(database);
+      db = held;
+      addTearDown(() => db = database);
+      final switching = audio.selectWatchAudioTrack('es.1');
+      await held.requested.future.timeout(const Duration(seconds: 5));
+      if (playDuringSelection) audio.play();
+      held.selected.complete(preferred);
+
+      expect(await switching, isTrue);
+      expect(native.position, playDuringSelection ? Duration.zero : end);
+      expect(native.nativePlaying, playDuringSelection);
+      expect(native.seeks, isEmpty);
+      expect(
+          player.events.where((event) => event.state == MediaState.completed),
+          hasLength(1));
+    });
+  }
 
   test('an alternate rejected before mount still delivers deferred transport',
       () async {

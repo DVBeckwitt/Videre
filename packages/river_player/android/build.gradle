@@ -71,4 +71,5 @@ android {
 dependencies {
     implementation project(':videre_proxy')
     implementation "org.jetbrains.kotlin:kotlin-stdlib-jdk7:$kotlinVersion"
+    testImplementation 'junit:junit:4.13.2'
 }

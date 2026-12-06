@@ -23,6 +23,7 @@ class FlowVideoGestures extends StatefulWidget {
   final VoidCallback fastForward;
   final ValueChanged<Duration> seek;
   final ValueChanged<bool>? skipChapter;
+  final VoidCallback? exitFullscreen;
   final Widget child;
 
   const FlowVideoGestures({
@@ -37,6 +38,7 @@ class FlowVideoGestures extends StatefulWidget {
     required this.fastForward,
     required this.seek,
     this.skipChapter,
+    this.exitFullscreen,
     required this.child,
   });
 
@@ -61,6 +63,8 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
   int _lastHapticMs = 0;
   double _travel = 0;
   Duration? _dragTarget;
+  final _fullscreenTouches = <int>{};
+  bool _fullscreenMultitouch = false;
 
   _Zone _zone(Offset point) {
     final width = context.size!.width;
@@ -74,6 +78,24 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
     final edge = math.max(_sideGuard, math.max(inset.left, inset.right));
     return point.dx >= edge && point.dx <= context.size!.width - edge;
   }
+
+  bool _inFullscreenCenter(Offset point) {
+    // The edge sliders are laid out inside the fullscreen SafeArea.
+    final padding = MediaQuery.paddingOf(context);
+    final width = context.size!.width - padding.horizontal;
+    final x = point.dx - padding.left;
+    return x >= width / 3 && x < width * 2 / 3;
+  }
+
+  void _fullscreenTouchDown(PointerDownEvent event) {
+    if (event.kind != PointerDeviceKind.touch) return;
+    if (_fullscreenTouches.isEmpty) _fullscreenMultitouch = false;
+    _fullscreenTouches.add(event.pointer);
+    if (_fullscreenTouches.length > 1) _fullscreenMultitouch = true;
+  }
+
+  void _fullscreenTouchEnded(PointerEvent event) =>
+      _fullscreenTouches.remove(event.pointer);
 
   void _clearRepeat() {
     _repeatTimer?.cancel();
@@ -172,6 +194,7 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
   @override
   void didUpdateWidget(covariant FlowVideoGestures oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (widget.exitFullscreen == null) _fullscreenTouches.clear();
     if (!widget.canSeek) {
       _clearRepeat();
       _dragTarget = null;
@@ -214,6 +237,18 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
             ..gestureSettings = gestureSettings
             ..onTapUp = _tap,
         ),
+        if (widget.exitFullscreen != null)
+          _FullscreenExitDragRecognizer: GestureRecognizerFactoryWithHandlers<
+              _FullscreenExitDragRecognizer>(
+            _FullscreenExitDragRecognizer.new,
+            (recognizer) => recognizer
+              ..gestureSettings = gestureSettings
+              ..acceptPosition = _inFullscreenCenter
+              ..onExit = () {
+                // A late second finger can arrive after the drag wins.
+                if (!_fullscreenMultitouch) widget.exitFullscreen?.call();
+              },
+          ),
         if (widget.canSeek)
           _FlowSeekDragRecognizer:
               GestureRecognizerFactoryWithHandlers<_FlowSeekDragRecognizer>(
@@ -257,8 +292,44 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
     );
     return FullscreenVideoZoomGestures(
       zoom: FullscreenVideoZoomScope.maybeOf(context),
-      child: surface,
+      child: Listener(
+        onPointerDown:
+            widget.exitFullscreen == null ? null : _fullscreenTouchDown,
+        onPointerUp:
+            widget.exitFullscreen == null ? null : _fullscreenTouchEnded,
+        onPointerCancel:
+            widget.exitFullscreen == null ? null : _fullscreenTouchEnded,
+        child: surface,
+      ),
     );
+  }
+}
+
+class _FullscreenExitDragRecognizer extends VerticalDragGestureRecognizer {
+  _FullscreenExitDragRecognizer()
+      : super(supportedDevices: {PointerDeviceKind.touch}) {
+    dragStartBehavior = DragStartBehavior.down;
+    onStart = (_) => _distance = 0;
+    onUpdate = (details) => _distance += details.delta.dy;
+    onEnd = (_) {
+      if (_released && _distance >= 56) onExit?.call();
+    };
+  }
+
+  late bool Function(Offset) acceptPosition;
+  VoidCallback? onExit;
+  double _distance = 0;
+  bool _released = false;
+
+  @override
+  bool isPointerAllowed(PointerEvent event) =>
+      acceptPosition(event.localPosition) && super.isPointerAllowed(event);
+
+  @override
+  void handleEvent(PointerEvent event) {
+    // Flutter calls onEnd even when an accepted drag is cancelled.
+    _released = event is PointerUpEvent;
+    super.handleEvent(event);
   }
 }
 

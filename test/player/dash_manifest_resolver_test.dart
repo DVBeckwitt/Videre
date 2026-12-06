@@ -836,6 +836,28 @@ void main() {
     expect(calls, 2);
   });
 
+  for (final (status, type, eligible) in [
+    (408, 'application/json', true),
+    (500, 'application/json', true),
+    (500, 'text/html', false),
+  ]) {
+    test('DASH reports HTTP $status $type for configured backups only',
+        () async {
+      final client = MockClient((request) async => http.Response(
+          'Unavailable', status,
+          request: request, headers: {'content-type': type}));
+      addTearDown(client.close);
+      final failures = <InvidiousServiceError>[];
+      final resolver = DashManifestResolver(client);
+      expect(
+          await resolver.resolve(original, videoId, server,
+              throwRetryable: true, onRecoverableHttpFailure: failures.add),
+          isNull);
+      expect(failures.map((failure) => failure.statusCode),
+          [if (eligible) status]);
+    });
+  }
+
   test('fixed instance uses the normal API URL without fetching a page',
       () async {
     final requests = <http.Request>[];

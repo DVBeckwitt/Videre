@@ -48,6 +48,8 @@ class FlowWatchBody extends StatelessWidget {
   final bool showRelated;
   final bool relatedGrid;
   final FlowWatchPanelPresenter? onOpenPanel;
+  final FlowWatchPanelPresenter? onOpenNotes;
+  final VoidCallback? onCloseNotes;
 
   const FlowWatchBody({
     super.key,
@@ -63,6 +65,8 @@ class FlowWatchBody extends StatelessWidget {
     this.showRelated = true,
     this.relatedGrid = false,
     this.onOpenPanel,
+    this.onOpenNotes,
+    this.onCloseNotes,
   });
 
   static void _showPanel(BuildContext context, Widget child,
@@ -383,6 +387,8 @@ class FlowWatchBody extends StatelessWidget {
                 videoId: video.videoId,
                 labeled: true,
                 onStartAt: onStartAt,
+                onOpenPanel: onOpenNotes,
+                onClosePanel: onCloseNotes,
               ),
               const SizedBox(width: 8),
               _WatchAction(
@@ -462,7 +468,11 @@ class _FlowCommentsPreview extends StatelessWidget {
               onTap: () => onOpen(
                 context,
                 CommentsContainer(
-                    video: video, topPage: page, watchStyle: true),
+                    video: video,
+                    topPage: page,
+                    onTopPageLoaded:
+                        context.read<CommentsCubit>().retainTopPage,
+                    watchStyle: true),
               ),
               child: Padding(
                 padding: const EdgeInsets.all(12),

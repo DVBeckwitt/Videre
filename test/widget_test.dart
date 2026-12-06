@@ -261,6 +261,7 @@ class _SessionApp extends TestAppCubit {
 
 class _TestMusicCatalog extends MusicCatalogService {
   int trendingCalls = 0;
+  int discoveryCalls = 0;
   int searchSongCalls = 0;
   int searchSongCount = 1;
   Completer<void>? pendingArtist;
@@ -272,6 +273,7 @@ class _TestMusicCatalog extends MusicCatalogService {
       {String? artist,
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure}) async {
+    discoveryCalls++;
     return isCurrent?.call() == false ? const [] : discoverySongs;
   }
 
@@ -1476,7 +1478,8 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('reselecting a Music destination scrolls only its active list',
+  testWidgets(
+      'reselecting a Music destination refreshes and scrolls only its active list',
       (tester) async {
     final catalog = musicCatalogService as _TestMusicCatalog;
     catalog.searchSongCount = 35;
@@ -1500,7 +1503,9 @@ void main() {
       MusicDestination.home,
       MusicDestination.search,
     ]);
+    final server = await tester.runAsync(globals.db.getCurrentlySelectedServer);
     await _pumpHomepage(tester, const Size(360, 640),
+        initialApp: TestAppCubit(AppState(0, server, HomeLayout())),
         settingsState: initial.copyWith(settings: {
           ...initial.settings,
           musicLayoutSettingName:
@@ -1580,8 +1585,10 @@ void main() {
 
     await _selectMusicSection(tester, MusicDestination.home);
     expect(scrollOf(home).pixels, closeTo(homeOffset, 0.01));
+    final discoveries = catalog.discoveryCalls;
     await _selectMusicSection(tester, MusicDestination.home);
     expect(scrollOf(home).pixels, scrollOf(home).minScrollExtent);
+    expect(catalog.discoveryCalls, discoveries + 1);
     _expectMusicSection(tester, MusicDestination.home);
 
     await _selectMusicSection(tester, MusicDestination.search);
@@ -1605,13 +1612,30 @@ void main() {
     expect(MediaQuery.disableAnimationsOf(tester.element(searchIcon)), isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
+    await tester.pumpAndSettle();
     final searchScroll = scrollOf(searchResults);
     expect(searchScroll.pixels, searchScroll.minScrollExtent);
     expect(tester.widget<TextField>(searchField).controller!.text, query);
     expect(tester.widget<ChoiceChip>(songsFilter).selected, isTrue);
     expect(tester.testTextInput.isVisible, isFalse);
-    expect(catalog.searchSongCalls, searches);
+    expect(catalog.searchSongCalls, searches + 1);
     _expectMusicSection(tester, MusicDestination.search);
+
+    final settings =
+        tester.element(find.byType(MusicModeScreen)).read<SettingsCubit>();
+    await tester.runAsync(() => settings.setRefreshOnActiveTabTap(false));
+    await tester.pumpAndSettle();
+    final disabledSearchOffset = await scrollDown(searchResults);
+    await _selectMusicSection(tester, MusicDestination.search);
+    await _selectPhoneTab(tester, PhoneNavigationItem.music);
+    expect(scrollOf(searchResults).pixels, closeTo(disabledSearchOffset, 0.01));
+    expect(catalog.searchSongCalls, searches + 1);
+    await tester.runAsync(() => settings.setRefreshOnActiveTabTap(true));
+    await tester.pumpAndSettle();
+    await _selectPhoneTab(tester, PhoneNavigationItem.music);
+    expect(scrollOf(searchResults).pixels,
+        scrollOf(searchResults).minScrollExtent);
+    expect(catalog.searchSongCalls, searches + 2);
 
     await _selectMusicSection(tester, MusicDestination.library);
     expect(find.text('1 selected'), findsOneWidget);
@@ -1912,6 +1936,8 @@ void main() {
     expect(tester.getCenter(discover).dx,
         lessThan(tester.getCenter(libraryShortcut).dx));
     expect(find.byKey(const ValueKey('music-home-charts')), findsNothing);
+    await tester.ensureVisible(libraryShortcut);
+    await tester.pumpAndSettle();
     await tester.tap(libraryShortcut);
     await tester.pumpAndSettle();
     _expectMusicSection(tester, MusicDestination.library);
@@ -3060,7 +3086,7 @@ void main() {
     expect(find.text('Saved songs'), findsOneWidget);
 
     // Drag a heading, not a shelf whose horizontal scroll owns the gesture.
-    final musicHeading = find.text('Saved songs');
+    final musicHeading = find.text('Listen now');
     await tester.ensureVisible(musicHeading);
     final trailingEdgeDrag =
         await tester.startGesture(tester.getCenter(musicHeading));
@@ -3082,6 +3108,75 @@ void main() {
     await swipeRight();
     expectSelectedTab(0);
   });
+
+  for (final surface in ['phone', 'tablet']) {
+    testWidgets(
+        'tapping the active Home tab scrolls up and refreshes on $surface',
+        (tester) async {
+      final service = globals.service as _TestService;
+      service.videos.addAll([
+        for (var index = 6; index < 24; index++)
+          Video(
+              videoId: 'video-$index',
+              title: 'Video $index',
+              author: 'Creator'),
+      ]);
+      final phone = surface == 'phone';
+      await _pumpHomepage(
+          tester, phone ? const Size(390, 640) : const Size(1024, 768));
+      Future<void> select(PhoneNavigationItem item, String label) async {
+        if (phone) {
+          await _selectPhoneTab(tester, item);
+        } else {
+          await tester.tap(find.descendant(
+              of: find.byType(NavigationRail), matching: find.text(label)));
+          await tester.pumpAndSettle();
+        }
+      }
+
+      await tester.tap(find.byKey(const ValueKey('video-home-your-feeds')));
+      await tester.pumpAndSettle();
+
+      final nested = tester.state<NestedScrollViewState>(
+        find.byType(NestedScrollView),
+      );
+      final innerPosition = nested.innerController.position;
+      final outerPosition = nested.outerController.position;
+      final initialRequests = service.discoveryRequests;
+      expect(initialRequests, greaterThan(0));
+      innerPosition.jumpTo(innerPosition.maxScrollExtent / 2);
+      await tester.pumpAndSettle();
+      expect(innerPosition.pixels, greaterThan(innerPosition.minScrollExtent));
+      service.videos[0] = const Video(
+          videoId: 'refreshed01', title: 'Refreshed video', author: 'Creator');
+
+      await select(PhoneNavigationItem.home, 'Home');
+      expect(innerPosition.pixels, innerPosition.minScrollExtent);
+      expect(outerPosition.pixels, outerPosition.minScrollExtent);
+      expect(service.discoveryRequests, greaterThan(initialRequests));
+      expect(find.text('Refreshed video').hitTestable(), findsWidgets);
+
+      innerPosition.jumpTo(innerPosition.maxScrollExtent / 2);
+      await tester.pumpAndSettle();
+      final offset = innerPosition.pixels;
+      expect(offset, greaterThan(innerPosition.minScrollExtent));
+      final requests = service.discoveryRequests;
+      await select(PhoneNavigationItem.music, 'Music');
+      await select(PhoneNavigationItem.home, 'Home');
+      expect(innerPosition.pixels, offset);
+      expect(service.discoveryRequests, requests);
+
+      final settings =
+          tester.element(find.byType(Player)).read<SettingsCubit>();
+      await tester.runAsync(() => settings.setRefreshOnActiveTabTap(false));
+      await tester.pumpAndSettle();
+
+      await select(PhoneNavigationItem.home, 'Home');
+      expect(innerPosition.pixels, offset);
+      expect(service.discoveryRequests, requests);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('phone homepage preserves horizontal carousel gestures',
       (tester) async {
@@ -3145,31 +3240,21 @@ void main() {
     await _pumpHomepage(tester, const Size(390, 1000));
     final pager = _tabPosition(tester);
     await _selectPhoneTab(tester, PhoneNavigationItem.music);
-    final quickPicks = find.byKey(const ValueKey('music-quick-picks'));
-    final speedDial = find.byKey(const ValueKey('music-speed-dial'));
-    final speedDialPosition = tester
+    final tracks = find.byKey(const ValueKey('music-listen-now-tracks'));
+    final trackPosition = tester
         .state<ScrollableState>(
-            find.descendant(of: speedDial, matching: find.byType(Scrollable)))
+            find.descendant(of: tracks, matching: find.byType(Scrollable)))
         .position;
     final musicPage = pager.pixels;
 
-    // Even one column of picks owns swipes in both directions.
-    for (final dx in [280.0, -280.0]) {
-      final row = tester.getRect(quickPicks);
-      final start = dx > 0 ? row.left + 25 : row.right - 25;
-      await tester.dragFrom(Offset(start, row.center.dy), Offset(dx, 0));
-      await tester.pumpAndSettle();
-      expect(pager.pixels, musicPage);
-    }
-
-    await tester.drag(speedDial, const Offset(-160, 0));
+    // Dragging a song lane changes its page and leaves the app pager at Music.
+    await tester.drag(tracks, const Offset(-280, 0));
     await tester.pumpAndSettle();
-    expect(speedDialPosition.pixels, greaterThan(0));
+    expect(trackPosition.pixels, greaterThan(0));
     expect(pager.pixels, musicPage);
 
-    // Let a swipe from the heading start moving the app pager, then grab
-    // Speed Dial while Music is still painted and the pager is settling.
-    final heading = tester.getCenter(find.text('Quick picks'));
+    // Grab a song lane while a swipe from the heading is still settling.
+    final heading = tester.getCenter(find.text('Listen now'));
     final gesture = await tester.startGesture(heading);
     await gesture.moveBy(const Offset(25, 0));
     await gesture.moveBy(const Offset(55, 0));
@@ -3178,14 +3263,14 @@ void main() {
     await tester.pump(const Duration(milliseconds: 16));
     expect(pager.pixels, lessThan(musicPage));
     expect(pager.isScrollingNotifier.value, isTrue);
-    final offset = speedDialPosition.pixels;
-    await tester.drag(speedDial, const Offset(140, 0));
+    final offset = trackPosition.pixels;
+    await tester.drag(tracks, const Offset(280, 0));
     await tester.pumpAndSettle();
-    expect(speedDialPosition.pixels, lessThan(offset));
+    expect(trackPosition.pixels, lessThan(offset));
     expect(pager.pixels, musicPage);
 
     // A swipe on the heading still changes the app tab.
-    await tester.drag(find.text('Quick picks'), const Offset(280, 0));
+    await tester.drag(find.text('Listen now'), const Offset(280, 0));
     await tester.pumpAndSettle();
     expect(pager.pixels, lessThan(musicPage));
     expect(tester.takeException(), isNull);
@@ -3308,6 +3393,46 @@ void main() {
     expect(service.commentSorts, ['top', 'new']);
     expect(tester.element(screen).read<PlayerCubit>().state.hasVideo, isFalse);
   });
+
+  for (final (size, keyboardHeight) in [
+    (const Size(390, 844), 400.0),
+    (const Size(640, 360), 180.0),
+  ]) {
+    testWidgets('Watch preview keeps inline notes below the picture at $size',
+        (tester) async {
+      await _pumpVideo(tester, size);
+      addTearDown(tester.view.resetViewInsets);
+      final notes = find.byKey(const ValueKey('watch-notes-open'));
+      await tester.ensureVisible(notes);
+      await tester.tap(notes);
+      await tester.pumpAndSettle();
+
+      final panel = find.byKey(const ValueKey('watch-preview-notes'));
+      expect(panel, findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      await tester.tap(find.text('Add note'));
+      await tester.pumpAndSettle();
+      tester.view.viewInsets = FakeViewPadding(bottom: keyboardHeight);
+      await tester.pumpAndSettle();
+
+      final field = find.byKey(const ValueKey('watch-note-text'));
+      final preview = find.byType(VideoThumbnailView);
+      final previewRect = tester.getRect(preview);
+      expect(previewRect.height, greaterThan(0));
+      expect(tester.getTopLeft(field).dy, greaterThan(previewRect.bottom));
+      expect(field.hitTestable(), findsOneWidget);
+      expect(find.byIcon(Icons.play_arrow).hitTestable(), findsOneWidget);
+      await tester.enterText(field, 'Below the video');
+      expect(tester.takeException(), isNull);
+
+      await tester
+          .tap(find.descendant(of: panel, matching: find.byTooltip('Close')));
+      tester.view.resetViewInsets();
+      await tester.pumpAndSettle();
+      expect(panel, findsNothing);
+      expect(preview.hitTestable(), findsOneWidget);
+    });
+  }
 
   for (final playing in [false, true]) {
     testWidgets(
@@ -3623,6 +3748,99 @@ void main() {
     expect(second, findsOneWidget);
     expect(tester.state(decoder), same(state));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('active Watch notes stay below the same video above the keyboard',
+      (tester) async {
+    await _pumpExpandedPlayer(tester, const Size(360, 720), selectedIndex: 0);
+    final player = tester.element(find.byType(Player)).read<PlayerCubit>();
+    BackButtonInterceptor.add(player.handleBackButton,
+        name: 'miniPlayer', zIndex: 2, ifNotYetIntercepted: true);
+    addTearDown(() => BackButtonInterceptor.removeByName('miniPlayer'));
+    final video = find.byKey(const ValueKey('player'));
+    final decoder = tester.state(video);
+    final openNotes = find.byKey(const ValueKey('watch-notes-open'));
+    await tester.ensureVisible(openNotes);
+    await tester.tap(openNotes);
+    await tester.pumpAndSettle();
+    expect(find.byType(Dialog), findsNothing);
+    await tester.tap(find.text('Add note'));
+    await tester.pumpAndSettle();
+
+    const keyboardHeight = 350.0;
+    tester.view.viewInsets = const FakeViewPadding(bottom: keyboardHeight);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    final field = find.byType(TextField);
+    expect(field.hitTestable(), findsOneWidget);
+    expect(
+        tester.getBottomLeft(video).dy, lessThan(tester.getTopLeft(field).dy));
+    expect(tester.getBottomLeft(field).dy,
+        lessThanOrEqualTo(720 - keyboardHeight));
+    expect(tester.getSize(video).height, greaterThan(100));
+    expect(tester.state(video), same(decoder));
+    expect(player.state.isMini, isFalse);
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(field, 'A note with the video still visible');
+    await tester.pump();
+    expect(find.text('A note with the video still visible'), findsOneWidget);
+    expect(tester.state(video), same(decoder));
+
+    tester.view.resetViewInsets();
+    FocusManager.instance.primaryFocus?.unfocus();
+    await tester.pumpAndSettle();
+    await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
+      SystemChannels.navigation.name,
+      SystemChannels.navigation.codec
+          .encodeMethodCall(const MethodCall('popRoute')),
+      null,
+    );
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('watch-notes-pane')), findsNothing);
+    expect(player.state.isMini, isFalse);
+    expect(tester.state(video), same(decoder));
+  });
+
+  testWidgets('downloaded video keeps its notes below the player in landscape',
+      (tester) async {
+    _mockVideoWakelock();
+    const download = DownloadedVideo(
+        videoId: 'video-0',
+        title: 'Downloaded video',
+        lengthSeconds: 60,
+        quality: '720p');
+    await _pumpHomepage(tester, const Size(640, 390),
+        playerState: PlayerState.init(null).copyWith(
+          offlineVideos: [download],
+          offlineCurrentlyPlaying: download,
+          isMini: false,
+          isHidden: false,
+          top: 0,
+        ));
+    final video = find.byKey(const ValueKey('player'));
+    final decoder = tester.state(video);
+    await tester.tap(find.byTooltip('Notes'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Add note'));
+    await tester.pumpAndSettle();
+
+    tester.view.viewInsets = const FakeViewPadding(bottom: 220);
+    addTearDown(tester.view.resetViewInsets);
+    await tester.pumpAndSettle();
+    final notes = find.byKey(const ValueKey('watch-notes-pane'));
+    final field = find.descendant(of: notes, matching: find.byType(TextField));
+    expect(field, findsOneWidget);
+    expect(
+        tester.getBottomLeft(video).dy, lessThan(tester.getTopLeft(field).dy));
+    expect(tester.getBottomLeft(notes).dy, lessThanOrEqualTo(170));
+    expect(tester.getSize(video).height, greaterThan(40));
+    expect(tester.state(video), same(decoder));
+    expect(tester.takeException(), isNull);
+
+    await tester.enterText(field, 'A note on a downloaded video');
+    await tester.pump();
+    expect(find.text('A note on a downloaded video'), findsOneWidget);
   });
 
   testWidgets('Flow Watch Back closes Share and both Save routes first',

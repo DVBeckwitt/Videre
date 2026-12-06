@@ -12,6 +12,7 @@ import '../../settings/models/db/settings.dart';
 import '../../settings/models/errors/no_server_selected.dart';
 import '../../subscription_management/services/subscription_account.dart';
 import '../../videos/models/db/progress.dart';
+import '../../videos/models/watch_video_selection.dart';
 
 import '../../globals.dart';
 
@@ -235,6 +236,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   bool _retryOnlinePage = false;
   bool _lastLoadHadPartialFailure = false;
   Set<String> _seenVideoIds = {};
+  final _artworkAccounts = Expando<WatchVideoAccount>();
   Map<String, String?> continuations = {};
   List<String> _deferredChannels = [];
 
@@ -243,6 +245,10 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     this.sourceTimeout = const Duration(seconds: 22),
     this.batchTimeout = const Duration(seconds: 30),
   });
+
+  /// Public uploads can play on another instance but their artwork came from
+  /// the account feed. Local follows retain the default artwork route.
+  WatchVideoAccount? artworkAccount(Video video) => _artworkAccounts[video];
 
   /// An automatic search through hidden pages may advance healthy sources,
   /// but should never repeatedly retry a partial failure or an empty group.
@@ -336,7 +342,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       var nextHasMoreOnline = account != null && hasMoreOnline;
       Object? remoteError;
       StackTrace? remoteStack;
-      List<Video> videos = [];
+      final accountVideos = <Video>[];
 
       Future<void> loadAccount() async {
         if (!nextHasMoreOnline) return;
@@ -362,10 +368,10 @@ class SubscriptionVideoList extends PaginatedList<Video> {
                     admittedAccount = requested;
                   }),
               onSourceTimeout: () => active = false);
-          videos.addAll(feed.notifications ?? []);
-          videos.addAll(feed.videos ?? []);
+          accountVideos.addAll(feed.notifications ?? []);
+          accountVideos.addAll(feed.videos ?? []);
           nextHasMoreOnline =
-              (feed.receivedCount ?? videos.length) >= maxResults;
+              (feed.receivedCount ?? accountVideos.length) >= maxResults;
         } on _SubscriptionFeedChanged {
           operation.retire();
           rethrow;
@@ -441,17 +447,22 @@ class SubscriptionVideoList extends PaginatedList<Video> {
             i++)
           loadLocalChannels(),
       ]);
-      for (final id in offlineIds) {
-        videos.addAll(localUploads[id] ?? []);
-      }
-
-      videos = videos.unique((element) => element.videoId);
+      final videos = [
+        ...accountVideos,
+        for (final id in offlineIds) ...?localUploads[id],
+      ].unique((element) => element.videoId);
       videos.sort((a, b) => (b.published ?? 0).compareTo(a.published ?? 0));
 
       if (admittedAccount case final admitted?) {
         await operation.run(() => check(admitted), finalCheck: true);
       }
       if (!current() || operation.retired) throw _SubscriptionFeedChanged();
+      if (admittedAccount case final admitted?) {
+        final source = WatchVideoAccount.fromServer(admitted);
+        for (final video in accountVideos) {
+          _artworkAccounts[video] = source;
+        }
+      }
       final deferred = queued.skip(nextChannel).toList();
       final partialFailure =
           remoteError != null || channelError != null || deferred.isNotEmpty;

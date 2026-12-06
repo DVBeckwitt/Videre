@@ -43,6 +43,7 @@ import 'package:clipious/music/views/components/music_collection_panes.dart';
 import 'package:clipious/music/views/components/music_collection_sort_menu.dart';
 import 'package:clipious/music/views/components/music_fast_scroll.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
+import 'package:clipious/music/views/components/music_home_playlists.dart';
 import 'package:clipious/music/views/components/music_song_row_swipe.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_saved_song_removal.dart';
@@ -1225,6 +1226,16 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     ]);
   }
 
+  Future<void> refreshSearch() async {
+    if (_hasBrowsePage || _browseRequest || _loading || _tvSong != null) return;
+    if (_searchingLibrary) {
+      setState(() {});
+    } else if (_onlineListing case final listing?) {
+      await _submit(
+          retryQuery: listing.query, backup: listing.backup, keepFocus: true);
+    }
+  }
+
   void _submitActiveSearch() {
     if (_searchingLibrary) {
       _queryFocus.unfocus();
@@ -1833,16 +1844,20 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _submit(
-      {bool learn = false, String? retryQuery, Server? backup}) async {
+  Future<void> _submit({
+    bool learn = false,
+    String? retryQuery,
+    Server? backup,
+    bool keepFocus = false,
+  }) async {
     final query = retryQuery ?? _onlineSearch.text.trim();
     if (_searchingLibrary || query.isEmpty) return;
-    _clearOnlineSuggestions();
+    if (!keepFocus) _clearOnlineSuggestions();
     final app = context.read<AppCubit>();
     final session = app.state;
     if (!_sameSession(session)) return;
     final intent = _searchIntentRevision;
-    FocusManager.instance.primaryFocus?.unfocus();
+    if (!keepFocus) FocusManager.instance.primaryFocus?.unfocus();
     if (learn && ContentLink.completeWebAddress(query) != null) {
       if (!isPastedLinkSourceActive(context)) return;
       final generation = _generation;
@@ -3880,6 +3895,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               videos: offline.enabled ? queue : onlineQueue,
               compact: false,
               recommendationSource: reference),
+        if (musicHomeCatalogReference(collection, db) case final homeReference?)
+          MusicHomePlaylistMenu(reference: homeReference),
         MusicPlaylistRecommendationToggle(reference: reference),
         if (!_findingPlaylist && loadStatus != null) loadStatus,
         if (hidden.isNotEmpty)

@@ -10,6 +10,7 @@ import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/components/top_loading.dart';
 import 'package:clipious/videos/views/components/history_video.dart';
 
+import '../../../home/views/components/active_tab_refresh.dart';
 import '../../../utils/views/components/placeholders.dart';
 import '../../states/history.dart';
 
@@ -146,7 +147,12 @@ class _HistoryViewState extends State<HistoryView> {
           final hasMore = state.itemList.getHasMore();
           final extraRows =
               state.loading ? 5 : (error != null || hasMore ? 1 : 0);
-          return Stack(
+          Future<void> refresh() {
+            if (!widget.music) unawaited(service.syncHistory());
+            return listCubit.refreshItems();
+          }
+
+          final list = Stack(
             children: [
               if (!state.loading && state.items.isEmpty && error == null)
                 Center(
@@ -161,10 +167,7 @@ class _HistoryViewState extends State<HistoryView> {
                 ]))
               else
                 RefreshIndicator(
-                  onRefresh: () {
-                    if (!widget.music) unawaited(service.syncHistory());
-                    return listCubit.refreshItems();
-                  },
+                  onRefresh: refresh,
                   child: NotificationListener<ScrollUpdateNotification>(
                     onNotification: (notice) {
                       if (widget.nestedScroll && notice.depth == 0) {
@@ -225,6 +228,12 @@ class _HistoryViewState extends State<HistoryView> {
                     child: const Icon(Icons.delete),
                   ))
             ],
+          );
+          return ActiveTabRefresh(
+            scrollController:
+                widget.nestedScroll ? null : listCubit.scrollController,
+            onRefresh: refresh,
+            child: list,
           );
         })),
       ]),

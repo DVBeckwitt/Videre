@@ -29,6 +29,7 @@ import '../player/models/video_display_mode.dart';
 import '../settings/models/db/settings.dart';
 import '../settings/models/db/video_filter.dart';
 import '../settings/models/theme_palette.dart';
+import '../settings/models/video_left_hold.dart';
 import '../videos/models/db/history_video_cache.dart';
 import '../videos/models/db/progress.dart';
 import '../videos/models/music_metadata.dart';
@@ -152,6 +153,14 @@ class UserBackup {
               if (setting.name == homeTabsLayoutSettingName) {
                 return SettingsValue(setting.name,
                         HomeTabsLayout.tryDecode(setting.value)!.encode())
+                    .toJson();
+              }
+              if (setting.name == musicLayoutSettingName) {
+                return SettingsValue(
+                        setting.name,
+                        MusicLayout.decode(setting.value)
+                            .forPortableProfile('portable')
+                            .encode())
                     .toJson();
               }
               if (RecommendationDomain.values.any((domain) =>
@@ -452,6 +461,9 @@ class UserBackup {
     if (name == musicLayoutSettingName) {
       return MusicLayout.tryDecode(value) != null;
     }
+    if (name == videoLeftHoldSettingName) {
+      return VideoLeftHold.parse(value) != null;
+    }
     if (name == 'recommendations-video-v1' ||
         name == 'recommendations-music-v1') {
       return validRecommendationSetting(setting);
@@ -488,8 +500,10 @@ class UserBackup {
       useSearchHistorySettingName,
       skipExponentialSettingName,
       distractionFreeModeSettingName,
+      refreshOnActiveTabTapSettingName,
       hideCommentsByDefaultSettingName,
       hideWatchedSubscriptionsSettingName,
+      showSubscriptionGroupsSettingName,
       subtitleBackground,
       dearrowSettingName,
       dearrowThumbnailsSettingName,

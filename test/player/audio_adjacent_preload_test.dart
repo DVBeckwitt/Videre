@@ -1467,6 +1467,7 @@ void main() {
                 ? 'complete'
                 : 'missing';
           case 'cachedMusicSongs':
+            expect(call.arguments['currentRangesOnly'], isTrue);
             return [
               {
                 'videoId': b.videoId,

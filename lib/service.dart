@@ -52,6 +52,7 @@ import 'channels/models/channel.dart';
 import 'channels/models/channel_playlists.dart';
 import 'channels/models/channel_videos.dart';
 import 'comments/models/video_comments.dart';
+import 'comments/services/watch_comment_pages.dart';
 import 'music/models/deleted_music_playlist.dart';
 import 'music/models/music_recording_replacement.dart';
 import 'music/services/music_library_service.dart';
@@ -181,6 +182,8 @@ class Service {
   final _browseCache = <String, ({DateTime expires, Response response})>{};
   final _recordingCooldowns = <String, ({DateTime started, Duration delay})>{};
   int _sessionRevision = 0;
+  (IDbClient, String, String, WatchVideoAccount?)? _commentSelection;
+  int _commentVisit = 0;
 
   /// Changes when instance-scoped requests and caches are retired.
   int get sessionRevision => _sessionRevision;
@@ -239,6 +242,7 @@ class Service {
 
   void clearSessionCaches() {
     _sessionRevision++;
+    _commentSelection = null;
     _backendHealth.retire();
     _backendHealth = BackendHealth(now: _now);
     _getRequests.clear();
@@ -369,6 +373,7 @@ class Service {
       {bool cache = false,
       bool coalesce = false,
       Server? sharedPlaybackOwner,
+      Object? coalescingScope,
       Future<void> Function()? beforeRequest}) async {
     final key = request._cacheKey;
     if (cache) {
@@ -404,7 +409,8 @@ class Service {
               sharedPlaybackOwner,
               db,
               NetworkProxy.instance.config,
-              _sessionRevision
+              _sessionRevision,
+              coalescingScope
             );
       return _getRequests.putIfAbsent(requestKey, () {
         late final Future<Response> pending;
@@ -419,6 +425,11 @@ class Service {
     return _sendGet(request);
   }
 
+  bool _mayRetainResponse(Response response) =>
+      !(response.headers['cache-control'] ?? '')
+          .toLowerCase()
+          .contains('no-store');
+
   void _cacheBrowse(ServerRequest request, Response response, Iterable results,
       int revision) {
     if (revision != _sessionRevision ||
@@ -427,9 +438,7 @@ class Service {
         (response.headers['content-type'] ?? '')
             .toLowerCase()
             .contains('html') ||
-        (response.headers['cache-control'] ?? '')
-            .toLowerCase()
-            .contains('no-store')) {
+        !_mayRetainResponse(response)) {
       return;
     }
     // Store only successfully decoded browsing data, never playback URLs.
@@ -1819,7 +1828,10 @@ class Service {
             if (expectedTarget != null) return null;
             continue;
           }
-          if (!isBackendRetryable(error)) rethrow;
+          final retryable = plan.activity == InstanceActivity.video
+              ? isPlaybackMetadataRetryable(error)
+              : isBackendRetryable(error);
+          if (!retryable) rethrow;
           backendHealth.recordInstanceStartupFailure(target);
           route.recordDecoderOutcome(owner, success: false);
           if (expectedTarget != null) rethrow;
@@ -3440,58 +3452,51 @@ class Service {
           continuation: continuation, sortBy: sortBy, source: source);
 
   Future<VideoComments> getPlaybackComments(Video video,
-      {String? continuation, String? sortBy, String? source}) async {
-    final owner = db;
-    final profile = owner.profileId;
-    final revision = _sessionRevision;
-    final proxy = NetworkProxy.instance.config;
-    final route = video.playbackConnection ?? video.backendPlayback;
-    // A shared instance grant allows playback. Comments use this profile's
-    // admitted first instance when a shared account supplied the media.
-    final server = route == null
-        ? video.watchSource?.resolve(owner)
-        : route.server.profileId == profile
-            ? route.server
-            : route.preferredServer;
-    if (server == null)
-      throw StateError('The recording account is unavailable.');
-    final connection = BackendPlayback(server);
-
-    Future<void> check() async {
-      if (!identical(db, owner) ||
-          owner.profileId != profile ||
-          _sessionRevision != revision ||
-          NetworkProxy.instance.isChanging ||
-          !identical(NetworkProxy.instance.config, proxy) ||
-          (route != null && !route.isAdmitted(owner))) {
-        throw StateError('The recording account changed.');
-      }
-      if (route?.server.profileId == profile) return;
-      final saved = owner.getAccount(server.accountId);
-      if (saved == null ||
-          saved.gatewayEnabled != server.gatewayEnabled ||
-          !connection.matchesConnection(saved)) {
-        throw StateError('The recording account changed.');
-      }
-    }
-
-    await check();
-    final comments = await _getComments(video.videoId,
-        continuation: continuation,
-        sortBy: sortBy,
-        source: source,
-        server: server,
-        beforeRequest: check);
-    await check();
-    return comments;
-  }
+          {String? continuation, String? sortBy, String? source}) =>
+      _getComments(video.videoId,
+          continuation: continuation,
+          sortBy: sortBy,
+          source: source,
+          playback: video);
 
   Future<VideoComments> _getComments(String videoId,
       {String? continuation,
       String? sortBy,
       String? source,
-      Server? server,
-      Future<void> Function()? beforeRequest}) async {
+      Video? playback}) async {
+    final owner = db;
+    final profile = owner.profileId;
+    final revision = _sessionRevision;
+    final proxy = NetworkProxy.instance.config;
+    final route = playback?.playbackConnection ?? playback?.backendPlayback;
+    // A shared playback grant does not grant access to another profile's comments.
+    final server = route == null
+        ? playback?.watchSource?.resolve(owner)
+        : route.server.profileId == profile
+            ? route.server
+            : route.preferredServer;
+    if (playback != null && server == null) {
+      throw StateError('The recording account is unavailable.');
+    }
+    final pages =
+        (source == null || source == 'youtube') && owner is SembastSqfDb
+            ? WatchCommentPages(owner)
+            : null;
+    // Select before resolving the server. An older request finishing after
+    // A -> B -> A may still return to its caller, but cannot replace this visit.
+    if (pages != null) {
+      final selection = (
+        owner,
+        profile,
+        videoId,
+        server == null ? null : WatchVideoAccount.fromServer(server)
+      );
+      if (selection != _commentSelection) {
+        _commentSelection = selection;
+        _commentVisit++;
+      }
+    }
+    final visit = _commentVisit;
     Map<String, String> queryStr = {};
     if (continuation != null) {
       queryStr.putIfAbsent('continuation', () => continuation);
@@ -3504,8 +3509,71 @@ class Service {
         query: queryStr,
         serverOverride: server,
         migrateNerdVpnKey: server == null);
-    final response = await _get(req, beforeRequest: beforeRequest);
-    return VideoComments.fromJson(handleResponse(response));
+    final account = req.server!;
+    final connection = BackendPlayback(account);
+    void check() {
+      if (!identical(db, owner) ||
+          owner.profileId != profile ||
+          revision != _sessionRevision ||
+          NetworkProxy.instance.isChanging ||
+          !identical(proxy, NetworkProxy.instance.config) ||
+          (route != null && !route.isAdmitted(owner))) {
+        throw StateError('The recording account changed.');
+      }
+      if (route?.server.profileId == profile) return;
+      final saved = owner.getAccount(account.accountId);
+      if (saved == null ||
+          (playback == null && !saved.inUse) ||
+          saved.gatewayEnabled != account.gatewayEnabled ||
+          !connection.matchesConnection(saved)) {
+        throw StateError('The recording account changed.');
+      }
+    }
+
+    bool currentVisit() {
+      if (_commentVisit != visit) return false;
+      check();
+      return true;
+    }
+
+    check();
+    final sort = sortBy ?? 'top';
+    String? generation;
+    if (pages != null) {
+      try {
+        generation =
+            await pages.open(account, videoId, isCurrent: currentVisit);
+        if (generation != null && currentVisit()) {
+          final saved = pages.read(generation, sort, continuation);
+          if (saved != null) return saved;
+        }
+      } catch (error) {
+        // An unavailable local cache must still allow an admitted live request.
+        log.fine('Could not read saved comments: ${error.runtimeType}');
+      }
+    }
+    check();
+    final response = await _get(req,
+        coalesce: pages != null,
+        sharedPlaybackOwner: pages == null ? null : account,
+        coalescingScope: visit,
+        beforeRequest: () async => check());
+    check();
+    final data = handleResponse(response);
+    final page = VideoComments.fromJson(data);
+    if (generation != null &&
+        data['comments'] is List &&
+        _mayRetainResponse(response) &&
+        currentVisit()) {
+      try {
+        await pages!.save(generation, sort, continuation, page,
+            isCurrent: currentVisit);
+      } catch (error) {
+        log.fine('Could not save loaded comments: ${error.runtimeType}');
+      }
+    }
+    check();
+    return page;
   }
 
   Future<Channel> getChannel(String channelId,

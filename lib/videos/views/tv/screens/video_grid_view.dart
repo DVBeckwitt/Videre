@@ -5,6 +5,7 @@ import 'package:clipious/subscription_management/view/components/subscription_fe
 import 'package:clipious/videos/models/community_video_filter.dart';
 import 'package:clipious/videos/views/components/community_browse.dart';
 import 'package:clipious/videos/views/components/public_feed_status.dart';
+import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
@@ -42,6 +43,7 @@ class TvGridScreen extends StatelessWidget {
   Widget _buildGrid(
       BuildContext context, PaginatedList<Video> feed, Widget? filters) {
     var textTheme = Theme.of(context).textTheme;
+    final focusFirstVideo = filters == null && feed is SubscriptionVideoList;
     return BlocProvider(
       create: (BuildContext context) =>
           ItemListCubit(ItemListState(itemList: feed)),
@@ -100,12 +102,15 @@ class TvGridScreen extends StatelessWidget {
                   controller: cubit.scrollController,
                   gridDelegate: TvVideoGridDelegate(context),
                   children: [
-                    ...items.map((e) => TvVideoItem(
-                        key: ValueKey(e.videoId),
-                        video: e,
-                        autoFocus: false,
-                        showCommunityLabels: true)),
-                    if (showPageAction && (!state.loading || filters != null))
+                    ...items.map((e) => subscriptionVideoArtwork(
+                        feed,
+                        e,
+                        TvVideoItem(
+                            key: ValueKey(e.videoId),
+                            video: e,
+                            autoFocus: focusFirstVideo && e == items.first,
+                            showCommunityLabels: true))),
+                    if (showPageAction)
                       Center(
                         key: const ValueKey('subscription-page-action'),
                         child: TvButton(

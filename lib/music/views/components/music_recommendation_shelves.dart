@@ -19,11 +19,9 @@ import 'package:clipious/recommendations/candidate_sources.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/recommendations/subscription_recommendations.dart';
 import 'package:clipious/recommendations/subscription_revision.dart';
-import 'package:clipious/recommendations/views/recommendation_settings.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
-import 'package:clipious/utils.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
 import 'package:clipious/videos/models/db/progress.dart';
@@ -32,7 +30,6 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'music_card_playback.dart';
-import 'music_catalog_cards.dart';
 import 'community_music_artwork.dart';
 import 'music_discovery_snooze.dart';
 import 'music_discovery_song_selection.dart';
@@ -45,11 +42,54 @@ import '../screens/music.dart';
 
 typedef _DailyMix = ({String label, List<String> seeds});
 typedef _MixScope = ({DateTime day, int generation, Object proxy});
-typedef _LocalShelf = ({String id, String title, List<MusicTrack> tracks});
+typedef MusicHomeSong = ({MusicTrack track, String? reason});
+typedef MusicHomeTracks = ({
+  List<MusicHomeSong> listenNow,
+  List<MusicHomeSong> discover
+});
+typedef MusicHomeRecommendationsBuilder = Widget Function(BuildContext context,
+    Widget listenNow, Widget discover, Set<String> displayedIds);
+
+/// Merge history, repeats and ranked local songs in recording order. The remote
+/// candidate pool can contain the same recording as a saved song or a playlist.
+MusicHomeTracks musicHomeTracks({
+  required List<MusicTrack> recent,
+  required List<MusicTrack> onRepeat,
+  required List<MusicTrack> local,
+  required List<RecommendedItem<MusicTrack>> ranked,
+}) {
+  final known = {
+    for (final track in [...onRepeat, ...recent, ...local]) track.videoId: track
+  };
+  final reasons = {for (final pick in ranked) pick.item.videoId: pick.reason};
+  final used = <String>{};
+  final listenNow = <MusicHomeSong>[];
+  void add(MusicTrack track) {
+    if (listenNow.length < _maxQuickPicks && used.add(track.videoId)) {
+      listenNow.add((track: track, reason: reasons[track.videoId]));
+    }
+  }
+
+  for (var i = 0; i < math.max(recent.length, onRepeat.length); i++) {
+    if (i < recent.length) add(recent[i]);
+    if (i < onRepeat.length) add(onRepeat[i]);
+  }
+  for (final pick in ranked) {
+    if (known[pick.item.videoId] case final track?) add(track);
+  }
+  for (final track in local) {
+    add(track);
+  }
+  final discover = <MusicHomeSong>[
+    for (final pick in ranked)
+      if (!known.containsKey(pick.item.videoId) && used.add(pick.item.videoId))
+        (track: pick.item, reason: pick.reason),
+  ].take(_maxQuickPicks).toList();
+  return (listenNow: listenNow, discover: discover);
+}
 
 final _recordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 const _maxQuickPicks = 12;
-const _maxSpeedDialTracks = 6;
 
 List<String> _trackIds(Object? value, int limit) => value is List
     ? value
@@ -73,11 +113,18 @@ Iterable<_DailyMix> _mixSeeds(Object? value) sync* {
   }
 }
 
-/// Muzza's compact picks and listening shelves, supplied by local Videre data.
-/// Native Flow music ranking supplies Quick Picks. Existing subscriptions can
-/// contribute an independently verified Music pool on the first visible Home.
+/// Shares one profile's ranking and recommendation requests across both Home sections.
 class MusicRecommendationShelves extends StatelessWidget {
-  const MusicRecommendationShelves({super.key});
+  final MusicHomeRecommendationsBuilder builder;
+  final bool listenNowVisible;
+  final bool discoverVisible;
+
+  const MusicRecommendationShelves({
+    super.key,
+    required this.builder,
+    this.listenNowVisible = true,
+    this.discoverVisible = true,
+  });
 
   @override
   Widget build(BuildContext context) {
@@ -86,7 +133,8 @@ class MusicRecommendationShelves extends StatelessWidget {
     if (session.globalLoading ||
         session.sessionRecoveryRequired ||
         session.profileId != db.profileId) {
-      return const SizedBox.shrink();
+      return builder(
+          context, const SizedBox.shrink(), const SizedBox.shrink(), const {});
     }
     final filters = jsonEncode([
       for (final filter in db.getAllFilters()) [filter.uuid, filter.toJson()]
@@ -101,6 +149,7 @@ class MusicRecommendationShelves extends StatelessWidget {
       )),
       database: db,
       session: session,
+      options: this,
     );
   }
 }
@@ -108,9 +157,13 @@ class MusicRecommendationShelves extends StatelessWidget {
 class _ProfileMusicShelves extends StatefulWidget {
   final IDbClient database;
   final AppState session;
+  final MusicRecommendationShelves options;
 
   const _ProfileMusicShelves(
-      {super.key, required this.database, required this.session});
+      {super.key,
+      required this.database,
+      required this.session,
+      required this.options});
 
   @override
   State<_ProfileMusicShelves> createState() => _ProfileMusicShelvesState();
@@ -134,14 +187,17 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   UndoMusicDismissal? _visibleUndo;
   List<RecommendedItem<MusicTrack>> _picks = const [];
   List<MusicTrack> _localTracks = const [];
-  List<RecommendedItem<MusicTrack>> get _visiblePicks {
+  MusicHomeTracks _tracks(bool showRecent) {
     final visible = _eligible(_picks.map((pick) => pick.item))
         .map((track) => track.videoId)
         .toSet();
-    return _picks
-        .where((pick) => visible.contains(pick.item.videoId))
-        .take(_maxQuickPicks)
-        .toList();
+    return musicHomeTracks(
+      recent: showRecent ? _eligible(_history) : const [],
+      onRepeat: _eligible(_onRepeat),
+      local: _eligible(_localTracks),
+      ranked:
+          _picks.where((pick) => visible.contains(pick.item.videoId)).toList(),
+    );
   }
 
   List<MusicTrack> _history = const [];
@@ -161,7 +217,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   bool _preparingMix = false;
   int _generation = 0;
   late Future<void> _ranking;
-  final _pickFocus = <int, FocusNode>{};
+  final _pickFocus = <(bool, int), FocusNode>{};
   final _random = math.Random();
 
   bool get _current {
@@ -201,6 +257,20 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     communityFilters.changes.addListener(_refresh);
     playbackHistoryRevision.addListener(_historyChanged);
     _refresh();
+  }
+
+  @override
+  void didUpdateWidget(_ProfileMusicShelves oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.options.discoverVisible == widget.options.discoverVisible) {
+      return;
+    }
+    _mixVisit++;
+    _subscriptionLoad++;
+    if (_active && widget.options.discoverVisible) {
+      unawaited(_warmSubscriptions());
+      unawaited(_prepareNextMix());
+    }
   }
 
   @override
@@ -280,6 +350,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   }
 
   Future<void> _warmSubscriptions({bool forceRefresh = false}) async {
+    if (!widget.options.discoverVisible) return;
     final load = ++_subscriptionLoad;
     bool current() =>
         _active &&
@@ -430,21 +501,32 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         queueTitle: queueTitle));
   }
 
-  Future<void> _openQuickPick(MusicTrack track) async {
-    final picks = _visiblePicks;
-    final tracks = picks.map((pick) => pick.item);
-    final title = AppLocalizations.of(context)!.musicQuickPicks;
-    final cardOrigin = _quickPickOrigin(track);
-    if (!isTv || !_current) {
-      return _open(track, tracks, title, cardOrigin: cardOrigin);
+  Future<void> _openPick(MusicTrack track, {required bool familiar}) async {
+    if (!_current) return;
+    List<MusicHomeSong> visiblePicks() {
+      final showRecent = context
+              .read<SettingsCubit?>()
+              ?.state
+              .musicLayout
+              .showRecentActivity ??
+          true;
+      final tracks = _tracks(showRecent);
+      return familiar ? tracks.listenNow : tracks.discover;
     }
+
+    final picks = visiblePicks();
+    final tracks = picks.map((pick) => pick.track);
+    final locals = AppLocalizations.of(context)!;
+    final title =
+        familiar ? locals.musicHomeListenNow : locals.musicHomeDiscover;
+    final cardOrigin = _pickOrigin(track, familiar);
+    if (!isTv) return _open(track, tracks, title, cardOrigin: cardOrigin);
     final origin = ModalRoute.of(context);
-    final slot = picks.indexWhere((pick) => pick.item.videoId == track.videoId);
+    final slot =
+        picks.indexWhere((pick) => pick.track.videoId == track.videoId);
     if (slot < 0) return;
     await _open(track, tracks, title, cardOrigin: cardOrigin);
     await WidgetsBinding.instance.endOfFrame;
-    // Playback can change the order or remove the played song while this
-    // route is covered. Wait for the active ranking and its rows to mount.
     final restoredFocus = FocusManager.instance.primaryFocus;
     bool canRestore() =>
         _current &&
@@ -459,11 +541,10 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       await WidgetsBinding.instance.endOfFrame;
     } while (!identical(ranking, _ranking));
     if (!canRestore()) return;
-    final visible = _visiblePicks;
+    final visible = visiblePicks();
     if (visible.isEmpty) return;
-    final index =
-        visible.indexWhere((pick) => pick.item.videoId == track.videoId);
-    _pickFocus[index >= 0 ? index : math.min(slot, visible.length - 1)]
+    final i = visible.indexWhere((pick) => pick.track.videoId == track.videoId);
+    _pickFocus[(familiar, i >= 0 ? i : math.min(slot, visible.length - 1))]
         ?.requestFocus();
   }
 
@@ -481,56 +562,16 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
 
   bool _openingRandomPick = false;
 
-  Future<void> _openSpeedDial({String? videoId}) async {
-    if (!_active || !_current || videoId == null && _openingRandomPick) return;
-    // Resolve the recording from the current profile's pool at activation.
+  Future<void> _randomPick() async {
+    if (!_active || !_current || _openingRandomPick) return;
     final tracks = _eligible(_candidates.localMusic());
     if (tracks.isEmpty) return;
-    final random = videoId == null;
-    final queue = random
-        ? [tracks[_random.nextInt(tracks.length)]]
-        : tracks.take(_maxSpeedDialTracks).toList();
-    final track = random
-        ? queue.single
-        : queue.where((track) => track.videoId == videoId).firstOrNull;
-    if (track == null) return;
-    final locals = AppLocalizations.of(context)!;
-    if (random) _openingRandomPick = true;
+    _openingRandomPick = true;
     try {
-      await _open(
-          track, queue, random ? locals.musicRandomPick : locals.musicSpeedDial,
-          cardOrigin: random ? null : _speedDialOrigin(track));
+      await _open(tracks[_random.nextInt(tracks.length)], tracks,
+          AppLocalizations.of(context)!.musicRandomPick);
     } finally {
-      if (random) _openingRandomPick = false;
-    }
-  }
-
-  Future<void> _playShelf(_LocalShelf shelf, MusicCardOrigin origin,
-      {bool songTap = false}) async {
-    final songs = _eligible(shelf.tracks);
-    if (songs.isEmpty) return;
-    final from = origin.entryId;
-    final index =
-        from == null ? 0 : songs.indexWhere((track) => track.videoId == from);
-    if (index < 0) return;
-    if (songTap) {
-      return selectMusicRow(
-          context,
-          musicCardOccurrence(origin, songs[index].title),
-          (active) => MusicScreen.playResultSong(
-              context, songs[index].toVideo(),
-              queueTitle: shelf.title, cardOrigin: origin, isCurrent: active),
-          isCurrent: () => _current);
-    }
-    try {
-      await MusicScreen.playTracks(
-          context, [for (final track in songs) track.toVideo()],
-          queueTitle: shelf.title, startIndex: index, cardOrigin: origin);
-    } catch (_) {
-      if (mounted && _current) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(AppLocalizations.of(context)!.musicPlaybackError)));
-      }
+      _openingRandomPick = false;
     }
   }
 
@@ -590,6 +631,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
 
   Future<void> _prepareNextMix() async {
     if (!_active ||
+        !widget.options.discoverVisible ||
         !_current ||
         _preparingMix ||
         widget.session.server == null) {
@@ -665,84 +707,6 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     }
   }
 
-  Widget _shelf(BuildContext context, _LocalShelf shelf) {
-    final locals = AppLocalizations.of(context)!;
-    final tracks = _eligible(shelf.tracks);
-    MusicCardOrigin origin([String? entryId]) => (
-          surface: MusicCardSurface.homeShelf,
-          collectionId: shelf.id,
-          entryId: entryId,
-        );
-    final playAll = origin();
-    final playing = watchMusicCardPlaying(context, playAll);
-    return Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-      _ShelfHeading(
-        title: shelf.title,
-        action: Row(mainAxisSize: MainAxisSize.min, children: [
-          IconButton(
-            key: ValueKey('music-${shelf.id}-play'),
-            tooltip:
-                musicCardPlaybackHint(context, playing) ?? locals.musicPlayAll,
-            icon: Icon(playing == true
-                ? Icons.pause_rounded
-                : Icons.play_arrow_rounded),
-            onPressed: () => activateMusicCard(
-                context, playAll, () => _playShelf(shelf, playAll)),
-          ),
-          IconButton(
-            key: ValueKey('music-${shelf.id}-view'),
-            tooltip: shelf.title,
-            icon: const Icon(Icons.arrow_forward_rounded),
-            onPressed: () => _openShelf(shelf.title, shelf.tracks,
-                collectionId: 'shelf:${shelf.id}'),
-          ),
-        ]),
-      ),
-      MusicDiscoverySongSelection(
-        source: shelf.id,
-        songs: [for (final song in tracks) song.toVideo()],
-        isCurrent: () => _current,
-        builder: (context, selection) => MusicCatalogShelf(
-          key: ValueKey('music-${shelf.id}'),
-          itemCount: tracks.length,
-          itemBuilder: (context, index) {
-            final song = tracks[index];
-            final cardOrigin = origin(song.videoId);
-            Future<void> start() =>
-                _playShelf(shelf, cardOrigin, songTap: true);
-            final recommendation = MusicSongRecommendation(
-              isCurrent: () => _current,
-              onSnooze: () => showMusicDiscoverySnooze(
-                  context, _visibility, song, () => _current),
-            );
-            final selected = selection.selected(index);
-            final select = selection.toggle(index);
-            return MusicCatalogCard(
-              key: ValueKey('music-${shelf.id}-${song.videoId}'),
-              title: song.title,
-              subtitle: song.artists.join(', '),
-              song: song,
-              cardOrigin: cardOrigin,
-              showPlayIndicator: true,
-              badge: selected == null
-                  ? MusicLibraryActions(
-                      videos: [song.toVideo()],
-                      recommendation: recommendation,
-                      onPlay: start,
-                      onSelectSong: select,
-                    )
-                  : MusicSongSelectButton(
-                      selected: selected, onPressed: select),
-              onOpen: start,
-              selected: selected,
-              onSelect: select,
-            );
-          },
-        ),
-      ),
-    ]);
-  }
-
   Future<void> _feedback(
       MusicTrack track, RecommendationFeedback feedback) async {
     if (!_current) return;
@@ -775,233 +739,105 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         builder: (context, _) => _buildShelves(context),
       );
 
-  Widget _buildShelves(BuildContext context) {
-    final locals = AppLocalizations.of(context)!;
-    final starterPicks = _starterArtists.picks ?? const [];
-    final starterMatches = starterPicks.isEmpty
-        ? const <MusicTrack>[]
-        : _eligible(_localTracks.where(
-                (track) => MusicStarterArtists.matches(track, starterPicks)))
-            .take(_maxQuickPicks)
-            .toList();
-    final speedDial =
-        _eligible(_localTracks).take(_maxSpeedDialTracks).toList();
-    final showRecentActivity = context.select((SettingsCubit? settings) =>
-        settings?.state.musicLayout.showRecentActivity ?? true);
-    final picks = _visiblePicks;
-    final onRepeat = _eligible(_onRepeat);
-    final rediscover = _eligible(_rediscover);
-    final rotation = _eligible(_rotation);
-    final mixes = [
-      if (_mixScope == _currentMixScope)
-        for (final mix in _dailyMixes)
-          if (_preparedMixes[_mixKey(mix)] case final prepared?)
-            if (_eligible(prepared).length >= 4) (mix: mix, tracks: prepared),
-    ];
-    return Column(
-      crossAxisAlignment: CrossAxisAlignment.stretch,
-      children: [
-        if (starterMatches.isNotEmpty)
-          _shelf(context, (
-            id: 'starter-artist-matches',
-            title: locals.musicStarterArtistMatches,
-            tracks: starterMatches,
-          )),
-        if (picks.isNotEmpty) ...[
-          _ShelfHeading(
-            title: locals.musicQuickPicks,
-            action: IconButton(
-              key: const ValueKey('music-recommendation-settings'),
-              tooltip: locals.settings,
-              icon: const Icon(Icons.tune_rounded),
-              onPressed: () => showRecommendationSettings(context),
-            ),
-          ),
-          MusicDiscoverySongSelection(
-            source: 'quick-picks',
-            songs: [for (final pick in picks) pick.item.toVideo()],
-            isCurrent: () => _current,
-            builder: (context, selection) => _QuickPickRows(
-              picks: picks,
-              selection: selection,
-              focusForSlot: isTv
-                  ? (slot) => _pickFocus.putIfAbsent(slot, FocusNode.new)
-                  : null,
-              onOpen: _openQuickPick,
-              onFeedback: _feedback,
-              onSnooze: (track) => showMusicDiscoverySnooze(
-                  context, _visibility, track, () => _current),
-              isCurrent: () => _current,
-            ),
-          ),
-        ],
-        if (_current) ...[
-          _ShelfHeading(
-            title: locals.musicSpeedDial,
-            action: speedDial.isEmpty
-                ? null
-                : Flexible(
-                    child: Align(
-                      alignment: AlignmentDirectional.centerEnd,
-                      child: TextButton.icon(
-                        key: const ValueKey('music-random-pick'),
-                        icon: const Icon(Icons.casino_outlined),
-                        label: Text(locals.musicRandomPick),
-                        onPressed: _openSpeedDial,
-                      ),
-                    ),
-                  ),
-          ),
-          if (speedDial.isEmpty)
-            Text(locals.musicSpeedDialEmpty)
-          else
-            MusicDiscoverySongSelection(
-              source: 'speed-dial',
-              songs: [for (final song in speedDial) song.toVideo()],
-              isCurrent: () => _current,
-              builder: (context, selection) => MusicCatalogShelf(
-                key: const ValueKey('music-speed-dial'),
-                itemCount: speedDial.length,
-                itemBuilder: (_, index) {
-                  final track = speedDial[index];
-                  final selected = selection.selected(index);
-                  final select = selection.toggle(index);
-                  Future<void> open() => _openSpeedDial(videoId: track.videoId);
-                  return MusicCatalogCard(
-                    key: ValueKey('music-speed-dial-${track.videoId}'),
-                    title: track.title,
-                    subtitle: track.artists.join(', '),
-                    song: track,
-                    cardOrigin: _speedDialOrigin(track),
-                    showPlayIndicator: true,
-                    onOpen: open,
-                    selected: selected,
-                    onSelect: select,
-                    badge: selected == null
-                        ? MusicLibraryActions(
-                            videos: [track.toVideo()],
-                            onPlay: open,
-                            onSelectSong: select,
-                          )
-                        : MusicSongSelectButton(
-                            selected: selected, onPressed: select),
-                  );
-                },
-              ),
-            ),
-        ],
-        if (showRecentActivity && _history.isNotEmpty) ...[
-          _ShelfHeading(title: locals.musicKeepListening),
-          MusicDiscoverySongSelection(
-            source: 'keep-listening',
-            songs: [for (final song in _history) song.toVideo()],
-            isCurrent: () => _current,
-            builder: (context, selection) => MusicCatalogShelf(
-              key: const ValueKey('music-keep-listening'),
-              itemCount: _history.length,
-              itemBuilder: (context, index) {
-                final track = _history[index];
-                final MusicCardOrigin cardOrigin = (
-                  surface: MusicCardSurface.keepListening,
-                  collectionId: null,
-                  entryId: track.videoId,
-                );
-                Future<void> open() =>
-                    _open(track, _history, locals.musicKeepListening,
-                        cardOrigin: cardOrigin);
-                final selected = selection.selected(index);
-                final select = selection.toggle(index);
-                return MusicCatalogCard(
-                  key: ValueKey('music-keep-listening-${track.videoId}'),
-                  title: track.title,
-                  subtitle: [
-                    if (track.artists.isNotEmpty) track.artists.join(', '),
-                    if (track.durationSeconds case final seconds?
-                        when seconds > 0)
-                      prettyDurationCustom(Duration(seconds: seconds)),
-                  ].join(' • '),
-                  song: track,
-                  cardOrigin: cardOrigin,
-                  badge: selected == null
-                      ? MusicLibraryActions(
-                          videos: [track.toVideo()],
-                          onPlay: open,
-                          onSelectSong: select,
-                        )
-                      : MusicSongSelectButton(
-                          selected: selected, onPressed: select),
-                  onOpen: open,
-                  selected: selected,
-                  onSelect: select,
-                  showPlayIndicator: true,
-                );
-              },
-            ),
-          ),
-        ],
-        if (mixes.isNotEmpty) ...[
-          _ShelfHeading(title: locals.musicDailyMixes),
-          MusicCatalogShelf(
-            key: const ValueKey('music-daily-mixes'),
-            itemCount: mixes.length,
-            itemBuilder: (_, index) {
-              final (:mix, :tracks) = mixes[index];
-              final title = locals.musicDailyMixTitle(mix.label);
-              return MusicCatalogCard(
-                key: ValueKey('music-daily-mix-$index'),
-                title: title,
-                thumbnails: _mixCovers[mix.seeds
-                            .where((id) => !_visibility.isSnoozed(id))
-                            .firstOrNull]
-                        ?.displayThumbnails ??
-                    const [],
-                onOpen: () => _openShelf(title, tracks,
-                    collectionId: 'mix:${_mixKey(mix)}'),
-              );
-            },
-          ),
-        ],
-        if (onRepeat.length >= 2)
-          _shelf(context, (
-            id: 'on-repeat',
-            title: locals.musicOnRepeat,
-            tracks: _onRepeat
-          )),
-        if (_rotationLabel(locals) case final title? when rotation.length >= 3)
-          _shelf(context, (id: 'rotation', title: title, tracks: _rotation)),
-        if (rediscover.length >= 3)
-          _shelf(context, (
-            id: 'rediscover',
-            title: locals.musicRediscover,
-            tracks: _rediscover
-          )),
-      ],
+  Widget _songRows(List<MusicHomeSong> picks, {required bool familiar}) {
+    if (picks.isEmpty) return const SizedBox.shrink();
+    return MusicDiscoverySongSelection(
+      source: familiar ? 'listen-now' : 'quick-picks',
+      songs: [for (final pick in picks) pick.track.toVideo()],
+      isCurrent: () => _current,
+      builder: (context, selection) => _QuickPickRows(
+        familiar: familiar,
+        picks: picks,
+        selection: selection,
+        focusForSlot: isTv
+            ? (slot) => _pickFocus.putIfAbsent((familiar, slot), FocusNode.new)
+            : null,
+        onOpen: (track) => _openPick(track, familiar: familiar),
+        onFeedback: _feedback,
+        onSnooze: (track) => showMusicDiscoverySnooze(
+            context, _visibility, track, () => _current),
+        isCurrent: () => _current,
+      ),
     );
   }
-}
 
-class _ShelfHeading extends StatelessWidget {
-  final String title;
-  final Widget? action;
-  const _ShelfHeading({required this.title, this.action});
-
-  @override
-  Widget build(BuildContext context) => Padding(
-        padding: const EdgeInsets.only(top: 16, bottom: 12),
-        child: Row(children: [
-          Expanded(
-            child: Semantics(
-              header: true,
-              child: Text(title,
-                  style: Theme.of(context)
-                      .textTheme
-                      .titleLarge
-                      ?.copyWith(fontWeight: FontWeight.w700)),
+  Widget _buildShelves(BuildContext context) {
+    final locals = AppLocalizations.of(context)!;
+    final showRecent = context.select((SettingsCubit? settings) =>
+        settings?.state.musicLayout.showRecentActivity ?? true);
+    final tracks = _tracks(showRecent);
+    final seeds = _starterArtists.picks ?? const [];
+    final collections = <({String id, String title, List<MusicTrack> tracks})>[
+      if (seeds.isNotEmpty)
+        (
+          id: 'starter-artist-matches',
+          title: locals.musicStarterArtistMatches,
+          tracks: _eligible(_localTracks
+                  .where((track) => MusicStarterArtists.matches(track, seeds)))
+              .take(_maxQuickPicks)
+              .toList()
+        ),
+      if (_eligible(_onRepeat).length >= 2)
+        (id: 'on-repeat', title: locals.musicOnRepeat, tracks: _onRepeat),
+      if (_rotationLabel(locals) case final title?
+          when _eligible(_rotation).length >= 3)
+        (id: 'rotation', title: title, tracks: _rotation),
+      if (_eligible(_rediscover).length >= 3)
+        (id: 'rediscover', title: locals.musicRediscover, tracks: _rediscover),
+    ];
+    final listenNow = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _songRows(tracks.listenNow, familiar: true),
+        Wrap(children: [
+          if (tracks.listenNow.isNotEmpty)
+            TextButton.icon(
+              key: const ValueKey('music-random-pick'),
+              onPressed: _randomPick,
+              icon: const Icon(Icons.casino_outlined),
+              label: Text(locals.musicRandomPick),
             ),
-          ),
-          if (action != null) action!,
+          for (final shelf in collections)
+            if (shelf.tracks.isNotEmpty)
+              TextButton(
+                key: ValueKey('music-${shelf.id}-view'),
+                onPressed: () => _openShelf(shelf.title, shelf.tracks,
+                    collectionId: 'shelf:${shelf.id}'),
+                child: Text(shelf.title),
+              ),
         ]),
-      );
+      ],
+    );
+    final discover = Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        _songRows(tracks.discover, familiar: false),
+        if (_mixScope == _currentMixScope)
+          Wrap(children: [
+            for (final (index, mix) in _dailyMixes.indexed)
+              if (_preparedMixes[_mixKey(mix)] case final prepared?
+                  when _eligible(prepared).length >= 4)
+                TextButton.icon(
+                  key: ValueKey('music-daily-mix-$index'),
+                  onPressed: () => _openShelf(
+                      locals.musicDailyMixTitle(mix.label), prepared,
+                      collectionId: 'mix:${_mixKey(mix)}'),
+                  icon: const Icon(Icons.queue_music),
+                  label: Text(locals.musicDailyMixTitle(mix.label)),
+                ),
+          ]),
+      ],
+    );
+    return widget.options.builder(
+        context,
+        widget.options.listenNowVisible ? listenNow : const SizedBox.shrink(),
+        widget.options.discoverVisible ? discover : const SizedBox.shrink(), {
+      if (widget.options.listenNowVisible)
+        for (final song in tracks.listenNow) song.track.videoId,
+      if (widget.options.discoverVisible)
+        for (final song in tracks.discover) song.track.videoId,
+    });
+  }
 }
 
 const _quickPickGap = 12.0;
@@ -1069,7 +905,8 @@ class _QuickPickScrollPhysics extends PageScrollPhysics {
 }
 
 class _QuickPickRows extends StatefulWidget {
-  final List<RecommendedItem<MusicTrack>> picks;
+  final List<MusicHomeSong> picks;
+  final bool familiar;
   final MusicDiscoverySelectionRows selection;
   final FocusNode Function(int)? focusForSlot;
   final Future<void> Function(MusicTrack) onOpen;
@@ -1079,6 +916,7 @@ class _QuickPickRows extends StatefulWidget {
 
   const _QuickPickRows(
       {required this.picks,
+      required this.familiar,
       required this.selection,
       required this.focusForSlot,
       required this.onOpen,
@@ -1131,7 +969,9 @@ class _QuickPickRowsState extends State<_QuickPickRows> {
           child: SizedBox(
             height: rows * rowHeight,
             child: ListView.separated(
-              key: const ValueKey('music-quick-picks'),
+              key: ValueKey(widget.familiar
+                  ? 'music-listen-now-tracks'
+                  : 'music-quick-picks'),
               primary: false,
               scrollDirection: Axis.horizontal,
               padding: EdgeInsetsDirectional.only(end: endPadding),
@@ -1152,18 +992,20 @@ class _QuickPickRowsState extends State<_QuickPickRows> {
                     SizedBox(
                         height: rowHeight,
                         child: _QuickPickRow(
-                          key:
-                              ValueKey('music-quick-pick-${pick.item.videoId}'),
+                          key: ValueKey(widget.familiar
+                              ? 'music-listen-now-${pick.track.videoId}'
+                              : 'music-quick-pick-${pick.track.videoId}'),
+                          familiar: widget.familiar,
                           pick: pick,
                           compact: compact,
                           titleLines: titleLines,
                           focusNode: widget.focusForSlot?.call(slot),
                           selected: widget.selection.selected(slot),
                           onSelect: widget.selection.toggle(slot),
-                          onOpen: () => widget.onOpen(pick.item),
+                          onOpen: () => widget.onOpen(pick.track),
                           onFeedback: (feedback) =>
-                              widget.onFeedback(pick.item, feedback),
-                          onSnooze: () => widget.onSnooze(pick.item),
+                              widget.onFeedback(pick.track, feedback),
+                          onSnooze: () => widget.onSnooze(pick.track),
                           isCurrent: widget.isCurrent,
                         )),
                 ]),
@@ -1174,20 +1016,16 @@ class _QuickPickRowsState extends State<_QuickPickRows> {
   }
 }
 
-MusicCardOrigin _quickPickOrigin(MusicTrack track) => (
-      surface: MusicCardSurface.quickPicks,
-      collectionId: null,
-      entryId: track.videoId,
-    );
-
-MusicCardOrigin _speedDialOrigin(MusicTrack track) => (
-      surface: MusicCardSurface.speedDial,
+MusicCardOrigin _pickOrigin(MusicTrack track, bool familiar) => (
+      surface:
+          familiar ? MusicCardSurface.speedDial : MusicCardSurface.quickPicks,
       collectionId: null,
       entryId: track.videoId,
     );
 
 class _QuickPickRow extends StatelessWidget {
-  final RecommendedItem<MusicTrack> pick;
+  final MusicHomeSong pick;
+  final bool familiar;
   final bool compact;
   final int titleLines;
   final FocusNode? focusNode;
@@ -1200,6 +1038,7 @@ class _QuickPickRow extends StatelessWidget {
   const _QuickPickRow(
       {super.key,
       required this.pick,
+      required this.familiar,
       required this.compact,
       required this.titleLines,
       required this.focusNode,
@@ -1213,14 +1052,14 @@ class _QuickPickRow extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
-    final track = pick.item;
+    final track = pick.track;
     final images = track.displayThumbnails;
     final recommendation = MusicSongRecommendation(
         reason: pick.reason,
-        onFeedback: onFeedback,
+        onFeedback: pick.reason == null ? null : onFeedback,
         onSnooze: onSnooze,
         isCurrent: isCurrent);
-    final origin = _quickPickOrigin(track);
+    final origin = _pickOrigin(track, familiar);
     final playing = watchMusicCardPlaying(context, origin);
     final playbackIcon = musicCardPlaybackIcon(playing);
     void activate() => activateMusicCard(context, origin, onOpen);
@@ -1260,12 +1099,12 @@ class _QuickPickRow extends StatelessWidget {
                             images: images,
                             decoration: BoxDecoration(
                                 borderRadius: BorderRadius.circular(6)))))),
-        title: Text(pick.item.title,
+        title: Text(pick.track.title,
             maxLines: titleLines,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.titleSmall
                 ?.copyWith(fontWeight: FontWeight.w700)),
-        subtitle: Text(pick.item.artists.join(', '),
+        subtitle: Text(pick.track.artists.join(', '),
             maxLines: 1,
             overflow: TextOverflow.ellipsis,
             style: theme.textTheme.bodyMedium

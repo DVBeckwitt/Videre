@@ -196,6 +196,12 @@ void main() {
   late int videoPitchCalls;
   late List<double> videoSpeedCalls;
   late List<String> videoSources;
+  late List<int> videoSeeks;
+  late List<bool> videoSeekPreviews;
+  late int nativeVideoPosition;
+  late bool nativeVideoPlaying;
+  late int videoPlayCalls;
+  Completer<void>? nextVideoSeek;
 
   setUp(() async {
     db = await SembastSqfDb.createInMemory();
@@ -217,6 +223,12 @@ void main() {
     videoPitchCalls = 0;
     videoSpeedCalls = [];
     videoSources = [];
+    videoSeeks = [];
+    videoSeekPreviews = [];
+    nativeVideoPosition = 0;
+    nativeVideoPlaying = false;
+    videoPlayCalls = 0;
+    nextVideoSeek = null;
     messenger.setMockMessageHandler(
         wakelockChannel,
         (_) async =>
@@ -224,7 +236,21 @@ void main() {
     messenger.setMockMethodCallHandler(events, (_) async => null);
     messenger.setMockMethodCallHandler(nativeChannel, (call) async {
       if (call.method == 'create') return {'textureId': 1};
-      if (call.method == 'position') return 0;
+      if (call.method == 'position') return nativeVideoPosition;
+      if (call.method == 'play') {
+        nativeVideoPlaying = true;
+        videoPlayCalls++;
+      }
+      if (call.method == 'pause') nativeVideoPlaying = false;
+      if (call.method == 'seekTo') {
+        final location = call.arguments['location'] as int;
+        videoSeeks.add(location);
+        videoSeekPreviews.add(call.arguments['previewKeyframe'] == true);
+        final pending = nextVideoSeek;
+        nextVideoSeek = null;
+        await pending?.future;
+        nativeVideoPosition = location;
+      }
       if (call.method == 'setPitch') {
         videoPitchCalls++;
         nativeVideoPitch = (call.arguments['pitch'] as num).toDouble();
@@ -416,6 +442,144 @@ void main() {
     }
   });
 
+  testWidgets('holding rewind moves backward, stops at zero, and resumes',
+      (tester) async {
+    final video = (await tester.runAsync(() async {
+      final video = videoCubit();
+      addTearDown(video.close);
+      expect(video.startRewindHold(rate: 4), isNull);
+      await video.playVideo(false);
+      await video.seek(const Duration(milliseconds: 2600));
+      videoSeeks.clear();
+      videoSeekPreviews.clear();
+      return video;
+    }))!;
+    final release = video.startRewindHold(rate: 4);
+    expect(release, isNotNull);
+    await tester.pump();
+    expect(videoSeeks, [1600]);
+    expect(nativeVideoPlaying, isFalse);
+    expect(player.state.isPlaying, isTrue);
+    expect(player.state.position.inMilliseconds, 1600);
+
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(videoSeeks, [1600, 600]);
+    await tester.pump(const Duration(seconds: 1));
+    expect(videoSeeks, [1600, 600, 0]);
+    expect(player.state.position, Duration.zero);
+    expect(nativeVideoPlaying, isFalse);
+
+    release!();
+    await tester.pump();
+    expect(nativeVideoPlaying, isTrue);
+    expect(nativeVideoPosition, 0);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(videoSeeks, [1600, 600, 0, 0]);
+    expect(videoSeekPreviews, [true, true, true, false]);
+    video.pause();
+    await tester.pump();
+  });
+
+  testWidgets('rewind waits for the pending seek before resuming playback',
+      (tester) async {
+    final video = (await tester.runAsync(() async {
+      final video = videoCubit();
+      addTearDown(video.close);
+      await video.playVideo(false);
+      await video.seek(const Duration(seconds: 10));
+      videoSeeks.clear();
+      videoSeekPreviews.clear();
+      return video;
+    }))!;
+    final pending = nextVideoSeek = Completer<void>();
+    final release = video.startRewindHold(rate: 2);
+    expect(release, isNotNull);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 1));
+    expect(videoSeeks, [9500]);
+
+    final previousPlayCalls = videoPlayCalls;
+    release!();
+    await tester.pump();
+    expect(videoPlayCalls, previousPlayCalls);
+    pending.complete();
+    await tester.pump();
+    expect(videoSeeks, [9500, 7500]);
+    expect(videoSeekPreviews, [true, false]);
+    expect(videoPlayCalls, previousPlayCalls + 1);
+    expect(player.state.position.inMilliseconds, 7500);
+    video.pause();
+    await tester.pump();
+  });
+
+  testWidgets('a buffering rewind continues and seeks to the release point',
+      (tester) async {
+    final video = (await tester.runAsync(() async {
+      final video = videoCubit();
+      addTearDown(video.close);
+      await video.playVideo(false);
+      await video.seek(const Duration(seconds: 10));
+      videoSeeks.clear();
+      videoSeekPreviews.clear();
+      return video;
+    }))!;
+    final release = video.startRewindHold(rate: 2);
+    expect(release, isNotNull);
+    await tester.pump();
+    await messenger.handlePlatformMessage(
+        events.name,
+        const StandardMethodCodec()
+            .encodeSuccessEnvelope({'event': 'bufferingStart'}),
+        (_) {});
+    await tester.pump(const Duration(milliseconds: 500));
+    expect(videoSeeks, [9500]);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(videoSeeks, [9500, 8000]);
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(videoSeeks, [9500, 8000]);
+
+    release!();
+    await tester.pump();
+    expect(videoSeeks, [9500, 8000, 7500]);
+    expect(videoSeekPreviews, [true, true, false]);
+    expect(nativeVideoPlaying, isTrue);
+    expect(player.state.position.inMilliseconds, 7500);
+    video.pause();
+    await tester.pump();
+  });
+
+  for (final switchVideo in [false, true]) {
+    test('an interrupted rewind cannot resume, switch=$switchVideo', () async {
+      final video = videoCubit();
+      final pending = Completer<void>();
+      try {
+        await video.playVideo(false);
+        await video.seek(const Duration(seconds: 10));
+        nextVideoSeek = pending;
+        final release = video.startRewindHold(rate: 2);
+        expect(release, isNotNull);
+        await _flush();
+        release!();
+        if (switchVideo) {
+          video.switchVideo(_video('second'));
+          await video.sourceSetup;
+          await _flush();
+          expect(videoSources.last, contains('second'));
+        } else {
+          video.pause();
+        }
+        final previousPlayCalls = videoPlayCalls;
+        pending.complete();
+        await _flush();
+        expect(videoPlayCalls, previousPlayCalls);
+        expect(nativeVideoPlaying, switchVideo);
+      } finally {
+        if (!pending.isCompleted) pending.complete();
+        await video.close();
+      }
+    });
+  }
+
   test('fullscreen uses a safe aspect ratio without decoder dimensions',
       () async {
     nativeVideoSize = null;
@@ -471,7 +635,7 @@ void main() {
     ));
     final bounds = tester.getRect(find.byType(PlayerControls));
     final hold =
-        await tester.startGesture(bounds.topLeft + const Offset(40, 60));
+        await tester.startGesture(bounds.topRight + const Offset(-40, 60));
     try {
       await tester.pump(kLongPressTimeout);
       expect(nativeVideoSpeed, 2);

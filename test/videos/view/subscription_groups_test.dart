@@ -1,3 +1,6 @@
+import 'dart:convert';
+
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/channels/models/channel_sort_by.dart';
 import 'package:clipious/channels/models/channel_videos.dart';
@@ -5,6 +8,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/home/views/screens/subscription_tab.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
@@ -12,12 +16,20 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/subscription_management/models/subscription.dart';
 import 'package:clipious/subscription_management/models/subscription_group.dart';
+import 'package:clipious/subscription_management/services/subscription_account.dart';
+import 'package:clipious/utils/models/image_object.dart';
+import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/user_feed.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/views/tv/screens/video_grid_view.dart';
+import 'package:file/local.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 import '../../test_app_cubit.dart';
 import '../../test_player_cubit.dart';
@@ -25,6 +37,54 @@ import '../../test_settings_cubit.dart';
 
 const _sharedId = 'UCabcdefghijklmnopqrstuv';
 const _otherId = 'UCABCDEFGHIJKLMNOPQRSTUV';
+
+class _SubscriptionArtworkCache extends Fake implements cache.BaseCacheManager {
+  @override
+  Stream<cache.FileResponse> getFileStream(String url,
+      {String? key,
+      Map<String, String>? headers,
+      bool withProgress = false}) async* {
+    yield cache.FileInfo(const LocalFileSystem().file('assets/icon.png'),
+        cache.FileSource.Cache, DateTime.utc(2100), url);
+  }
+}
+
+class _PinnedSubscriptionFeed extends Service {
+  _PinnedSubscriptionFeed({required super.httpClient});
+
+  @override
+  Future<UserFeed> getUserFeed({
+    int? maxResults,
+    int? page,
+    bool saveLastSeen = true,
+    Server? serverOverride,
+    Future<void> Function(Server)? beforeRequest,
+  }) =>
+      super.getUserFeed(
+          maxResults: maxResults,
+          page: page,
+          saveLastSeen: false,
+          serverOverride: serverOverride,
+          beforeRequest: beforeRequest);
+
+  @override
+  Future<VideosWithContinuation> getChannelVideos(
+    String channelId,
+    String? continuation, {
+    bool saveLastSeen = true,
+    Server? serverOverride,
+    ChannelSortBy sortBy = ChannelSortBy.newest,
+  }) async =>
+      VideosWithContinuation([
+        Video(
+            videoId: 'localvideo1',
+            title: 'On-device follow upload',
+            authorId: channelId,
+            videoThumbnails: [
+              ImageObject(null, '/vi/localvideo1/default.jpg', 320, 180),
+            ])
+      ], null);
+}
 
 class _SubscriptionService extends Service {
   final pages = <int>[];
@@ -84,6 +144,8 @@ class _SubscriptionService extends Service {
 }
 
 void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  CachedNetworkImageProvider.defaultCacheManager = _SubscriptionArtworkCache();
   late Service oldService;
   late SembastSqfDb database;
   late _SubscriptionService fake;
@@ -105,8 +167,9 @@ void main() {
     service = oldService;
   });
 
-  Future<void> pumpSubscriptions(WidgetTester tester) async {
-    final app = TestAppCubit(AppState(0, null, HomeLayout()))
+  Future<SettingsCubit> pumpSubscriptions(WidgetTester tester,
+      {Server? selected, bool televisionGrid = false}) async {
+    final app = TestAppCubit(AppState(0, selected, HomeLayout()))
       ..intentDataStreamSubscription =
           const Stream<void>.empty().listen((_) {});
     final settings = TestSettingsCubit(SettingsState.init(), app);
@@ -117,15 +180,99 @@ void main() {
       await app.close();
     });
 
-    await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
-      value: player,
-      child: const MaterialApp(
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<PlayerCubit>.value(value: player),
+        BlocProvider<SettingsCubit>.value(value: settings),
+        if (selected != null) BlocProvider<AppCubit>.value(value: app),
+      ],
+      child: MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: Scaffold(body: SubscriptionTab()),
+        home: televisionGrid
+            ? TvGridScreen(
+                paginatedVideoList: SubscriptionVideoList(),
+                title: 'Subscriptions',
+              )
+            : const Scaffold(body: SubscriptionTab()),
       ),
     ));
-    await tester.pumpAndSettle();
+    if (selected != null) {
+      for (var i = 0; i < 5; i++) {
+        await tester.runAsync(() => Future<void>.delayed(Duration.zero));
+        await tester.pump(const Duration(milliseconds: 60));
+      }
+    } else {
+      await tester.pumpAndSettle();
+    }
+    return settings;
+  }
+
+  for (final tv in [false, true]) {
+    testWidgets(
+        'subscription feed uses its own account for public upload artwork (TV: $tv)',
+        (tester) async {
+      const playback = Server(
+          id: 'playback',
+          url: 'https://playback.example',
+          authToken: 'playback-fixture');
+      const subscriptions = Server(
+          id: 'subscription-account',
+          url: 'https://pinned-subscriptions.example',
+          authToken: 'subscription-fixture');
+      final requests = <http.Request>[];
+      final client = MockClient((request) async {
+        requests.add(request);
+        return http.Response(
+            jsonEncode({
+              'videos': [
+                {
+                  'videoId': 'subvideo001',
+                  'title': 'Pinned account upload',
+                  'isListed': true,
+                  'videoThumbnails': [
+                    {
+                      'url': '/vi/subvideo001/default.jpg',
+                      'width': 320,
+                      'height': 180,
+                    },
+                  ],
+                },
+              ],
+            }),
+            200);
+      });
+      final previousTv = app_main.isTv;
+      app_main.isTv = tv;
+      addTearDown(() {
+        app_main.isTv = previousTv;
+        client.close();
+      });
+      await tester.runAsync(() async {
+        await database.upsertServer(playback);
+        await database.upsertServer(subscriptions);
+        await database.useServer(playback);
+        await SubscriptionAccount.save(database, subscriptions.accountId);
+        service = _PinnedSubscriptionFeed(httpClient: client);
+      });
+      await pumpSubscriptions(tester, selected: playback);
+      expect(requests, hasLength(1));
+      expect(requests.single.url.origin, subscriptions.url);
+      expect(requests.single.url.path, urlGetUserFeed);
+      expect(requests.single.headers['Authorization'],
+          'Bearer subscription-fixture');
+      expect(find.text('Pinned account upload'), findsOneWidget);
+      expect(find.text('On-device follow upload'), findsOneWidget);
+      expect(
+          tester
+              .widgetList<CachedNetworkImage>(find.byType(CachedNetworkImage))
+              .map((artwork) => artwork.imageUrl),
+          unorderedEquals([
+            '${subscriptions.url}/vi/subvideo001/default.jpg',
+            '${playback.url}/vi/localvideo1/default.jpg',
+          ]));
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   testWidgets('subscription tab creates overlapping groups and pages past gaps',
@@ -190,7 +337,7 @@ void main() {
 
     await tester.tap(groupMenu());
     await tester.pumpAndSettle();
-    await tester.tap(find.widgetWithText(PopupMenuItem<String>, 'Favorites'));
+    await tester.tap(find.widgetWithText(PopupMenuItem<Object>, 'Favorites'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Delete group'));
     await tester.pumpAndSettle();
@@ -212,6 +359,49 @@ void main() {
     expect(fake.pages, [1, 2, 3, 4]);
     await tester.pumpWidget(const SizedBox());
   });
+
+  for (final televisionGrid in [false, true]) {
+    testWidgets(
+        'hiding subscription groups clears the filter and keeps saved groups (TV: $televisionGrid)',
+        (tester) async {
+      await tester.runAsync(() => database.saveSubscriptionGroup(
+            SubscriptionGroup(
+                id: 'learning', name: 'Learning', channelIds: {_sharedId}),
+          ));
+      final settings =
+          await pumpSubscriptions(tester, televisionGrid: televisionGrid);
+      final group = find.widgetWithText(ChoiceChip, 'Learning');
+      final ungroupedVideo = find.text('Other upload 1/0');
+      final edit = find.byTooltip('Manage channel groups');
+      expect(ungroupedVideo, findsOneWidget);
+
+      await tester.tap(group);
+      await tester.pumpAndSettle();
+      expect(ungroupedVideo, findsNothing);
+      expect(find.text('First shared upload'), findsOneWidget);
+
+      await tester.tap(edit);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Hide subscription groups'));
+      await tester.pumpAndSettle();
+
+      expect(settings.state.showSubscriptionGroups, isFalse);
+      expect(find.byType(ChoiceChip), findsNothing);
+      expect(edit, findsNothing);
+      expect(ungroupedVideo, findsOneWidget);
+
+      await tester.runAsync(() => settings.setShowSubscriptionGroups(true));
+      await tester.pumpAndSettle();
+      expect(group, findsOneWidget);
+      expect(
+          tester
+              .widget<ChoiceChip>(find.widgetWithText(ChoiceChip, 'All'))
+              .selected,
+          isTrue);
+      expect(ungroupedVideo, findsOneWidget);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets('a group without matching uploads stops automatic pagination',
       (tester) async {
