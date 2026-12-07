@@ -411,6 +411,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     String dataSource, {
     VideoFormat? formatHint,
     String? inlineDashManifest,
+    bool liveStream = false,
     Duration? initialPosition,
     int? initialDashHeight,
     bool retryDashTrack = false,
@@ -441,6 +442,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
         uri: dataSource,
         formatHint: formatHint,
         inlineDashManifest: inlineDashManifest,
+        liveStream: liveStream,
         initialPosition: initialPosition,
         initialDashHeight: initialDashHeight,
         retryDashTrackFromLoadId: retryDashTrack && initialDashHeight != null
@@ -585,6 +587,31 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     await _applyPlayPause();
   }
 
+  /// Keeps the forward play intent while the native clock runs backward.
+  Future<bool> startReversePlayback(double rate,
+      {required bool playAudio}) async {
+    if (!_created || _isDisposed || !value.isPlaying) return false;
+    ++_seekRevision;
+    _seekPosition = null;
+    return _videoPlayerPlatform.startReversePlayback(_textureId, rate,
+        playAudio: playAudio);
+  }
+
+  Future<Duration?> stopReversePlayback({required bool resume}) async {
+    if (!_created || _isDisposed) return null;
+    final sourceGeneration = _sourceGeneration;
+    final seekRevision = ++_seekRevision;
+    final position = await _videoPlayerPlatform.stopReversePlayback(_textureId,
+        resume: resume);
+    if (_isDisposed ||
+        sourceGeneration != _sourceGeneration ||
+        seekRevision != _seekRevision) {
+      return null;
+    }
+    if (position != null) _updatePosition(position);
+    return position;
+  }
+
   Future<void> _applyLooping() async {
     if (!_created || _isDisposed) {
       return;
@@ -677,10 +704,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   ///
   /// If [moment] is outside of the video's full range it will be automatically
   /// and silently clamped.
-  /// With [previewKeyframe], supported decoders can display a nearby frame
-  /// sooner. Follow the previews with an ordinary seek to settle precisely.
-  Future<void> seekTo(Duration? position,
-      {bool previewKeyframe = false}) async {
+  Future<void> seekTo(Duration? position) async {
     final duration = value.duration;
     if (_isDisposed ||
         position == null ||
@@ -704,11 +728,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     }
     _seekPosition = positionToSeek;
 
-    if (previewKeyframe) {
-      await _videoPlayerPlatform.seekToPreviewFrame(_textureId, positionToSeek);
-    } else {
-      await _videoPlayerPlatform.seekTo(_textureId, positionToSeek);
-    }
+    await _videoPlayerPlatform.seekTo(_textureId, positionToSeek);
     // A source change or newer seek owns the current position and play intent.
     // The previous native request may finish after either has been replaced.
     if (_isDisposed ||

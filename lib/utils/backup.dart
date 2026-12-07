@@ -501,6 +501,7 @@ class UserBackup {
       skipExponentialSettingName,
       distractionFreeModeSettingName,
       refreshOnActiveTabTapSettingName,
+      videoRewindAudioSettingName,
       hideCommentsByDefaultSettingName,
       hideWatchedSubscriptionsSettingName,
       showSubscriptionGroupsSettingName,

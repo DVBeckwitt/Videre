@@ -5,6 +5,8 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
@@ -14,7 +16,9 @@ import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:clipious/videos/views/components/video_duration_badge.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
 import 'package:clipious/videos/views/components/video_metrics.dart';
+import 'package:clipious/videos/views/components/video_preview_duration.dart';
 import 'package:clipious/videos/views/components/video_thumbnail.dart';
+import 'package:clipious/videos/views/tv/components/video_item.dart';
 import 'package:clipious/videos/services/watch_history.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -23,6 +27,15 @@ import 'package:flutter_test/flutter_test.dart';
 import '../../test_app_cubit.dart';
 import '../../test_player_cubit.dart';
 import '../../test_settings_cubit.dart';
+
+class _ShortDurationService extends Service {
+  final requests = <String, Completer<int?>>{};
+
+  @override
+  Future<int?> getShortPreviewDuration(String videoId,
+          {Server? expectedServer, bool Function()? isCurrent}) =>
+      requests.putIfAbsent(videoId, Completer<int?>.new).future;
+}
 
 void main() {
   late TestAppCubit app;
@@ -268,6 +281,53 @@ void main() {
     expectThumbnailDuration(tester, '02:29');
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  final shortCardLayouts = <(String, Widget Function(Video))>[
+    (
+      'phone',
+      (video) => VideoListItem(video: video, layout: VideoCardLayout.flowFeed)
+    ),
+    ('TV', (video) => TvVideoItem(video: video, autoFocus: false)),
+  ];
+
+  for (final (name, card) in shortCardLayouts) {
+    testWidgets('$name Shorts previews use exact duration badges',
+        (tester) async {
+      final previous = service;
+      final api = _ShortDurationService();
+      service = api;
+      addTearDown(() {
+        service = previous;
+        api.httpClient.close();
+      });
+
+      // A normal minute-long video still uses its listing duration.
+      const minute = Video(videoId: 'shorttime01', lengthSeconds: 60);
+      await show(tester, card(minute));
+      expectThumbnailDuration(tester, '01:00');
+      expect(api.requests, isEmpty);
+
+      await show(tester, ShortsPreviewScope(child: card(minute)));
+      expect(find.text('01:00'), findsNothing);
+      api.requests[minute.videoId]!.complete(32);
+      await tester.pumpAndSettle();
+      expectThumbnailDuration(tester, '00:32');
+
+      const omitted = Video(videoId: 'shorttime02');
+      await show(tester, ShortsPreviewScope(child: card(omitted)));
+      api.requests[omitted.videoId]!.complete(78);
+      await tester.pumpAndSettle();
+      expectThumbnailDuration(tester, '01:18');
+
+      const unknown = Video(videoId: 'shorttime03', lengthSeconds: 0);
+      await show(tester, ShortsPreviewScope(child: card(unknown)));
+      api.requests[unknown.videoId]!.complete(null);
+      await tester.pumpAndSettle();
+      expect(find.text('00:00'), findsNothing);
+      expect(find.text('01:18'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   final layouts = <(String, Widget Function(Video))>[
     ('compact row', (video) => CompactVideo(video: video)),

@@ -14,9 +14,11 @@ String videoLeftHoldLabel(AppLocalizations locals, VideoLeftHold action) =>
     };
 
 class VideoLeftHoldSettingsScreen extends StatelessWidget {
-  const VideoLeftHoldSettingsScreen({super.key, this.focusNode});
+  const VideoLeftHoldSettingsScreen(
+      {super.key, this.focusNode, this.rewindAudioFocusNode});
 
   final FocusNode? focusNode;
+  final FocusNode? rewindAudioFocusNode;
 
   static Future<void> open(BuildContext context) =>
       Navigator.of(context).push<void>(MaterialPageRoute(
@@ -28,6 +30,8 @@ class VideoLeftHoldSettingsScreen extends StatelessWidget {
     final locals = AppLocalizations.of(context)!;
     final selected =
         context.select((SettingsCubit cubit) => cubit.state.videoLeftHold);
+    final rewindAudio =
+        context.select((SettingsCubit cubit) => cubit.state.videoRewindAudio);
     final cubit = context.read<SettingsCubit>();
     return Scaffold(
       appBar: AppBar(title: Text(locals.videoLeftHold)),
@@ -57,6 +61,14 @@ class VideoLeftHoldSettingsScreen extends StatelessWidget {
                   }
                 },
               ),
+            const Divider(),
+            SwitchListTile.adaptive(
+              key: const ValueKey('video-rewind-audio'),
+              focusNode: rewindAudioFocusNode,
+              title: Text(locals.videoRewindAudio),
+              value: rewindAudio,
+              onChanged: cubit.setVideoRewindAudio,
+            ),
           ],
         ),
       ),

@@ -1623,6 +1623,7 @@
   },
   "videoLeftHoldFastForward": "Fast-forward 2×",
   "videoLeftHoldOff": "Off",
+  "videoRewindAudio": "Play audio while rewinding",
   "transcript": "Transcript",
   "@transcript": {
     "description": "Title and tooltip for the video transcript"

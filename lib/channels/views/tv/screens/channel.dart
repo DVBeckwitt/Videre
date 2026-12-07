@@ -17,6 +17,7 @@ import 'package:clipious/utils/views/components/channel_avatar.dart';
 import 'package:clipious/utils/views/tv/components/tv_expandable_text.dart';
 import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart';
 import 'package:clipious/videos/views/components/community_browse.dart';
+import 'package:clipious/videos/views/components/video_preview_duration.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
@@ -228,24 +229,27 @@ class TvChannelScreen extends StatelessWidget {
                                                 ),
                                               )
                                             : const SizedBox.shrink(),
-                                        TvHorizontalVideoList(
-                                            publicRecordingSource: true,
-                                            onItemFocus: (video, index,
-                                                    focus) =>
-                                                tvCubit.scrollTo(
-                                                    tvCubit.shortTitle, focus),
-                                            paginatedVideoList: ContinuationList<
-                                                Video>((continuation) => service
-                                                    .getChannelShorts(
-                                                        channel.channel
-                                                                ?.authorId ??
-                                                            '',
-                                                        continuation)
-                                                    .then((value) {
-                                                  tvCubit.setHasShorts(
-                                                      value.videos.isNotEmpty);
-                                                  return value;
-                                                }))),
+                                        ShortsPreviewScope(
+                                          child: TvHorizontalVideoList(
+                                              publicRecordingSource: true,
+                                              onItemFocus:
+                                                  (video, index, focus) =>
+                                                      tvCubit.scrollTo(
+                                                          tvCubit.shortTitle,
+                                                          focus),
+                                              paginatedVideoList: ContinuationList<
+                                                  Video>((continuation) => service
+                                                      .getChannelShorts(
+                                                          channel.channel
+                                                                  ?.authorId ??
+                                                              '',
+                                                          continuation)
+                                                      .then((value) {
+                                                    tvCubit.setHasShorts(value
+                                                        .videos.isNotEmpty);
+                                                    return value;
+                                                  }))),
+                                        ),
                                         tv.hasStreams
                                             ? Padding(
                                                 key: tvCubit.streamTitle,

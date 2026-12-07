@@ -596,6 +596,7 @@ class BetterPlayerController {
           overriddenDuration: _betterPlayerDataSource!.overriddenDuration,
           formatHint: _getVideoFormat(_betterPlayerDataSource!.videoFormat),
           inlineDashManifest: betterPlayerDataSource.inlineDashManifest,
+          liveStream: betterPlayerDataSource.liveStream == true,
           initialPosition: nativeInitialPosition,
           initialDashHeight: androidNetworkVod ? initialDashHeight : null,
           retryDashTrack: retryDashTrack,
@@ -858,6 +859,15 @@ class BetterPlayerController {
       ),
     );
   }
+
+  Future<bool> startReversePlayback(double rate,
+          {required bool playAudio}) async =>
+      await videoPlayerController?.startReversePlayback(rate,
+          playAudio: playAudio) ??
+      false;
+
+  Future<Duration?> stopReversePlayback({required bool resume}) async =>
+      videoPlayerController?.stopReversePlayback(resume: resume);
 
   /// Sets audio pitch independently of speed. A factor of 1.0 is unchanged.
   /// Independent pitch is supported by the Android player.

@@ -197,11 +197,13 @@ void main() {
   late List<double> videoSpeedCalls;
   late List<String> videoSources;
   late List<int> videoSeeks;
-  late List<bool> videoSeekPreviews;
   late int nativeVideoPosition;
   late bool nativeVideoPlaying;
   late int videoPlayCalls;
-  Completer<void>? nextVideoSeek;
+  late List<({double rate, bool audio})> reverseStarts;
+  late List<bool> reverseStops;
+  late bool nativeReverseReady;
+  Completer<void>? nextReverseStart;
 
   setUp(() async {
     db = await SembastSqfDb.createInMemory();
@@ -224,11 +226,13 @@ void main() {
     videoSpeedCalls = [];
     videoSources = [];
     videoSeeks = [];
-    videoSeekPreviews = [];
     nativeVideoPosition = 0;
     nativeVideoPlaying = false;
     videoPlayCalls = 0;
-    nextVideoSeek = null;
+    reverseStarts = [];
+    reverseStops = [];
+    nativeReverseReady = true;
+    nextReverseStart = null;
     messenger.setMockMessageHandler(
         wakelockChannel,
         (_) async =>
@@ -242,13 +246,25 @@ void main() {
         videoPlayCalls++;
       }
       if (call.method == 'pause') nativeVideoPlaying = false;
+      if (call.method == 'startReversePlayback') {
+        reverseStarts.add((
+          rate: call.arguments['rate'] as double,
+          audio: call.arguments['playAudio'] as bool,
+        ));
+        if (!nativeReverseReady) return false;
+        nativeVideoPlaying = false;
+        await nextReverseStart?.future;
+        return true;
+      }
+      if (call.method == 'stopReversePlayback') {
+        final resume = call.arguments['resume'] as bool;
+        reverseStops.add(resume);
+        nativeVideoPlaying = resume;
+        return nativeVideoPosition;
+      }
       if (call.method == 'seekTo') {
         final location = call.arguments['location'] as int;
         videoSeeks.add(location);
-        videoSeekPreviews.add(call.arguments['previewKeyframe'] == true);
-        final pending = nextVideoSeek;
-        nextVideoSeek = null;
-        await pending?.future;
         nativeVideoPosition = location;
       }
       if (call.method == 'setPitch') {
@@ -442,45 +458,7 @@ void main() {
     }
   });
 
-  testWidgets('holding rewind moves backward, stops at zero, and resumes',
-      (tester) async {
-    final video = (await tester.runAsync(() async {
-      final video = videoCubit();
-      addTearDown(video.close);
-      expect(video.startRewindHold(rate: 4), isNull);
-      await video.playVideo(false);
-      await video.seek(const Duration(milliseconds: 2600));
-      videoSeeks.clear();
-      videoSeekPreviews.clear();
-      return video;
-    }))!;
-    final release = video.startRewindHold(rate: 4);
-    expect(release, isNotNull);
-    await tester.pump();
-    expect(videoSeeks, [1600]);
-    expect(nativeVideoPlaying, isFalse);
-    expect(player.state.isPlaying, isTrue);
-    expect(player.state.position.inMilliseconds, 1600);
-
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(videoSeeks, [1600, 600]);
-    await tester.pump(const Duration(seconds: 1));
-    expect(videoSeeks, [1600, 600, 0]);
-    expect(player.state.position, Duration.zero);
-    expect(nativeVideoPlaying, isFalse);
-
-    release!();
-    await tester.pump();
-    expect(nativeVideoPlaying, isTrue);
-    expect(nativeVideoPosition, 0);
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(videoSeeks, [1600, 600, 0, 0]);
-    expect(videoSeekPreviews, [true, true, true, false]);
-    video.pause();
-    await tester.pump();
-  });
-
-  testWidgets('rewind waits for the pending seek before resuming playback',
+  testWidgets('Android rewind uses the native playhead with sound by default',
       (tester) async {
     final video = (await tester.runAsync(() async {
       final video = videoCubit();
@@ -488,31 +466,62 @@ void main() {
       await video.playVideo(false);
       await video.seek(const Duration(seconds: 10));
       videoSeeks.clear();
-      videoSeekPreviews.clear();
       return video;
     }))!;
-    final pending = nextVideoSeek = Completer<void>();
+    // Start the playback poller on the widget test's clock.
+    video.pause();
+    await tester.pump();
+    video.play();
+    await tester.pump();
+    final forwardPlays = videoPlayCalls;
     final release = video.startRewindHold(rate: 2);
     expect(release, isNotNull);
     await tester.pump();
-    await tester.pump(const Duration(seconds: 1));
-    expect(videoSeeks, [9500]);
-
-    final previousPlayCalls = videoPlayCalls;
+    expect(reverseStarts, [(rate: 2.0, audio: true)]);
+    expect(nativeVideoPlaying, isFalse);
+    nativeVideoPosition = 8300;
+    await tester.pump(const Duration(milliseconds: 350));
+    expect(player.state.position.inMilliseconds, 8300);
+    nativeVideoPosition = 8123;
     release!();
     await tester.pump();
-    expect(videoPlayCalls, previousPlayCalls);
+    expect(reverseStops, [true]);
+    expect(player.state.position.inMilliseconds, 8123);
+    expect(nativeVideoPlaying, isTrue);
+    expect(videoPlayCalls, forwardPlays);
+    expect(videoSeeks, isEmpty);
+    video.pause();
+    await tester.pump();
+  });
+
+  testWidgets('Android cancels a muted rewind even while start is pending',
+      (tester) async {
+    final video = (await tester.runAsync(() async {
+      final video = videoCubit();
+      addTearDown(video.close);
+      await settings.setVideoRewindAudio(false);
+      await video.playVideo(false);
+      await video.seek(const Duration(seconds: 10));
+      videoSeeks.clear();
+      return video;
+    }))!;
+    final pending = nextReverseStart = Completer<void>();
+    final release = video.startRewindHold(rate: 1);
+    expect(release, isNotNull);
+    await tester.pump();
+    expect(reverseStarts, [(rate: 1.0, audio: false)]);
+    video.pause();
+    await tester.pump();
+    expect(reverseStops, [false]);
     pending.complete();
+    release!();
     await tester.pump();
-    expect(videoSeeks, [9500, 7500]);
-    expect(videoSeekPreviews, [true, false]);
-    expect(videoPlayCalls, previousPlayCalls + 1);
-    expect(player.state.position.inMilliseconds, 7500);
-    video.pause();
-    await tester.pump();
+    expect(reverseStops, [false]);
+    expect(videoSeeks, isEmpty);
+    expect(nativeVideoPlaying, isFalse);
   });
 
-  testWidgets('a buffering rewind continues and seeks to the release point',
+  testWidgets('Android leaves forward playback alone if reverse is unavailable',
       (tester) async {
     final video = (await tester.runAsync(() async {
       final video = videoCubit();
@@ -520,65 +529,21 @@ void main() {
       await video.playVideo(false);
       await video.seek(const Duration(seconds: 10));
       videoSeeks.clear();
-      videoSeekPreviews.clear();
       return video;
     }))!;
-    final release = video.startRewindHold(rate: 2);
-    expect(release, isNotNull);
+    nativeReverseReady = false;
+    var ended = 0;
+    final release = video.startRewindHold(rate: 2, onEnded: () => ended++);
     await tester.pump();
-    await messenger.handlePlatformMessage(
-        events.name,
-        const StandardMethodCodec()
-            .encodeSuccessEnvelope({'event': 'bufferingStart'}),
-        (_) {});
-    await tester.pump(const Duration(milliseconds: 500));
-    expect(videoSeeks, [9500]);
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(videoSeeks, [9500, 8000]);
-    await tester.pump(const Duration(milliseconds: 250));
-    expect(videoSeeks, [9500, 8000]);
-
+    expect(ended, 1);
     release!();
     await tester.pump();
-    expect(videoSeeks, [9500, 8000, 7500]);
-    expect(videoSeekPreviews, [true, true, false]);
+    expect(reverseStops, isEmpty);
+    expect(videoSeeks, isEmpty);
     expect(nativeVideoPlaying, isTrue);
-    expect(player.state.position.inMilliseconds, 7500);
     video.pause();
     await tester.pump();
   });
-
-  for (final switchVideo in [false, true]) {
-    test('an interrupted rewind cannot resume, switch=$switchVideo', () async {
-      final video = videoCubit();
-      final pending = Completer<void>();
-      try {
-        await video.playVideo(false);
-        await video.seek(const Duration(seconds: 10));
-        nextVideoSeek = pending;
-        final release = video.startRewindHold(rate: 2);
-        expect(release, isNotNull);
-        await _flush();
-        release!();
-        if (switchVideo) {
-          video.switchVideo(_video('second'));
-          await video.sourceSetup;
-          await _flush();
-          expect(videoSources.last, contains('second'));
-        } else {
-          video.pause();
-        }
-        final previousPlayCalls = videoPlayCalls;
-        pending.complete();
-        await _flush();
-        expect(videoPlayCalls, previousPlayCalls);
-        expect(nativeVideoPlaying, switchVideo);
-      } finally {
-        if (!pending.isCompleted) pending.complete();
-        await video.close();
-      }
-    });
-  }
 
   test('fullscreen uses a safe aspect ratio without decoder dimensions',
       () async {

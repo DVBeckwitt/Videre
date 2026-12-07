@@ -837,20 +837,7 @@ class _RecommendedSongMenu extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
-    Widget section(String title, List<Widget> items) => FocusTraversalGroup(
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-            Padding(
-                padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 12, 4),
-                child: Semantics(
-                    header: true,
-                    child: Text(title,
-                        style: Theme.of(context).textTheme.titleSmall))),
-            ...items,
-          ]),
-        );
-    final song = section(locals.musicLibraryActions, songItems);
-    final feedback = section(locals.localRecommendations, [
+    final feedback = <PopupMenuEntry<Object>>[
       if (recommendation.reason != null)
         PopupMenuItem(
             value: _RecommendationAction.why,
@@ -866,41 +853,216 @@ class _RecommendedSongMenu extends StatelessWidget {
         PopupMenuItem(
             value: _RecommendationAction.snooze,
             child: Text(locals.musicSnoozeDiscovery)),
-    ]);
+    ];
     return Dialog(
-      constraints: const BoxConstraints(maxWidth: 640),
+      constraints: BoxConstraints(
+          maxWidth: 600,
+          maxHeight: MediaQuery.sizeOf(context).height * (isTv ? 0.82 : 0.66)),
       insetPadding: const EdgeInsets.symmetric(horizontal: 16, vertical: 24),
-      child: Padding(
-        padding: const EdgeInsets.all(12),
-        child: LayoutBuilder(builder: (context, bounds) {
-          final minColumnWidth =
-              MediaQuery.textScalerOf(context).scale(16) * 16;
-          return Semantics(
-            role: SemanticsRole.menu,
-            explicitChildNodes: true,
-            label: locals.musicLibraryActions,
-            child: SingleChildScrollView(
-              child: bounds.maxWidth >= minColumnWidth * 2 + 16
-                  ? Row(
-                      crossAxisAlignment: CrossAxisAlignment.start,
-                      children: [
-                          Expanded(child: song),
-                          const SizedBox(width: 16),
-                          Expanded(child: feedback),
-                        ])
-                  : Column(
-                      crossAxisAlignment: CrossAxisAlignment.stretch,
-                      children: [
-                          song,
-                          const Divider(),
-                          feedback,
-                        ]),
-            ),
-          );
-        }),
-      ),
+      clipBehavior: Clip.antiAlias,
+      shape: const RoundedRectangleBorder(
+          borderRadius: BorderRadius.all(Radius.circular(20))),
+      child: LayoutBuilder(builder: (context, bounds) {
+        final minColumnWidth = MediaQuery.textScalerOf(context).scale(16) * 16;
+        final split =
+            feedback.isNotEmpty && bounds.maxWidth >= minColumnWidth * 2 + 28;
+        final song = _MusicActionGroup(
+            title: locals.musicLibraryActions,
+            entries: songItems,
+            pairActions: !split && !isTv);
+        final recommendations = _MusicActionGroup(
+            title: locals.localRecommendations,
+            entries: feedback,
+            pairActions: !split && !isTv);
+        return Semantics(
+          role: SemanticsRole.menu,
+          explicitChildNodes: true,
+          label: locals.musicLibraryActions,
+          child: _MusicActionScroll(
+            key: const ValueKey('music-recommended-song-options'),
+            child: split
+                ? Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Expanded(child: song),
+                    const SizedBox(width: 12),
+                    Expanded(child: recommendations),
+                  ])
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                        song,
+                        if (feedback.isNotEmpty) ...[
+                          const _MusicActionDivider(),
+                          recommendations,
+                        ],
+                      ]),
+          ),
+        );
+      }),
     );
   }
+}
+
+class _MusicActionScroll extends StatefulWidget {
+  final Widget child;
+
+  const _MusicActionScroll({super.key, required this.child});
+
+  @override
+  State<_MusicActionScroll> createState() => _MusicActionScrollState();
+}
+
+class _MusicActionScrollState extends State<_MusicActionScroll> {
+  final _controller = ScrollController();
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => Scrollbar(
+        controller: _controller,
+        thumbVisibility: true,
+        child: SingleChildScrollView(
+          controller: _controller,
+          padding: const EdgeInsets.fromLTRB(8, 6, 8, 8),
+          child: widget.child,
+        ),
+      );
+}
+
+class _MusicActionGroup extends StatelessWidget {
+  final String title;
+  final List<PopupMenuEntry<Object>> entries;
+  final bool pairActions;
+
+  const _MusicActionGroup({
+    required this.title,
+    required this.entries,
+    this.pairActions = true,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    return FocusTraversalGroup(
+      child: LayoutBuilder(builder: (context, constraints) {
+        const gap = 6.0;
+        final minWidth = MediaQuery.textScalerOf(context).scale(16) * 9;
+        final paired =
+            pairActions && constraints.maxWidth >= minWidth * 2 + gap;
+        final cellWidth = (constraints.maxWidth - gap) / 2;
+        final rows = <Widget>[];
+        final cells = <Widget>[];
+        void flushCells() {
+          if (cells.isEmpty) return;
+          rows.add(Wrap(spacing: gap, children: List.of(cells)));
+          cells.clear();
+        }
+
+        for (final entry in entries) {
+          if (entry is PopupMenuDivider) {
+            flushCells();
+            rows.add(const _MusicActionDivider());
+          } else if (paired && entry is PopupMenuItem<Object>) {
+            cells
+                .add(SizedBox(width: cellWidth, child: _musicActionRow(entry)));
+          } else {
+            flushCells();
+            rows.add(_musicActionRow(entry));
+          }
+        }
+        flushCells();
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            Padding(
+              padding: const EdgeInsetsDirectional.fromSTEB(10, 5, 10, 2),
+              child: Semantics(
+                header: true,
+                child: Text(title,
+                    style: theme.textTheme.titleSmall
+                        ?.copyWith(color: theme.colorScheme.primary)),
+              ),
+            ),
+            ...rows,
+          ],
+        );
+      }),
+    );
+  }
+}
+
+class _MusicActionDivider extends StatelessWidget {
+  const _MusicActionDivider();
+
+  @override
+  Widget build(BuildContext context) => const Divider(
+        height: 9,
+        indent: 8,
+        endIndent: 8,
+      );
+}
+
+PopupMenuEntry<T> _musicActionRow<T>(PopupMenuEntry<T> entry) {
+  if (entry is PopupMenuDivider) return const PopupMenuDivider(height: 8);
+  if (entry is! PopupMenuItem<T>) return entry;
+  final icon = switch (entry.value) {
+    _LibraryAction.play => Icons.play_arrow_rounded,
+    _LibraryAction.selectSong => Icons.check_box_outline_blank,
+    _LibraryAction.startMix => Icons.shuffle_rounded,
+    _LibraryAction.radio => Icons.radio_outlined,
+    _LibraryAction.preview => Icons.headphones_outlined,
+    _LibraryAction.playNext => Icons.playlist_play,
+    _LibraryAction.enqueue => Icons.queue_music,
+    _LibraryAction.request => Icons.queue_outlined,
+    _LibraryAction.saveBookmark => Icons.bookmark_add_outlined,
+    _LibraryAction.removeBookmark => Icons.bookmark_remove_outlined,
+    _LibraryAction.like => Icons.favorite_border,
+    _LibraryAction.unlike => Icons.favorite,
+    _LibraryAction.save || _PlayingSongAction.saveDevice => Icons.playlist_add,
+    _LibraryAction.managePlaylists ||
+    _PlayingSongAction.manageDevicePlaylists =>
+      Icons.playlist_add_check,
+    _LibraryAction.removeFromPlaylist => Icons.playlist_remove,
+    _LibraryAction.hideInPlaylist => Icons.visibility_off_outlined,
+    _LibraryAction.replacePlaylistEntry => Icons.swap_horiz_rounded,
+    _LibraryAction.download => Icons.download_outlined,
+    _PlayingSongAction.passageBookmarks => Icons.bookmarks_outlined,
+    _PlayingSongAction.localVideo => Icons.video_library_outlined,
+    _LibraryAction.shareLink => Icons.link,
+    _LibraryAction.shareFile ||
+    _PlayingSongAction.shareFile =>
+      Icons.share_outlined,
+    _LibraryAction.timeline => Icons.history,
+    _LibraryAction.refreshMetadata => Icons.refresh,
+    _LibraryAction.editSavedTitle ||
+    _PlayingSongAction.rename =>
+      Icons.edit_outlined,
+    _OpenPlayingArtist() => Icons.person_outline,
+    _RecommendationAction.more => Icons.thumb_up_outlined,
+    _RecommendationAction.less => Icons.thumb_down_outlined,
+    _RecommendationAction.block => Icons.person_off_outlined,
+    _RecommendationAction.snooze => Icons.snooze_outlined,
+    _ => Icons.info_outline,
+  };
+  return PopupMenuItem<T>(
+    key: entry.key,
+    value: entry.value,
+    enabled: entry.enabled,
+    onTap: entry.onTap,
+    height: entry.height,
+    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+    child: Builder(builder: (context) {
+      final colors = Theme.of(context).colorScheme;
+      return Row(children: [
+        Icon(icon, size: 19, color: colors.onSurfaceVariant),
+        const SizedBox(width: 9),
+        Expanded(child: entry.child ?? const SizedBox.shrink()),
+      ]);
+    }),
+  );
 }
 
 class MusicLibraryActions extends StatefulWidget {
@@ -1824,47 +1986,6 @@ class MusicLibraryActions extends StatefulWidget {
         _ => 2,
       };
 
-  static PopupMenuEntry<Object> _playingSongRow(PopupMenuEntry<Object> entry) {
-    if (entry is! PopupMenuItem<Object>) return entry;
-    final icon = switch (entry.value) {
-      _LibraryAction.startMix => Icons.shuffle_rounded,
-      _LibraryAction.radio => Icons.radio_outlined,
-      _LibraryAction.playNext => Icons.playlist_play,
-      _LibraryAction.enqueue => Icons.queue_music,
-      _LibraryAction.saveBookmark => Icons.bookmark_add_outlined,
-      _LibraryAction.removeBookmark => Icons.bookmark_remove_outlined,
-      _LibraryAction.save ||
-      _PlayingSongAction.saveDevice =>
-        Icons.playlist_add,
-      _LibraryAction.managePlaylists ||
-      _PlayingSongAction.manageDevicePlaylists =>
-        Icons.library_music_outlined,
-      _LibraryAction.removeFromPlaylist => Icons.playlist_remove,
-      _LibraryAction.download => Icons.download_outlined,
-      _PlayingSongAction.passageBookmarks => Icons.bookmarks_outlined,
-      _PlayingSongAction.localVideo => Icons.video_library_outlined,
-      _LibraryAction.shareLink => Icons.link,
-      _LibraryAction.shareFile ||
-      _PlayingSongAction.shareFile =>
-        Icons.share_outlined,
-      _LibraryAction.timeline => Icons.history,
-      _LibraryAction.refreshMetadata => Icons.refresh,
-      _LibraryAction.editSavedTitle || _PlayingSongAction.rename => Icons.edit,
-      _OpenPlayingArtist() => Icons.person_outline,
-      _ => Icons.info_outline,
-    };
-    return PopupMenuItem<Object>(
-      key: entry.key,
-      value: entry.value,
-      enabled: entry.enabled,
-      child: Row(children: [
-        Icon(icon, size: 22),
-        const SizedBox(width: 14),
-        Expanded(child: entry.child ?? const SizedBox.shrink()),
-      ]),
-    );
-  }
-
   static Future<Object?> _showPlayingSongOptions(
     BuildContext context,
     List<PopupMenuEntry<Object>> entries, {
@@ -1881,23 +2002,13 @@ class MusicLibraryActions extends StatefulWidget {
       locals.musicLibrary,
       locals.musicLibraryActions,
     ];
-    final rows = <PopupMenuEntry<Object>>[];
+    final groups = <(String, List<PopupMenuEntry<Object>>)>[];
     for (var i = 0; i < headings.length; i++) {
-      final section = entries.where((entry) =>
-          entry is! PopupMenuDivider && _playingSongGroup(entry) == i);
-      if (section.isEmpty) continue;
-      if (rows.isNotEmpty) rows.add(const PopupMenuDivider());
-      rows.add(PopupMenuItem<Object>(
-        enabled: false,
-        height: 32,
-        child: Semantics(
-          header: true,
-          child: Text(headings[i],
-              style:
-                  theme.textTheme.labelLarge?.copyWith(color: colors.primary)),
-        ),
-      ));
-      rows.addAll(section.map(_playingSongRow));
+      final section = entries
+          .where((entry) =>
+              entry is! PopupMenuDivider && _playingSongGroup(entry) == i)
+          .toList();
+      if (section.isNotEmpty) groups.add((headings[i], section));
     }
     final header = Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1909,15 +2020,15 @@ class MusicLibraryActions extends StatefulWidget {
               key: const ValueKey('music-player-song-options-title'),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.titleLarge
+              style: theme.textTheme.titleMedium
                   ?.copyWith(color: colors.onSurface)),
         ),
         if (artist.trim().isNotEmpty) ...[
-          const SizedBox(height: 4),
+          const SizedBox(height: 2),
           Text(artist,
               maxLines: 1,
               overflow: TextOverflow.ellipsis,
-              style: theme.textTheme.bodyMedium
+              style: theme.textTheme.bodySmall
                   ?.copyWith(color: colors.onSurfaceVariant)),
         ],
       ],
@@ -1937,8 +2048,20 @@ class MusicLibraryActions extends StatefulWidget {
                 );
               }),
             ),
-            const PopupMenuDivider(),
-            ...rows,
+            for (final (heading, items) in groups) ...[
+              const PopupMenuDivider(height: 8),
+              PopupMenuItem<Object>(
+                enabled: false,
+                height: 30,
+                child: Semantics(
+                  header: true,
+                  child: Text(heading,
+                      style: theme.textTheme.labelLarge
+                          ?.copyWith(color: colors.primary)),
+                ),
+              ),
+              ...items.map(_musicActionRow),
+            ],
           ],
           constraints: const BoxConstraints(minWidth: 280, maxWidth: 400));
     }
@@ -1956,22 +2079,23 @@ class MusicLibraryActions extends StatefulWidget {
               heightFactor: 1,
               child: ConstrainedBox(
                 constraints: BoxConstraints(
-                    maxWidth: 520, maxHeight: constraints.maxHeight * 0.86),
+                    maxWidth: 520, maxHeight: constraints.maxHeight * 0.66),
                 child: Semantics(
                   role: SemanticsRole.menu,
                   explicitChildNodes: true,
                   label: locals.musicSongActions,
-                  child: SingleChildScrollView(
+                  child: _MusicActionScroll(
                     key: const ValueKey('music-player-song-options'),
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
                         Padding(
-                            padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+                            padding: const EdgeInsets.fromLTRB(10, 0, 10, 5),
                             child: header),
-                        const Divider(height: 1),
-                        ...rows,
-                        const SizedBox(height: 12),
+                        for (final (heading, items) in groups) ...[
+                          const _MusicActionDivider(),
+                          _MusicActionGroup(title: heading, entries: items),
+                        ],
                       ],
                     ),
                   ),
@@ -1997,11 +2121,25 @@ class MusicLibraryActions extends StatefulWidget {
         : overlay.size.center(Offset.zero);
     return showMenu<T>(
         context: context,
-        constraints: constraints,
+        constraints: constraints ?? _songMenuConstraints(context),
+        shape: _songMenuShape,
+        menuPadding: _songMenuPadding,
+        clipBehavior: Clip.antiAlias,
         position: RelativeRect.fromRect(
             Rect.fromCenter(center: center, width: 0, height: 0),
             Offset.zero & overlay.size),
         items: items);
+  }
+
+  static const _songMenuShape = RoundedRectangleBorder(
+      borderRadius: BorderRadius.all(Radius.circular(16)));
+  static const _songMenuPadding = EdgeInsets.symmetric(vertical: 4);
+
+  static BoxConstraints? _songMenuConstraints(BuildContext context) {
+    final size = MediaQuery.sizeOf(context);
+    if (isTv || size.width >= 600) return null;
+    return BoxConstraints(
+        minWidth: 168, maxWidth: 204, maxHeight: size.height * 0.7);
   }
 
   static Future<void> showSongMenu(BuildContext context, Video video,
@@ -2055,7 +2193,7 @@ class MusicLibraryActions extends StatefulWidget {
               source: ringtone, value: _LibraryAction.setRingtone),
       ];
       final action = await (recommendation == null
-          ? _showSongPopup(context, items)
+          ? _showSongPopup(context, items.map(_musicActionRow).toList())
           : showDialog<Enum>(
               context: context,
               useRootNavigator: false,
@@ -2572,6 +2710,10 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
       return PopupMenuButton<_LibraryAction>(
         tooltip: locals.musicLibraryActions,
         style: widget.iconStyle,
+        constraints: MusicLibraryActions._songMenuConstraints(context),
+        shape: MusicLibraryActions._songMenuShape,
+        menuPadding: MusicLibraryActions._songMenuPadding,
+        clipBehavior: Clip.antiAlias,
         enabled: enabled,
         onCanceled: _clearMenu,
         onSelected: _act,
@@ -2607,7 +2749,7 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
                       return widget.inPlayer
                           ? PlayerModalBackHandler(child: child)
                           : child;
-                    })),
+                    })).map(_musicActionRow),
             if (ringtone != null)
               MusicRingtoneMenuItem(
                   source: ringtone, value: _LibraryAction.setRingtone),

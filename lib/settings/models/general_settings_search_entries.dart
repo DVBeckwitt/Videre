@@ -56,6 +56,15 @@ List<SettingsSearchEntry> generalSettingsSearchEntries(
         destination: (_, focusNode) =>
             VideoLeftHoldSettingsScreen(focusNode: focusNode),
       ),
+    if (!television)
+      SettingsSearchEntry(
+        id: 'video-rewind-audio',
+        title: locals.videoRewindAudio,
+        category: locals.videoPlayer,
+        keywords: [locals.videoLeftHold, locals.seeking],
+        destination: (_, focusNode) =>
+            VideoLeftHoldSettingsScreen(rewindAudioFocusNode: focusNode),
+      ),
     SettingsSearchEntry(
       id: 'instances',
       title: locals.instances,

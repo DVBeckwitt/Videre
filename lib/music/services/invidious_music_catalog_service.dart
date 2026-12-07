@@ -757,23 +757,38 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
 
       await check();
-      final search =
-          await api.searchMusic(query, SearchType.video, server, check);
+      final rows = await api.searchMusicPage(query, SearchType.video, 1,
+          server: server, beforeRequest: check);
       await check();
       final candidates = <String>[];
+      final filters = db.getAllFilters();
       final seen = <String>{
         if (skipSavedSongs)
           for (final entry
               in MusicLibraryService.forProfile(db, server.profileId).entries)
             if (entry.kind == MusicLibraryKind.song) entry.id,
       };
-      for (final video in search.videos) {
-        if (!video.filtered &&
-            _videoId.hasMatch(video.videoId) &&
-            seen.add(video.videoId)) {
-          candidates.add(video.videoId);
-          if (candidates.length == candidateLimit) break;
+      for (final row in rows) {
+        if (row is! Map<String, Object?> || row['type'] != 'video') continue;
+        final id = row['videoId'];
+        if (id is! String || !_videoId.hasMatch(id) || seen.contains(id)) {
+          continue;
         }
+        final Video video;
+        try {
+          video = Video.fromJson(row);
+        } on TypeError {
+          continue;
+        } on FormatException {
+          continue;
+        }
+        if (video.title == privateVideoString ||
+            filters.any((filter) => filter.filterVideo(video))) {
+          continue;
+        }
+        seen.add(id);
+        candidates.add(id);
+        if (candidates.length == candidateLimit) break;
       }
       return _inspectDiscoverySongs(api, server, candidates, check, isCurrent,
           onInstanceFailure: onInstanceFailure, knownPublic: true);

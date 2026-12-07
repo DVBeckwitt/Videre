@@ -502,6 +502,128 @@ void main() {
       expect(paths, hasLength(5));
     });
 
+    test(
+        'Shorts preview requests only duration metadata and caches it by session',
+        () async {
+      const id = 'short00000A';
+      final requests = <Uri>[];
+      final client = MockClient((request) async {
+        requests.add(request.url);
+        return http.Response('{"videoId":"$id","lengthSeconds":37}', 200);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+
+      expect(await api.getShortPreviewDuration(id), 37);
+      expect(await api.getShortPreviewDuration(id), 37);
+      expect(requests.single.path, '/api/v1/videos/$id');
+      expect(
+          requests.single.queryParameters['fields'], 'videoId,lengthSeconds');
+
+      api.clearSessionCaches();
+      expect(await api.getShortPreviewDuration(id), 37);
+      expect(requests, hasLength(2));
+    });
+
+    test('Shorts previews ignore mismatched, missing and failed details',
+        () async {
+      const id = 'short00000A';
+      final replies = [
+        http.Response('{"videoId":"short00000B","lengthSeconds":10}', 200),
+        http.Response('{"videoId":"$id"}', 200),
+        http.Response('{"videoId":"$id","lengthSeconds":0}', 200),
+        http.Response('{"error":"Unavailable"}', 503),
+        http.Response('{"videoId":"$id","lengthSeconds":60}', 200,
+            headers: {'cache-control': 'no-store'}),
+        http.Response('{"videoId":"$id","lengthSeconds":51}', 200),
+      ];
+      var calls = 0;
+      final client = MockClient((_) async => replies[calls++]);
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+
+      expect(await api.getShortPreviewDuration('../invalid'), isNull);
+      expect(
+          await api.getShortPreviewDuration(id,
+              expectedServer: const Server(url: 'https://other.example')),
+          isNull);
+      expect(calls, 0);
+      for (var index = 0; index < 4; index++) {
+        expect(await api.getShortPreviewDuration(id), isNull);
+      }
+      expect(await api.getShortPreviewDuration(id), 60);
+      expect(await api.getShortPreviewDuration(id), 51);
+      expect(await api.getShortPreviewDuration(id), 51);
+      expect(calls, replies.length);
+    });
+
+    test('a Shorts preview response is discarded after session retirement',
+        () async {
+      const id = 'short00000A';
+      final started = Completer<void>();
+      final stale = Completer<http.Response>();
+      var calls = 0;
+      final client = MockClient((_) async {
+        if (++calls == 1) {
+          started.complete();
+          return stale.future;
+        }
+        return http.Response('{"videoId":"$id","lengthSeconds":42}', 200);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      final waiting = api.getShortPreviewDuration(id);
+      await started.future;
+      api.clearSessionCaches();
+      stale
+          .complete(http.Response('{"videoId":"$id","lengthSeconds":14}', 200));
+
+      expect(await waiting, isNull);
+      expect(await api.getShortPreviewDuration(id), 42);
+      expect(calls, 2);
+    });
+
+    test('Shorts preview lookups limit parallel requests and skip stale cards',
+        () async {
+      final ids = [for (var i = 0; i < 5; i++) 'short00000$i'];
+      final firstWave = Completer<void>();
+      final secondWave = Completer<void>();
+      final waiting = <String, Completer<http.Response>>{};
+      final cancelled = <String>{};
+      final client = MockClient((request) {
+        final id = request.url.pathSegments.last;
+        final response = waiting.putIfAbsent(id, Completer<http.Response>.new);
+        if (waiting.length == 3) firstWave.complete();
+        if (waiting.length == 4) secondWave.complete();
+        return response.future;
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      final lookups = [
+        for (final id in ids)
+          api.getShortPreviewDuration(id,
+              isCurrent: () => !cancelled.contains(id)),
+      ];
+      await firstWave.future;
+      expect(waiting, hasLength(3));
+      cancelled.add(ids.firstWhere((id) => !waiting.containsKey(id)));
+      final first = waiting.keys.first;
+      waiting[first]!.complete(
+          http.Response('{"videoId":"$first","lengthSeconds":27}', 200));
+      await secondWave.future;
+
+      for (final MapEntry(:key, :value) in waiting.entries) {
+        if (!value.isCompleted) {
+          value.complete(
+              http.Response('{"videoId":"$key","lengthSeconds":27}', 200));
+        }
+      }
+      expect(await Future.wait(lookups), [
+        for (final id in ids) cancelled.contains(id) ? null : 27,
+      ]);
+      expect(waiting, hasLength(4));
+    });
+
     test('search and suggestions encode query text exactly once', () async {
       const query = 'C++ & 50% #music / caf\u00e9';
       final client = MockClient((request) async {

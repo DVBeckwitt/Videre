@@ -162,19 +162,23 @@ class _CommunityMusicArtworkState extends State<CommunityMusicArtwork>
             visible &&
             _foreground &&
             music != null;
-        final request = (
+        final coverIdentity = (
           owner,
           profile,
           id,
           session,
           consent,
+          network,
+          _cache,
+          _cacheRevision
+        );
+        final request = (
+          coverIdentity,
           lookup,
           music?.title,
           music?.artist,
           music?.album,
-          duration,
-          network,
-          _cacheRevision
+          duration
         );
         if (request != _request || _cover == null) {
           _request = request;
@@ -204,7 +208,9 @@ class _CommunityMusicArtworkState extends State<CommunityMusicArtwork>
               : _cache.read(profile, id, isCurrent: current);
         }
         return FutureBuilder<File?>(
-          key: ValueKey(request),
+          // A menu or lifecycle transition changes lookup permission. Keep a
+          // decoded cover visible while the same song's cache is being read.
+          key: ValueKey(coverIdentity),
           future: _cover,
           builder: (context, snapshot) {
             final cover = snapshot.data;

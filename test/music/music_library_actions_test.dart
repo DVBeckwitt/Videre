@@ -2439,6 +2439,33 @@ void main() {
     expect(find.text('Remove saved song'), findsNWidgets(2));
   });
 
+  testWidgets('phone song popup stays compact and scrolls to lower actions',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 640);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+
+    await show(tester, body: const MusicLibraryActions(videos: [first]));
+    await tester.tap(find.byTooltip('Music actions'));
+    await tester.pumpAndSettle();
+
+    final play = find.byKey(const ValueKey('music-song-play'));
+    final popup =
+        find.ancestor(of: play, matching: find.byType(SingleChildScrollView));
+    expect(tester.getSize(popup).width, lessThanOrEqualTo(204));
+    expect(tester.getSize(popup).height, lessThanOrEqualTo(448));
+    expect(tester.getSize(play).height, greaterThanOrEqualTo(48));
+
+    final download = find.text('Download audio');
+    await tester.ensureVisible(download);
+    await tester.pumpAndSettle();
+    expect(download.hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(download, findsNothing);
+  });
+
   for (final initiallySaved in [false, true]) {
     testWidgets(
         'open song menu preserves its displayed action when saved state changes '

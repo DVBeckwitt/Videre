@@ -27,6 +27,7 @@ class _Cache extends MusicCommunityCoverCache {
   final requests =
       <({String id, bool Function() current, Completer<File?> done})>[];
   final reads = <String>[];
+  Completer<File?>? pendingRead;
   @override
   final ValueNotifier<(String, String?)?> invalidated = ValueNotifier(null);
   @override
@@ -36,7 +37,7 @@ class _Cache extends MusicCommunityCoverCache {
   Future<File?> read(String profile, String videoId,
       {required bool Function() isCurrent}) async {
     reads.add(videoId);
-    return null;
+    return pendingRead?.future;
   }
 
   @override
@@ -174,6 +175,85 @@ void main() {
         in cache.requests.where((request) => !request.done.isCompleted)) {
       request.done.complete(null);
     }
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Now Playing keeps its decoded cover while a song menu opens',
+      (tester) async {
+    final app = _App();
+    final cache = _Cache()..pendingRead = Completer<File?>();
+    late File cover;
+    await tester.runAsync(() async {
+      db = await SembastSqfDb.createInMemory();
+      await setCommunityCoverArtEnabled(true);
+      final directory =
+          await Directory.systemTemp.createTemp('videre-player-cover-');
+      addTearDown(() => directory.delete(recursive: true));
+      cover = await File('${directory.path}/cover.png').writeAsBytes(base64Decode(
+          'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+ip1sAAAAASUVORK5CYII='));
+    });
+    addTearDown(db.close);
+    addTearDown(app.close);
+    final binding = tester.binding;
+    final previous = binding.lifecycleState;
+    addTearDown(() => binding
+        .handleAppLifecycleStateChanged(previous ?? AppLifecycleState.resumed));
+    binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+
+    const id = 'abcdefghijk';
+    await tester.pumpWidget(BlocProvider<AppCubit>.value(
+      value: app,
+      child: MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: CommunityMusicArtwork(
+              videoId: id,
+              allowLookup: true,
+              music: const MusicMetadata(title: 'Song', artist: 'Artist'),
+              cache: cache,
+              fallback: const Text('Stock cover'),
+            ),
+          ),
+        ),
+      ),
+    ));
+    final artwork = find.byType(CommunityMusicArtwork);
+    final paintedCover = find.descendant(
+        of: artwork,
+        matching: find.byWidgetPredicate(
+            (widget) => widget is RawImage && widget.image != null));
+    final first = cache.requests.single;
+    first.done.complete(cover);
+    await tester.runAsync(() async {
+      final stopwatch = Stopwatch()..start();
+      while (paintedCover.evaluate().isEmpty &&
+          stopwatch.elapsed < const Duration(seconds: 5)) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump();
+      }
+    });
+    expect(paintedCover, findsOneWidget);
+
+    final context = tester.element(artwork);
+    final navigator = Navigator.of(context);
+    unawaited(showModalBottomSheet<void>(
+        context: context,
+        sheetAnimationStyle: AnimationStyle.noAnimation,
+        builder: (_) => const Text('Song actions')));
+    await tester.pump();
+    expect(cache.reads, [id]);
+    expect(first.current(), isFalse);
+    expect(paintedCover, findsOneWidget);
+    expect(find.text('Stock cover'), findsNothing);
+
+    navigator.pop();
+    await tester.pump();
+    expect(cache.requests, hasLength(2));
+    expect(cache.requests.last.current(), isTrue);
+    expect(paintedCover, findsOneWidget);
+    expect(find.text('Stock cover'), findsNothing);
+    cache.pendingRead!.complete(null);
+    cache.requests.last.done.complete(cover);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

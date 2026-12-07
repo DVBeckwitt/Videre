@@ -107,6 +107,16 @@ abstract class VideoPlayerPlatform {
     throw UnimplementedError('pause() has not been implemented.');
   }
 
+  /// Starts continuous reverse playback when the platform has frame history.
+  Future<bool> startReversePlayback(int? textureId, double rate,
+          {required bool playAudio}) async =>
+      false;
+
+  /// Stops reverse playback and returns the settled playhead, if it started.
+  Future<Duration?> stopReversePlayback(int? textureId,
+          {required bool resume}) async =>
+      null;
+
   /// Sets the volume to a range between 0.0 and 1.0.
   Future<void> setVolume(int? textureId, double volume) {
     throw UnimplementedError('setVolume() has not been implemented.');
@@ -135,10 +145,6 @@ abstract class VideoPlayerPlatform {
   Future<void> seekTo(int? textureId, Duration? position) {
     throw UnimplementedError('seekTo() has not been implemented.');
   }
-
-  /// Seeks to a decoder-friendly preview frame when the platform supports it.
-  Future<void> seekToPreviewFrame(int? textureId, Duration position) =>
-      seekTo(textureId, position);
 
   /// Gets the video position as [Duration] from the start.
   Future<Duration> getPosition(int? textureId) {
@@ -227,6 +233,7 @@ class DataSource {
     this.retryDashTrackFromLoadId,
     this.fastDashStartupFallback = false,
     this.videoOnly = false,
+    this.liveStream = false,
     this.loadId,
     this.asset,
     this.package,
@@ -263,6 +270,7 @@ class DataSource {
   /// Suppress native audio tracks and media-session ownership for a visual
   /// accompaniment whose transport and audio are owned by another player.
   final bool videoOnly;
+  final bool liveStream;
 
   /// The URI to the video file.
   ///

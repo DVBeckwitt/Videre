@@ -415,6 +415,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   double _playbackSpeed = 1;
   VoidCallback? _endSpeedBoost;
   VoidCallback? _cancelRewindHold;
+  bool _nativeRewindActive = false;
   int _playbackPitchSemitones = 0;
   String? _qualityVideoId;
   int? _videoQuality;
@@ -1574,8 +1575,13 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             !_playbackInitialized ||
             _waitingForInitialSeek ||
             _terminalErrorSent ||
-            _backendRecoveryPending ||
-            _cancelRewindHold != null) {
+            _backendRecoveryPending) {
+          return;
+        }
+        if (_cancelRewindHold != null) {
+          if (_nativeRewindActive && position != player.state.position) {
+            player.reportVideoRewindPosition(position);
+          }
           return;
         }
         final value = native.value;
@@ -2795,14 +2801,16 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     videoController?.setVolume(soundOn ? 1 : 0);
   }
 
-  /// Steps backward while held, then continues at the last requested position.
+  /// Plays backward while held, then continues from the displayed position.
   VoidCallback? startRewindHold({required double rate, VoidCallback? onEnded}) {
     final controller = videoController;
     final decoder = controller?.videoPlayerController;
     final generation = _playbackGeneration;
     final sourceIndex = _playbackSourceIndex;
     final start = position();
-    if (controller == null ||
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        controller == null ||
         decoder == null ||
         !_playbackInitialized ||
         !_isCurrentAttempt(generation, sourceIndex) ||
@@ -2818,121 +2826,65 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         (decoder.value.duration ?? Duration.zero) <= Duration.zero ||
         start <= Duration.zero ||
         !rate.isFinite ||
-        rate <= 0 ||
+        rate < 1 ||
         rate > 4) {
       return null;
     }
 
-    const interval = Duration(milliseconds: 250);
+    return _startNativeRewindHold(controller, rate, onEnded);
+  }
+
+  VoidCallback _startNativeRewindHold(
+      BetterPlayerController controller, double rate, VoidCallback? onEnded) {
+    final generation = _playbackGeneration;
     final seekRevision = _seekRevision;
-    var operation = Future<void>.value();
-    Timer? timer;
-    var seeking = false;
-    var released = false;
-    var elapsedTicks = 0;
-    var requestedTick = 0;
     late final VoidCallback cancel;
     bool ownsHold() => identical(_cancelRewindHold, cancel);
-    bool sourceIsCurrent() =>
-        _isCurrentAttempt(generation, sourceIndex) &&
-        !player.state.isAudio &&
-        !_terminalErrorSent &&
-        !_backendRecoveryPending &&
-        identical(videoController, controller) &&
-        identical(controller.videoPlayerController, decoder);
 
-    late final Future<void> Function() resumeAfterSeek;
-
-    void finish({required bool resume}) {
-      if (!ownsHold()) return;
-      timer?.cancel();
-      if (!resume) _cancelRewindHold = null;
-      if (!released) {
-        released = true;
-        if (resume) unawaited(resumeAfterSeek());
-        onEnded?.call();
-      }
-    }
-
-    Future<void> seekStep(Duration target, {required bool preview}) async {
-      try {
-        await decoder.seekTo(target, previewKeyframe: preview);
-        if (!ownsHold() || !sourceIsCurrent()) return;
-        player.reportVideoRewindPosition(target);
-        if (target == Duration.zero) timer?.cancel();
-      } on PlatformException catch (error) {
-        log.fine('Could not rewind video (${error.code})');
-        finish(resume: true);
-      } finally {
-        seeking = false;
-      }
-    }
-
-    Duration targetAt(int ticks) {
-      final target = start - interval * (rate * ticks);
-      return target.isNegative ? Duration.zero : target;
-    }
-
-    resumeAfterSeek = () async {
-      await operation;
-      if (!ownsHold()) return;
-      // Preview seeks can land on earlier keyframes. Settle at the selected
-      // timestamp with a normal seek, even if the last preview requested it.
-      if (elapsedTicks > 0 && sourceIsCurrent() && _shouldPlay) {
-        await seekStep(targetAt(elapsedTicks), preview: false);
-      }
+    void finish({required bool resume, bool stopNative = true}) {
       if (!ownsHold()) return;
       _cancelRewindHold = null;
-      if (sourceIsCurrent() &&
-          _seekRevision == seekRevision &&
-          _shouldPlay &&
-          !decoder.value.isPlaying) {
-        try {
-          await controller.play();
-        } on PlatformException catch (error) {
-          log.fine('Could not resume after rewind (${error.code})');
-        }
+      _nativeRewindActive = false;
+      if (stopNative) {
+        unawaited(() async {
+          try {
+            final position =
+                await controller.stopReversePlayback(resume: resume);
+            if (position != null &&
+                !isClosed &&
+                generation == _playbackGeneration &&
+                seekRevision == _seekRevision &&
+                identical(videoController, controller) &&
+                _cancelRewindHold == null) {
+              player.reportVideoRewindPosition(position);
+            }
+          } on PlatformException catch (error) {
+            log.fine('Could not finish reverse playback (${error.code})');
+          }
+        }());
       }
-    };
-
-    void step(int ticks) {
-      if (!ownsHold() || released) return;
-      elapsedTicks = ticks;
-      if (!sourceIsCurrent() || !_shouldPlay) {
-        finish(resume: false);
-        return;
-      }
-      // Give a paused decoder time to render after a seek. A buffering event
-      // can remain active until the next seek or play, so do not wait forever.
-      if (seeking ||
-          (requestedTick != 0 &&
-              decoder.value.isBuffering &&
-              ticks - requestedTick < 3)) {
-        return;
-      }
-      requestedTick = ticks;
-      seeking = true;
-      operation = seekStep(targetAt(ticks), preview: true);
-    }
-
-    Future<void> begin() async {
-      try {
-        // Pause the decoder directly so the hold does not change user intent.
-        await decoder.pause();
-        if (!ownsHold() || released) return;
-        timer = Timer.periodic(interval, (timer) => step(timer.tick + 1));
-        step(1);
-      } on PlatformException catch (error) {
-        log.fine('Could not pause for rewind (${error.code})');
-        finish(resume: true);
-      }
+      onEnded?.call();
     }
 
     cancel = () => finish(resume: false);
     _cancelRewindHold = cancel;
     player.invalidateSponsorReplay();
-    operation = begin();
-    return () => finish(resume: true);
+    unawaited(() async {
+      try {
+        final started = await controller.startReversePlayback(rate,
+            playAudio: settings.state.videoRewindAudio);
+        if (!ownsHold()) return;
+        if (started) {
+          _nativeRewindActive = true;
+        } else {
+          finish(resume: false, stopNative: false);
+        }
+      } on PlatformException catch (error) {
+        log.fine('Could not start reverse playback (${error.code})');
+        finish(resume: true);
+      }
+    }());
+    return () => finish(resume: _shouldPlay);
   }
 
   /// Plays at 2× until the returned callback is called or playback changes.

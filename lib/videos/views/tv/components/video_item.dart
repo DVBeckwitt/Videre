@@ -17,6 +17,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 
 import '../../../../globals.dart';
 import '../../components/community_browse.dart';
+import '../../components/video_preview_duration.dart';
 import '../../components/video_thumbnail.dart';
 
 /// Keeps TV grid rows tall enough for the thumbnail and three text lines.
@@ -103,6 +104,21 @@ class TvVideoItem extends StatelessWidget {
       return KeyEventResult.handled;
     }
     return KeyEventResult.ignored;
+  }
+
+  Widget _durationBadge(int? seconds, TextTheme textTheme) {
+    if (seconds == null) return const SizedBox.shrink();
+    return Container(
+      decoration: BoxDecoration(
+        color: Colors.black.withValues(alpha: 0.5),
+        borderRadius: BorderRadius.circular(5),
+      ),
+      padding: const EdgeInsets.all(3),
+      child: Text(
+        prettyDurationCustom(Duration(seconds: seconds)),
+        style: textTheme.bodySmall?.copyWith(color: Colors.white),
+      ),
+    );
   }
 
   @override
@@ -295,36 +311,14 @@ class TvVideoItem extends StatelessWidget {
                                                                         .primary,
                                                                   ),
                                                                 ),
-                                                              if (video
-                                                                      .lengthSeconds !=
-                                                                  null)
-                                                                Container(
-                                                                  decoration: BoxDecoration(
-                                                                      color: Colors
-                                                                          .black
-                                                                          .withValues(
-                                                                              alpha:
-                                                                                  0.5),
-                                                                      borderRadius:
-                                                                          BorderRadius.circular(
-                                                                              5)),
-                                                                  child:
-                                                                      Padding(
-                                                                    padding:
-                                                                        const EdgeInsets
-                                                                            .all(
-                                                                            3.0),
-                                                                    child: Text(
-                                                                      prettyDurationCustom(Duration(
-                                                                          seconds:
-                                                                              video.lengthSeconds ?? 0)),
-                                                                      style: textTheme
-                                                                          .bodySmall
-                                                                          ?.copyWith(
-                                                                              color: Colors.white),
-                                                                    ),
-                                                                  ),
-                                                                ),
+                                                              VideoPreviewDuration(
+                                                                video: video,
+                                                                builder: (_,
+                                                                        seconds) =>
+                                                                    _durationBadge(
+                                                                        seconds,
+                                                                        textTheme),
+                                                              ),
                                                             ],
                                                 ),
                                               ),

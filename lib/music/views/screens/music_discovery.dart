@@ -1043,7 +1043,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                     style: Theme.of(context).textTheme.bodyMedium?.copyWith(
                         color: Theme.of(context).colorScheme.onSurfaceVariant)),
               ),
-              if (songs.isNotEmpty)
+              if (songs.isNotEmpty ||
+                  (batch != null && missing.isEmpty && !_paused))
                 IconButton(
                   key: const ValueKey('music-discovery-refresh'),
                   tooltip: locals.refresh,
@@ -1084,7 +1085,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                 hidden == 0 &&
                 !_paused &&
                 missing.isEmpty &&
-                (pending.isNotEmpty || (_loading && batch == null)))
+                (pending.isNotEmpty || _loading))
               const _DiscoveryShelfPlaceholder(
                   key: ValueKey('music-discovery-loading')),
             if (missing.isNotEmpty || failed || _paused)

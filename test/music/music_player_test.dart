@@ -1847,6 +1847,27 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Song actions use a shorter sheet with paired playback controls',
+      (tester) async {
+    await seedSongActions(tester);
+    await openSongActions(tester);
+
+    final sheet = find.byKey(const ValueKey('music-player-song-options'));
+    expect(tester.getSize(sheet).height, lessThan(680 * 0.7));
+    final mix = find.byKey(const ValueKey('music-song-start-mix'));
+    final next = find.byKey(const ValueKey('music-song-play-next'));
+    final enqueue = find.byKey(const ValueKey('music-song-add-to-queue'));
+    final (first, second) =
+        mix.evaluate().isEmpty ? (next, enqueue) : (mix, next);
+    expect(first.hitTestable(), findsOneWidget);
+    expect(second.hitTestable(), findsOneWidget);
+    expect(tester.getRect(first).right, lessThan(tester.getRect(second).left));
+    expect(tester.getSize(first).height, greaterThanOrEqualTo(48));
+
+    await revealSongAction(tester, find.text('Download audio'));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets(
       'visible Song actions add and remove only the named playlist song',
       (tester) async {

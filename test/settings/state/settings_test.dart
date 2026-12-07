@@ -147,6 +147,27 @@ Future<void> main() async {
     expect(SettingsState.init().videoLeftHold, VideoLeftHold.rewind2x);
   });
 
+  test('rewind audio defaults on and transfers with a profile backup',
+      () async {
+    final other = await db.createProfile('Other viewer');
+    expect(settingsCubit.state.videoRewindAudio, isTrue);
+
+    await settingsCubit.setVideoRewindAudio(false);
+    expect(settingsCubit.state.videoRewindAudio, isFalse);
+    expect(SettingsState.init().videoRewindAudio, isFalse);
+
+    final backup = UserBackup.parse((await db.exportBackup()).encode());
+    await db.useProfile(other.id);
+    expect(SettingsState.init().videoRewindAudio, isTrue);
+    await db.restoreBackup(backup, replace: true);
+    expect(SettingsState.init().videoRewindAudio, isFalse);
+
+    final invalid = SettingsValue(videoRewindAudioSettingName, 'invalid');
+    expect(UserBackup.validSetting(invalid), isFalse);
+    await db.saveSetting(invalid);
+    expect(SettingsState.init().videoRewindAudio, isTrue);
+  });
+
   testWidgets('the Video player settings allow choosing a left-hold action',
       (tester) async {
     tester.view.physicalSize = const Size(520, 1500);

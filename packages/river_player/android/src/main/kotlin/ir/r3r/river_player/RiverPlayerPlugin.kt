@@ -210,8 +210,15 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
             }
             SEEK_TO_METHOD -> {
                 val location = (call.argument<Any>(LOCATION_PARAMETER) as Number?)!!.toInt()
-                player.seekTo(location, previewKeyframe = call.argument<Boolean>("previewKeyframe") == true)
+                player.seekTo(location)
                 result.success(null)
+            }
+            "startReversePlayback" -> {
+                val rate = call.argument<Number>("rate")?.toDouble() ?: 0.0
+                result.success(player.startReversePlayback(rate, call.argument<Boolean>("playAudio") == true))
+            }
+            "stopReversePlayback" -> {
+                result.success(player.stopReversePlayback(call.argument<Boolean>("resume") == true))
             }
             POSITION_METHOD -> {
                 result.success(player.position)
@@ -344,7 +351,8 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
                 dataSource["initialDashHeight"] as? Int,
                 (dataSource["retryDashTrackFromLoadId"] as? Number)?.toLong(),
                 dataSource["playbackCache"] as? Map<*, *>,
-                dataSource["mediaCompanions"] as? Map<*, *>
+                dataSource["mediaCompanions"] as? Map<*, *>,
+                liveStream = dataSource["liveStream"] == true
             )
         }
     }

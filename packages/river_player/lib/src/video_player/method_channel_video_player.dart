@@ -91,6 +91,7 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
           if (dataSource.fastDashStartupFallback)
             'fastDashStartupFallback': true,
           if (dataSource.videoOnly) 'videoOnly': true,
+          if (dataSource.liveStream) 'liveStream': true,
           'headers': dataSource.headers,
           'useCache': dataSource.useCache,
           'maxCacheSize': dataSource.maxCacheSize,
@@ -197,6 +198,28 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
   }
 
   @override
+  Future<bool> startReversePlayback(int? textureId, double rate,
+      {required bool playAudio}) async {
+    return await _channel.invokeMethod<bool>('startReversePlayback', {
+          'textureId': textureId,
+          'rate': rate,
+          'playAudio': playAudio,
+        }) ??
+        false;
+  }
+
+  @override
+  Future<Duration?> stopReversePlayback(int? textureId,
+      {required bool resume}) async {
+    final milliseconds =
+        await _channel.invokeMethod<int>('stopReversePlayback', {
+      'textureId': textureId,
+      'resume': resume,
+    });
+    return milliseconds == null ? null : Duration(milliseconds: milliseconds);
+  }
+
+  @override
   Future<void> setPitch(int? textureId, double pitch) {
     return _channel.invokeMethod<void>(
       'setPitch',
@@ -228,18 +251,6 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
       <String, dynamic>{
         'textureId': textureId,
         'location': position!.inMilliseconds,
-      },
-    );
-  }
-
-  @override
-  Future<void> seekToPreviewFrame(int? textureId, Duration position) {
-    return _channel.invokeMethod<void>(
-      'seekTo',
-      <String, dynamic>{
-        'textureId': textureId,
-        'location': position.inMilliseconds,
-        'previewKeyframe': true,
       },
     );
   }

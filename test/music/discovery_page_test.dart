@@ -1372,9 +1372,31 @@ void main() {
     await tapAndWaitForEligibility(tester, undo, secondTrack, true);
     expect(tester.getTopLeft(second), originalSlot);
     tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(360, 560);
     addTearDown(tester.view.resetDevicePixelRatio);
     addTearDown(tester.view.resetPhysicalSize);
+    tester.view.physicalSize = const Size(360, 640);
+    await show(tester);
+    await tester.ensureVisible(first);
+    await tester.tap(
+        find.descendant(of: first, matching: find.byTooltip('Music actions')));
+    await tester.pumpAndSettle();
+    final actionsDialog =
+        find.byKey(const ValueKey('music-recommended-song-options'));
+    expect(tester.getSize(actionsDialog).height, lessThan(640 * 0.7));
+    final play = find.byKey(const ValueKey('music-song-play'));
+    final select =
+        find.descendant(of: actionsDialog, matching: find.text('Select song'));
+    expect(tester.getRect(play).right, lessThan(tester.getRect(select).left));
+    expect(tester.getSize(play).height, greaterThanOrEqualTo(48));
+    expect(
+        find.descendant(
+            of: actionsDialog,
+            matching: find.byIcon(Icons.check_box_outline_blank)),
+        findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    tester.view.physicalSize = const Size(360, 560);
     await show(tester, textScale: 1.8);
     await tester.ensureVisible(first);
     await tester.tap(
@@ -2474,6 +2496,30 @@ void main() {
     expect(catalog.artistReleaseRequests, isEmpty);
     expect(catalog.searchCalls, 0);
     expect(catalog.trendingCalls, 0);
+  });
+
+  testWidgets('an empty Discover selection can be refreshed in place',
+      (tester) async {
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await finishDiscovery(tester, []);
+    await tester.pumpAndSettle();
+
+    expect(find.byKey(const ValueKey('music-discovery-empty')), findsOneWidget);
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    expect(refresh, findsOneWidget);
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.discoveryArtists, [null, null]);
+    expect(
+        find.byKey(const ValueKey('music-discovery-loading')), findsOneWidget);
+
+    await finishDiscovery(tester, [_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(catalog.chartRequests, isEmpty);
+    expect(catalog.genres, isEmpty);
   });
 
   testWidgets('Home pull waits for a different seed then refreshes its own',

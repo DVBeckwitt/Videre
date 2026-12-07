@@ -785,6 +785,9 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> setVideoLeftHold(VideoLeftHold value) =>
       _set(videoLeftHoldSettingName, value.name);
 
+  Future<void> setVideoRewindAudio(bool enabled) =>
+      _saveSettingInOrder(videoRewindAudioSettingName, enabled.toString);
+
   setReturnYoutubeDislikeUrl(String url) async =>
       await _set(returnYoutubeDislikeUrlSettingName, url);
 
@@ -955,6 +958,9 @@ sealed class SettingsState with _$SettingsState {
   VideoLeftHold get videoLeftHold =>
       VideoLeftHold.parse(_get(videoLeftHoldSettingName)?.value) ??
       VideoLeftHold.rewind2x;
+
+  bool get videoRewindAudio =>
+      _get(videoRewindAudioSettingName)?.value != 'false';
 
   bool get forceTvUi =>
       (_get(forceTvUiSettingName)?.value ?? 'false') == 'true';

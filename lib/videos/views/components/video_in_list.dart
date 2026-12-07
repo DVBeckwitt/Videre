@@ -24,6 +24,7 @@ import 'compact_video.dart';
 import 'community_browse.dart';
 import 'video_metrics.dart';
 import 'video_duration_badge.dart';
+import 'video_preview_duration.dart';
 
 final log = Logger('VideoInList');
 
@@ -466,16 +467,19 @@ class _FlowThumbnailStatus extends StatelessWidget {
     final progress = state.progress.isFinite
         ? state.progress.clamp(0.0, 1.0).toDouble()
         : 0.0;
-    final duration = video.lengthSeconds ?? 0;
     return Stack(
       children: [
         PositionedDirectional(
           end: 4,
           bottom: 4,
-          child: VideoDurationBadge(
-            lengthSeconds:
-                resume ? (duration * (1 - progress)).ceil() : duration,
-            compact: true,
+          child: VideoPreviewDuration(
+            video: video,
+            builder: (_, duration) => VideoDurationBadge(
+              lengthSeconds: resume && duration != null
+                  ? (duration * (1 - progress)).ceil()
+                  : duration,
+              compact: true,
+            ),
           ),
         ),
         if (state.watched)

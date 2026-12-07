@@ -74,6 +74,7 @@ import androidx.work.OneTimeWorkRequest
 import android.support.v4.media.session.PlaybackStateCompat
 import android.support.v4.media.MediaMetadataCompat
 import android.util.Log
+import android.view.Choreographer
 import android.view.Surface
 import androidx.lifecycle.Observer
 
@@ -104,11 +105,12 @@ import androidx.media3.extractor.DefaultExtractorsFactory
 import io.flutter.plugin.common.EventChannel.EventSink
 import androidx.work.Data
 import androidx.media3.common.C
+import androidx.media3.common.ColorInfo
 
 //import com.google.android.exoplayer2.ExoPlayer
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
-import androidx.media3.exoplayer.SeekParameters
+import androidx.media3.exoplayer.audio.AudioSink
 
 //import com.google.android.exoplayer2.LoadControl
 import androidx.media3.exoplayer.LoadControl
@@ -124,6 +126,8 @@ import androidx.media3.common.ParserException
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.PlaybackParameters
 import androidx.media3.common.Timeline
+import androidx.media3.common.Tracks
+import androidx.media3.common.VideoSize
 import androidx.media3.common.AudioAttributes
 
 //import com.google.android.exoplayer2.drm.DrmSessionManagerProvider
@@ -150,7 +154,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 internal class RiverPlayer(
-    context: Context,
+    private val context: Context,
     private val eventChannel: EventChannel,
     private val textureEntry: SurfaceTextureEntry,
     customDefaultLoadControl: CustomDefaultLoadControl?,
@@ -173,6 +177,17 @@ internal class RiverPlayer(
     private var dashStartupRetry: DashStartupLoadErrorPolicy? = null
     private var hadInitialDashHeight = false
     private var surface: Surface? = null
+    private var videoOutputEnabled = false
+    private var reverseAllowed = false
+    private var reverseOutputClosing = false
+    private var disposed = false
+    @Volatile private var reverseFrames: ReverseVideoFrames? = null
+    private var bridgeInput: Surface? = null
+    private var reverseRun: ReverseRun? = null
+    private var reverseDecoder: ReverseWindowDecoder? = null
+    private var reverseBackfill: ReverseBackfill? = null
+    private val reverseAudio = VideoRewindAudio(captureEnabled = false)
+    private val reverseFrameCallback = Choreographer.FrameCallback(::renderReverseFrame)
     private var key: String? = null
     private var reportInitialPosition = false
     private var playerNotificationManager: PlayerNotificationManager? = null
@@ -201,7 +216,15 @@ internal class RiverPlayer(
         // temporary speed boost after the user releases the player surface.
         exoPlayer = ExoPlayer.Builder(
             context,
-            DefaultRenderersFactory(context).setEnableAudioTrackPlaybackParams(true)
+            object : DefaultRenderersFactory(context) {
+                override fun buildAudioSink(
+                    context: Context,
+                    enableFloatOutput: Boolean,
+                    enableAudioTrackPlaybackParams: Boolean
+                ): AudioSink? = super.buildAudioSink(
+                    context, enableFloatOutput, enableAudioTrackPlaybackParams
+                )?.let(reverseAudio::wrapAudioSink)
+            }.setEnableAudioTrackPlaybackParams(true)
         )
             .setTrackSelector(trackSelector)
             .setLoadControl(loadControl)
@@ -232,8 +255,12 @@ internal class RiverPlayer(
         initialDashHeight: Int? = null,
         retryDashTrackFromLoadId: Long? = null,
         playbackCache: Map<*, *>? = null,
-        mediaCompanions: Map<*, *>? = null
+        mediaCompanions: Map<*, *>? = null,
+        liveStream: Boolean = false
     ) {
+        endReversePlayback(resume = false, settle = false)
+        reverseFrames?.clearHistory()
+        reverseAudio.clear()
         val uri = Uri.parse(dataSource)
         var dataSourceFactory: DataSource.Factory?
         val userAgent = getUserAgent(headers)
@@ -301,8 +328,16 @@ internal class RiverPlayer(
         val startupRetry = if (fastDashStartupFallback && isHTTP(uri) && formatHint == FORMAT_DASH) {
             DashStartupLoadErrorPolicy(uri)
         } else null
-        val mediaSource = try {
-            buildMediaSource(uri, dataSourceFactory, formatHint, cacheKey, context, inlineDashManifest, startupRetry, playbackCache, companions)
+        val createPlaybackSource: (DashStartupLoadErrorPolicy?) -> MediaSource
+        val playbackSource = try {
+            val createSource = mediaSourceFactory(
+                uri, dataSourceFactory, formatHint, cacheKey, context, inlineDashManifest, playbackCache, companions
+            )
+            createPlaybackSource = { startupPolicy ->
+                val source = createSource(startupPolicy)
+                if (overriddenDuration == 0L) source else ClippingMediaSource(source, 0, overriddenDuration * 1000)
+            }
+            createPlaybackSource(startupRetry)
         } catch (error: Exception) {
             if (inlineDashManifest == null) throw error
             // Parser errors can contain signed media URLs from the manifest.
@@ -312,11 +347,6 @@ internal class RiverPlayer(
                 if (error is ParserException) mapOf("instanceRetryable" to true) else null
             )
             return
-        }
-        val playbackSource = if (overriddenDuration != 0L) {
-            ClippingMediaSource(mediaSource, 0, overriddenDuration * 1000)
-        } else {
-            mediaSource
         }
         val dashHeight = initialDashHeight?.takeIf { it >= 0 && isHTTP(uri) && formatHint == FORMAT_DASH }
         val preserveDashTrack = dashHeight != null && hadInitialDashHeight &&
@@ -333,6 +363,11 @@ internal class RiverPlayer(
             }
         }
         hadInitialDashHeight = dashHeight != null
+        val reverseEligible = !videoOnly && !liveStream && drmSessionManager == null
+        val previousDecoder = reverseDecoder
+        previousDecoder?.close()
+        reverseDecoder = if (reverseEligible) ReverseWindowDecoder(context) { createPlaybackSource(null) } else null
+        configureReverseOutput(reverseEligible, previousDecoder)
         if (initialPositionMs != null) {
             exoPlayer?.setMediaSource(playbackSource, initialPositionMs.coerceAtLeast(0L))
         } else {
@@ -512,17 +547,16 @@ internal class RiverPlayer(
         bitmap = null
     }
 
-    private fun buildMediaSource(
+    private fun mediaSourceFactory(
         uri: Uri,
         mediaDataSourceFactory: DataSource.Factory,
         formatHint: String?,
         cacheKey: String?,
         context: Context,
         inlineDashManifest: String?,
-        startupRetry: DashStartupLoadErrorPolicy?,
         playbackCache: Map<*, *>?,
         mediaCompanions: Map<*, *>?
-    ): MediaSource {
+    ): (DashStartupLoadErrorPolicy?) -> MediaSource {
         val type: Int
         if (formatHint == null) {
             var lastPathSegment = uri.lastPathSegment
@@ -585,22 +619,25 @@ internal class RiverPlayer(
             }
         }
 
-        mediaFactory.setLoadErrorHandlingPolicy(
-            if (type == C.TYPE_DASH && startupRetry != null) startupRetry else NerdVpnMediaLoadErrorPolicy()
-        )
         drmSessionManager?.let { drmSessionManager ->
             mediaFactory.setDrmSessionManagerProvider(DrmSessionManagerProvider { drmSessionManager })
         }
 
         val mediaItem = mediaItemBuilder.build()
-        if (inlineDashManifest != null) {
+        val manifest = inlineDashManifest?.let { inline ->
             require(mediaFactory is DashMediaSource.Factory && isHTTP(uri))
-            val manifest = inlineDashManifest.byteInputStream().use {
+            inline.byteInputStream().use {
                 DashManifestParser().parse(uri, it)
             }
-            return mediaFactory.createMediaSource(manifest, mediaItem)
         }
-        return mediaFactory.createMediaSource(mediaItem)
+        return { startupRetry ->
+            mediaFactory.setLoadErrorHandlingPolicy(startupRetry ?: NerdVpnMediaLoadErrorPolicy())
+            if (manifest != null && mediaFactory is DashMediaSource.Factory) {
+                mediaFactory.createMediaSource(manifest, mediaItem)
+            } else {
+                mediaFactory.createMediaSource(mediaItem)
+            }
+        }
     }
 
     private fun setupVideoPlayer(
@@ -620,6 +657,9 @@ internal class RiverPlayer(
                 }
             })
         surface = Surface(textureEntry.surfaceTexture())
+        exoPlayer?.setVideoFrameMetadataListener { mediaTimeUs, releaseTimeNs, _, _ ->
+            reverseFrames?.onVideoFrame(mediaTimeUs, releaseTimeNs)
+        }
         setVideoOutputEnabled(videoOutputEnabled)
         setAudioAttributes(exoPlayer, true)
         exoPlayer?.addListener(object : Player.Listener {
@@ -663,6 +703,7 @@ internal class RiverPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                endReversePlayback(resume = false, settle = false)
                 val retry = BackendRetryability.classify(error)
                 eventSink.error(
                     "VideoError",
@@ -676,6 +717,39 @@ internal class RiverPlayer(
                     )
                 )
             }
+
+            override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (videoSize.width > 0 && videoSize.height > 0) {
+                    reverseFrames?.resize(videoSize.width, videoSize.height)
+                }
+            }
+
+            override fun onTracksChanged(tracks: Tracks) {
+                if (!reverseAllowed) return
+                val hdr = tracks.groups.any { group ->
+                    group.type == C.TRACK_TYPE_VIDEO && (0 until group.length).any { index ->
+                        group.isTrackSelected(index) && ColorInfo.isTransferHdr(group.getTrackFormat(index).colorInfo)
+                    }
+                }
+                if (hdr) {
+                    // The rewind frame store is SDR. Preserve the direct HDR output.
+                    stopReversePlayback(resume = true)
+                    val previousDecoder = reverseDecoder
+                    previousDecoder?.close()
+                    reverseDecoder = null
+                    configureReverseOutput(false, previousDecoder)
+                }
+            }
+
+            override fun onPositionDiscontinuity(
+                oldPosition: Player.PositionInfo,
+                newPosition: Player.PositionInfo,
+                reason: Int
+            ) {
+                if (reason != Player.DISCONTINUITY_REASON_SEEK_ADJUSTMENT) {
+                    reverseFrames?.clearHistory()
+                }
+            }
         })
         val reply: MutableMap<String, Any> = HashMap()
         reply["textureId"] = textureEntry.id()
@@ -685,7 +759,70 @@ internal class RiverPlayer(
     fun setVideoOutputEnabled(enabled: Boolean) {
         // A Flutter texture may stop consuming frames with the screen off.
         // Keep the existing player and audio running without that output.
-        exoPlayer?.setVideoSurface(if (enabled) surface else null)
+        if (!enabled) {
+            stopReversePlayback(resume = true)
+            reverseFrames?.clearHistory()
+        }
+        videoOutputEnabled = enabled
+        applyVideoOutput()
+    }
+
+    private fun applyVideoOutput() {
+        val output = if (videoOutputEnabled && !reverseOutputClosing) {
+            if (reverseFrames != null) bridgeInput else surface
+        } else null
+        exoPlayer?.setVideoSurface(output)
+    }
+
+    private fun configureReverseOutput(enabled: Boolean, retiringDecoder: ReverseWindowDecoder? = reverseDecoder) {
+        reverseAllowed = enabled
+        reverseAudio.captureEnabled = enabled
+        if (reverseOutputClosing) return
+        if (!enabled) {
+            val previous = reverseFrames
+            reverseFrames = null
+            bridgeInput = null
+            if (previous != null) {
+                reverseOutputClosing = true
+                applyVideoOutput()
+                val afterSurfaceRelease = {
+                    reverseOutputClosing = false
+                    if (disposed) {
+                        releaseVideoSurface()
+                    } else {
+                        configureReverseOutput(reverseAllowed)
+                        applyVideoOutput()
+                    }
+                }
+                if (retiringDecoder == null) {
+                    previous.close(afterSurfaceRelease)
+                } else {
+                    retiringDecoder.cancel { previous.close(afterSurfaceRelease) }
+                }
+            }
+            return
+        }
+        val output = surface ?: return
+        if (reverseFrames != null) return
+        // Detach the old producer before a new EGL producer connects.
+        exoPlayer?.setVideoSurface(null)
+        lateinit var bridge: ReverseVideoFrames
+        bridge = ReverseVideoFrames(output, textureEntry.surfaceTexture(), onReady = { input ->
+            if (reverseFrames === bridge) {
+                bridgeInput = input
+                val size = exoPlayer?.videoSize
+                if (size != null && size.width > 0 && size.height > 0) {
+                    bridge.resize(size.width, size.height)
+                }
+                applyVideoOutput()
+            }
+        }, onFailure = {
+            if (reverseFrames === bridge) {
+                stopReversePlayback(resume = true)
+                configureReverseOutput(false)
+            }
+        })
+        reverseFrames = bridge
     }
 
     fun sendBufferingUpdate(isFromBufferingStart: Boolean) {
@@ -718,10 +855,12 @@ internal class RiverPlayer(
     }
 
     fun play() {
+        stopReversePlayback(resume = true)
         exoPlayer?.playWhenReady = true
     }
 
     fun pause() {
+        stopReversePlayback(resume = false)
         exoPlayer?.playWhenReady = false
     }
 
@@ -733,6 +872,7 @@ internal class RiverPlayer(
         val bracketedValue = max(0.0, min(1.0, value))
             .toFloat()
         exoPlayer?.volume = bracketedValue
+        reverseAudio.setVolume(bracketedValue)
     }
 
     fun setSpeed(value: Double) {
@@ -768,25 +908,225 @@ internal class RiverPlayer(
         trackSelector.setParameters(parametersBuilder)
     }
 
-    fun seekTo(location: Int, previewKeyframe: Boolean = false) {
-        val player = exoPlayer ?: return
-        if (!previewKeyframe) {
-            player.seekTo(location.toLong())
-            return
-        }
-        // A paused preview can display the preceding keyframe without
-        // decoding frames up to the exact position on every rewind tick.
-        val seekParameters = player.seekParameters
-        player.setSeekParameters(SeekParameters.PREVIOUS_SYNC)
-        try {
-            player.seekTo(location.toLong())
-        } finally {
-            player.setSeekParameters(seekParameters)
-        }
+    fun seekTo(location: Int) {
+        endReversePlayback(resume = false, settle = false)
+        exoPlayer?.seekTo(location.toLong())
     }
 
     val position: Long
-        get() = exoPlayer?.currentPosition ?: 0L
+        get() = reverseRun?.let {
+            if (it.rendering) reverseFrames?.reverseFramePositionMs ?: it.startMs else it.startMs
+        }
+            ?: exoPlayer?.currentPosition ?: 0L
+
+    private class ReverseRun(val startMs: Long, val rate: Double, val playAudio: Boolean) {
+        var anchorNanos: Long? = null
+        var anchorMs = startMs
+        var rendering = false
+        var backfillUnavailable = false
+
+        fun targetMs(nowNanos: Long): Long =
+            (anchorMs - ((nowNanos - (anchorNanos ?: nowNanos)).coerceAtLeast(0L) * rate / 1_000_000).toLong())
+                .coerceAtLeast(0L)
+    }
+
+    private class ReverseBackfill(val joinMs: Long) {
+        var video: ReverseVideoFrames.StagedFrames? = null
+        var audio: VideoRewindAudio.Backfill? = null
+        var range: LongRange? = null
+    }
+
+    fun startReversePlayback(rate: Double, playAudio: Boolean): Boolean {
+        val player = exoPlayer ?: return false
+        val frames = reverseFrames
+        if (reverseRun != null || !videoOutputEnabled || bridgeInput == null ||
+            !rate.isFinite() || rate !in 1.0..4.0 || !player.playWhenReady ||
+            player.playbackState !in Player.STATE_BUFFERING..Player.STATE_READY ||
+            !player.isCurrentMediaItemSeekable || player.isCurrentMediaItemLive || frames == null) {
+            Log.d(REVERSE_TAG, "Reverse unavailable (output=${bridgeInput != null}, state=${player.playbackState}, seekable=${player.isCurrentMediaItemSeekable})")
+            return false
+        }
+        val startMs = player.currentPosition
+        if (startMs <= 0L) return false
+        val backfillSupported = canBackfill(player)
+        val history = frames.historyRangeMs
+        // The audio clock may be ahead of the last available video frame.
+        // Begin on the visible frame when it still belongs to this playhead.
+        val newestAgeMs = history?.let { startMs - it.last }
+        val warmStartMs = history?.last?.takeIf { startMs - it in 0L..MAX_RECENT_FRAME_AGE_MS } ?: startMs
+        val enoughHistory = history != null &&
+            (history.first == 0L || warmStartMs - history.first >= MIN_IMMEDIATE_REVERSE_MS)
+        val hasHistory = (enoughHistory || !backfillSupported) && frames.beginReverse(warmStartMs)
+        if (!hasHistory && !backfillSupported) return false
+        Log.d(REVERSE_TAG, if (hasHistory) "Reverse from frame history" else
+            "Reverse requires a decoded window (historyMs=${history?.let { it.last - it.first }}, newestAgeMs=$newestAgeMs)")
+        val run = ReverseRun(startMs, rate, playAudio)
+        reverseRun = run
+        player.playWhenReady = false
+        if (hasHistory) {
+            startReverseClock(run, warmStartMs)
+        } else {
+            requestReverseBackfill(run, startMs)
+        }
+        return true
+    }
+
+    private fun startReverseClock(run: ReverseRun, positionMs: Long) {
+        val anchor = System.nanoTime()
+        run.rendering = true
+        run.anchorMs = positionMs
+        run.anchorNanos = anchor
+        if (run.playAudio) {
+            val volume = exoPlayer?.volume ?: 0f
+            reverseAudio.start({
+                (positionMs * 1_000 - ((System.nanoTime() - anchor).coerceAtLeast(0L) * run.rate / 1_000).toLong())
+                    .coerceAtLeast(0L)
+            }, run.rate, volume)
+        }
+        Choreographer.getInstance().postFrameCallback(reverseFrameCallback)
+    }
+
+    private fun renderReverseFrame(frameTimeNanos: Long) {
+        val run = reverseRun ?: return
+        val frames = reverseFrames ?: return
+        val range = frames.historyRangeMs
+        if (range == null) {
+            reverseAudio.stop()
+            run.anchorMs = frames.reverseFramePositionMs ?: run.startMs
+            run.anchorNanos = null
+            if (reverseBackfill == null && !run.backfillUnavailable) requestReverseBackfill(run, run.anchorMs)
+            return
+        }
+        val first = if (range.first <= 80L) 0L else range.first
+        val target = run.targetMs(frameTimeNanos).coerceAtLeast(first)
+        if (first > 0L && target - first <= REVERSE_LOOKAHEAD_MS &&
+            !run.backfillUnavailable && reverseBackfill == null) {
+            requestReverseBackfill(run, first)
+        }
+        if (target <= first + REVERSE_JOIN_MARGIN_MS && adoptReverseBackfill()) {
+            frames.renderReverse(target)
+            Choreographer.getInstance().postFrameCallback(reverseFrameCallback)
+            return
+        }
+        frames.renderReverse(target)
+        if (target > first) {
+            Choreographer.getInstance().postFrameCallback(reverseFrameCallback)
+        } else {
+            run.anchorMs = target
+            run.anchorNanos = null
+            reverseAudio.stop()
+        }
+    }
+
+    private fun canBackfill(player: ExoPlayer): Boolean =
+        reverseDecoder != null && player.currentTimeline.periodCount == 1
+
+    private fun requestReverseBackfill(run: ReverseRun, joinMs: Long) {
+        val frames = reverseFrames ?: return
+        val player = exoPlayer ?: return
+        val decoder = reverseDecoder
+        if (!canBackfill(player) || decoder == null) {
+            run.backfillUnavailable = true
+            return
+        }
+        val windowMs = if (run.rendering) REVERSE_WINDOW_MS else FIRST_REVERSE_WINDOW_MS
+        val startMs = (joinMs - windowMs).coerceAtLeast(0L)
+        val endMs = (joinMs + REVERSE_OVERLAP_MS).coerceAtMost(player.duration)
+        val fill = ReverseBackfill(joinMs)
+        reverseBackfill = fill
+        val parameters = trackSelector.parameters.buildUpon().apply {
+            // The preview is smaller than normal playback. Adaptive sources can
+            // decode a lower rendition while retaining the selected audio track.
+            val original = trackSelector.parameters
+            setMaxVideoSize(min(original.maxVideoWidth, 640), min(original.maxVideoHeight, 640))
+            // Keep the forward player's selected language or alternate audio.
+            for (group in player.currentTracks.groups) {
+                if (group.type != C.TRACK_TYPE_AUDIO) continue
+                val track = (0 until group.length).firstOrNull(group::isTrackSelected) ?: continue
+                setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, track))
+                break
+            }
+        }.build()
+        val periodOffsetUs = player.currentTimeline.getPeriod(0, Timeline.Period()).positionInWindowUs
+        fun isCurrent(): Boolean = reverseRun === run && reverseBackfill === fill
+        fun failed() {
+            if (!isCurrent()) return
+            Log.d(REVERSE_TAG, "Could not fill a reverse playback window")
+            run.backfillUnavailable = true
+            discardReverseBackfill()
+        }
+        frames.beginBackfill(onReady = { stage ->
+            if (!isCurrent()) {
+                stage.close()
+            } else {
+                fill.video = stage
+                if (run.playAudio && player.currentTracks.isTypeSelected(C.TRACK_TYPE_AUDIO)) {
+                    fill.audio = reverseAudio.beginBackfill(startMs * 1_000, endMs * 1_000)
+                }
+                decoder.request(startMs, endMs, parameters, stage.surface, stage::tryQueueFrame,
+                    fill.audio, periodOffsetUs) { decoded ->
+                    if (!decoded) {
+                        failed()
+                    } else {
+                        stage.finish { range ->
+                            if (isCurrent()) {
+                                if (range == null || range.first >= fill.joinMs ||
+                                    range.last < fill.joinMs - REVERSE_JOIN_MARGIN_MS) {
+                                    failed()
+                                } else {
+                                    fill.range = range
+                                    fill.audio?.commit()
+                                    if (run.anchorNanos == null && adoptReverseBackfill()) {
+                                        // A cold hold or a hold stalled by buffering restarts
+                                        // at the same playhead when its matching frames arrive.
+                                        if (run.rendering || frames.beginReverse(run.anchorMs)) {
+                                            frames.renderReverse(run.anchorMs)
+                                            startReverseClock(run, run.anchorMs)
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }, onFailure = ::failed)
+    }
+
+    private fun adoptReverseBackfill(): Boolean {
+        val fill = reverseBackfill ?: return false
+        val stage = fill.video ?: return false
+        if (fill.range == null || reverseFrames?.adoptBackfill(stage) != true) return false
+        reverseBackfill = null
+        return true
+    }
+
+    private fun discardReverseBackfill() {
+        val fill = reverseBackfill ?: return
+        reverseBackfill = null
+        fill.audio?.close()
+        val stage = fill.video
+        val decoder = reverseDecoder
+        if (decoder != null) decoder.cancel { stage?.close() } else stage?.close()
+    }
+
+    fun stopReversePlayback(resume: Boolean): Long? = endReversePlayback(resume, settle = true)
+
+    private fun endReversePlayback(resume: Boolean, settle: Boolean): Long? {
+        val run = reverseRun ?: return null
+        val frames = reverseFrames
+        val position = frames?.reverseFramePositionMs?.takeIf { run.rendering }
+        reverseRun = null
+        discardReverseBackfill()
+        Choreographer.getInstance().removeFrameCallback(reverseFrameCallback)
+        reverseAudio.stop()
+        frames?.finishReverse()
+        if (settle && position != null && position != run.startMs) {
+            exoPlayer?.seekTo(position)
+        }
+        if (resume) exoPlayer?.playWhenReady = true
+        return position
+    }
 
     val absolutePosition: Long
         get() {
@@ -943,6 +1283,7 @@ internal class RiverPlayer(
     }
 
     private fun sendSeekToEvent(positionMs: Long) {
+        endReversePlayback(resume = true, settle = false)
         exoPlayer?.seekTo(positionMs)
         val event: MutableMap<String, Any> = HashMap()
         event["event"] = "seek"
@@ -955,15 +1296,28 @@ internal class RiverPlayer(
     }
 
     fun dispose() {
+        if (disposed) return
+        disposed = true
+        endReversePlayback(resume = false, settle = false)
+        val previousDecoder = reverseDecoder
+        previousDecoder?.close()
+        reverseDecoder = null
+        configureReverseOutput(false, previousDecoder)
+        reverseAudio.clear()
         disposeMediaSession()
         disposeRemoteNotifications()
         if (isInitialized) {
             exoPlayer?.stop()
         }
-        textureEntry.release()
         eventChannel.setStreamHandler(null)
-        surface?.release()
         exoPlayer?.release()
+        if (!reverseOutputClosing) releaseVideoSurface()
+    }
+
+    private fun releaseVideoSurface() {
+        surface?.release()
+        surface = null
+        textureEntry.release()
     }
 
     override fun equals(other: Any?): Boolean {
@@ -981,6 +1335,14 @@ internal class RiverPlayer(
     }
 
     companion object {
+        private const val REVERSE_TAG = "VidereReversePlayback"
+        private const val MIN_IMMEDIATE_REVERSE_MS = 650L
+        private const val MAX_RECENT_FRAME_AGE_MS = 600L
+        private const val FIRST_REVERSE_WINDOW_MS = 2_500L
+        private const val REVERSE_WINDOW_MS = 8_000L
+        private const val REVERSE_LOOKAHEAD_MS = 16_000L
+        private const val REVERSE_OVERLAP_MS = 260L
+        private const val REVERSE_JOIN_MARGIN_MS = 90L
         private const val TAG = "BetterPlayer"
         private const val FORMAT_SS = "ss"
         private const val FORMAT_DASH = "dash"

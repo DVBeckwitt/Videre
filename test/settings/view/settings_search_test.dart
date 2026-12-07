@@ -257,6 +257,31 @@ void main() {
     expect(hasPrimaryFocus(tester, defaultOption), isTrue);
   });
 
+  testWidgets('settings search can turn off audio while rewinding',
+      (tester) async {
+    await mountSettings(tester);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'audio while rewinding');
+    await tester.pumpAndSettle();
+    await tester.tap(searchResult('video-rewind-audio'));
+    await tester.pumpAndSettle();
+
+    final toggle = find.byKey(const ValueKey('video-rewind-audio'));
+    expect(toggle.hitTestable(), findsOneWidget);
+    expect(hasPrimaryFocus(tester, toggle), isTrue);
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await tester.runAsync(() async {
+      final saved =
+          settings.stream.firstWhere((state) => !state.videoRewindAudio);
+      await tester.tap(toggle);
+      await saved.timeout(const Duration(seconds: 2));
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(SettingsState.init().videoRewindAudio, isFalse);
+  });
+
   testWidgets('phone opens Instances from Settings and from the backup alias',
       (tester) async {
     await mountSettings(tester);

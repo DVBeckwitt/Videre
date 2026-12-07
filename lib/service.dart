@@ -180,6 +180,11 @@ class Service {
   ),
       _InteractiveVideoRequest>{};
   final _browseCache = <String, ({DateTime expires, Response response})>{};
+  static final _shortPreviewVideoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
+  static const _shortPreviewConcurrency = 3;
+  static const _shortPreviewCacheSize = 192;
+  final _shortPreviewDurations = <(IDbClient, Server, int, String), int>{};
+  final _shortPreviewRequests = <Future<void>>{};
   final _recordingCooldowns = <String, ({DateTime started, Duration delay})>{};
   int _sessionRevision = 0;
   (IDbClient, String, String, WatchVideoAccount?)? _commentSelection;
@@ -248,6 +253,7 @@ class Service {
     _getRequests.clear();
     _interactiveVideoRequests.clear();
     _browseCache.clear();
+    _shortPreviewDurations.clear();
   }
 
   Service(
@@ -806,6 +812,81 @@ class Service {
     }
   }
 
+  /// Resolve the exact duration for a visible Shorts preview on its instance.
+  Future<int?> getShortPreviewDuration(String videoId,
+      {Server? expectedServer, bool Function()? isCurrent}) async {
+    if (!_shortPreviewVideoId.hasMatch(videoId)) return null;
+    final owner = db;
+    final profile = owner.profileId;
+    final revision = _sessionRevision;
+    final proxy = NetworkProxy.instance;
+    final proxyRevision = proxy.revision;
+    bool current() =>
+        isCurrent?.call() != false &&
+        identical(owner, db) &&
+        owner.profileId == profile &&
+        revision == _sessionRevision &&
+        !proxy.isChanging &&
+        proxy.revision == proxyRevision;
+    try {
+      if (!current()) return null;
+      final selected = await owner.getCurrentlySelectedServer();
+      if (!current() ||
+          selected.profileId != profile ||
+          (expectedServer != null &&
+              (!BackendPlayback(expectedServer).matchesConnection(selected) ||
+                  expectedServer.gatewayEnabled != selected.gatewayEnabled))) {
+        return null;
+      }
+      final server = await preparePlaybackServer(serverOverride: selected);
+      final route = BackendPlayback(server);
+      void check() {
+        final saved = owner.getAccount(server.accountId);
+        if (!current() ||
+            saved == null ||
+            !saved.inUse ||
+            saved.gatewayEnabled != server.gatewayEnabled ||
+            !route.matchesConnection(saved)) {
+          throw StateError('The Shorts preview connection changed.');
+        }
+      }
+
+      final key = (owner, server, proxyRevision, videoId);
+      while (true) {
+        check();
+        final cached = _shortPreviewDurations[key];
+        if (cached != null) return cached;
+        if (_shortPreviewRequests.length < _shortPreviewConcurrency) break;
+        await Future.any(_shortPreviewRequests);
+      }
+      final finished = Completer<void>();
+      _shortPreviewRequests.add(finished.future);
+      try {
+        var cacheable = false;
+        final metadata = await _getScopedVideoMetadata(videoId, server, check,
+            fields: 'videoId,lengthSeconds',
+            timeout: const Duration(seconds: 8),
+            onCacheableResponse: () => cacheable = true);
+        check();
+        final seconds = metadata.lengthSeconds ?? 0;
+        if (seconds <= 0) return null;
+        if (cacheable) {
+          _shortPreviewDurations[key] = seconds;
+          if (_shortPreviewDurations.length > _shortPreviewCacheSize) {
+            _shortPreviewDurations.remove(_shortPreviewDurations.keys.first);
+          }
+        }
+        return seconds;
+      } finally {
+        _shortPreviewRequests.remove(finished.future);
+        finished.complete();
+      }
+    } catch (_) {
+      // Optional preview metadata must never block browsing.
+      return null;
+    }
+  }
+
   /// Performs one metadata request for a format picker or queued download.
   /// The caller owns its retry budget and its saved account may be unselected.
   Future<Video> getDownloadVideo(String videoId,
@@ -815,7 +896,10 @@ class Service {
 
   Future<Video> _getScopedVideoMetadata(
       String videoId, Server server, void Function() checkCurrent,
-      {bool authenticated = false}) async {
+      {bool authenticated = false,
+      String? fields,
+      Duration timeout = const Duration(seconds: 15),
+      void Function()? onCacheableResponse}) async {
     final revision = _sessionRevision;
     var expired = false;
     void check() {
@@ -828,12 +912,13 @@ class Service {
     check();
     final request = await buildRequest(urlGetVideo,
         pathParams: {':id': videoId},
+        query: fields == null ? null : {'fields': fields},
         serverOverride: server,
         authenticated: authenticated);
     check();
     final response = await _instanceReader(() async => check())
         .get(request.uri, headers: request.headers)
-        .timeout(const Duration(seconds: 15), onTimeout: () {
+        .timeout(timeout, onTimeout: () {
       expired = true;
       throw TimeoutException('Video metadata request expired.');
     });
@@ -841,6 +926,9 @@ class Service {
     final video = _decodeVideoMetadata(response).video;
     if (video.videoId != videoId) {
       throw const FormatException('The server returned another video.');
+    }
+    if (onCacheableResponse != null && _mayRetainResponse(response)) {
+      onCacheableResponse();
     }
     return video;
   }

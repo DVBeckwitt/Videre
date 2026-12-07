@@ -81,6 +81,7 @@ class _Queue extends TestPlayerCubit {
   bool isManualMusicSelectionCommand(MediaCommand command) =>
       isCommittingMusicSelection && identical(command, committedCommand);
   String? automaticTarget;
+  VoidCallback? onNaturalCompletion;
   Video? refreshedCurrent;
   _Queue(super.initialState, super.settings);
 
@@ -128,6 +129,7 @@ class _Queue extends TestPlayerCubit {
     }
     events.add(event);
     emit(state.copyWith(mediaEvent: event));
+    if (event.state == MediaState.completed) onNaturalCompletion?.call();
   }
 }
 
@@ -1826,6 +1828,87 @@ void main() {
           'The previously audible standby becomes the foreground decoder');
       expect(incoming.playPositions.last, greaterThanOrEqualTo(heard));
       expect(incoming.seeks, isEmpty);
+    });
+  }
+
+  for (final mode in [
+    SongTransitionMode.seamless,
+    SongTransitionMode.fade,
+    SongTransitionMode.pause,
+  ]) {
+    test('switching to $mode preserves the opening heard during crossfade',
+        () async {
+      final (outgoing, incoming) =
+          await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 115));
+      await _until(() => incoming.playing && incoming.volume > 0,
+          'The incoming song is audible');
+      const heard = Duration(seconds: 4);
+      await incoming.report(ProcessingStateMessage.ready, heard);
+      await _until(() => incoming.lastNativePositionMs >= heard.inMilliseconds,
+          'Native progress confirms the heard opening');
+
+      await settings.setSongTransitionMode(mode);
+      await _until(() => !incoming.playing,
+          'The previous overlap stops when the preference changes');
+      await outgoing.report(
+          ProcessingStateMessage.completed, const Duration(minutes: 2));
+      await _until(() => player.automaticTarget == next.queueEntryId,
+          'The current song reaches natural EOF');
+      selectNext(automatic: true);
+      await _until(
+          () => outgoing.disposed && !audio.state.loading && incoming.playing,
+          'The same successor becomes the foreground decoder');
+      expect(incoming.playPositions.last, greaterThanOrEqualTo(heard));
+    });
+  }
+
+  for (final buffers in [
+    'never',
+    'before first sample',
+    'before second sample'
+  ]) {
+    test('a crossfade stalled at EOF preserves its audible position ($buffers)',
+        () async {
+      final (outgoing, incoming) =
+          await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
+      await outgoing.report(
+          ProcessingStateMessage.ready, const Duration(seconds: 115));
+      await _until(() => incoming.playing && incoming.volume > 0,
+          'The incoming song is audible');
+      const earlier = Duration(seconds: 4);
+      incoming.fixedNativePositionMs = earlier.inMilliseconds;
+      await incoming.report(ProcessingStateMessage.ready, earlier);
+      await _until(
+          () => incoming.lastNativePositionMs == earlier.inMilliseconds,
+          'Native progress confirms the audible opening');
+
+      const heard = Duration(milliseconds: 5500);
+      final buffersAfterFirst = buffers == 'before second sample';
+      player.onNaturalCompletion = () {
+        incoming.fixedNativePositionMs =
+            buffersAfterFirst ? 5000 : heard.inMilliseconds;
+        if (buffers == 'before first sample') {
+          incoming.nativeState = ProcessingStateMessage.buffering;
+        }
+        selectNext(automatic: true);
+      };
+      // Model a Dart scheduling delay while native audio keeps playing.
+      sleep(const Duration(milliseconds: 400));
+      await outgoing.report(
+          ProcessingStateMessage.completed, const Duration(minutes: 2));
+      if (buffersAfterFirst) {
+        await _until(() => incoming.lastNativePositionMs == 5000,
+            'The first confirmation sees an advancing successor');
+        incoming.fixedNativePositionMs = heard.inMilliseconds;
+        incoming.nativeState = ProcessingStateMessage.buffering;
+      }
+      await _until(
+          () => outgoing.disposed && !audio.state.loading && incoming.playing,
+          'The stalled successor plays after the automatic handoff');
+      expect(incoming.playedTracks, ['next', 'next']);
+      expect(incoming.playPositions.last, heard);
     });
   }
 

@@ -263,16 +263,19 @@ class _SongTransitionPlayback {
     if (!_checkNativeProgress) return slot.decoder.position;
     if (previous == null) return Duration.zero;
     final latest = await _readProgress(slot);
-    if (latest == null ||
-        latest.sourceRevision != previous.sourceRevision ||
-        latest.sampledAtMillis < previous.sampledAtMillis ||
-        latest.seekPending ||
-        latest.hasError ||
-        latest.position < previous.position) {
+    if (latest == null || !_followsProgress(latest, previous)) {
       return previous.position;
     }
     return latest.position;
   }
+
+  bool _followsProgress(
+          NativePlaybackProgress sample, NativePlaybackProgress previous) =>
+      sample.sourceRevision == previous.sourceRevision &&
+      sample.sampledAtMillis >= previous.sampledAtMillis &&
+      sample.position >= previous.position &&
+      !sample.seekPending &&
+      !sample.hasError;
 
   void seek() {
     _interruptedOverlap = null;
@@ -281,10 +284,9 @@ class _SongTransitionPlayback {
 
   Future<({bool continuing, Duration? resumeAt})> switchTo(
       IdedVideo entry, _StandbyAudio? standby) async {
-    final interrupted = _interruptedOverlap;
-    _interruptedOverlap = null;
     final id = playbackQueueId(entry);
-    final mode = owner.player.isAutomaticMusicHandoffTo(id)
+    final automatic = owner.player.isAutomaticMusicHandoffTo(id);
+    final mode = automatic
         ? owner.player.musicTransitionModeTo(entry)
         : SongTransitionMode.seamless;
     final continuing = mode == SongTransitionMode.crossfade &&
@@ -302,13 +304,23 @@ class _SongTransitionPlayback {
       incoming = null;
       _started = false;
     }
-    stop();
+    if (!continuing &&
+        automatic &&
+        identical(standby, incoming) &&
+        standby != null) {
+      _fallBackToHandoff(standby, keepPausedDecoder: true);
+    } else {
+      stop();
+    }
+    final interrupted = _interruptedOverlap;
+    _interruptedOverlap = null;
     _intro = mode == SongTransitionMode.fade;
     _primaryGain = _intro ? 0 : 1;
-    if (lastSample != null && !await _confirmProgress(standby!, lastSample)) {
-      return (continuing: false, resumeAt: lastSample.position);
+    if (lastSample != null) {
+      final resumeAt = await _resumeAfterStalledHandoff(standby!, lastSample);
+      if (resumeAt != null) return (continuing: false, resumeAt: resumeAt);
     }
-    final resumeAt = mode == SongTransitionMode.crossfade &&
+    final resumeAt = automatic &&
             interrupted != null &&
             interrupted.sourceRevision == owner._sourceLoadRevision &&
             interrupted.target == _crossfadeTarget(entry)
@@ -338,6 +350,12 @@ class _SongTransitionPlayback {
   }
 
   void update({Duration? position}) {
+    final mode = _mode;
+    if (mode != SongTransitionMode.crossfade && incoming != null) {
+      // A preference change ends the overlap. The automatic successor still
+      // starts from the audio that already played.
+      _fallBackToHandoff(incoming, keepPausedDecoder: true);
+    }
     final end = _afterEof;
     if (end != null) {
       final slot = incoming;
@@ -353,7 +371,6 @@ class _SongTransitionPlayback {
       }
       return;
     }
-    final mode = _mode;
     if (mode != SongTransitionMode.fade &&
         mode != SongTransitionMode.crossfade) {
       suspend();
@@ -418,11 +435,10 @@ class _SongTransitionPlayback {
     if (target == null ||
         owner.player.musicTransitionModeTo(target) ==
             SongTransitionMode.seamless) {
-      suspend();
+      suspend(interrupted: target != null, keepPausedDecoder: true);
       return;
     }
     if (mode == SongTransitionMode.fade) {
-      if (incoming != null) stop();
       _primaryGain = (remainingMs / span).clamp(0.0, 1.0);
       applyStartVolume();
       _watch();
@@ -499,27 +515,28 @@ class _SongTransitionPlayback {
           .timeout(_sampleLimit, onTimeout: () => null)
           .catchError((Object _) => null);
 
-  Future<bool> _confirmProgress(
+  Future<Duration?> _resumeAfterStalledHandoff(
       _StandbyAudio slot, NativePlaybackProgress previous) async {
     final readTime = Stopwatch()..start();
     final first = await _readProgress(slot);
-    if (first == null ||
-        readTime.elapsed >= _sampleLimit ||
-        !_isPlayingSample(first) ||
-        first.sourceRevision != previous.sourceRevision ||
-        first.sampledAtMillis < previous.sampledAtMillis ||
-        first.position < previous.position) {
-      return false;
+    if (first == null || !_followsProgress(first, previous)) {
+      return previous.position;
+    }
+    // A buffering decoder can still report the last position it played.
+    if (readTime.elapsed >= _sampleLimit || !_isPlayingSample(first)) {
+      return first.position;
     }
     await Future<void>.delayed(_sampleInterval);
     readTime.reset();
     final second = await _readProgress(slot);
-    return second != null &&
-        readTime.elapsed < _sampleLimit &&
+    if (second == null || !_followsProgress(second, first)) {
+      return first.position;
+    }
+    final stillPlaying = readTime.elapsed < _sampleLimit &&
         _isPlayingSample(second) &&
-        second.sourceRevision == previous.sourceRevision &&
         second.sampledAtMillis > first.sampledAtMillis &&
         second.position > first.position;
+    return stillPlaying ? null : second.position;
   }
 
   Future<void> _observeIncoming(

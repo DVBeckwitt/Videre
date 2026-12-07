@@ -128,6 +128,7 @@ const dearrowThumbnailsSettingName = "dearrow-thumbnails";
 const fullScreenOnLandscapeSettingName = "fullscreen-on-landscape";
 const screenControlsSettingName = "screen-controls";
 const videoLeftHoldSettingName = 'video-left-hold';
+const videoRewindAudioSettingName = 'video-rewind-audio';
 const forceTvUiSettingName = "force-tv-ui";
 
 const onOpenSettingName = "on-open";

@@ -2419,6 +2419,34 @@ void main() {
         isTrue);
   });
 
+  for (final isGenre in [false, true]) {
+    test('${isGenre ? 'genre' : 'discovery'} search skips malformed mixed rows',
+        () async {
+      respond = (request) async {
+        if (request.url.path == '/api/v1/search') {
+          return _json([
+            'invalid row',
+            {'type': 'playlist', 'title': false},
+            {..._discoveryVideo(0), 'lengthSeconds': 'unknown'},
+            _discoveryVideo(1),
+            _discoveryVideo(1),
+          ], request);
+        }
+        expect(request.url.pathSegments.last, _discoveryId(1));
+        return _json(_discoveryVideo(1), request);
+      };
+
+      final tracks = isGenre
+          ? await catalog.getGenreSongs('jazz')
+          : await catalog.getDiscoverySongs();
+      expect(tracks.single.videoId, _discoveryId(1));
+      expect(requests.map((request) => request.url.path), [
+        '/api/v1/search',
+        '/api/v1/videos/${_discoveryId(1)}',
+      ]);
+    });
+  }
+
   test('genre search inspects at most four recordings on the selected instance',
       () async {
     respond = (request) async {
