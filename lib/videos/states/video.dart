@@ -103,20 +103,27 @@ class VideoCubit extends Cubit<VideoState> {
     final api = service;
     final source = _restrictedSource ?? selection?.source;
     final publicContent = selection?.publicContent == true && source == null;
-    final useFirstChoice = source == null &&
-        InstanceActivityPreferences.preference(database, InstanceActivity.video)
-                .primaryChoice !=
-            null;
-    final serviceRevision = publicContent || useFirstChoice || source != null
-        ? api.sessionRevision
-        : null;
+    final activityPreference = InstanceActivityPreferences.preference(
+        database, InstanceActivity.video);
+    final useFirstChoice =
+        source == null && activityPreference.primaryChoice != null;
+    final useUnboundActivityRoute = source == null &&
+        (useFirstChoice ||
+            (activityPreference.backups.isNotEmpty &&
+                InstanceActivityPreferences.isConfigured(
+                    database, InstanceActivity.video)));
+    final serviceRevision =
+        publicContent || useUnboundActivityRoute || source != null
+            ? api.sessionRevision
+            : null;
     final proxy = NetworkProxy.instance.config;
     final videoId = state.videoId;
     // A failed unbound Watch page follows the new first choice after an
     // instance settings edit. A named backup belongs to its original failure.
     if ((publicContent ||
             useFirstChoice ||
-            (source == null && _origin?.activityRoute != null)) &&
+            (source == null &&
+                _origin?.activityRoute?.hasExplicitPrimary == true)) &&
         explicitBackup == null &&
         state.recordingFailure != null &&
         _origin?.preferredServer.profileId == profileId) {
@@ -190,12 +197,14 @@ class VideoCubit extends Cubit<VideoState> {
       }
       final activityRoute = explicitBackup != null
           ? pinnedOrigin?.activityRoute
-          : publicContent || useFirstChoice || originatingAccount != null
+          : publicContent ||
+                  useUnboundActivityRoute ||
+                  originatingAccount != null
               ? await ActivityInstanceRoute.resolve(
                   database, InstanceActivity.video,
                   publicContent: publicContent,
                   originatingAccount: originatingAccount,
-                  useFirstChoiceForUnbound: useFirstChoice,
+                  captureUnboundWatchRoute: useUnboundActivityRoute,
                   recentlyFailed:
                       api.backendHealth.hasRecentInstanceStartupFailure)
               : null;
@@ -387,7 +396,12 @@ class VideoCubit extends Cubit<VideoState> {
         if (!await savedConnectionCurrent(saved)) return;
       }
       video = bindSelection(video);
-      if (publicContent || useFirstChoice) {
+      if (useUnboundActivityRoute &&
+          !publicContent &&
+          isKnownPublicRecording(video)) {
+        video.playbackConnection?.activityRoute?.confirmPublicWatch();
+      }
+      if (publicContent || useUnboundActivityRoute) {
         _restrictedSource = video.watchSource;
       }
       if (primaryFailure != null || explicitBackup != null || scoped != null) {
@@ -421,7 +435,7 @@ class VideoCubit extends Cubit<VideoState> {
       final instance =
           explicitBackup ?? primary?.server ?? _origin?.preferredServer;
       if (isCurrent() &&
-          (publicContent || useFirstChoice) &&
+          (publicContent || useUnboundActivityRoute) &&
           explicitBackup == null &&
           instance != null &&
           isPrivateRecordingPlaceholder(err)) {

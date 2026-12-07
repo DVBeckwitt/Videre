@@ -67,6 +67,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   static const _discoveryCandidateLimit = 8;
   static const _additionalDiscoveryCandidates = 4;
+  static const _emptyDiscoveryCandidates = 4;
   static const _discoverySongLimit = 6;
   static const _maximumPlaylistPages = 50;
 
@@ -732,6 +733,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             ? 'official music video'
             : '$artistName official music video',
         candidateLimit: _discoveryCandidateLimit,
+        additionalCandidatesWhenEmpty: _emptyDiscoveryCandidates,
         skipSavedSongs: artistName.isNotEmpty,
         onInstanceFailure: onInstanceFailure,
         isCurrent: isCurrent);
@@ -750,6 +752,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   Future<List<MusicTrack>> _verifiedSongSearch(String query,
       {required int candidateLimit,
+      int additionalCandidatesWhenEmpty = 0,
       bool skipSavedSongs = false,
       void Function(InvidiousServiceError)? onInstanceFailure,
       bool Function()? isCurrent}) async {
@@ -761,6 +764,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final rows = await api.searchMusicPage(query, SearchType.video, 1,
           server: server, beforeRequest: check);
       await check();
+      final sparseLimit = candidateLimit + _additionalDiscoveryCandidates;
+      final maximumCandidates = sparseLimit + additionalCandidatesWhenEmpty;
       final candidates = <String>[];
       final filters = db.getAllFilters();
       final seen = <String>{
@@ -789,14 +794,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
         seen.add(id);
         candidates.add(id);
-        if (candidates.length ==
-            candidateLimit + _additionalDiscoveryCandidates) {
-          break;
-        }
+        if (candidates.length == maximumCandidates) break;
       }
       return _inspectDiscoverySongs(api, server, candidates, check, isCurrent,
           onInstanceFailure: onInstanceFailure,
           initialCandidateLimit: candidateLimit,
+          sparseCandidateLimit: sparseLimit,
           knownPublic: true);
     });
   }
@@ -1116,6 +1119,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       Future<void> Function() check,
       bool Function()? isCurrent,
       {int? initialCandidateLimit,
+      int? sparseCandidateLimit,
       int seedFailures = 0,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function()? onAccessRejection,
@@ -1176,6 +1180,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
     final concurrency = _verificationConcurrency(server);
     final initialLimit = initialCandidateLimit ?? candidates.length;
+    final sparseLimit = sparseCandidateLimit ?? candidates.length;
     final songs = <MusicTrack>[];
     var failures = seedFailures;
     var connectionFailed = false;
@@ -1190,9 +1195,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           (failures > 0 || (offset == initialLimit && songs.length >= 2))) {
         break;
       }
+      // Only a still-empty result needs the final window on the same page.
+      if (offset == sparseLimit && songs.isNotEmpty) break;
       await check();
-      final remaining =
-          (additional ? candidates.length : initialLimit) - offset;
+      final batchEnd = !additional
+          ? initialLimit
+          : offset < sparseLimit
+              ? sparseLimit
+              : candidates.length;
+      final remaining = batchEnd - offset;
       final batch =
           candidates.skip(offset).take(remaining).take(concurrency).toList();
       final inspected = await Future.wait(batch.map(inspect));

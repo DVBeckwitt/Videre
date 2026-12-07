@@ -14,7 +14,7 @@ final class ActivityInstanceRoute {
   final IDbClient owner;
   final InstanceActivity activity;
   final Server primary;
-  final List<Server> backups;
+  final List<Server> _configuredBackups;
   final bool requiresScopedPlayback;
   final InstanceActivityPreference _preference;
   final bool _allowSharedBackups;
@@ -22,6 +22,7 @@ final class ActivityInstanceRoute {
   int _backupIndex = 0;
   final _namedBackupIndexes = <int>{};
   bool _recoveringInstances = false;
+  bool _awaitingPublicMetadata;
 
   // One budget across initial metadata, backend retries, and alternate
   // instances. Six permits the usual primary attempt, metadata retry, two
@@ -37,7 +38,23 @@ final class ActivityInstanceRoute {
     this._preference,
     this._allowSharedBackups, {
     required this.requiresScopedPlayback,
-  }) : backups = List.unmodifiable(backups);
+    required bool awaitingPublicMetadata,
+  })  : _configuredBackups = List.unmodifiable(backups),
+        _awaitingPublicMetadata = awaitingPublicMetadata;
+
+  bool get hasExplicitPrimary => _preference.primaryChoice != null;
+
+  List<Server> get backups =>
+      _awaitingPublicMetadata ? const [] : _configuredBackups;
+
+  /// Unlock a direct Watch link's captured backups after listed metadata.
+  void confirmPublicWatch() {
+    if (_awaitingPublicMetadata &&
+        _hasCurrentPreference &&
+        isCurrentPrimary()) {
+      _awaitingPublicMetadata = false;
+    }
+  }
 
   static Server? primaryFor(
           IDbClient owner, InstanceActivity activity, Server? current) =>
@@ -48,19 +65,20 @@ final class ActivityInstanceRoute {
     InstanceActivity activity, {
     required bool publicContent,
     Server? originatingAccount,
-    bool useFirstChoiceForUnbound = false,
+    bool captureUnboundWatchRoute = false,
     bool allowSharedBackups = true,
     bool Function(Server)? recentlyFailed,
   }) async {
     final profile = source.profileId;
     final owner = source.forProfile(profile);
     final preference = InstanceActivityPreferences.preference(owner, activity);
-    // An ID from a link can use the person's explicit first choice without
-    // authorizing additional instances before visibility is known.
-    final useActivityPrimary = publicContent ||
-        (useFirstChoiceForUnbound &&
-            originatingAccount == null &&
-            preference.primaryChoice != null);
+    // A direct Watch link can use its configured first choice, or the current
+    // account when no first choice is set. Its backups need listed metadata.
+    final unboundWatch = captureUnboundWatchRoute &&
+        activity == InstanceActivity.video &&
+        originatingAccount == null;
+    final useActivityPrimary =
+        publicContent || (unboundWatch && preference.primaryChoice != null);
     final Server? primary;
     if (!useActivityPrimary) {
       final selected =
@@ -84,8 +102,10 @@ final class ActivityInstanceRoute {
     if (source.profileId != profile || primary == null) {
       throw StateError('The activity instance is unavailable.');
     }
+    final awaitingPublicMetadata = !publicContent && unboundWatch;
     final shared = allowSharedBackups && activity != InstanceActivity.downloads;
-    final backups = publicContent && preference.backups.isNotEmpty
+    final backups = (publicContent || awaitingPublicMetadata) &&
+            preference.backups.isNotEmpty
         ? InstanceActivityPreferences.resolveBackups(
             owner, activity, primary, await owner.getServers(),
             preference: preference,
@@ -101,7 +121,8 @@ final class ActivityInstanceRoute {
     }
     return ActivityInstanceRoute._(
         source, owner, activity, primary, backups, preference, shared,
-        requiresScopedPlayback: useActivityPrimary
+        awaitingPublicMetadata: awaitingPublicMetadata,
+        requiresScopedPlayback: publicContent || unboundWatch
             ? preference.primaryChoice != null ||
                 preference.backups.isNotEmpty ||
                 InstanceActivityPreferences.isConfigured(owner, activity)
@@ -112,7 +133,12 @@ final class ActivityInstanceRoute {
     if (_source.profileId != owner.profileId) return null;
     if (_sameAccount(primary, admitted)) {
       final live = owner.getAccount(primary.accountId);
-      return live != null && _sameAccount(primary, live) ? live : null;
+      if (live == null ||
+          !_sameAccount(primary, live) ||
+          (_awaitingPublicMetadata && !hasExplicitPrimary && !live.inUse)) {
+        return null;
+      }
+      return live;
     }
     final index =
         backups.indexWhere((candidate) => _sameAccount(candidate, admitted));
@@ -150,7 +176,8 @@ final class ActivityInstanceRoute {
   bool reserveSameInstanceRetry() => canRetrySameInstance && reserveAttempt();
 
   ActivityInstanceRoute restart() => ActivityInstanceRoute._(_source, owner,
-      activity, primary, backups, _preference, _allowSharedBackups,
+      activity, primary, _configuredBackups, _preference, _allowSharedBackups,
+      awaitingPublicMetadata: _awaitingPublicMetadata,
       requiresScopedPlayback: requiresScopedPlayback);
 
   bool reserveAttempt() {

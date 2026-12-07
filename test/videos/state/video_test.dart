@@ -407,6 +407,7 @@ void main() {
       final requests = <Uri>[];
       final statuses = <String, int>{};
       final titles = <String, String>{};
+      final listing = <String, bool>{};
       final screens = <VideoCubit>[];
       late TestAppCubit app;
       late TestSettingsCubit settings;
@@ -442,6 +443,7 @@ void main() {
         requests.clear();
         statuses.clear();
         titles.clear();
+        listing.clear();
         screens.clear();
         for (final account in [primary, firstBackup, secondBackup]) {
           await db.upsertServer(account);
@@ -457,6 +459,8 @@ void main() {
               final metadata = {
                 'videoId': recording,
                 'title': titles[request.url.host] ?? 'Public recording',
+                if (listing[request.url.host] case final isListed?)
+                  'isListed': isListed,
                 if (isSearch) 'type': 'video',
               };
               return http.Response(
@@ -679,6 +683,49 @@ void main() {
         expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
       });
 
+      for (final (label, first) in [
+        ('an explicit first choice', primary),
+        ('Use current', null),
+      ]) {
+        test('a listed direct Watch link can use a backup with $label',
+            () async {
+          if (first == null) await db.useServer(primary);
+          await saveVideoRoute(first: first, backups: [firstBackup]);
+          listing['watch-a.example'] = true;
+          final selected = await db.getCurrentlySelectedServer();
+
+          final video = (await open()).video!;
+          expect(video.canRoutePublicly, isTrue);
+          expect(video.playbackConnection?.server.accountId, primary.accountId);
+          expect(
+              getWatchRequests().map((uri) => uri.host), ['watch-a.example']);
+
+          final fallback = await service.fetchPlaybackInstanceFallback(video,
+              isCurrent: () => true);
+
+          expect(fallback?.playbackConnection?.server.accountId,
+              firstBackup.accountId);
+          expect(getWatchRequests().map((uri) => uri.host),
+              ['watch-a.example', 'watch-b.example']);
+          expect((await db.getCurrentlySelectedServer()).url, selected.url);
+        });
+      }
+
+      test('an unlisted direct Watch link cannot use a playback backup',
+          () async {
+        await saveVideoRoute(first: primary, backups: [firstBackup]);
+        listing['watch-a.example'] = false;
+
+        final video = (await open()).video!;
+        expect(video.watchSource?.accountId, primary.accountId);
+        expect(video.playbackConnection?.activityRoute?.hasBackups, isFalse);
+        expect(
+            await service.fetchPlaybackInstanceFallback(video,
+                isCurrent: () => true),
+            isNull);
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-a.example']);
+      });
+
       test(
           'a direct Watch link defaults to the current instance without a '
           'first choice', () async {
@@ -686,8 +733,16 @@ void main() {
         statuses['inv.example'] = 503;
         final bare = await open();
         expect(bare.error, contains('503'));
+        expect(bare.recordingFailure?.backup, isNull);
         expect(getWatchRequests().map((uri) => uri.host),
             ['inv.example', 'inv.example']);
+
+        await db.useServer(firstBackup);
+        requests.clear();
+        await screens.single.onReady();
+        expect(getWatchRequests(), isEmpty);
+        expect(screens.single.state.recordingFailure?.instance?.url,
+            'https://inv.example');
       });
 
       test('source-bound Watch stays with its original instance', () async {

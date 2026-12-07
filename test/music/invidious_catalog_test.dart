@@ -2513,22 +2513,89 @@ void main() {
     respond = (request) async {
       if (request.url.path == '/api/v1/search') {
         return _json([
-          for (var index = 0; index < 12; index++) _discoveryVideo(index),
+          for (var index = 0; index < 18; index++) _discoveryVideo(index),
         ], request);
       }
       final index =
           int.parse(request.url.pathSegments.last.replaceAll('v', ''));
       return _json(
           _discoveryVideo(index,
-              genre: index == 7 || index == 8 ? 'Music' : 'Entertainment'),
+              genre: index == 7 || index == 8 || index >= 12
+                  ? 'Music'
+                  : 'Entertainment'),
           request);
     };
 
     final songs = await catalog.getDiscoverySongs();
     expect(
         songs.map((song) => song.videoId), [_discoveryId(7), _discoveryId(8)]);
-    expect(requests.where((request) => request.url.path == '/api/v1/search'),
-        hasLength(1));
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/search',
+      for (var index = 0; index < 12; index++)
+        '/api/v1/videos/${_discoveryId(index)}',
+    ]);
+  });
+
+  for (final hasMusicWithinBudget in [true, false]) {
+    test(
+        hasMusicWithinBudget
+            ? 'empty discovery verifies songs beyond the first twelve'
+            : 'empty discovery inspects at most sixteen recordings', () async {
+      respond = (request) async {
+        expect(request.url.origin, 'https://invidious.example');
+        if (request.url.path == '/api/v1/search') {
+          return _json([
+            for (var index = 0; index < 18; index++) _discoveryVideo(index),
+          ], request);
+        }
+        final index =
+            int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+        return _json(
+            _discoveryVideo(index,
+                genre: index >= (hasMusicWithinBudget ? 14 : 16)
+                    ? 'Music'
+                    : 'Entertainment'),
+            request);
+      };
+
+      final songs = await catalog.getDiscoverySongs();
+      expect(songs.map((song) => song.videoId), [
+        if (hasMusicWithinBudget) ...[_discoveryId(14), _discoveryId(15)],
+      ]);
+      expect(requests.map((request) => request.url.path), [
+        '/api/v1/search',
+        for (var index = 0; index < 16; index++)
+          '/api/v1/videos/${_discoveryId(index)}',
+      ]);
+    });
+  }
+
+  test('an empty discovery does not extend its scan after a server error',
+      () async {
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([
+          for (var index = 0; index < 18; index++) _discoveryVideo(index),
+        ], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      if (index == 11) {
+        return http.Response('Unavailable', 503, request: request);
+      }
+      return _json(
+          _discoveryVideo(index,
+              genre: index >= 12 ? 'Music' : 'Entertainment'),
+          request);
+    };
+
+    await expectLater(catalog.getDiscoverySongs(),
+        throwsA(isA<MusicCatalogConnectionFailure>()));
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/search',
+      for (var index = 0; index < 12; index++)
+        '/api/v1/videos/${_discoveryId(index)}',
+    ]);
   });
 
   test('an unavailable recording does not stop Music discovery', () async {

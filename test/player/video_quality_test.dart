@@ -1574,7 +1574,9 @@ void main() {
     group('ChocolateMoo selected companion track manifest', () {
       const origin = 'https://eu.yt.chocolatemoo53.com';
       const approved = 'https://media.example';
+      const otherApproved = 'https://other-media.example';
       const unapproved = 'https://unapproved.example';
+      const hlsPath = '/api/manifest/hls_playlist/startup';
       const audio = '$approved/videoplayback?sig=a%2Fb&part=1&part=2';
       const picture = '$approved/videoplayback?sig=x%2By&part=2&part=1';
       const signedManifest = '$approved/manifest.mpd?sig=a%2Fb&part=1&part=2';
@@ -1583,8 +1585,12 @@ void main() {
           {bool grant = true,
           String? requested = '1',
           bool live = false,
+          bool listed = true,
+          bool advertiseHls = false,
           bool progressive = false,
           bool normalStart = false,
+          bool retry = false,
+          bool grantOther = false,
           String manifestTarget = signedManifest}) async {
         mockMediaCompanionTransport();
         final selector = BackendSelector('PREFS',
@@ -1598,6 +1604,10 @@ void main() {
         await db.useServer(preferred);
         if (grant) {
           await db.setMediaCompanionOrigin(preferred, approved, enabled: true);
+        }
+        if (grantOther) {
+          await db.setMediaCompanionOrigin(preferred, otherApproved,
+              enabled: true);
         }
         final saved = await db.getCurrentlySelectedServer();
         await settings.setUseDash(!progressive);
@@ -1615,40 +1625,83 @@ void main() {
         final entry = Video(
             videoId: 'startup',
             lengthSeconds: 60,
-            isListed: true,
+            isListed: listed,
             liveNow: live,
             dashUrl: '$origin$dashPath',
+            hlsUrl: advertiseHls ? '$origin$hlsPath' : null,
             formatStreams: progressive
                 ? _video('startup', heights: [360], serverUrl: origin)
                     .formatStreams
                 : [],
             adaptiveFormats: formats,
-            backendPlayback: normalStart
-                ? BackendPlayback(saved)
-                : BackendPlayback.manual(saved, requested));
+            backendPlayback: retry
+                ? BackendPlayback(saved, backendRetries: 1).next()!
+                : normalStart
+                    ? BackendPlayback(saved)
+                    : BackendPlayback.manual(saved, requested));
         final video = await createWatch(entry);
         await video.playVideo(false);
         await _flush();
         return video;
       }
 
-      test('uses the published DASH before the chosen tracks on normal start',
+      test('starts with the saved companion even if the generic MPD can play',
           () async {
-        failedSources.add(signedManifest);
         final video = await open([
           adaptive(picture, '134', height: 360),
           adaptive(audio, '140'),
-        ], normalStart: true);
+        ],
+            normalStart: true,
+            grantOther: true,
+            manifestTarget: '$otherApproved/manifest.mpd');
 
-        expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
-        expect(sources, [signedManifest, '$origin$dashQuery']);
-        expect(nativeSources.first['headers'], isEmpty);
-        expect(
-            video.videoController!.betterPlayerDataSource!.inlineDashManifest,
-            contains(audio.replaceAll('&', '&amp;')));
+        expect(manifestRequests, isEmpty);
+        expect(sources, ['$origin$dashQuery']);
+        final manifest =
+            video.videoController!.betterPlayerDataSource!.inlineDashManifest;
+        expect(manifest, contains(audio.replaceAll('&', '&amp;')));
+        expect(manifest, contains(picture.replaceAll('&', '&amp;')));
+        expect(manifest, isNot(contains(otherApproved)));
       });
 
-      test('an unapproved published DASH uses the admitted fallback only once',
+      for (final retry in [false, true]) {
+        test(
+            'prefers chosen tracks to generic HLS '
+            'when switching companions (retry: $retry)', () async {
+          final video = await open([
+            adaptive(picture, '134', height: 360),
+            adaptive(audio, '140'),
+          ], advertiseHls: true, retry: retry);
+
+          expect(sources, ['$origin$dashQuery']);
+          expect(manifestRequests, isEmpty);
+          final manifest =
+              video.videoController!.betterPlayerDataSource!.inlineDashManifest;
+          expect(manifest, contains(picture.replaceAll('&', '&amp;')));
+          expect(manifest, contains(audio.replaceAll('&', '&amp;')));
+          expect(nativeSources.single['playbackCache']['networkOnly'], isTrue);
+        });
+      }
+
+      for (final condition in ['incomplete', 'live', 'unlisted', 'DASH off']) {
+        test('keeps generic HLS first when $condition', () async {
+          await open([
+            adaptive(picture, '134', height: 360),
+            if (condition != 'incomplete') adaptive(audio, '140'),
+          ],
+              live: condition == 'live',
+              listed: condition != 'unlisted',
+              progressive: condition == 'DASH off',
+              advertiseHls: true);
+
+          final hls = '$origin$hlsPath?local=true';
+          expect(sources, [hls]);
+          expect(manifestRequests, [Uri.parse(hls)]);
+          expect(nativeSources.single['inlineDashManifest'], isNull);
+        });
+      }
+
+      test('a denied published fallback does not replay the failed track pair',
           () async {
         failedSources.add('$origin$dashQuery');
         await open([

@@ -203,10 +203,37 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
           adaptive: adaptive, onBlockedMediaOrigin: onBlockedMediaOrigin);
   final dash = admit(video.dashUrl, adaptive: true);
   final hls = admit(video.hlsUrl, adaptive: true);
-  // Start public on-demand playback with the operator's DASH manifest. A
-  // ChocolateMoo switch or retry still starts with the chosen companion's
-  // tracks because the generic manifest can use a different companion.
-  final preferInstanceDash = preferDash &&
+  String? buildSelectedCompanionManifest() {
+    if (dash == null ||
+        kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        route?.server != server ||
+        selectedChocolateMooCompanion(server) == null ||
+        video.liveNow == true ||
+        video.isUpcoming == true ||
+        preferredAudioTrack != null ||
+        validatedMediaUrl(dash, server) == null) {
+      return null;
+    }
+    final manifestUri = Uri.parse(dash);
+    if (manifestUri.path != '/api/manifest/dash/id/${video.videoId}') {
+      return null;
+    }
+    final audioTracks = video.adaptiveFormats
+        ?.where((format) => format.type.toLowerCase().startsWith('audio/'))
+        .map((format) => watchAudioTrackId(format.audioTrack))
+        .toSet();
+    // Generated manifests omit audio language labels. Keep the instance
+    // manifest for videos where those labels distinguish the audio tracks.
+    if ((audioTracks?.length ?? 0) > 1) return null;
+    return _buildWatchDashManifest(video, server, manifestUri,
+        allowCompanionTracks: mediaCompanions != null);
+  }
+
+  late final selectedCompanionManifest = buildSelectedCompanionManifest();
+  // Prefer DASH over HLS for ordinary public on-demand playback. Explicit
+  // companion attempts retain HLS priority when the exact tracks are missing.
+  final preferDashBeforeHls = preferDash &&
       dash != null &&
       !kIsWeb &&
       defaultTargetPlatform == TargetPlatform.android &&
@@ -218,8 +245,9 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
       !NerdVpnAccess.supports(server) &&
       !TorBrowser.isOnionAddress(Uri.parse(server.url)) &&
       crossProfileIsCurrent == null &&
-      route?.refreshesCompanionMedia != true;
-  if (hls != null && !preferInstanceDash) {
+      (route?.refreshesCompanionMedia != true ||
+          selectedCompanionManifest != null);
+  if (hls != null && !preferDashBeforeHls) {
     add(hls, BetterPlayerVideoFormat.hls);
   }
 
@@ -227,32 +255,15 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     if (dash == null) return;
     final index = sources.length;
     add(dash, BetterPlayerVideoFormat.dash);
-    if (sources.length == index ||
-        sources.length >= _maxPlaybackSources ||
-        kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.android ||
-        route?.server != server ||
-        selectedChocolateMooCompanion(server) == null ||
-        video.liveNow == true ||
-        video.isUpcoming == true ||
-        preferredAudioTrack != null ||
-        validatedMediaUrl(dash, server) == null) {
+    if (sources.length == index || sources.length >= _maxPlaybackSources) {
       return;
     }
-    final manifestUri = Uri.parse(dash);
-    if (manifestUri.path != '/api/manifest/dash/id/${video.videoId}') return;
-    final audioTracks = video.adaptiveFormats
-        ?.where((format) => format.type.toLowerCase().startsWith('audio/'))
-        .map((format) => watchAudioTrackId(format.audioTrack))
-        .toSet();
-    // Generated manifests omit audio language labels. Keep the instance
-    // manifest for videos where those labels distinguish the audio tracks.
-    if ((audioTracks?.length ?? 0) > 1) return;
-    final inline = _buildWatchDashManifest(video, server, manifestUri,
-        allowCompanionTracks: mediaCompanions != null);
+    final inline = selectedCompanionManifest;
     if (inline == null) return;
     final remote = sources[index];
-    sources.insert(preferInstanceDash ? index + 1 : index,
+    // The generic MPD can use a different companion even with the saved
+    // preference cookie. Only the metadata tracks carry the exact choice.
+    sources.insert(index,
         remote.copyWith(inlineDashManifest: inline, useAsmsAudioTracks: false));
   }
 
@@ -360,7 +371,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   }
 
   if (preferDash && startupStream == null) addDash();
-  if (hls != null && preferInstanceDash) add(hls, BetterPlayerVideoFormat.hls);
+  if (hls != null && preferDashBeforeHls) add(hls, BetterPlayerVideoFormat.hls);
   addProgressive();
   if (!preferDash) addDash();
   return sources;
@@ -1397,9 +1408,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         inlineManifest = resolved == null ? null : downloadedManifest;
       }
       if (!_isCurrentAttempt(generation, sourceIndex)) return;
-      final nextSource = _playbackSources.elementAtOrNull(sourceIndex + 1);
-      final hasGeneratedFallback = nextSource?.url == source.url &&
-          nextSource?.inlineDashManifest != null;
+      final hasGeneratedFallback = _playbackSources.any((candidate) =>
+          candidate.url == source.url && candidate.inlineDashManifest != null);
       if (resolved == null &&
           inlineManifest == null &&
           (missingCheck || blockedRedirect) &&
