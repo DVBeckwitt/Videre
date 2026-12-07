@@ -1,0 +1,69 @@
+import 'dart:math' as math;
+
+import 'package:auto_route/auto_route.dart';
+import 'package:flutter/material.dart';
+
+import '../../../l10n/generated/app_localizations.dart';
+import '../../../router.dart';
+
+class MusicTabHeader extends StatelessWidget {
+  const MusicTabHeader({
+    super.key,
+    required this.title,
+    required this.actions,
+    this.showBack = false,
+  });
+
+  final String title;
+  final List<Widget> actions;
+  final bool showBack;
+
+  @override
+  Widget build(BuildContext context) {
+    final style = Theme.of(context).textTheme.titleLarge;
+    final titleHeight =
+        MediaQuery.textScalerOf(context).scale(style?.fontSize ?? 22) *
+            (style?.height ?? 1.2);
+    return AppBar(
+      primary: false,
+      automaticallyImplyLeading: showBack,
+      toolbarHeight: math.max(kMinInteractiveDimension, titleHeight + 8),
+      titleSpacing: 16,
+      title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+      actions: actions,
+    );
+  }
+}
+
+class MusicSettingsButton extends StatelessWidget {
+  const MusicSettingsButton({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    if (context
+            .dependOnInheritedWidgetOfExactType<MusicSettingsPlacement>()
+            ?.inPage ==
+        false) {
+      return const SizedBox(width: kMinInteractiveDimension);
+    }
+    return IconButton(
+      tooltip: AppLocalizations.of(context)!.settings,
+      onPressed: () => AutoRouter.of(context).push(const SettingsRoute()),
+      icon: const Icon(Icons.settings),
+    );
+  }
+}
+
+class MusicSettingsPlacement extends InheritedWidget {
+  const MusicSettingsPlacement({
+    super.key,
+    required this.inPage,
+    required super.child,
+  });
+
+  final bool inPage;
+
+  @override
+  bool updateShouldNotify(MusicSettingsPlacement oldWidget) =>
+      inPage != oldWidget.inPage;
+}

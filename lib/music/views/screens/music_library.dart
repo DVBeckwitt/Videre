@@ -64,6 +64,7 @@ import 'package:clipious/music/views/components/music_saved_song_removal.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_status_title.dart';
+import 'package:clipious/music/views/components/music_tab_header.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
 import 'package:clipious/music/views/components/takeout_import_dialog.dart';
 import 'package:clipious/music/views/screens/music.dart';
@@ -125,15 +126,24 @@ typedef _LibrarySelection = ({
 class MusicLibraryPage extends StatefulWidget {
   final PlaylistReference? source;
   final LocalMusicLibrary? deviceLibrary;
+  final List<Widget>? headerActions;
+  final bool showHeaderBack;
 
   final String? _songsProfile;
 
-  const MusicLibraryPage({super.key, this.source, this.deviceLibrary})
-      : _songsProfile = null;
+  const MusicLibraryPage({
+    super.key,
+    this.source,
+    this.deviceLibrary,
+    this.headerActions,
+    this.showHeaderBack = false,
+  }) : _songsProfile = null;
 
   const MusicLibraryPage._songs(this._songsProfile)
       : source = null,
-        deviceLibrary = null;
+        deviceLibrary = null,
+        headerActions = null,
+        showHeaderBack = false;
 
   static Future<void> openSavedSongs(BuildContext context) {
     final profile = db.profileId;
@@ -1979,6 +1989,9 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                   ),
               ],
             );
+            if (!isTv) {
+              return MusicScrollThumb(controller: _playlistScroll, child: view);
+            }
             return MusicFastScroll(
               scope: (
                 library.profileId,
@@ -2732,20 +2745,8 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     final layout = grid ? 'grid' : 'list';
     final collectionKey = PageStorageKey(
         ('music-library', layout, _filter, library.profileId, _folderId));
-    Widget fastScroll(Widget child) => MusicFastScroll(
-          scope: (
-            library.profileId,
-            _filter,
-            _folderId,
-            order,
-            _libraryQuery.text
-          ),
-          leadingItems: itemStart,
-          sections: musicFastScrollSectionsFor<_LibraryItem>(context, items,
-              sortValue: order.field == MusicCollectionSortField.source
-                  ? null
-                  : (item) => MusicCollectionOrder.normalizeSortValue(
-                      _libraryItemSortValue(item, order.field))),
+    Widget scrollThumb(Widget child) => MusicScrollThumb(
+          controller: searchToolbar == null ? null : _libraryFindScroll,
           child: child,
         );
     Widget searchResults(Widget toolbar, Widget results) => _libraryFindView(
@@ -2837,12 +2838,29 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             onLongPress: _itemLongPress(item),
             onTap: _savedSongsSelection == null ? open : null);
       }, childCount: count, findChildIndexCallback: (key) => indices[key]);
-      return fastScroll(searchToolbar == null
+      final list = searchToolbar == null
           ? ListView.custom(
               key: collectionKey,
               childrenDelegate: rows,
               semanticChildCount: count)
-          : searchResults(searchToolbar, SliverList(delegate: rows)));
+          : searchResults(searchToolbar, SliverList(delegate: rows));
+      if (!isTv) return scrollThumb(list);
+      return MusicFastScroll(
+        scope: (
+          library.profileId,
+          _filter,
+          _folderId,
+          order,
+          _libraryQuery.text
+        ),
+        leadingItems: itemStart,
+        sections: musicFastScrollSectionsFor<_LibraryItem>(context, items,
+            sortValue: order.field == MusicCollectionSortField.source
+                ? null
+                : (item) => MusicCollectionOrder.normalizeSortValue(
+                    _libraryItemSortValue(item, order.field))),
+        child: list,
+      );
     }
     final savedCovers = library.coversBySongId;
     return LayoutBuilder(builder: (context, constraints) {
@@ -2908,7 +2926,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             movePlaylist:
                 _librarySelection == null ? movePlaylist?.call(item) : null);
       }, childCount: count, findChildIndexCallback: (key) => indices[key]);
-      return searchToolbar == null
+      final grid = searchToolbar == null
           ? GridView.custom(
               key: collectionKey,
               padding: gridPadding,
@@ -2922,6 +2940,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 sliver: SliverGrid(delegate: cards, gridDelegate: gridDelegate),
               ),
             );
+      return isTv ? grid : scrollThumb(grid);
     });
   }
 
@@ -3672,13 +3691,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
               Expanded(
                 child: videos.isEmpty
                     ? _empty()
-                    : MusicFastScroll(
-                        scope: (profileId, order),
-                        sections: musicFastScrollSectionsFor(context, videos,
-                            sortValue: order.field ==
-                                    MusicDownloadSortField.defaultOrder
-                                ? null
-                                : order.sortValue),
+                    : MusicScrollThumb(
                         child: ListView.custom(
                           key: PageStorageKey(('music-downloads', profileId)),
                           childrenDelegate:
@@ -3732,13 +3745,8 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                               library, music.artistCredits));
                     }).toList();
               final readyMatches = matches.where(_downloadReady);
-              return MusicFastScroll(
-                scope: (profileId, order, input.text),
-                sections: musicFastScrollSectionsFor(context, matches,
-                    sortValue:
-                        order.field == MusicDownloadSortField.defaultOrder
-                            ? null
-                            : order.sortValue),
+              return MusicScrollThumb(
+                controller: _libraryFindScroll,
                 child: _libraryFindView(
                   key: const ValueKey('music-downloads-results'),
                   toolbar: selection == null
@@ -3932,23 +3940,34 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
                         if (showLibraryChrome && widget._songsProfile == null)
-                          Padding(
-                            padding: const EdgeInsetsDirectional.only(
-                                start: 16, end: 6),
-                            child: Row(children: [
-                              Expanded(
-                                child: Semantics(
-                                  header: true,
-                                  child: Text(locals.musicLibrary,
-                                      maxLines: 1,
-                                      overflow: TextOverflow.ellipsis,
-                                      style: theme.textTheme.titleLarge),
+                          if (widget.headerActions case final actions?)
+                            MusicTabHeader(
+                              title: locals.musicLibrary,
+                              showBack: widget.showHeaderBack,
+                              actions: [
+                                ...actions,
+                                _libraryMoreMenu(context, state,
+                                    canCustomize: canCustomize),
+                              ],
+                            )
+                          else
+                            Padding(
+                              padding: const EdgeInsetsDirectional.only(
+                                  start: 16, end: 6),
+                              child: Row(children: [
+                                Expanded(
+                                  child: Semantics(
+                                    header: true,
+                                    child: Text(locals.musicLibrary,
+                                        maxLines: 1,
+                                        overflow: TextOverflow.ellipsis,
+                                        style: theme.textTheme.titleLarge),
+                                  ),
                                 ),
-                              ),
-                              _libraryMoreMenu(context, state,
-                                  canCustomize: canCustomize),
-                            ]),
-                          ),
+                                _libraryMoreMenu(context, state,
+                                    canCustomize: canCustomize),
+                              ]),
+                            ),
                         if (showLibraryChrome && filters.isNotEmpty)
                           SingleChildScrollView(
                             scrollDirection: Axis.horizontal,

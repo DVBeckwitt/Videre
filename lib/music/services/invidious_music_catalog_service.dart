@@ -1050,6 +1050,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           error.retryAfterIsInvalid ||
           (error.retryAfter ?? Duration.zero) > Duration.zero);
 
+  // Invidious reports this recording-specific error as JSON. An unavailable
+  // endpoint or gateway can also return 404, so the status alone is insufficient.
+  static bool _isUnavailableRecording(InvidiousServiceError error) =>
+      (error.statusCode == 404 || error.statusCode == 410) &&
+      error.errorCode == 'Video unavailable' &&
+      !error.responseWasHtml &&
+      !error.isGatewayAccessFailure &&
+      !error.retryAfterIsInvalid &&
+      error.retryAfter == null;
+
   static Future<Video> _discoveryVideo(Service api, Server server, String id,
       bool Function()? isCurrent, Future<void> Function() check) async {
     final video = await api.getDiscoveryVideoMetadata(id,
@@ -1142,9 +1152,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               (_track(video, covers, server, knownPublic: knownPublic), video);
         }
       } catch (error) {
-        // One unavailable or malformed candidate must not hide other verified
-        // music. Session cancellation is checked outside this partial result.
-        failed = true;
+        // A deleted result uses one lookup slot without making the batch
+        // unhealthy. Connection failures still prevent supplemental requests.
+        failed =
+            error is! InvidiousServiceError || !_isUnavailableRecording(error);
         connectionFailed = isMusicBrowseConnectionFailure(error);
         if (_discoveryCooldown(error) ||
             onInstanceFailure != null && musicDiscoveryMustStop(error) ||
@@ -1407,14 +1418,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             ? MusicRecordingAvailability.missing
             : MusicRecordingAvailability.available;
       } on InvidiousServiceError catch (error) {
-        // Invidious reports this recording-specific reason as a JSON 404.
-        // A missing endpoint or a provider outage can also produce a 404.
-        if ((error.statusCode == 404 || error.statusCode == 410) &&
-            error.errorCode == 'Video unavailable' &&
-            !error.responseWasHtml &&
-            !error.isGatewayAccessFailure &&
-            !error.retryAfterIsInvalid &&
-            error.retryAfter == null) {
+        if (_isUnavailableRecording(error)) {
           return MusicRecordingAvailability.missing;
         }
         rethrow;

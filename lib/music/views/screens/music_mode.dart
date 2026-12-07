@@ -5,6 +5,7 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import '../../../home/models/phone_navigation.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/mini_player_aware.dart';
@@ -14,6 +15,7 @@ import '../../../utils.dart';
 import '../../../utils/motion.dart';
 import '../../models/music_layout.dart';
 import '../components/music_screen_privacy.dart';
+import '../components/music_tab_header.dart';
 import '../../services/local_music_library.dart';
 import '../components/local_music_locations.dart';
 import '../components/suspended_music_controls.dart';
@@ -55,7 +57,9 @@ class MainMusicTab extends StatelessWidget {
         excluding: !active,
         child: MusicModeScreen(
             key: GlobalObjectKey<_MusicModeScreenState>(tabs),
-            appBar: null,
+            showSearchShortcut: context.select((SettingsCubit cubit) => cubit
+                .state.phoneNavigation.top
+                .contains(PhoneNavigationItem.search)),
             inMainPager: true),
       ),
     );
@@ -114,13 +118,8 @@ class _MusicShortcutScreenState extends State<MusicShortcutScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => MusicModeScreen(
-        appBar: AppBar(
-          title: Text(AppLocalizations.of(context)!.music),
-          actions: const [MusicHomeEditButton()],
-        ),
-        initialDestination: widget.destination,
-      );
+  Widget build(BuildContext context) =>
+      MusicModeScreen(initialDestination: widget.destination);
 }
 
 class MusicTabRefreshController {
@@ -130,10 +129,7 @@ class MusicTabRefreshController {
 }
 
 class MusicModeScreen extends StatefulWidget {
-  static void openSearch(BuildContext context) =>
-      context.findAncestorStateOfType<_MusicModeScreenState>()?._openSearch();
-
-  final PreferredSizeWidget? appBar;
+  final bool showSearchShortcut;
   final Widget? mainNavigationBar;
   final Widget? mainNavigationRail;
   final bool inMainPager;
@@ -142,7 +138,7 @@ class MusicModeScreen extends StatefulWidget {
 
   const MusicModeScreen({
     super.key,
-    required this.appBar,
+    this.showSearchShortcut = false,
     this.mainNavigationBar,
     this.mainNavigationRail,
     this.inMainPager = false,
@@ -167,6 +163,7 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
   };
   late MusicDestination _page;
   Object? _pendingSearchFocus;
+  Object? _searchTransition;
 
   @override
   void initState() {
@@ -234,8 +231,18 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
     if (page != from || _pages.position.isScrollingNotifier.value) {
       final index = _order.indexOf(page);
       if (AppMotion.allowsMovement(context)) {
-        await _pages.animateToPage(index,
-            duration: const Duration(milliseconds: 220), curve: Curves.easeOut);
+        if (request != null) setState(() => _searchTransition = request);
+        try {
+          await _pages.animateToPage(index,
+              duration: const Duration(milliseconds: 220),
+              curve: Curves.easeOut);
+        } finally {
+          if (mounted &&
+              request != null &&
+              identical(_searchTransition, request)) {
+            setState(() => _searchTransition = null);
+          }
+        }
       } else {
         _pages.jumpToPage(index);
       }
@@ -341,106 +348,148 @@ class _MusicModeScreenState extends State<MusicModeScreen> {
                     mainAxisSize: MainAxisSize.min,
                     children: [phoneBar!, mainBar])
             : mainBar;
+    List<Widget> headerActions(MusicDestination destination) => [
+          if (_page == destination) ...[
+            if (widget.showSearchShortcut)
+              IconButton(
+                tooltip: locals.search,
+                onPressed: _openSearch,
+                icon: const Icon(Icons.search),
+              ),
+            if (destination == MusicDestination.home)
+              const MusicHomeEditButton(),
+            const MusicSettingsButton(),
+          ],
+        ];
     return BlocListener<SettingsCubit, SettingsState>(
       listenWhen: (before, after) => !listEquals(
           before.musicLayout.destinations, after.musicLayout.destinations),
       listener: (_, state) => _applyOrder(state.musicLayout.destinations),
       child: Scaffold(
-        appBar: widget.appBar,
         bottomNavigationBar: bottomBar,
-        body: Row(children: [
-          if (widget.mainNavigationRail != null)
-            widget.mainNavigationRail!
-          else if (!phone && !widget.inMainPager)
-            NavigationRail(
-              selectedIndex: _order.indexOf(_page),
-              onDestinationSelected: (index) => _select(_order[index]),
-              labelType: NavigationRailLabelType.all,
-              destinations: [
-                for (final destination in _order)
-                  NavigationRailDestination(
-                      icon: Icon(destination.icon),
-                      label: Text(destination.label(locals))),
-              ],
-            ),
-          Expanded(
-            child: Column(children: [
-              if (embedded && !embeddedPhone)
-                Align(
-                  alignment: AlignmentDirectional.centerStart,
-                  child: SingleChildScrollView(
-                    scrollDirection: Axis.horizontal,
-                    padding: const EdgeInsets.symmetric(horizontal: 12),
-                    child: Row(children: [
-                      for (final destination in _order)
-                        Padding(
-                          key: ValueKey(destination),
-                          padding: const EdgeInsetsDirectional.only(end: 8),
-                          child: ChoiceChip(
-                            key: ValueKey('music-section-${destination.name}'),
-                            label: Text(destination.label(locals)),
-                            selected: destination == _page,
-                            onSelected: (_) => _select(destination),
-                          ),
-                        ),
-                    ]),
-                  ),
+        body: SafeArea(
+            left: false,
+            right: false,
+            bottom: false,
+            child: Row(children: [
+              if (widget.mainNavigationRail != null)
+                widget.mainNavigationRail!
+              else if (!phone && !widget.inMainPager)
+                NavigationRail(
+                  selectedIndex: _order.indexOf(_page),
+                  onDestinationSelected: (index) => _select(_order[index]),
+                  labelType: NavigationRailLabelType.all,
+                  destinations: [
+                    for (final destination in _order)
+                      NavigationRailDestination(
+                          icon: Icon(destination.icon),
+                          label: Text(destination.label(locals))),
+                  ],
                 ),
-              const SuspendedMusicControls(),
               Expanded(
-                child: _musicBody(
-                    dock: dock,
-                    child: PageStorage(
-                        bucket: _storage,
-                        child: PageView(
-                          key: const PageStorageKey('music-mode-pages'),
-                          controller: _pages,
-                          // In the primary phone pager, horizontal page gestures
-                          // follow the configured app tabs. The Music row selects
-                          // Music sections, and their own horizontal lists scroll.
-                          physics: widget.inMainPager
-                              ? const NeverScrollableScrollPhysics()
-                              : null,
-                          onPageChanged: (index) {
-                            final page = _order[index];
-                            if (page != MusicDestination.search) {
-                              _search.currentState?.leaveSearch();
-                            }
-                            setState(() => _page = page);
-                          },
-                          children: [
-                            for (final destination in _order)
-                              _RetainedMusicPage(
-                                key: _retained[destination],
-                                active: destination == _page,
-                                child: switch (destination) {
-                                  MusicDestination.home => MusicHomePage(
-                                      key: _home,
-                                      showSearchShortcut: false,
-                                      onSearch: () =>
-                                          _show(MusicDestination.search),
-                                      onLibrary: () =>
-                                          _show(MusicDestination.library)),
-                                  MusicDestination.search =>
-                                    MusicScreen(key: _search, embedded: true),
-                                  MusicDestination.library =>
-                                    MusicLibraryPage(key: _library),
-                                },
+                child: Column(children: [
+                  if (embedded && !embeddedPhone)
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: SingleChildScrollView(
+                        scrollDirection: Axis.horizontal,
+                        padding: const EdgeInsets.symmetric(horizontal: 12),
+                        child: Row(children: [
+                          for (final destination in _order)
+                            Padding(
+                              key: ValueKey(destination),
+                              padding: const EdgeInsetsDirectional.only(end: 8),
+                              child: ChoiceChip(
+                                key: ValueKey(
+                                    'music-section-${destination.name}'),
+                                label: Text(destination.label(locals)),
+                                selected: destination == _page,
+                                onSelected: (_) => _select(destination),
                               ),
-                          ],
-                        ))),
+                            ),
+                        ]),
+                      ),
+                    ),
+                  const SuspendedMusicControls(),
+                  Expanded(
+                    child: _musicBody(
+                        dock: dock,
+                        child: PageStorage(
+                            bucket: _storage,
+                            child: PageView(
+                              key: const PageStorageKey('music-mode-pages'),
+                              controller: _pages,
+                              // In the primary phone pager, horizontal page gestures
+                              // follow the configured app tabs. The Music row selects
+                              // Music sections, and their own horizontal lists scroll.
+                              physics: widget.inMainPager
+                                  ? const NeverScrollableScrollPhysics()
+                                  : null,
+                              onPageChanged: (index) {
+                                final page = _order[index];
+                                if (page != MusicDestination.search) {
+                                  _search.currentState?.leaveSearch();
+                                }
+                                setState(() => _page = page);
+                              },
+                              children: [
+                                for (final destination in _order)
+                                  _RetainedMusicPage(
+                                    key: _retained[destination],
+                                    active: destination == _page,
+                                    child: switch (destination) {
+                                      MusicDestination.home => MusicHomePage(
+                                          key: _home,
+                                          headerActions:
+                                              headerActions(destination),
+                                          showHeaderBack: !widget.inMainPager,
+                                          showSearchShortcut: false,
+                                          onSearch: () =>
+                                              _show(MusicDestination.search),
+                                          onLibrary: () =>
+                                              _show(MusicDestination.library)),
+                                      MusicDestination.search => MusicScreen(
+                                          key: _search, embedded: true),
+                                      MusicDestination.library =>
+                                        MusicLibraryPage(
+                                          key: _library,
+                                          headerActions:
+                                              headerActions(destination),
+                                          showHeaderBack: !widget.inMainPager,
+                                        ),
+                                    },
+                                  ),
+                              ],
+                            ))),
+                  ),
+                ]),
               ),
-            ]),
-          ),
-        ]),
+            ])),
       ),
     );
   }
 
   Widget _musicBody({required MiniPlayerDock? dock, required Widget child}) {
-    if (dock == null) return child;
-    return MiniPlayerInset(
-        enabled: dock.active && !dock.miniSuppressed, child: child);
+    final searchMoving = _searchTransition != null;
+    final pane = dock == null
+        ? child
+        : MiniPlayerInset(
+            enabled: dock.active && !dock.miniSuppressed, child: child);
+    return Stack(fit: StackFit.expand, children: [
+      MusicSettingsPlacement(inPage: !searchMoving, child: pane),
+      // Programmatic page scrolling temporarily ignores pointer events inside
+      // the pager. Keep Settings reachable while the Search shortcut moves.
+      if (searchMoving)
+        PositionedDirectional(
+          top: 0,
+          end: 4,
+          child: Material(
+            color: Theme.of(context).scaffoldBackgroundColor,
+            shape: const CircleBorder(),
+            child: const MusicSettingsButton(),
+          ),
+        ),
+    ]);
   }
 }
 

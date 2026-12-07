@@ -1895,19 +1895,24 @@ class _LocalTrackBrowserState extends State<_LocalTrackBrowser> {
           ),
         ]);
     final sort = widget.sort;
-    final scroll = MusicFastScroll(
-      scope: (sort.value, _search.text, artist, album),
-      sections: musicFastScrollSectionsFor(context, visible, sortValue: (row) {
-        final value = sort.sortValueFor(row);
-        return switch ((sort.field, value)) {
-          (LocalMusicTrackSortField.duration, final int milliseconds) =>
-            Duration(milliseconds: milliseconds),
-          (LocalMusicTrackSortField.size, final int bytes) => (bytes: bytes),
-          _ => value,
-        };
-      }),
-      child: view,
-    );
+    final scroll = isTv
+        ? MusicFastScroll(
+            scope: (sort.value, _search.text, artist, album),
+            sections:
+                musicFastScrollSectionsFor(context, visible, sortValue: (row) {
+              final value = sort.sortValueFor(row);
+              return switch ((sort.field, value)) {
+                (LocalMusicTrackSortField.duration, final int milliseconds) =>
+                  Duration(milliseconds: milliseconds),
+                (LocalMusicTrackSortField.size, final int bytes) => (
+                    bytes: bytes
+                  ),
+                _ => value,
+              };
+            }),
+            child: view,
+          )
+        : MusicScrollThumb(child: view);
     final selecting = selected != null && TickerMode.of(context);
     return PlayerModalBackHandler(
       priority: 6,

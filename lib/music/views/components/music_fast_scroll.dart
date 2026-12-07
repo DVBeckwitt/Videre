@@ -106,6 +106,64 @@ List<MusicFastScrollSection> _localizedSections<T>(
   );
 }
 
+/// A draggable scrollbar for the active touchscreen library pane.
+class MusicScrollThumb extends StatefulWidget {
+  const MusicScrollThumb({
+    super.key,
+    required this.child,
+    this.controller,
+  });
+
+  final Widget child;
+  final ScrollController? controller;
+
+  @override
+  State<MusicScrollThumb> createState() => _MusicScrollThumbState();
+}
+
+class _MusicScrollThumbState extends State<MusicScrollThumb> {
+  final _paneController = ScrollController();
+
+  @override
+  void dispose() {
+    _paneController.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final controller = widget.controller ?? _paneController;
+    final view = widget.controller == null
+        ? PrimaryScrollController(
+            controller: controller,
+            automaticallyInheritForPlatforms: TargetPlatform.values.toSet(),
+            child: widget.child,
+          )
+        : widget.child;
+    return ScrollConfiguration(
+      behavior: ScrollConfiguration.of(context).copyWith(scrollbars: false),
+      child: RawScrollbar(
+        key: ValueKey(controller),
+        controller: controller,
+        interactive: true,
+        thumbVisibility: true,
+        scrollbarOrientation: ScrollbarOrientation.right,
+        thickness: 7,
+        radius: const Radius.circular(8),
+        minThumbLength: kMinInteractiveDimension,
+        crossAxisMargin: 3,
+        mainAxisMargin: 4,
+        thumbColor: Theme.of(context)
+            .colorScheme
+            .onSurfaceVariant
+            .withValues(alpha: .72),
+        // Leave room for the thumb beside row actions and artwork.
+        child: Padding(padding: const EdgeInsets.only(right: 12), child: view),
+      ),
+    );
+  }
+}
+
 /// Adds a focusable section picker to an existing scroll view with lazy rows.
 /// [scope] identifies the active collection, sort and filters. [leadingItems]
 /// counts non-collection children in the same sliver as the displayed rows.

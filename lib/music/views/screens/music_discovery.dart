@@ -32,6 +32,7 @@ import 'package:clipious/music/views/components/music_offline_recovery.dart';
 import 'package:clipious/music/views/components/music_recommendation_collection.dart';
 import 'package:clipious/music/views/components/music_recommendation_shelves.dart';
 import 'package:clipious/music/views/components/music_starter_artists.dart';
+import 'package:clipious/music/views/components/music_tab_header.dart';
 import 'package:clipious/music/views/components/music_track_results.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
 import 'package:clipious/music/views/screens/music.dart';
@@ -61,12 +62,16 @@ class MusicHomePage extends StatefulWidget {
   final VoidCallback onSearch;
   final VoidCallback onLibrary;
   final bool showSearchShortcut;
+  final List<Widget>? headerActions;
+  final bool showHeaderBack;
 
   const MusicHomePage({
     super.key,
     required this.onSearch,
     required this.onLibrary,
     this.showSearchShortcut = true,
+    this.headerActions,
+    this.showHeaderBack = false,
   });
 
   @override
@@ -127,6 +132,10 @@ class MusicHomePageState extends State<MusicHomePage> {
     final locals = AppLocalizations.of(context)!;
     final layout = context.select((SettingsCubit? settings) =>
         settings?.state.musicLayout ?? const MusicLayout.defaults());
+    final firstSection = layout.homeSections.firstOrNull;
+    final headerActions = widget.headerActions;
+    bool showSectionHeading(MusicHomeSection section) =>
+        headerActions == null || section != firstSection;
     final hasListenNow =
         layout.homeSections.contains(const MusicHomeSection.listenNow());
     final hasDiscover =
@@ -152,7 +161,8 @@ class MusicHomePageState extends State<MusicHomePage> {
                     key: ValueKey(section),
                     crossAxisAlignment: CrossAxisAlignment.stretch,
                     children: [
-                      _SectionHeading(title: locals.musicHomeListenNow),
+                      if (showSectionHeading(section))
+                        _SectionHeading(title: locals.musicHomeListenNow),
                       const MusicHomePinnedPlaylists(),
                       _MusicHomeShortcuts(
                         onSearch:
@@ -173,7 +183,8 @@ class MusicHomePageState extends State<MusicHomePage> {
                       key: _discovery,
                       crossAxisAlignment: CrossAxisAlignment.stretch,
                       children: [
-                        _SectionHeading(title: locals.musicHomeDiscover),
+                        if (showSectionHeading(section))
+                          _SectionHeading(title: locals.musicHomeDiscover),
                         Wrap(
                           spacing: 8,
                           runSpacing: 4,
@@ -246,7 +257,7 @@ class MusicHomePageState extends State<MusicHomePage> {
                 const {}),
       ),
     );
-    return _DiscoveryLoadingScope(
+    final contentWithStatus = _DiscoveryLoadingScope(
       loading: _loading,
       child: ValueListenableBuilder<bool>(
         valueListenable: _loading,
@@ -262,6 +273,20 @@ class MusicHomePageState extends State<MusicHomePage> {
         child: home,
       ),
     );
+    if (headerActions == null) return contentWithStatus;
+    final title = switch (firstSection?.kind) {
+      MusicHomeSectionKind.listenNow => locals.musicHomeListenNow,
+      MusicHomeSectionKind.discover => locals.musicHomeDiscover,
+      _ => locals.home,
+    };
+    return Column(children: [
+      MusicTabHeader(
+        title: title,
+        actions: headerActions,
+        showBack: widget.showHeaderBack,
+      ),
+      Expanded(child: contentWithStatus),
+    ]);
   }
 }
 

@@ -29,6 +29,7 @@ import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/views/components/music_alternate_upload_button.dart';
+import 'package:clipious/music/views/components/music_fast_scroll.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_library.dart';
@@ -600,6 +601,49 @@ void main() {
       await reopenLibrary();
       expectLayout(grid: grid);
     }
+  });
+
+  testWidgets('Saved songs scroll quickly from the right in List and Grid',
+      (tester) async {
+    await tester.runAsync(() async {
+      for (var index = 0; index < 80; index++) {
+        await library.save(MusicLibraryEntry(
+          kind: MusicLibraryKind.song,
+          id: 's${index.toString().padLeft(10, '0')}',
+          title: 'Saved song ${index + 1}',
+        ));
+      }
+    });
+    await show(tester);
+    await tester.tap(find.byKey(const ValueKey('music-library-tab-songs')));
+    await tester.pumpAndSettle();
+
+    final thumb = find.byType(MusicScrollThumb);
+    for (final grid in [false, true]) {
+      if (grid) await chooseLibraryLayout(tester, grid: true);
+      expect(find.byType(grid ? GridView : ListView), findsOneWidget);
+      expect(find.text('Jump to section'), findsNothing);
+      expect(thumb, findsOneWidget);
+
+      final scrollbar =
+          find.descendant(of: thumb, matching: find.byType(RawScrollbar));
+      final position =
+          tester.widget<RawScrollbar>(scrollbar).controller!.position;
+      final bounds = tester.getRect(scrollbar);
+      final x = bounds.right - 6;
+      final top = Offset(x, bounds.top + 24);
+      final bottom = Offset(x, bounds.bottom - 24);
+      expect(position.maxScrollExtent, greaterThan(bounds.height));
+
+      await tester.dragFrom(top, bottom - top);
+      await tester.pumpAndSettle();
+      expect(position.pixels, greaterThan(position.maxScrollExtent * .8));
+
+      await tester.dragFrom(bottom, top - bottom);
+      await tester.pumpAndSettle();
+      expect(position.pixels, lessThan(position.maxScrollExtent * .2));
+    }
+    expect(player.online, isEmpty);
   });
 
   testWidgets('Long press opens song actions before selecting in List and Grid',

@@ -2531,6 +2531,35 @@ void main() {
         hasLength(1));
   });
 
+  test('an unavailable recording does not stop Music discovery', () async {
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([
+          for (var index = 0; index < 12; index++) _discoveryVideo(index),
+        ], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      if (index == 1) {
+        return http.Response('{"error":"Video unavailable"}', 404,
+            headers: {'content-type': 'application/json'}, request: request);
+      }
+      return _json(
+          _discoveryVideo(index, genre: index >= 8 ? 'Music' : 'Entertainment'),
+          request);
+    };
+
+    final songs = await catalog.getDiscoverySongs();
+    expect(songs.map((song) => song.videoId), [
+      for (var index = 8; index < 12; index++) _discoveryId(index),
+    ]);
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/search',
+      for (var index = 0; index < 12; index++)
+        '/api/v1/videos/${_discoveryId(index)}',
+    ]);
+  });
+
   test('an unsuccessful detail request keeps the original genre budget',
       () async {
     respond = (request) async {

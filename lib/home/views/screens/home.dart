@@ -20,7 +20,6 @@ import 'package:logging/logging.dart';
 import '../../../notifications/notifications.dart';
 import '../../../player/views/components/mini_player_aware.dart';
 import '../../models/phone_navigation.dart';
-import '../../../music/views/screens/music_layout_editor.dart';
 import '../../../music/views/screens/music_mode.dart';
 import '../components/active_tab_refresh.dart';
 
@@ -76,7 +75,7 @@ class _MainScreenState extends State<MainContentScreen> {
         router.push(const VideoQueueRoute());
       case PhoneNavigationItem.music:
         Navigator.of(context).push(MaterialPageRoute<void>(
-          builder: (context) => MusicModeScreen(appBar: _musicAppBar(context)),
+          builder: (context) => const MusicModeScreen(showSearchShortcut: true),
         ));
       case PhoneNavigationItem.playlist:
         router.push(const PlaylistLibraryRoute());
@@ -167,29 +166,6 @@ class _MainScreenState extends State<MainContentScreen> {
 
   void openSubscriptionManagement(BuildContext context) {
     AutoRouter.of(context).push(const ManageSubscriptionsRoute());
-  }
-
-  AppBar _musicAppBar(BuildContext context,
-      {bool showSearch = true, VoidCallback? onSearch}) {
-    final locals = AppLocalizations.of(context)!;
-    return AppBar(
-      titleSpacing: 16,
-      title: Text(locals.music),
-      actions: [
-        if (showSearch)
-          Builder(
-              builder: (context) => IconButton(
-                  tooltip: locals.search,
-                  onPressed:
-                      onSearch ?? () => MusicModeScreen.openSearch(context),
-                  icon: const Icon(Icons.search))),
-        const MusicHomeEditButton(),
-        IconButton(
-            tooltip: locals.settings,
-            onPressed: () => openSettings(context),
-            icon: const Icon(Icons.settings)),
-      ],
-    );
   }
 
   PhoneNavigationItem _itemFor(HomeDataSource page) =>
@@ -507,11 +483,7 @@ class _MainScreenState extends State<MainContentScreen> {
                                   usesCompactMusicNavigation(context))
                           : null,
                       appBar: selectedItem == PhoneNavigationItem.music
-                          ? _musicAppBar(context,
-                              showSearch: phoneNavigation.top
-                                  .contains(PhoneNavigationItem.search),
-                              onSearch: () =>
-                                  MainMusicTab.openSearch(tabsRouter))
+                          ? null
                           : AppBar(
                               title: Text(selectedPage!.getLabel(locals),
                                   overflow: TextOverflow.ellipsis),
@@ -600,7 +572,7 @@ class _MainScreenState extends State<MainContentScreen> {
                     ? MusicModeScreen(
                         key: ValueKey(sessionKey),
                         refreshController: _musicTabRefresh,
-                        appBar: _musicAppBar(context, showSearch: !hasMusicTab),
+                        showSearchShortcut: !hasMusicTab,
                         mainNavigationRail: hasMusicTab && tablet
                             ? _tabletRail(
                                 context,

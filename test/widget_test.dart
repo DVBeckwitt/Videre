@@ -2096,7 +2096,8 @@ void main() {
   });
 
   for (final phone in [true, false]) {
-    testWidgets('Music Home editor is beside Settings (phone: $phone)',
+    testWidgets(
+        'Listen now shares its header with Music actions (phone: $phone)',
         (tester) async {
       await _pumpHomepage(
           tester, phone ? const Size(390, 844) : const Size(1024, 768));
@@ -2111,8 +2112,13 @@ void main() {
       final action = find.byKey(const ValueKey('music-home-edit'));
       expect(tester.widget(action), isA<IconButton>());
       final appBar = find.ancestor(of: action, matching: find.byType(AppBar));
+      final title =
+          find.descendant(of: appBar, matching: find.text('Listen now'));
       final settings =
           find.descendant(of: appBar, matching: find.byTooltip('Settings'));
+      expect(title, findsOneWidget);
+      expect(find.text('Listen now'), findsOneWidget);
+      expect(find.widgetWithText(AppBar, 'Music'), findsNothing);
       expect(settings, findsOneWidget);
       expect(tester.getCenter(action).dy, tester.getCenter(settings).dy);
       expect(tester.getRect(action).right,
@@ -2131,6 +2137,26 @@ void main() {
       expect(action.hitTestable(), findsOneWidget);
     });
   }
+
+  testWidgets('Music Library starts with its title, settings and overflow',
+      (tester) async {
+    await _pumpHomepage(tester, const Size(320, 720));
+    await _selectPhoneTab(tester, PhoneNavigationItem.music);
+    await _selectMusicSection(tester, MusicDestination.library);
+
+    final overflow = find.byKey(const ValueKey('music-library-more'));
+    final header = find.ancestor(of: overflow, matching: find.byType(AppBar));
+    final title = find.descendant(of: header, matching: find.text('Library'));
+    expect(title, findsOneWidget);
+    expect(find.widgetWithText(AppBar, 'Music'), findsNothing);
+    expect(find.descendant(of: header, matching: find.byTooltip('Settings')),
+        findsOneWidget);
+    expect(tester.getCenter(title).dy, tester.getCenter(overflow).dy);
+
+    await tester.tap(overflow);
+    await tester.pumpAndSettle();
+    expect(find.text('Listening statistics'), findsOneWidget);
+  });
 
   testWidgets('Music may start first and move out of the primary bar',
       (tester) async {

@@ -62,6 +62,7 @@ import 'package:clipious/music/views/components/music_playlist_hidden_songs.dart
 import 'package:clipious/music/views/components/music_sound_sheet.dart';
 import 'package:clipious/music/views/components/music_playlist_overlap_shelf.dart';
 import 'package:clipious/music/views/components/music_status_title.dart';
+import 'package:clipious/music/views/components/music_tab_header.dart';
 import 'package:clipious/music/views/components/music_track_results.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
 import 'package:clipious/music/views/components/music_voice_input.dart';
@@ -4853,9 +4854,15 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           appBar: widget.embedded && !_hasBrowsePage
               ? null
               : AppBar(
-                  title: Text(locals.music),
+                  title: Text(widget.embedded
+                      ? _collection?.title ??
+                          _artistPage?.artist.name ??
+                          locals.music
+                      : locals.music),
                   leading: _hasBrowsePage ? _browseUp(context, locals) : null,
                   actions: [
+                    if (widget.embedded && TickerMode.of(context))
+                      const MusicSettingsButton(),
                     if (_collection case final collection?
                         when collection.loadingComplete &&
                             _isSavedPublicPlaylist(collection.id))
@@ -4903,47 +4910,61 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                 if (_findingPlaylist) {
                   return _results(layout, libraryCategories);
                 }
+                final showEmbeddedActions = widget.embedded &&
+                    !_hasBrowsePage &&
+                    !isTv &&
+                    TickerMode.of(context);
+                final searchField = _withOnlineRecents(TextField(
+                  key: const ValueKey('music-search'),
+                  controller: _search,
+                  focusNode: _queryFocus,
+                  enableIMEPersonalizedLearning: !_searchingLibrary,
+                  textInputAction: TextInputAction.search,
+                  onChanged: _searchInputChanged,
+                  onSubmitted: (_) => _submitActiveSearch(),
+                  decoration: InputDecoration(
+                      hintText: _searchingLyrics
+                          ? locals.musicSearchLyricsHint
+                          : _searchingLibrary
+                              ? locals.musicSearchLibraryHint
+                              : locals.musicInvidiousSearchHint,
+                      filled: true,
+                      fillColor: colors.surfaceContainerHigh,
+                      border: searchOutline,
+                      focusedBorder: searchOutline.copyWith(
+                          borderSide: BorderSide(color: colors.primary)),
+                      contentPadding: const EdgeInsets.symmetric(
+                          horizontal: 20, vertical: 14),
+                      prefixIcon: _voiceSearchAvailable && !_searchingLyrics
+                          ? IconButton(
+                              key: const ValueKey('music-voice-search'),
+                              tooltip: locals.musicVoiceSearch,
+                              onPressed: _voiceSearchPending
+                                  ? null
+                                  : _startVoiceSearch,
+                              icon: const Icon(Icons.mic),
+                            )
+                          : null,
+                      suffixIcon: IconButton(
+                          autofocus: isTv,
+                          tooltip: locals.search,
+                          onPressed: _submitActiveSearch,
+                          icon: const Icon(Icons.search))),
+                ));
                 Widget controls =
                     Column(mainAxisSize: MainAxisSize.min, children: [
                   Padding(
                     padding: const EdgeInsets.fromLTRB(12, 8, 12, 8),
-                    child: _withOnlineRecents(TextField(
-                      key: const ValueKey('music-search'),
-                      controller: _search,
-                      focusNode: _queryFocus,
-                      enableIMEPersonalizedLearning: !_searchingLibrary,
-                      textInputAction: TextInputAction.search,
-                      onChanged: _searchInputChanged,
-                      onSubmitted: (_) => _submitActiveSearch(),
-                      decoration: InputDecoration(
-                          hintText: _searchingLyrics
-                              ? locals.musicSearchLyricsHint
-                              : _searchingLibrary
-                                  ? locals.musicSearchLibraryHint
-                                  : locals.musicInvidiousSearchHint,
-                          filled: true,
-                          fillColor: colors.surfaceContainerHigh,
-                          border: searchOutline,
-                          focusedBorder: searchOutline.copyWith(
-                              borderSide: BorderSide(color: colors.primary)),
-                          contentPadding: const EdgeInsets.symmetric(
-                              horizontal: 20, vertical: 14),
-                          prefixIcon: _voiceSearchAvailable && !_searchingLyrics
-                              ? IconButton(
-                                  key: const ValueKey('music-voice-search'),
-                                  tooltip: locals.musicVoiceSearch,
-                                  onPressed: _voiceSearchPending
-                                      ? null
-                                      : _startVoiceSearch,
-                                  icon: const Icon(Icons.mic),
-                                )
-                              : null,
-                          suffixIcon: IconButton(
-                              autofocus: isTv,
-                              tooltip: locals.search,
-                              onPressed: _submitActiveSearch,
-                              icon: const Icon(Icons.search))),
-                    )),
+                    child: showEmbeddedActions
+                        ? Row(children: [
+                            if (ModalRoute.of(context)
+                                    ?.impliesAppBarDismissal ==
+                                true)
+                              const BackButton(),
+                            Expanded(child: searchField),
+                            const MusicSettingsButton(),
+                          ])
+                        : searchField,
                   ),
                   if (_canSwitchSearchSource &&
                       !_hasBrowsePage &&
