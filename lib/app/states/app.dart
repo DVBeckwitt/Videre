@@ -66,7 +66,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
   Future<void> Function()? beforeAccountSwitch;
   Future<void> Function()? afterAccountSwitch;
   Future<void> Function()? clearSessionNotifications;
-  Future<void> Function(bool hasServer)? resetNavigation;
+  Future<void> Function(bool openHome)? resetNavigation;
 
   AppCubit(super.initialState,
       {FileDB? backgroundDatabase,
@@ -539,6 +539,80 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     emit(state.copyWith());
   }
 
+  /// Reloads the current person's library and replaces the old screen stack.
+  Future<bool> restoreLibrary({
+    required String profileId,
+    required int sessionRevision,
+    required Future<void> Function(IDbClient) restore,
+  }) async {
+    if (isClosed ||
+        _pendingServerSwitch != null ||
+        state.globalLoading ||
+        state.sessionRecoveryRequired ||
+        state.sessionRevision != sessionRevision ||
+        state.profileId != profileId ||
+        db.profileId != profileId) {
+      return false;
+    }
+    final owner = db.forProfile(profileId);
+    final done = Completer<void>();
+    _pendingServerSwitch = done.future;
+    _sessionGeneration++;
+    _navigationGeneration++;
+    setGlobalLoading(true);
+    try {
+      await restore(owner);
+      if (isClosed) return false;
+      _pendingExternalContent = null;
+      service.clearSessionCaches();
+      final selected = await _mirrorCurrentSession(owner);
+      if (isClosed) return false;
+      _publishSession(owner, selected,
+          firstIndex:
+              parseStartupIndex(owner.getSettings(onOpenSettingName)?.value));
+      await resetNavigation?.call(true);
+      return !isClosed;
+    } finally {
+      if (!isClosed) setGlobalLoading(false);
+      if (identical(_pendingServerSwitch, done.future)) {
+        _pendingServerSwitch = null;
+      }
+      done.complete();
+    }
+  }
+
+  /// Imports independent profiles before activating the archived selection.
+  Future<bool> restoreProfiles({
+    required String profileId,
+    required int sessionRevision,
+    required Future<String> Function() importProfiles,
+  }) async {
+    if (isClosed ||
+        _pendingServerSwitch != null ||
+        state.globalLoading ||
+        state.sessionRecoveryRequired ||
+        state.sessionRevision != sessionRevision ||
+        state.profileId != profileId ||
+        db.profileId != profileId) {
+      return false;
+    }
+    final done = Completer<void>();
+    _pendingServerSwitch = done.future;
+    setGlobalLoading(true);
+    try {
+      final importedId = await importProfiles();
+      if (isClosed) return false;
+      await _switchAccount(profileId: importedId, withinSessionOperation: true);
+      return !isClosed && state.profileId == importedId;
+    } finally {
+      if (!isClosed) setGlobalLoading(false);
+      if (identical(_pendingServerSwitch, done.future)) {
+        _pendingServerSwitch = null;
+      }
+      done.complete();
+    }
+  }
+
   Future<Server?> switchServer(Server server) async {
     return _switchAccount(profileId: server.profileId, server: server);
   }
@@ -691,7 +765,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         selected = await _mirrorCurrentSession(owner);
         _requireOpen();
         _publishSession(owner, selected);
-        await navigate?.call(selected != null);
+        await navigate?.call(_opensHome(owner, selected));
         _requireOpen();
         selected = await _mirrorCurrentSession(owner);
         _requireOpen();
@@ -771,13 +845,18 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     throw StateError('Account credentials changed repeatedly during switching');
   }
 
-  void _publishSession(IDbClient owner, Server? selected) {
+  bool _opensHome(IDbClient owner, Server? selected) =>
+      selected != null ||
+      owner.getSettings(restoredLibrarySettingName)?.value == 'true';
+
+  void _publishSession(IDbClient owner, Server? selected,
+      {int firstIndex = 0}) {
     if (isClosed) return;
     _initialSessionReady = true;
     final profileChanged = state.profileId != owner.profileId;
     emit(state.copyWith(
         server: selected,
-        firstIndex: 0,
+        firstIndex: firstIndex,
         profileId: owner.profileId,
         homeLayout: owner.getHomeLayout(),
         sessionRevision: state.sessionRevision + 1,
@@ -808,7 +887,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     selected = await _mirrorCurrentSession(owner);
     if (isClosed) return;
     _publishSession(owner, selected);
-    await navigate?.call(selected != null);
+    await navigate?.call(_opensHome(owner, selected));
     if (isClosed) return;
     selected = await _mirrorCurrentSession(owner);
     if (isClosed) return;

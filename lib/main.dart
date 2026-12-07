@@ -42,6 +42,7 @@ import 'package:package_info_plus/package_info_plus.dart';
 
 import 'settings/models/db/app_logs.dart';
 import 'settings/models/db/server.dart';
+import 'settings/models/db/settings.dart';
 import 'settings/models/theme_palette.dart';
 import 'feedback/views/feedback_screenshot.dart';
 import 'music/views/components/music_screen_privacy.dart';
@@ -98,7 +99,10 @@ Future<void> main() async {
   }
   // Resolve the interface before constructing its route table.
   isTv = await isDeviceTv();
-  appRouter = AppRouter(hasServer: hasServer);
+  appRouter = AppRouter(
+      hasServer: hasServer,
+      restoredLibrary:
+          db.getSettings(restoredLibrarySettingName)?.value == 'true');
 
   // Start the shared controller with the engine. Android can ask the media
   // session to play while there is no Activity to build the provider tree.
@@ -299,15 +303,13 @@ class _MyAppState extends State<MyApp> {
       await player.reloadForProfile();
       await downloads.reloadForProfile();
     };
-    app.resetNavigation = (hasServer) async {
+    app.resetNavigation = (openHome) async {
       await appRouter.replaceAll(
           isTv
-              ? (hasServer
+              ? (openHome
                   ? [const TvHomeRoute()]
                   : [const TvWelcomeWizardRoute()])
-              : (hasServer
-                  ? [const MainRoute()]
-                  : [const WelcomeWizardRoute()]),
+              : (openHome ? [const MainRoute()] : [const WelcomeWizardRoute()]),
           updateExistingRoutes: false);
     };
     return BlocBuilder<AppCubit, AppState>(

@@ -66,6 +66,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   static final _playlistId = RegExp(r'^(PL|OLAK5uy_|RD)[a-zA-Z0-9_-]+$');
 
   static const _discoveryCandidateLimit = 8;
+  static const _additionalDiscoveryCandidates = 4;
   static const _discoverySongLimit = 6;
   static const _maximumPlaylistPages = 50;
 
@@ -788,10 +789,15 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
         seen.add(id);
         candidates.add(id);
-        if (candidates.length == candidateLimit) break;
+        if (candidates.length ==
+            candidateLimit + _additionalDiscoveryCandidates) {
+          break;
+        }
       }
       return _inspectDiscoverySongs(api, server, candidates, check, isCurrent,
-          onInstanceFailure: onInstanceFailure, knownPublic: true);
+          onInstanceFailure: onInstanceFailure,
+          initialCandidateLimit: candidateLimit,
+          knownPublic: true);
     });
   }
 
@@ -1099,7 +1105,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       List<String> candidates,
       Future<void> Function() check,
       bool Function()? isCurrent,
-      {int seedFailures = 0,
+      {int? initialCandidateLimit,
+      int seedFailures = 0,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function()? onAccessRejection,
       bool Function(Video)? accept,
@@ -1121,7 +1128,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       try {
         // One noninteractive lookup per candidate. Service retains its own
         // transport policy (short 429 and NerdVPN startup retries), but
-        // discovery neither rotates backends nor adds retries or refills.
+        // discovery neither rotates backends nor adds retries.
         final video = await _discoveryVideo(api, server, id, isCurrent, check);
         if (accept?.call(video) != false &&
             _hasMusicGenre(video) &&
@@ -1157,6 +1164,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
 
     final concurrency = _verificationConcurrency(server);
+    final initialLimit = initialCandidateLimit ?? candidates.length;
     final songs = <MusicTrack>[];
     var failures = seedFailures;
     var connectionFailed = false;
@@ -1164,8 +1172,18 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         ? rejection.retryAfter ?? Duration.zero
         : Duration.zero;
     for (var offset = 0; offset < candidates.length;) {
+      // Search order can put several nonmusic videos ahead of songs. Only
+      // verify later rows from that same page after a healthy, sparse batch.
+      final additional = offset >= initialLimit;
+      if (additional &&
+          (failures > 0 || (offset == initialLimit && songs.length >= 2))) {
+        break;
+      }
       await check();
-      final batch = candidates.skip(offset).take(concurrency).toList();
+      final remaining =
+          (additional ? candidates.length : initialLimit) - offset;
+      final batch =
+          candidates.skip(offset).take(remaining).take(concurrency).toList();
       final inspected = await Future.wait(batch.map(inspect));
       await check();
       offset += batch.length;

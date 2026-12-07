@@ -293,9 +293,11 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
     Server server,
     DownloadManagerCubit? manager,
     bool Function() viewIsCurrent,
+    MenuController controller,
   ) {
     final busy = _checking || _keeping;
     return _CachedMusicSongMenu(
+      controller: controller,
       enabled: !_checking,
       items: [
         MenuItemButton(
@@ -450,6 +452,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                         id: id,
                         title: song.title);
                     final selected = _selection.contains(id);
+                    final actions = MenuController();
                     void toggle() => setState(() => _selection.toggle(id));
                     return ListTile(
                       key: ValueKey(id),
@@ -469,8 +472,8 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                             Text(prettyDurationCustom(
                                 Duration(seconds: song.lengthSeconds))),
                           if (!selecting)
-                            _songActions(
-                                song, locals, server, manager, viewIsCurrent),
+                            _songActions(song, locals, server, manager,
+                                viewIsCurrent, actions),
                         ],
                       ),
                       onTap: _checking
@@ -486,7 +489,9 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                                   isCurrent: viewIsCurrent),
                       onLongPress: selecting || _checking || _keeping
                           ? null
-                          : () => _startSelection(song),
+                          : () {
+                              if (viewIsCurrent()) actions.open();
+                            },
                     );
                   },
                 ),
@@ -499,8 +504,13 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
 }
 
 class _CachedMusicSongMenu extends StatefulWidget {
-  const _CachedMusicSongMenu({required this.enabled, required this.items});
+  const _CachedMusicSongMenu({
+    required this.controller,
+    required this.enabled,
+    required this.items,
+  });
 
+  final MenuController controller;
   final bool enabled;
   final List<Widget> items;
 
@@ -519,6 +529,7 @@ class _CachedMusicSongMenuState extends State<_CachedMusicSongMenu> {
 
   @override
   Widget build(BuildContext context) => MenuAnchor(
+        controller: widget.controller,
         childFocusNode: _focus,
         consumeOutsideTap: true,
         crossAxisUnconstrained: false,

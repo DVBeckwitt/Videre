@@ -1,0 +1,189 @@
+import 'dart:convert';
+
+import 'package:clipious/home/models/db/home_layout.dart';
+import 'package:clipious/music/models/music_layout.dart';
+import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/playlists/models/playlist_reference.dart';
+import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
+import 'package:clipious/utils/full_backup.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  late SembastSqfDb source;
+  late SembastSqfDb target;
+
+  setUp(() async {
+    source = await SembastSqfDb.createInMemory();
+    target = await SembastSqfDb.createInMemory();
+  });
+
+  tearDown(() async {
+    await source.close();
+    await target.close();
+  });
+
+  test('full backups restore account settings and keep existing profiles',
+      () async {
+    final another = await source.createProfile('Second listener');
+    const selected = Server(
+      url: 'https://same.example/invidious',
+      id: 'selected',
+      name: 'Cookie account',
+      sidCookie: 'SID=synthetic-session',
+      customHeaders: {'X-Fixture': 'synthetic-header'},
+      inUse: true,
+    );
+    final other = Server(
+      url: selected.url,
+      profileId: another.id,
+      id: 'other',
+      name: 'API account',
+      authToken: 'synthetic-token',
+      gatewayEnabled: true,
+      inUse: true,
+    );
+    await source.upsertServer(selected);
+    await source.forProfile(another.id).upsertServer(other);
+    await source.renameProfile(source.profileId, 'First listener');
+    await source.saveSetting(SettingsValue(localeSettingName, 'en'));
+    await source
+        .saveSetting(SettingsValue(musicLibraryGridViewSettingName, 'true'));
+    await source.saveSetting(SettingsValue('download-folder', 'local-uri'));
+    await source.saveSetting(SettingsValue(
+        'instanceActivityPreference.video',
+        jsonEncode({
+          'version': 1,
+          'primary': PlaybackInstanceFallback.explicitChoiceId(selected),
+          'backups': [PlaybackInstanceFallback.explicitChoiceId(other)],
+        })));
+    await source.upsertHomeLayout(HomeLayout()..showBigSource = false);
+
+    final pin = PlaylistReference(
+      kind: PlaylistSourceKind.account,
+      playlistId: 'IVPtest',
+      profileId: source.profileId,
+      accountId: selected.accountId,
+      origin: Uri.parse(selected.url).origin,
+    );
+    final layout = const MusicLayout.defaults().copyWith(homePins: [pin]);
+    await source
+        .saveSetting(SettingsValue(musicLayoutSettingName, layout.encode()));
+    await source.saveSetting(SettingsValue(
+        'music-collection-playlist-order:${pin.key}', 'by-title'));
+    await MusicLibraryService.forProfile(source, source.profileId)
+        .save(MusicLibraryEntry(
+      kind: MusicLibraryKind.song,
+      id: 'abcdefghijk',
+      title: 'Saved recording',
+      watchSource: WatchVideoAccount.fromServer(selected),
+      isListed: false,
+    ));
+    await source.useProfile(another.id);
+
+    final existing = Server(
+      url: selected.url,
+      id: 'selected',
+      authToken: 'existing-target-token',
+      inUse: true,
+    );
+    await target.upsertServer(existing);
+    await target.saveSetting(SettingsValue(localeSettingName, 'fr'));
+    await target
+        .saveSetting(SettingsValue(musicLibraryGridViewSettingName, 'false'));
+    await target.saveSetting(SettingsValue('download-folder', 'target-uri'));
+
+    final backup = await source.exportFullBackup();
+    final result = await target.restoreFullBackup(backup);
+    final firstId = result.profileIds['default']!;
+    final secondId = result.profileIds[another.id]!;
+    expect(firstId, isNot('default'));
+    expect(result.activeProfileId, secondId);
+    expect(target.profileId, 'default');
+    expect(target.getSettings(localeSettingName)?.value, 'fr');
+    expect(target.getSettings(musicLibraryGridViewSettingName)?.value, 'false');
+    expect(target.getSettings('download-folder')?.value, 'target-uri');
+    expect(await target.getCurrentlySelectedServer(), existing);
+
+    final first = target.forProfile(firstId);
+    final second = target.forProfile(secondId);
+    final firstServer = await first.getCurrentlySelectedServer();
+    final secondServer = await second.getCurrentlySelectedServer();
+    expect(firstServer.url, selected.url);
+    expect(firstServer.sidCookie, selected.sidCookie);
+    expect(firstServer.customHeaders, selected.customHeaders);
+    expect(firstServer.profileId, firstId);
+    expect(secondServer.authToken, other.authToken);
+    expect(secondServer.gatewayEnabled, isTrue);
+    expect(secondServer.profileId, secondId);
+    expect(first.getSettings(localeSettingName)?.value, 'en');
+    expect(first.getSettings(restoredLibrarySettingName)?.value, 'true');
+    expect(first.getHomeLayout().showBigSource, isFalse);
+    expect((await target.getProfiles()).map((profile) => profile.name),
+        unorderedEquals(['Default', 'First listener', 'Second listener']));
+
+    final route =
+        InstanceActivityPreferences.preference(first, InstanceActivity.video);
+    expect(route.primaryChoice,
+        PlaybackInstanceFallback.explicitChoiceId(firstServer));
+    expect(route.backups,
+        [PlaybackInstanceFallback.explicitChoiceId(secondServer)]);
+    final restoredLayout =
+        MusicLayout.decode(first.getSettings(musicLayoutSettingName)?.value);
+    expect(restoredLayout.homePins.single.resolveServer(first), firstServer);
+    expect(
+        first
+            .getSettings(
+                'music-collection-playlist-order:${restoredLayout.homePins.single.key}')
+            ?.value,
+        'by-title');
+    final saved =
+        MusicLibraryService.forProfile(target, firstId).entries.single;
+    expect(saved.title, 'Saved recording');
+    expect(saved.watchSource?.resolve(first), firstServer);
+  });
+
+  test('an invalid instance leaves all target profiles and settings intact',
+      () async {
+    final later = await source.createProfile('Second listener');
+    await source.forProfile(later.id).upsertServer(Server(
+        url: 'https://instance.example',
+        profileId: later.id,
+        id: 'instance',
+        sidCookie: 'SID=synthetic-session',
+        inUse: true));
+    final backup = await source.exportFullBackup();
+    final payload =
+        jsonDecode(jsonEncode(backup.payload)) as Map<String, Object?>;
+    final profiles = payload['profiles'] as List;
+    final profile = profiles
+        .cast<Map<String, dynamic>>()
+        .singleWhere((row) => row['id'] == later.id);
+    final servers =
+        (profile['stores'] as Map<String, dynamic>)['serviers'] as List;
+    (servers.single['value'] as Map<String, dynamic>)['url'] =
+        'file:///fixture';
+
+    await target.saveSetting(SettingsValue(localeSettingName, 'fr'));
+    final originalProfiles = await target.getProfiles();
+    await expectLater(target.restoreFullBackup(FullBackup.fromPayload(payload)),
+        throwsFormatException);
+    expect(await target.getProfiles(), originalProfiles);
+    expect(target.profileId, 'default');
+    expect(target.getSettings(localeSettingName)?.value, 'fr');
+    expect(target.getSettings(restoredLibrarySettingName), isNull);
+  });
+
+  test('a captured profile cannot read or import every person’s data',
+      () async {
+    final backup = await source.exportFullBackup();
+    final captured = source.forProfile(source.profileId);
+    await expectLater(captured.exportFullBackup(), throwsStateError);
+    await expectLater(captured.restoreFullBackup(backup), throwsStateError);
+  });
+}

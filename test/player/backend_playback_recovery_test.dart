@@ -154,7 +154,8 @@ class _RetryService extends Service {
   @override
   Future<Video> getVideoForBackend(String videoId, BackendPlayback request,
       {void Function(BackendPlayback request)? onBackendRequest,
-      bool Function()? isCurrent}) async {
+      bool Function()? isCurrent,
+      bool playbackOnly = false}) async {
     onBackendRequest?.call(request);
     if (!manualStarted.isCompleted) manualStarted.complete();
     if (heldManual != null) await heldManual!.future;
@@ -2305,10 +2306,21 @@ void main() {
     }
   });
 
-  for (final (action, followsCurrent, handoff) in [
-    ('retry after changing the current instance', true, false),
-    ('retry a manual companion after changing the Video primary', false, false),
-    ('play open details after changing the Video primary', false, true),
+  for (final (action, followsCurrent, handoff, mounted) in [
+    ('retry after changing the current instance', true, false, true),
+    (
+      'retry a manual companion after changing the Video primary',
+      false,
+      false,
+      true
+    ),
+    ('play open details after changing the Video primary', false, true, false),
+    (
+      'play the already mounted source after changing the Video primary',
+      false,
+      true,
+      true
+    ),
   ]) {
     test('public Watch uses the new instance on $action', () async {
       player.audioSession = await AudioSession.instance;
@@ -2333,17 +2345,20 @@ void main() {
       final recording = _video('recording01', connection).copyWith(
           queueEntryId: 'watch-entry',
           adaptiveFormats: [],
-          playbackConnection: connection);
+          playbackConnection: connection,
+          playbackSourceId: Object());
       const position = Duration(seconds: 17);
       if (handoff) {
         connection.allowInitialPlaybackHandoff();
-      } else {
+      }
+      if (mounted) {
         player.emit(player.state.copyWith(
             currentlyPlaying: recording,
             videos: [recording],
             position: position,
             isHidden: false,
-            mediaEvent: const MediaEvent(state: MediaState.error)));
+            mediaEvent: MediaEvent(
+                state: handoff ? MediaState.playing : MediaState.error)));
       }
       if (followsCurrent) {
         await db.useServer(next);

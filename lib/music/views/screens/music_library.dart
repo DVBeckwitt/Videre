@@ -151,7 +151,7 @@ class MusicLibraryPage extends StatefulWidget {
 
 class MusicLibraryPageState extends State<MusicLibraryPage> {
   late _LibraryFilter _filter;
-  bool _grid = !isTv;
+  bool _gridWithoutSettings = false;
   String? _playlistId;
   String? _folderId;
   Object? _suggestedShuffle;
@@ -427,13 +427,10 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     }
   }
 
-  void _startPlaylistSelection([String? rowId]) {
+  void _startPlaylistSelection() {
     final scope = Object();
     _playlistQueryFocus.unfocus();
-    setState(() {
-      _playlistSelectionScope = scope;
-      if (rowId != null) _playlistSelection.toggle(rowId);
-    });
+    setState(() => _playlistSelectionScope = scope);
     WidgetsBinding.instance.addPostFrameCallback((_) {
       if (mounted && identical(_playlistSelectionScope, scope)) {
         _playlistExitSelectionFocus.requestFocus();
@@ -684,10 +681,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
         ? MusicLibraryActions(
             videos: [offlineSong ?? entry.toVideo()],
             onPlay: onOpen,
-            onSelectSong: _filter == _LibraryFilter.all
-                ? () => _startLibrarySelection(_LibraryFilter.all,
-                    rowId: entry.id, savedSongs: true)
-                : null,
+            onSelectSong: _selectSongFromOverview(entry),
           )
         : IconButton(
             tooltip: removeLabel,
@@ -786,7 +780,8 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 ? _playlistRowActions(movePlaylist,
                     _bookmarkActions(entry, onPlay, offlineSong: offlineSong))
                 : null,
-        onLongPress: _itemLongPress(item),
+        onLongPress:
+            _itemLongPress(item, onPlay: onPlay, offlineSong: offlineSong),
         onTap: enabled ? onOpen : null);
     return MusicSongRowSwipe(
       key: _itemKey(item),
@@ -809,13 +804,59 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
         onPressed: _togglePlaylistSearch,
       );
 
-  Widget _playlistSelectButton() => IconButton(
+  Widget _playlistSelectButton() {
+    final label = AppLocalizations.of(context)!.musicQueueSelect;
+    return Tooltip(
+      message: label,
+      child: TextButton(
         key: const ValueKey('music-local-playlist-select'),
         focusNode: _playlistSelectFocus,
-        tooltip: AppLocalizations.of(context)!.musicQueueSelect,
-        icon: const Icon(Icons.checklist_rounded),
         onPressed: _startPlaylistSelection,
+        child: Text(label),
+      ),
+    );
+  }
+
+  bool _stackPlaylistActions(
+      BuildContext context, double width, List<Widget> actions) {
+    final selectWidth = MediaQuery.textScalerOf(context).scale(116);
+    return actions.isNotEmpty &&
+        width <
+            144 + (actions.length - 1) * kMinInteractiveDimension + selectWidth;
+  }
+
+  Widget _playlistActionRow(List<Widget> actions) => Padding(
+        padding: const EdgeInsetsDirectional.only(end: 8),
+        child: Wrap(
+          alignment: WrapAlignment.end,
+          crossAxisAlignment: WrapCrossAlignment.center,
+          children: actions,
+        ),
       );
+
+  Widget _playlistHeading(
+          String title, String? subtitle, List<Widget> actions) =>
+      LayoutBuilder(builder: (context, constraints) {
+        final stacked =
+            _stackPlaylistActions(context, constraints.maxWidth, actions);
+        return Column(
+          crossAxisAlignment: CrossAxisAlignment.stretch,
+          children: [
+            ListTile(
+              leading: IconButton(
+                  tooltip: MaterialLocalizations.of(context).backButtonTooltip,
+                  icon: const Icon(Icons.arrow_back),
+                  onPressed: _backFromLocalPlaylist),
+              title: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis),
+              subtitle: subtitle == null ? null : Text(subtitle),
+              trailing: stacked
+                  ? null
+                  : Row(mainAxisSize: MainAxisSize.min, children: actions),
+            ),
+            if (stacked) _playlistActionRow(actions),
+          ],
+        );
+      });
 
   Widget _collectionSearchField({
     required Key key,
@@ -892,15 +933,30 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
   }
 
   Widget _librarySelectButton(Key key, _LibraryFilter filter,
-          {String? label}) =>
-      IconButton(
+      {bool savedSongs = false}) {
+    final locals = AppLocalizations.of(context)!;
+    final label = savedSongs || filter == _LibraryFilter.downloads
+        ? locals.musicQueueSelect
+        : locals.musicSelectCollections;
+    return Tooltip(
+      message: label,
+      child: TextButton(
         key: key,
         focusNode: _librarySelectFocus,
-        tooltip: label ?? AppLocalizations.of(context)!.musicQueueSelect,
-        icon: const Icon(Icons.checklist_rounded),
-        onPressed: () => _startLibrarySelection(filter,
-            savedSongs: filter == _LibraryFilter.songs),
-      );
+        onPressed: () => _startLibrarySelection(filter, savedSongs: savedSongs),
+        child: Text(label),
+      ),
+    );
+  }
+
+  PopupMenuItem<VoidCallback> _libraryMenuItem(
+      String key, String title, VoidCallback action) {
+    return PopupMenuItem(
+      key: ValueKey(key),
+      value: action,
+      child: Text(title),
+    );
+  }
 
   Widget _saveFilteredPlaylistButton(
           Iterable<Video> matches, String profileId) =>
@@ -916,21 +972,18 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
 
   Widget _libraryControlsRow({
     required Widget leading,
+    required double leadingWidth,
     required List<Widget> actions,
-    required double actionWidth,
   }) =>
       Row(children: [
-        Expanded(child: leading),
-        if (actions.length * kMinInteractiveDimension <= actionWidth)
-          ...actions
-        else
-          ConstrainedBox(
-            constraints: BoxConstraints(maxWidth: actionWidth),
-            child: SingleChildScrollView(
-              scrollDirection: Axis.horizontal,
-              child: Row(mainAxisSize: MainAxisSize.min, children: actions),
-            ),
+        SizedBox(width: leadingWidth, child: leading),
+        Expanded(
+          child: Wrap(
+            alignment: WrapAlignment.end,
+            crossAxisAlignment: WrapCrossAlignment.center,
+            children: actions,
           ),
+        ),
       ]);
 
   Widget _collectionFindToolbar(Widget field, List<Widget> actions) =>
@@ -1757,25 +1810,16 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                       sortMenu,
                                   ],
                                 )
-                              : ListTile(
-                                  leading: IconButton(
-                                      tooltip: MaterialLocalizations.of(context)
-                                          .backButtonTooltip,
-                                      icon: const Icon(Icons.arrow_back),
-                                      onPressed: _backFromLocalPlaylist),
-                                  title:
-                                      Text(split ? locals.musicSongs : title),
-                                  subtitle:
-                                      split ? null : Text(locals.onDevice),
-                                  trailing: Row(
-                                      mainAxisSize: MainAxisSize.min,
-                                      children: [
-                                        offlineButton,
-                                        if (filteredIndices.isNotEmpty)
-                                          _playlistSelectButton(),
-                                        _playlistSearchButton(),
-                                        if (songs.isNotEmpty) sortMenu,
-                                      ]),
+                              : _playlistHeading(
+                                  split ? locals.musicSongs : title,
+                                  split ? null : locals.onDevice,
+                                  [
+                                    offlineButton,
+                                    if (filteredIndices.isNotEmpty)
+                                      _playlistSelectButton(),
+                                    _playlistSearchButton(),
+                                    if (songs.isNotEmpty) sortMenu,
+                                  ],
                                 ),
                     ),
                   ),
@@ -1806,6 +1850,22 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                             id: id,
                             title: displayTitle(song));
                         final picked = selection.contains(id);
+                        final localPlaylistId =
+                            playlist.isEditLocked ? null : playlist.playlistId;
+                        final replacementPlaylist = !playlist.isEditLocked &&
+                                playlist.playlistId != localWatchLaterId &&
+                                !device
+                            ? reference
+                            : null;
+                        Future<void> playFromMenu() => offline.enabled || device
+                            ? playSong(index, visible)
+                            : MusicScreen.playPlaylistRowFromMenu(
+                                context,
+                                reference,
+                                id,
+                                song.videoId,
+                                () => playSong(index, visible));
+                        final onPlay = playable ? playFromMenu : null;
                         final tile = ListTile(
                             selected: picked,
                             minTileHeight: layout.compactRows
@@ -1871,33 +1931,26 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                         : Icons.check_box_outline_blank))
                                 : MusicLibraryActions(
                                     videos: [song],
-                                    localPlaylistId: playlist.isEditLocked
-                                        ? null
-                                        : playlist.playlistId,
-                                    replacementPlaylist: !playlist.isEditLocked &&
-                                            playlist.playlistId !=
-                                                localWatchLaterId &&
-                                            !isLocalMusicPlaybackId(
-                                                song.videoId)
-                                        ? reference
-                                        : null,
+                                    localPlaylistId: localPlaylistId,
+                                    replacementPlaylist: replacementPlaylist,
                                     playlistVisibility: reference,
                                     recommendationSource: reference,
-                                    onPlay: !playable
-                                        ? null
-                                        : offline.enabled || device
-                                            ? () => playSong(index, visible)
-                                            : () => MusicScreen.playPlaylistRowFromMenu(
-                                                context,
-                                                reference,
-                                                id,
-                                                song.videoId,
-                                                () => playSong(index, visible))),
-                            onLongPress: _playlistSelecting ? null : () => _startPlaylistSelection(id),
+                                    onPlay: onPlay),
+                            onLongPress: _playlistSelecting
+                                ? null
+                                : () => MusicLibraryActions.showSongMenu(
+                                    context, song,
+                                    localPlaylistId: localPlaylistId,
+                                    replacementPlaylist: replacementPlaylist,
+                                    playlistVisibility: reference,
+                                    recommendationSource: reference,
+                                    onPlay: onPlay),
                             onTap: _playlistSelecting
-                                ? () => setState(() => _playlistSelection.toggle(id))
+                                ? () => setState(
+                                    () => _playlistSelection.toggle(id))
                                 : playable
-                                    ? () => selectMusicRow(context, occurrence, (_) => playSong(index, visible, songTap: true), isCurrent: () => mounted && !_playlistSelecting && (widget.source?.playlistId ?? _playlistId) == playlist.playlistId && (!offline.enabled || offline.isCurrent()))
+                                    ? () =>
+                                        selectMusicRow(context, occurrence, (_) => playSong(index, visible, songTap: true), isCurrent: () => mounted && !_playlistSelecting && (widget.source?.playlistId ?? _playlistId) == playlist.playlistId && (!offline.enabled || offline.isCurrent()))
                                     : null);
                         return MusicSongRowSwipe(
                           key: keys[index],
@@ -1994,6 +2047,24 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             : playlist.playlistId == localWatchLaterId
                 ? locals.watchLater
                 : playlist.title;
+        final hasSongs =
+            playlist?.videos.any((song) => song.musicMetadata != null) == true;
+        final actions = <Widget>[
+          if (playlist != null && !_playlistSelecting) ...[
+            if (hasSongs) _playlistSelectButton(),
+            _playlistSearchButton(),
+            if (hasSongs)
+              MusicCollectionSortMenu.playlist(
+                reference: source,
+                order: MusicCollectionSortMenu.playlistOrder(context, source),
+                compact: true,
+                isCurrent: () => widget.source == source && !_playlistSelecting,
+                onChanged: _jumpToPlaylistResults,
+              ),
+          ],
+        ];
+        final stacked = _stackPlaylistActions(
+            context, MediaQuery.sizeOf(context).width, actions);
         return PopScope(
           canPop: playlist == null ||
               (!_playlistSelecting && !_playlistSearching) ||
@@ -2010,28 +2081,20 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           child: Scaffold(
             appBar: AppBar(
               leading: const BackButton(),
-              title: Text(title),
-              actions: [
-                if (playlist != null && !_playlistSelecting) ...[
-                  if (playlist.videos.any((song) => song.musicMetadata != null))
-                    _playlistSelectButton(),
-                  _playlistSearchButton(),
-                  if (playlist.videos.any((song) => song.musicMetadata != null))
-                    MusicCollectionSortMenu.playlist(
-                      reference: source,
-                      order: MusicCollectionSortMenu.playlistOrder(
-                          context, source),
-                      compact: true,
-                      isCurrent: () =>
-                          widget.source == source && !_playlistSelecting,
-                      onChanged: _jumpToPlaylistResults,
-                    ),
-                ],
-              ],
+              title: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis),
+              actions: stacked ? null : actions,
             ),
             body: playlist == null
                 ? Center(child: Text(locals.musicSourceUnavailable))
-                : _localPlaylist(context, playlist, library, layout),
+                : Column(
+                    crossAxisAlignment: CrossAxisAlignment.stretch,
+                    children: [
+                      if (stacked) _playlistActionRow(actions),
+                      Expanded(
+                          child: _localPlaylist(
+                              context, playlist, library, layout)),
+                    ],
+                  ),
           ),
         );
       },
@@ -2167,6 +2230,9 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
       MusicPlaylistFolder? folder,
       List<MusicPlaylistFolder> folders,
       {MusicOfflineView? offline}) {
+    final grid = context.select(
+            (SettingsCubit? cubit) => cubit?.state.musicLibraryGridView) ??
+        _gridWithoutSettings;
     final locals = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
     final hasPlaylists =
@@ -2234,91 +2300,102 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           },
         );
     final collections = items.where(_isCollection).toList();
+    final canSelectSongs =
+        items.any((item) => item.bookmark?.kind == MusicLibraryKind.song);
     final collectionSelection = _collectionSelection;
+    Widget playlistTools() => PopupMenuButton<VoidCallback>(
+          key: const ValueKey('music-library-playlist-tools'),
+          tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
+          icon: const Icon(Icons.more_horiz),
+          onSelected: (action) {
+            if (isCurrent()) action();
+          },
+          itemBuilder: (_) => [
+            if (canSelectSongs && collections.isNotEmpty)
+              _libraryMenuItem(
+                  'music-library-select-collections',
+                  locals.musicSelectCollections,
+                  () => _startLibrarySelection(filter)),
+            if (folder == null) ...[
+              _libraryMenuItem(
+                  'music-library-create-playlist', locals.createNewPlaylist,
+                  () {
+                MusicLibraryActions.createPlaylist(context);
+              }),
+              _libraryMenuItem(
+                  'music-rule-playlists',
+                  locals.musicRulePlaylists,
+                  () => openMusicRulePlaylists(context)),
+            ],
+            _libraryMenuItem(
+                'music-playlist-new-folder', locals.musicPlaylistNewFolder, () {
+              MusicPlaylistFolderActions.create(context, folderService,
+                  parentId: folder?.id, isCurrent: isCurrent);
+            }),
+            _libraryMenuItem('music-library-recently-deleted',
+                locals.musicRecentlyDeletedPlaylists, () {
+              showRecentlyDeletedMusicPlaylists(context);
+            }),
+            if (supportsLocalMusicFolders)
+              _libraryMenuItem('music-import-m3u', locals.musicM3uImport,
+                  () async {
+                final id = await importDevicePlaylist(context);
+                if (id == null || !isCurrent()) return;
+                setState(() {
+                  final tabs = _categoryFilters(layout);
+                  _filter = tabs.contains(_LibraryFilter.playlists)
+                      ? _LibraryFilter.playlists
+                      : _LibraryFilter.all;
+                  _folderId = null;
+                  _playlistId = id;
+                  _resetPlaylistSearch();
+                  _resetLibraryFind();
+                });
+              }),
+          ],
+        );
     Widget toolbar({Widget? saveResults}) => Padding(
           padding: EdgeInsetsDirectional.only(start: finding ? 0 : 18, end: 8),
           child: LayoutBuilder(builder: (context, constraints) {
             final actions = <Widget>[
-              if (saveResults != null) saveResults,
-              if (finding) sortMenu(compact: true),
+              if (canSelectSongs)
+                _librarySelectButton(
+                    const ValueKey('music-saved-songs-select'), filter,
+                    savedSongs: true)
+              else if (collections.isNotEmpty)
+                _librarySelectButton(
+                    const ValueKey('music-library-select-collections'), filter),
+              if (filter == _LibraryFilter.songs) searchButton,
               if (offline != null)
                 musicOfflineFilterButton(context, offline,
                     key: const ValueKey('music-saved-songs-offline-filter')),
-              if (hasPlaylists && folder == null)
-                const MusicRulePlaylistsButton(),
-              if (hasPlaylists && folder == null)
-                IconButton(
-                    tooltip: locals.createNewPlaylist,
-                    onPressed: () =>
-                        MusicLibraryActions.createPlaylist(context),
-                    icon: const Icon(Icons.playlist_add_rounded)),
-              if (hasPlaylists)
-                IconButton(
-                    tooltip: locals.musicRecentlyDeletedPlaylists,
-                    onPressed: () => showRecentlyDeletedMusicPlaylists(context),
-                    icon: const Icon(Icons.restore_from_trash_outlined)),
-              if (hasPlaylists)
-                IconButton(
-                  key: const ValueKey('music-playlist-new-folder'),
-                  tooltip: locals.musicPlaylistNewFolder,
-                  onPressed: () => MusicPlaylistFolderActions.create(
-                      context, folderService,
-                      parentId: folder?.id, isCurrent: isCurrent),
-                  icon: const Icon(Icons.create_new_folder_outlined),
-                ),
-              if (hasPlaylists && supportsLocalMusicFolders)
-                IconButton(
-                  key: const ValueKey('music-import-m3u'),
-                  tooltip: locals.musicM3uImport,
-                  onPressed: () async {
-                    final session =
-                        MusicLibrarySession(context.read<AppCubit>());
-                    final id = await importDevicePlaylist(context);
-                    if (!mounted || id == null || !session.isCurrent) return;
-                    setState(() {
-                      final tabs = _categoryFilters(layout);
-                      _filter = tabs.contains(_LibraryFilter.playlists)
-                          ? _LibraryFilter.playlists
-                          : _LibraryFilter.all;
-                      _folderId = null;
-                      _playlistId = id;
-                      _resetPlaylistSearch();
-                      _resetLibraryFind();
-                    });
-                  },
-                  icon: const Icon(Icons.playlist_add_check),
-                ),
-              if (_filter == _LibraryFilter.songs && !finding) searchButton,
-              if (filter == _LibraryFilter.songs && items.isNotEmpty)
-                _librarySelectButton(
-                    const ValueKey('music-saved-songs-select'), filter),
-              if (collections.isNotEmpty)
-                _librarySelectButton(
-                  const ValueKey('music-library-select-collections'),
-                  _filter,
-                  label: locals.musicSelectCollections,
-                ),
+              if (finding) sortMenu(compact: true),
+              if (saveResults != null) saveResults,
+              if (hasPlaylists) playlistTools(),
               IconButton(
                   key: const ValueKey('music-library-layout'),
-                  tooltip: _grid
+                  tooltip: grid
                       ? locals.musicLibraryListView
                       : locals.musicLibraryGridView,
-                  onPressed: () {
-                    setState(() => _grid = !_grid);
-                    if (finding) _jumpToLibraryFindStart();
+                  onPressed: () async {
+                    final settings = context.read<SettingsCubit?>();
+                    if (settings == null) {
+                      setState(() => _gridWithoutSettings = !grid);
+                    } else {
+                      await settings.toggleMusicLibraryGridView();
+                    }
+                    if (mounted && finding) _jumpToLibraryFindStart();
                   },
-                  icon: Icon(_grid ? Icons.view_list : Icons.grid_view)),
-              if (finding) searchButton,
+                  icon: Icon(grid ? Icons.view_list : Icons.grid_view)),
             ];
             final width = constraints.maxWidth;
-            final sortWidth =
-                math.max(96.0, MediaQuery.textScalerOf(context).scale(96));
-            final compactSort =
-                width < sortWidth + actions.length * kMinInteractiveDimension;
+            final sortWidth = MediaQuery.textScalerOf(context).scale(116);
+            final compactSort = width <
+                sortWidth + (actions.length + 1) * kMinInteractiveDimension;
             final leadingWidth = finding
                 ? math.min(144.0, width / 2)
                 : compactSort
-                    ? kMinInteractiveDimension
+                    ? math.min(kMinInteractiveDimension, width)
                     : sortWidth;
             return _libraryControlsRow(
               leading: finding
@@ -2333,7 +2410,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                       alignment: AlignmentDirectional.centerStart,
                       child: sortMenu(compact: compactSort)),
               actions: actions,
-              actionWidth: math.max(0.0, width - leadingWidth),
+              leadingWidth: leadingWidth,
             );
           }),
         );
@@ -2360,6 +2437,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 item,
           ];
           return _collection(matches, const [], library, order, layout,
+              grid: grid,
               playbackItems: items,
               offlineSongs: offlineSongs,
               onOpenSong: offlineEnabled
@@ -2428,6 +2506,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 ? empty
                 : Center(child: Text(locals.musicPlaylistEmptyFolder))
             : _collection(items, shortcuts, library, order, layout,
+                grid: grid,
                 pinnedPlaylistIds: pins,
                 offlineSongs: offlineSongs,
                 onOpenSong: offlineEnabled
@@ -2541,15 +2620,23 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           ? _savedSongsSelection?.contains(item.bookmark!.id)
           : _collectionSelected(item);
 
-  VoidCallback? _itemLongPress(_LibraryItem item) {
+  VoidCallback? _selectSongFromOverview(MusicLibraryEntry song) =>
+      _filter == _LibraryFilter.all
+          ? () => _startLibrarySelection(_LibraryFilter.all,
+              rowId: song.id, savedSongs: true)
+          : null;
+
+  VoidCallback? _itemLongPress(_LibraryItem item,
+      {Future<void> Function()? onPlay, Video? offlineSong}) {
     if (_librarySelection != null) return null;
     if (_isCollection(item)) {
       return () => _startLibrarySelection(_filter, rowId: _itemKey(item).value);
     }
     if (item.bookmark case final song?
         when song.kind == MusicLibraryKind.song) {
-      return () =>
-          _startLibrarySelection(_filter, rowId: song.id, savedSongs: true);
+      return () => MusicLibraryActions.showSongMenu(
+          context, offlineSong ?? song.toVideo(),
+          onPlay: onPlay, onSelectSong: _selectSongFromOverview(song));
     }
     return null;
   }
@@ -2617,7 +2704,8 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
       MusicLibraryService library,
       MusicCollectionOrder order,
       MusicLayout presentation,
-      {List<_LibraryItem>? playbackItems,
+      {required bool grid,
+      List<_LibraryItem>? playbackItems,
       Map<String, Video> offlineSongs = const {},
       Future<void> Function(_LibraryItem)? onOpenSong,
       Set<String> pinnedPlaylistIds = const {},
@@ -2641,7 +2729,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     final locals = AppLocalizations.of(context)!;
     final allItems = playbackItems ?? items;
     final covers = MusicPlaylistCovers.forProfile(db, library.profileId);
-    final layout = _grid ? 'grid' : 'list';
+    final layout = grid ? 'grid' : 'list';
     final collectionKey = PageStorageKey(
         ('music-library', layout, _filter, library.profileId, _folderId));
     Widget fastScroll(Widget child) => MusicFastScroll(
@@ -2670,7 +2758,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           pinned: _savedSongsSelection != null,
         );
 
-    if (!_grid) {
+    if (!grid) {
       final minHeight =
           presentation.compactRows ? kMinInteractiveDimension : null;
       final minPadding = presentation.compactRows ? 4.0 : null;
@@ -2930,7 +3018,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
       onOpen: enabled
           ? () => _openItem(item, items, songTap: true, onOpenSong: onOpenSong)
           : null,
-      onLongPress: _itemLongPress(item),
+      onLongPress: _itemLongPress(item, onPlay: play, offlineSong: offlineSong),
     );
   }
 
@@ -3280,6 +3368,11 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           source: ('library-downloads', video.profileId),
           id: video.videoId,
           title: video.musicMetadata!.title);
+      Future<void> openSongMenu() =>
+          MusicLibraryActions.showSongMenu(context, _downloadSong(video),
+              downloads: [video],
+              resolveDownload: () => _currentMusicDownload(video),
+              onPlay: () => _playMusicDownload(video));
       final tile = ListTile(
           key: ValueKey('music-download-${video.videoId}'),
           selected: selected ?? false,
@@ -3290,10 +3383,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
               child: MusicStatusTitle.download(
                   file: video, child: Text(video.musicMetadata!.title))),
           subtitle: Text(status()),
-          onLongPress: selected == null
-              ? () => _startLibrarySelection(_LibraryFilter.downloads,
-                  rowId: video.videoId)
-              : null,
+          onLongPress: selected == null && ready ? openSongMenu : null,
           onTap: selected != null
               ? () => _toggleLibrarySelection(video.videoId)
               : ready
@@ -3314,11 +3404,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                             ValueKey('music-download-actions-${video.videoId}'),
                         tooltip: locals.musicLibraryActions,
                         icon: const Icon(Icons.more_vert),
-                        onPressed: () => MusicLibraryActions.showSongMenu(
-                            context, _downloadSong(video),
-                            downloads: [video],
-                            resolveDownload: () => _currentMusicDownload(video),
-                            onPlay: () => _playMusicDownload(video)),
+                        onPressed: openSongMenu,
                       ),
                     ])
                   : video.downloadComplete
@@ -3553,18 +3639,24 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                   child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [
-                        Row(children: [
-                          Expanded(
-                            child: Align(
+                        LayoutBuilder(builder: (context, constraints) {
+                          final width = constraints.maxWidth;
+                          final sortWidth =
+                              MediaQuery.textScalerOf(context).scale(116);
+                          final compact =
+                              width < sortWidth + 4 * kMinInteractiveDimension;
+                          return _libraryControlsRow(
+                            leading: Align(
                               alignment: AlignmentDirectional.centerStart,
                               child: _downloadsSortButton(order, settings,
-                                  compact: false),
+                                  compact: compact),
                             ),
-                          ),
-                          actions,
-                          select,
-                          search,
-                        ]),
+                            leadingWidth: compact
+                                ? math.min(kMinInteractiveDimension, width)
+                                : sortWidth,
+                            actions: [select, search, actions],
+                          );
+                        }),
                         if (duration != null)
                           Padding(
                               padding: const EdgeInsets.only(bottom: 8),
@@ -3722,6 +3814,61 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     );
   }
 
+  Widget _libraryMoreMenu(BuildContext context, AppState state,
+      {required bool canCustomize}) {
+    final locals = AppLocalizations.of(context)!;
+    final session = MusicLibrarySession(context.read<AppCubit>());
+    return PopupMenuButton<VoidCallback>(
+      key: const ValueKey('music-library-more'),
+      tooltip: MaterialLocalizations.of(context).moreButtonTooltip,
+      enabled: !state.globalLoading && !state.sessionRecoveryRequired,
+      onSelected: (action) {
+        if (mounted && session.isCurrent) action();
+      },
+      itemBuilder: (_) => [
+        if (canCustomize)
+          _libraryMenuItem(
+              'music-library-arrange',
+              locals.musicLayoutLibraryCategories,
+              () =>
+                  MusicLayoutEditor.open(context, libraryCategoriesOnly: true)),
+        if (context.read<PlayerCubit?>() != null)
+          _libraryMenuItem('music-library-saved-queues',
+              locals.musicSavedQueues, () => showMusicSavedQueues(context)),
+        _libraryMenuItem(
+            'music-library-automatic-collections',
+            locals.musicAutomaticCollections,
+            () => MusicAutomaticCollectionsPage.open(context)),
+        _libraryMenuItem(
+            'music-library-history',
+            locals.musicPlaybackHistory,
+            () => Navigator.of(context).push<void>(MaterialPageRoute(
+                builder: (_) => const MusicScreenPrivacySurface(
+                    child: MusicHistoryScreen())))),
+        _libraryMenuItem(
+            'music-library-statistics',
+            locals.musicListeningStatistics,
+            () => Navigator.of(context).push<void>(MaterialPageRoute(
+                builder: (_) => const MusicScreenPrivacySurface(
+                    child: MusicListeningStatisticsPage())))),
+        _libraryMenuItem('music-library-takeout', locals.takeoutImport,
+            () async {
+          final imported = await showTakeoutImport(context);
+          if (!mounted || !session.isCurrent) return;
+          if (imported == TakeoutImportDestination.likes) {
+            MusicAutomaticCollectionsPage.open(this.context, showLikes: true);
+          } else if (imported == TakeoutImportDestination.savedSongs) {
+            final layout =
+                this.context.read<SettingsCubit?>()?.state.musicLayout;
+            final songsVisible =
+                _categoryFilters(layout).contains(_LibraryFilter.songs);
+            _selectFilter(songsVisible ? _LibraryFilter.songs : _filter);
+          }
+        }),
+      ],
+    );
+  }
+
   bool _categoriesChanged(SettingsState before, SettingsState after) =>
       !listEquals(_categoryFilters(before.musicLayout),
           _categoryFilters(after.musicLayout));
@@ -3788,125 +3935,19 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                           Padding(
                             padding: const EdgeInsetsDirectional.only(
                                 start: 16, end: 6),
-                            child:
-                                LayoutBuilder(builder: (context, constraints) {
-                              final actions = <Widget>[
-                                if (canCustomize)
-                                  IconButton(
-                                    key:
-                                        const ValueKey('music-library-arrange'),
-                                    tooltip:
-                                        locals.musicLayoutLibraryCategories,
-                                    icon: const Icon(Icons.tune),
-                                    onPressed: state.globalLoading ||
-                                            state.sessionRecoveryRequired
-                                        ? null
-                                        : () => MusicLayoutEditor.open(context,
-                                            libraryCategoriesOnly: true),
-                                  ),
-                                if (context.read<PlayerCubit?>() != null)
-                                  IconButton(
-                                    key: const ValueKey(
-                                        'music-library-saved-queues'),
-                                    tooltip: locals.musicSavedQueues,
-                                    onPressed: state.globalLoading ||
-                                            state.sessionRecoveryRequired
-                                        ? null
-                                        : () => showMusicSavedQueues(context),
-                                    icon: const Icon(Icons.bookmarks_outlined),
-                                  ),
-                                IconButton(
-                                  key: const ValueKey(
-                                      'music-library-automatic-collections'),
-                                  tooltip: locals.musicAutomaticCollections,
-                                  icon: const Icon(Icons.auto_awesome_outlined),
-                                  onPressed: state.globalLoading ||
-                                          state.sessionRecoveryRequired
-                                      ? null
-                                      : () =>
-                                          MusicAutomaticCollectionsPage.open(
-                                              context),
-                                ),
-                                IconButton(
-                                  key: const ValueKey('music-library-history'),
-                                  tooltip: locals.musicPlaybackHistory,
-                                  icon: const Icon(Icons.history),
-                                  onPressed: state.globalLoading ||
-                                          state.sessionRecoveryRequired
-                                      ? null
-                                      : () => Navigator.of(context).push<void>(
-                                          MaterialPageRoute(
-                                              builder: (_) =>
-                                                  const MusicScreenPrivacySurface(
-                                                      child:
-                                                          MusicHistoryScreen()))),
-                                ),
-                                IconButton(
-                                  key: const ValueKey(
-                                      'music-library-statistics'),
-                                  tooltip: locals.musicListeningStatistics,
-                                  icon: const Icon(Icons.bar_chart_outlined),
-                                  onPressed: state.globalLoading ||
-                                          state.sessionRecoveryRequired
-                                      ? null
-                                      : () => Navigator.of(context).push<void>(
-                                          MaterialPageRoute(
-                                              builder: (_) =>
-                                                  const MusicScreenPrivacySurface(
-                                                      child:
-                                                          MusicListeningStatisticsPage()))),
-                                ),
-                                IconButton(
-                                    tooltip: locals.takeoutImport,
-                                    icon:
-                                        const Icon(Icons.file_upload_outlined),
-                                    onPressed: state.globalLoading ||
-                                            state.sessionRecoveryRequired
-                                        ? null
-                                        : () async {
-                                            final imported =
-                                                await showTakeoutImport(
-                                                    context);
-                                            if (!mounted) return;
-                                            if (imported ==
-                                                TakeoutImportDestination
-                                                    .likes) {
-                                              MusicAutomaticCollectionsPage
-                                                  .open(this.context,
-                                                      showLikes: true);
-                                            } else if (imported ==
-                                                TakeoutImportDestination
-                                                    .savedSongs) {
-                                              final layout = this
-                                                  .context
-                                                  .read<SettingsCubit?>()
-                                                  ?.state
-                                                  .musicLayout;
-                                              final songsVisible =
-                                                  _categoryFilters(layout)
-                                                      .contains(
-                                                          _LibraryFilter.songs);
-                                              _selectFilter(songsVisible
-                                                  ? _LibraryFilter.songs
-                                                  : _filter);
-                                            }
-                                          }),
-                              ];
-                              final titleWidth = math.max(96.0,
-                                  MediaQuery.textScalerOf(context).scale(96));
-                              return _libraryControlsRow(
-                                leading: Semantics(
+                            child: Row(children: [
+                              Expanded(
+                                child: Semantics(
                                   header: true,
                                   child: Text(locals.musicLibrary,
                                       maxLines: 1,
                                       overflow: TextOverflow.ellipsis,
                                       style: theme.textTheme.titleLarge),
                                 ),
-                                actions: actions,
-                                actionWidth: math.max(
-                                    0.0, constraints.maxWidth - titleWidth),
-                              );
-                            }),
+                              ),
+                              _libraryMoreMenu(context, state,
+                                  canCustomize: canCustomize),
+                            ]),
                           ),
                         if (showLibraryChrome && filters.isNotEmpty)
                           SingleChildScrollView(

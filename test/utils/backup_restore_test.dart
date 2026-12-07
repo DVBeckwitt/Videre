@@ -1,5 +1,6 @@
 import 'dart:io';
 
+import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/globals.dart';
@@ -10,6 +11,7 @@ import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/tv/screens/settings.dart'
@@ -23,18 +25,28 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../test_settings_cubit.dart';
 
-class _App extends Cubit<AppState> implements AppCubit {
+class _App extends AppCubit {
   _App() : super(AppState(0, null, HomeLayout()));
 
   @override
-  Future<void> initState() async {}
+  void onReady() {
+    intentDataStreamSubscription = const Stream<void>.empty().listen((_) {});
+  }
 
   @override
-  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+  Future<void> initState() async {}
 }
 
 class _IdlePlayer extends Cubit<PlayerState> implements PlayerCubit {
   _IdlePlayer() : super(PlayerState.init(null));
+
+  final restoreCalls = <String>[];
+
+  @override
+  Future<void> prepareForProfileSwitch() async => restoreCalls.add('prepare');
+
+  @override
+  Future<void> reloadForProfile() async => restoreCalls.add('reload');
 
   @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
@@ -82,20 +94,61 @@ void main() {
     await documents.delete(recursive: true);
   });
 
+  Widget routedApp(RootStackRouter router) => MultiBlocProvider(
+        providers: [
+          BlocProvider<AppCubit>.value(value: app),
+          BlocProvider<SettingsCubit>.value(value: settings),
+          BlocProvider<PlayerCubit>.value(value: player),
+          BlocProvider<DownloadManagerCubit>.value(value: downloads),
+        ],
+        child: MaterialApp.router(
+          routerConfig: router.config(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+        ),
+      );
+
   for (final tv in [false, true]) {
-    testWidgets('Welcome can skip or restore Music before setup, TV=$tv',
+    testWidgets('Welcome restores Music and opens Home directly, TV=$tv',
         (tester) async {
       final previousTv = application.isTv;
       application.isTv = tv;
       addTearDown(() => application.isTv = previousTv);
-      final router = AppRouter(hasServer: false);
-      addTearDown(router.dispose);
       const song = MusicLibraryEntry(
         kind: MusicLibraryKind.song,
         id: 'abcdefghijk',
         title: 'Restored song',
       );
       final library = MusicLibraryService.forProfile(db, db.profileId);
+      final welcomeName =
+          tv ? TvWelcomeWizardRoute.name : WelcomeWizardRoute.name;
+      final homeName = tv ? TvHomeRoute.name : MainRoute.name;
+      final productionRouter = AppRouter(hasServer: false);
+      addTearDown(productionRouter.dispose);
+      final router =
+          RootStackRouter.build(guards: productionRouter.guards, routes: [
+        AutoRoute(
+          page: tv ? TvWelcomeWizardRoute.page : WelcomeWizardRoute.page,
+          path: '/',
+          initial: true,
+        ),
+        AutoRoute(page: tv ? TvAddServerRoute.page : AddServerRoute.page),
+        NamedRouteDef(
+          name: homeName,
+          path: '/home',
+          builder: (_, __) =>
+              Scaffold(body: Text(library.entries.single.title)),
+        ),
+      ]);
+      addTearDown(router.dispose);
+      final navigation = <bool>[];
+      app.resetNavigation = (openHome) async {
+        navigation.add(openHome);
+        await router.replaceAll(
+          [if (tv) const TvHomeRoute() else const MainRoute()],
+          updateExistingRoutes: false,
+        ).timeout(const Duration(seconds: 5));
+      };
       await tester.runAsync(() async {
         final source = await SembastSqfDb.createInMemory();
         await MusicLibraryService.forProfile(source, source.profileId)
@@ -112,19 +165,7 @@ void main() {
       });
       messenger.setMockMethodCallHandler(
           pathProvider, (call) async => documents.path);
-      await tester.pumpWidget(MultiBlocProvider(
-        providers: [
-          BlocProvider<AppCubit>.value(value: app),
-          BlocProvider<SettingsCubit>.value(value: settings),
-          BlocProvider<PlayerCubit>.value(value: player),
-          BlocProvider<DownloadManagerCubit>.value(value: downloads),
-        ],
-        child: MaterialApp.router(
-          routerConfig: router.config(),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-        ),
-      ));
+      await tester.pumpWidget(routedApp(router));
       await tester.pumpAndSettle();
 
       if (tv) {
@@ -191,6 +232,7 @@ void main() {
       await tester.runAsync(() => settings.backupOperation);
       expect(find.byType(AlertDialog), findsNothing);
       expect(library.entries, isEmpty);
+      expect(router.current.name, welcomeName);
 
       pickedText = 'invalid backup';
       await openRestore();
@@ -199,6 +241,7 @@ void main() {
       expect(library.entries, isEmpty);
       await tester.tap(find.text('OK'));
       await tester.pumpAndSettle();
+      expect(router.current.name, welcomeName);
 
       pickedText = backupText;
       await openRestore();
@@ -212,6 +255,9 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsNothing);
       expect(library.entries, isEmpty);
+      expect(router.current.name, welcomeName);
+      expect(navigation, isEmpty);
+      expect(app.state.sessionRevision, 0);
 
       await openRestore();
       final merge = find.text('Merge');
@@ -228,11 +274,99 @@ void main() {
       expect(calls, List.filled(4, 'open'));
       expect(library.entries.single.id, song.id);
       expect(await tester.runAsync(() => db.getServers()), isEmpty);
-      expect(entry, findsOneWidget);
-      expect(find.textContaining('Library restored.'), findsOneWidget);
+      expect(navigation, [true]);
+      expect(router.stack.map((page) => page.name), [homeName]);
+      expect(entry, findsNothing);
+      expect(find.text('Start using Videre'), findsNothing);
+      expect(find.text(song.title), findsOneWidget);
+      expect(find.text('Library restored.'), findsOneWidget);
+      expect(player.restoreCalls, ['prepare', 'reload']);
+      expect(app.state.sessionRevision, 1);
+      final restoredLibrary =
+          db.getSettings(restoredLibrarySettingName)?.value == 'true';
+      expect(restoredLibrary, isTrue);
+      final restartedRouter =
+          AppRouter(hasServer: false, restoredLibrary: restoredLibrary);
+      addTearDown(restartedRouter.dispose);
+      expect(
+          restartedRouter.routes
+              .where((route) => route.initial)
+              .map((route) => route.page.name),
+          [homeName]);
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('Settings restore retains the instance and returns to Home',
+      (tester) async {
+    const server = Server(url: 'https://saved.example', id: 'existing');
+    const song = MusicLibraryEntry(
+      kind: MusicLibraryKind.song,
+      id: 'abcdefghijk',
+      title: 'Merged song',
+    );
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await tester.runAsync(() async {
+      final source = await SembastSqfDb.createInMemory();
+      await MusicLibraryService.forProfile(source, source.profileId).save(song);
+      backupText = (await source.exportBackup()).encode();
+      await source.close();
+      await db.upsertServer(server);
+      await db.useServer(server);
+      downloads = DownloadManagerCubit(const DownloadManagerState(), player);
+    });
+    messenger.setMockMethodCallHandler(files, (_) async => backupText);
+    messenger.setMockMethodCallHandler(
+        pathProvider, (_) async => documents.path);
+
+    const settingsRoute = NamedRoute('RestoreSettings');
+    final router = RootStackRouter.build(routes: [
+      NamedRouteDef(
+        name: MainRoute.name,
+        path: '/',
+        builder: (_, __) => Scaffold(
+          body: Text(library.entries.singleOrNull?.title ?? 'Home'),
+        ),
+      ),
+      NamedRouteDef(
+        name: settingsRoute.routeName,
+        path: '/settings',
+        builder: (context, _) => Scaffold(
+          body: TextButton(
+            onPressed: () => settings.backupLibrary(context, restore: true),
+            child: const Text('Restore'),
+          ),
+        ),
+      ),
+    ]);
+    addTearDown(router.dispose);
+    app.resetNavigation = (_) =>
+        router.replaceAll([const MainRoute()], updateExistingRoutes: false);
+    await tester.pumpWidget(routedApp(router));
+    await tester.pumpAndSettle();
+    expect(find.text('Home'), findsOneWidget);
+    router.push<void>(settingsRoute);
+    await tester.pumpAndSettle();
+
+    await tester.runAsync(() => tester.tap(find.text('Restore')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Merge'));
+    await tester.pump();
+    await tester.runAsync(() => settings.backupOperation);
+    await tester.pumpAndSettle();
+
+    expect(router.stack.map((page) => page.name), [MainRoute.name]);
+    expect(find.text(song.title), findsOneWidget);
+    expect(find.text('Restore'), findsNothing);
+    expect(find.text('Library restored.'), findsOneWidget);
+    expect(app.state.server?.accountId, server.accountId);
+    expect(
+        (await tester.runAsync(() => db.getCurrentlySelectedServer()))!
+            .accountId,
+        server.accountId);
+    expect(app.state.sessionRevision, 1);
+    expect(tester.takeException(), isNull);
+  });
 
   Widget restoreButton() => MultiBlocProvider(
         providers: [
@@ -291,9 +425,7 @@ void main() {
           db.getSettings('downloads-wifi-only')?.value, '${scenario.expected}');
       expect(settings.state.settings['downloads-wifi-only']?.value,
           '${scenario.expected}');
-      expect(
-          find.text('Library restored. Reopen Videre to refresh all screens.'),
-          findsOneWidget);
+      expect(find.text('Library restored.'), findsOneWidget);
     });
   }
 
@@ -327,7 +459,6 @@ void main() {
 
     expect(owner.getSettings(wifiOnly)?.value, 'false');
     expect(db.getSettings(wifiOnly)?.value, 'false');
-    expect(find.text('Library restored. Reopen Videre to refresh all screens.'),
-        findsNothing);
+    expect(find.text('Library restored.'), findsNothing);
   });
 }

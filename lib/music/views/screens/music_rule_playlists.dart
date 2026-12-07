@@ -17,26 +17,16 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:uuid/uuid.dart';
 
-class MusicRulePlaylistsButton extends StatelessWidget {
-  const MusicRulePlaylistsButton({super.key});
-
-  @override
-  Widget build(BuildContext context) => IconButton(
-        key: const ValueKey('music-rule-playlists'),
-        tooltip: AppLocalizations.of(context)!.musicRulePlaylists,
-        icon: const Icon(Icons.rule),
-        onPressed: () {
-          final session = MusicLibrarySession(context.read<AppCubit>());
-          if (!session.isCurrent) return;
-          final store =
-              MusicRulePlaylistStore.forProfile(db, session.library.profileId);
-          final ratingStore = MusicRecordingRatingStore.forProfile(
-              db, session.library.profileId);
-          Navigator.of(context).push<void>(MaterialPageRoute(
-              builder: (_) => _RulePlaylistsPage(
-                  session: session, store: store, ratingStore: ratingStore)));
-        },
-      );
+void openMusicRulePlaylists(BuildContext context) {
+  final session = MusicLibrarySession(context.read<AppCubit>());
+  if (!session.isCurrent) return;
+  final store =
+      MusicRulePlaylistStore.forProfile(db, session.library.profileId);
+  final ratingStore =
+      MusicRecordingRatingStore.forProfile(db, session.library.profileId);
+  Navigator.of(context).push<void>(MaterialPageRoute(
+      builder: (_) => _RulePlaylistsPage(
+          session: session, store: store, ratingStore: ratingStore)));
 }
 
 class _RulePlaylistsPage extends StatelessWidget {

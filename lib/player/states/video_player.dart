@@ -201,12 +201,28 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   String? admit(String? value, {bool adaptive = false}) =>
       proxiedPlaybackMediaUrl(value, server,
           adaptive: adaptive, onBlockedMediaOrigin: onBlockedMediaOrigin);
+  final dash = admit(video.dashUrl, adaptive: true);
   final hls = admit(video.hlsUrl, adaptive: true);
-  if (hls != null) {
+  // Start public on-demand playback with the operator's DASH manifest. A
+  // ChocolateMoo switch or retry still starts with the chosen companion's
+  // tracks because the generic manifest can use a different companion.
+  final preferInstanceDash = preferDash &&
+      dash != null &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      video.canRoutePublicly &&
+      video.liveNow != true &&
+      video.isUpcoming != true &&
+      preferredAudioTrack == null &&
+      !server.gatewayEnabled &&
+      !NerdVpnAccess.supports(server) &&
+      !TorBrowser.isOnionAddress(Uri.parse(server.url)) &&
+      crossProfileIsCurrent == null &&
+      route?.refreshesCompanionMedia != true;
+  if (hls != null && !preferInstanceDash) {
     add(hls, BetterPlayerVideoFormat.hls);
   }
 
-  final dash = admit(video.dashUrl, adaptive: true);
   void addDash() {
     if (dash == null) return;
     final index = sources.length;
@@ -235,11 +251,8 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     final inline = _buildWatchDashManifest(video, server, manifestUri,
         allowCompanionTracks: mediaCompanions != null);
     if (inline == null) return;
-    // The generic frontend manifest can redirect through a different
-    // companion. Use this attempt's tracks first and keep the remote
-    // manifest as a separate source if the decoder rejects the inline one.
     final remote = sources[index];
-    sources.insert(index,
+    sources.insert(preferInstanceDash ? index + 1 : index,
         remote.copyWith(inlineDashManifest: inline, useAsmsAudioTracks: false));
   }
 
@@ -347,6 +360,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   }
 
   if (preferDash && startupStream == null) addDash();
+  if (hls != null && preferInstanceDash) add(hls, BetterPlayerVideoFormat.hls);
   addProgressive();
   if (!preferDash) addDash();
   return sources;
@@ -1383,10 +1397,14 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         inlineManifest = resolved == null ? null : downloadedManifest;
       }
       if (!_isCurrentAttempt(generation, sourceIndex)) return;
+      final nextSource = _playbackSources.elementAtOrNull(sourceIndex + 1);
+      final hasGeneratedFallback = nextSource?.url == source.url &&
+          nextSource?.inlineDashManifest != null;
       if (resolved == null &&
           inlineManifest == null &&
           (missingCheck || blockedRedirect) &&
-          !_sourceBackendRetryable) {
+          !_sourceBackendRetryable &&
+          !hasGeneratedFallback) {
         inlineManifest = generateManifest(
             allowCompanionTracks: blockedRedirect && hasNativeCompanionContext);
         generatedManifest = inlineManifest != null;

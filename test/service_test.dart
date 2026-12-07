@@ -24,6 +24,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/video_post_processing.dart';
 import 'package:clipious/videos/models/caption.dart';
 import 'package:clipious/videos/models/db/progress.dart';
+import 'package:clipious/videos/models/dearrow.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_transcript.dart';
@@ -94,6 +95,53 @@ void main() {
     expect(videos.single.title, 'Improved title');
     expect(videos.single.deArrowThumbnailUrl, isNull);
     expect(db.getDeArrowCache('available')?.url, isNull);
+  });
+
+  test('a slow DeArrow thumbnail cannot undo ready browsing titles', () async {
+    final previous = service;
+    db = await SembastSqfDb.createInMemory();
+    await db.saveSettings([
+      SettingsValue(dearrowSettingName, 'true'),
+      SettingsValue(dearrowThumbnailsSettingName, 'true'),
+    ]);
+    final owner = db;
+    final requested = Completer<void>();
+    final thumbnail = Completer<http.Response>();
+    final client = MockClient((request) async {
+      if (request.method == 'HEAD') {
+        requested.complete();
+        return thumbnail.future;
+      }
+      if (request.url.queryParameters['videoID'] == 'slow-image') {
+        return http.Response(
+            '{"titles":[{"title":"Title with slow image"}],'
+            '"thumbnails":[{"timestamp":10}]}',
+            200);
+      }
+      return http.Response(
+          '{"titles":[{"title":"Ready title"}],"thumbnails":[]}', 200);
+    });
+    service = Service(httpClient: client);
+    addTearDown(() async {
+      thumbnail.complete(http.Response('', 200));
+      service = previous;
+      client.close();
+      await owner.close();
+    });
+
+    final pending = DeArrow.processVideos(
+      const [
+        Video(videoId: 'slow-image', title: 'Original with image'),
+        Video(videoId: 'ready', title: 'Original without image'),
+      ],
+      owner: owner,
+      timeout: const Duration(milliseconds: 250),
+    );
+    await requested.future.timeout(const Duration(seconds: 1));
+    final result = await pending;
+    expect(result.map((video) => video.title),
+        ['Title with slow image', 'Ready title']);
+    expect(result.first.deArrowThumbnailUrl, isNull);
   });
 
   test('DeArrow metadata and thumbnail probes have a deadline', () async {

@@ -1176,104 +1176,119 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
         source: ('device-library', selection, folder?.key),
         id: entry.id,
         title: entry.title);
-    final tile = ListTile(
-      autofocus: autofocus,
-      leading: MusicSelectionRowIndicator(
-          occurrence: occurrence,
-          child: SizedBox.square(
-            dimension: 48,
-            child: track == null
-                ? placeholder
-                : ClipRRect(
-                    borderRadius: BorderRadius.circular(6),
-                    child: DeviceMusicArtwork(
-                        track: track,
-                        placeholder: placeholder,
-                        thumbnail: true),
-                  ),
-          )),
-      title: title,
-      subtitle: subtitle,
-      onTap: () => selectMusicRow(context, occurrence, (_) => play(),
-          isCurrent: currentSource),
-      onLongPress: onStartSelection,
-      trailing: PopupMenuButton<_TrackAction>(
-        tooltip: locals.localMusicSongActions(entry.title),
-        onSelected: runAction,
-        itemBuilder: (context) {
-          final player = context.read<PlayerCubit?>();
-          requestTarget = currentSource() &&
-                  player != null &&
-                  !player.isClosed &&
-                  player.canAddDeviceMusicRequest(entry)
-              ? (
-                  player: player,
-                  generation: player.playlistGeneration,
-                  profile: db.profileId,
-                )
-              : null;
-          return [
-            PopupMenuItem(
-                value: _TrackAction.playNext,
-                child: _withSelectKeys(Text(locals.playNext))),
-            PopupMenuItem(
-                value: _TrackAction.addToQueue,
-                child: _withSelectKeys(Text(locals.addToQueueList))),
-            if (onStartSelection != null)
-              PopupMenuItem(
-                  value: _TrackAction.select,
-                  child: _withSelectKeys(Text(locals.musicSelectSong))),
-            if (requestTarget != null)
-              PopupMenuItem(
-                  value: _TrackAction.addToRequests,
-                  child: _withSelectKeys(Text(locals.musicAddToRequests))),
-            if (canSaveDevice)
-              PopupMenuItem(
-                  value: _TrackAction.saveToPlaylist,
-                  child: _withSelectKeys(Text(locals.musicSaveToPlaylist))),
-            if (canSaveDevice || download != null)
-              PopupMenuItem(
-                  value: _TrackAction.managePlaylists,
-                  child:
-                      _withSelectKeys(Text(locals.musicManageSongPlaylists))),
-            PopupMenuItem(
-                value: _TrackAction.details,
-                child: _withSelectKeys(Text(locals.musicTrackFileDetails))),
-            if (track != null && track.canRename && track.fileName != null)
-              PopupMenuItem(
-                  value: _TrackAction.rename,
-                  enabled: !_library.busy,
-                  child: _withSelectKeys(Text(locals.localMusicRename))),
-            if (track != null && currentSource() && _library.canEditTags(track))
-              PopupMenuItem(
-                  value: _TrackAction.editTags,
-                  enabled: !_library.busy,
-                  child: _withSelectKeys(Text(locals.localMusicEditTags))),
-            if (supportsMusicFileSharing && track?.isCueTrack != true)
-              PopupMenuItem(
-                  value: _TrackAction.shareFile,
-                  enabled: track == null || !_library.busy,
-                  child: _withSelectKeys(Text(locals.musicShareAudioFile))),
-            if (ringtoneSource() case final ringtone?)
-              MusicRingtoneMenuItem(
-                  source: ringtone, value: _TrackAction.setRingtone),
-            if (track != null &&
-                currentSource() &&
-                _library.canHideTrack(track))
-              PopupMenuItem(
-                  value: _TrackAction.hide,
-                  child: _withSelectKeys(Text(locals.localMusicHideFile))),
-            if (track != null &&
-                currentSource() &&
-                _library.hasExclusionOverride(track))
-              PopupMenuItem(
-                  value: _TrackAction.removeKeep,
-                  child: _withSelectKeys(
-                      Text(locals.localMusicRemoveKeepOverride))),
-          ];
-        },
-      ),
-    );
+    final tile = _TrackMenuRow(
+        builder: (actions) => ListTile(
+              autofocus: autofocus,
+              leading: MusicSelectionRowIndicator(
+                  occurrence: occurrence,
+                  child: SizedBox.square(
+                    dimension: 48,
+                    child: track == null
+                        ? placeholder
+                        : ClipRRect(
+                            borderRadius: BorderRadius.circular(6),
+                            child: DeviceMusicArtwork(
+                                track: track,
+                                placeholder: placeholder,
+                                thumbnail: true),
+                          ),
+                  )),
+              title: title,
+              subtitle: subtitle,
+              onTap: () => selectMusicRow(context, occurrence, (_) => play(),
+                  isCurrent: currentSource),
+              onLongPress: () {
+                if (currentSource()) actions.currentState?.showButtonMenu();
+              },
+              trailing: PopupMenuButton<_TrackAction>(
+                key: actions,
+                tooltip: locals.localMusicSongActions(entry.title),
+                onSelected: runAction,
+                itemBuilder: (context) {
+                  final player = context.read<PlayerCubit?>();
+                  requestTarget = currentSource() &&
+                          player != null &&
+                          !player.isClosed &&
+                          player.canAddDeviceMusicRequest(entry)
+                      ? (
+                          player: player,
+                          generation: player.playlistGeneration,
+                          profile: db.profileId,
+                        )
+                      : null;
+                  return [
+                    PopupMenuItem(
+                        value: _TrackAction.playNext,
+                        child: _withSelectKeys(Text(locals.playNext))),
+                    PopupMenuItem(
+                        value: _TrackAction.addToQueue,
+                        child: _withSelectKeys(Text(locals.addToQueueList))),
+                    if (onStartSelection != null)
+                      PopupMenuItem(
+                          value: _TrackAction.select,
+                          child: _withSelectKeys(Text(locals.musicSelectSong))),
+                    if (requestTarget != null)
+                      PopupMenuItem(
+                          value: _TrackAction.addToRequests,
+                          child:
+                              _withSelectKeys(Text(locals.musicAddToRequests))),
+                    if (canSaveDevice)
+                      PopupMenuItem(
+                          value: _TrackAction.saveToPlaylist,
+                          child: _withSelectKeys(
+                              Text(locals.musicSaveToPlaylist))),
+                    if (canSaveDevice || download != null)
+                      PopupMenuItem(
+                          value: _TrackAction.managePlaylists,
+                          child: _withSelectKeys(
+                              Text(locals.musicManageSongPlaylists))),
+                    PopupMenuItem(
+                        value: _TrackAction.details,
+                        child: _withSelectKeys(
+                            Text(locals.musicTrackFileDetails))),
+                    if (track != null &&
+                        track.canRename &&
+                        track.fileName != null)
+                      PopupMenuItem(
+                          value: _TrackAction.rename,
+                          enabled: !_library.busy,
+                          child:
+                              _withSelectKeys(Text(locals.localMusicRename))),
+                    if (track != null &&
+                        currentSource() &&
+                        _library.canEditTags(track))
+                      PopupMenuItem(
+                          value: _TrackAction.editTags,
+                          enabled: !_library.busy,
+                          child:
+                              _withSelectKeys(Text(locals.localMusicEditTags))),
+                    if (supportsMusicFileSharing && track?.isCueTrack != true)
+                      PopupMenuItem(
+                          value: _TrackAction.shareFile,
+                          enabled: track == null || !_library.busy,
+                          child: _withSelectKeys(
+                              Text(locals.musicShareAudioFile))),
+                    if (ringtoneSource() case final ringtone?)
+                      MusicRingtoneMenuItem(
+                          source: ringtone, value: _TrackAction.setRingtone),
+                    if (track != null &&
+                        currentSource() &&
+                        _library.canHideTrack(track))
+                      PopupMenuItem(
+                          value: _TrackAction.hide,
+                          child:
+                              _withSelectKeys(Text(locals.localMusicHideFile))),
+                    if (track != null &&
+                        currentSource() &&
+                        _library.hasExclusionOverride(track))
+                      PopupMenuItem(
+                          value: _TrackAction.removeKeep,
+                          child: _withSelectKeys(
+                              Text(locals.localMusicRemoveKeepOverride))),
+                  ];
+                },
+              ),
+            ));
     return MusicSongRowSwipe(
       key: ValueKey(entry.id),
       onAction: (action) => switch (action) {
@@ -1285,6 +1300,22 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
       child: tile,
     );
   }
+}
+
+class _TrackMenuRow extends StatefulWidget {
+  const _TrackMenuRow({required this.builder});
+
+  final Widget Function(GlobalKey<PopupMenuButtonState<_TrackAction>>) builder;
+
+  @override
+  State<_TrackMenuRow> createState() => _TrackMenuRowState();
+}
+
+class _TrackMenuRowState extends State<_TrackMenuRow> {
+  final _actions = GlobalKey<PopupMenuButtonState<_TrackAction>>();
+
+  @override
+  Widget build(BuildContext context) => widget.builder(_actions);
 }
 
 typedef _LocalAlbumFilter = ({String? key, String label, bool exact});

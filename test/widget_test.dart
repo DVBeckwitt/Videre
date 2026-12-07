@@ -711,6 +711,7 @@ void main() {
   late MusicCatalogService previousCatalog;
   const localMusicChannel =
       MethodChannel('com.github.dvbeckwitt.videre/local_music');
+  const musicOutputChannel = MethodChannel('videre/music_output');
 
   setUp(() async {
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
@@ -745,6 +746,12 @@ void main() {
     globals.db = await createPlayerTestDatabase();
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(musicOutputChannel, (call) async {
+      if (call.method != 'listen' && call.method != 'cancel') {
+        throw MissingPluginException(call.method);
+      }
+      return null;
+    });
     messenger.setMockMethodCallHandler(localMusicChannel, (call) async {
       return switch (call.method) {
         'getFolder' => null,
@@ -775,6 +782,8 @@ void main() {
         .setMockMethodCallHandler(SystemChannels.platform, null);
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(localMusicChannel, null);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(musicOutputChannel, null);
     await globals.db.close();
   });
 
@@ -1566,8 +1575,9 @@ void main() {
     await tester.enterText(libraryFind, 'recorded');
     await tester.testTextInput.receiveAction(TextInputAction.done);
     await tester.pumpAndSettle();
-    await tester
-        .longPress(find.textContaining('Recorded song').hitTestable().first);
+    await tester.tap(find.byKey(const ValueKey('music-saved-songs-select')));
+    await tester.pumpAndSettle();
+    await tester.tap(find.textContaining('Recorded song').hitTestable().first);
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     final libraryOffset = await scrollDown(libraryResults);

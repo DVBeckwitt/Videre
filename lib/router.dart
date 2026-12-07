@@ -24,6 +24,7 @@ import 'package:clipious/search/views/screens/search.dart';
 import 'package:clipious/search/views/screens/video_tab.dart';
 import 'package:clipious/search/views/tv/screens/search.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/settings/views/screens/app_logs.dart';
@@ -122,9 +123,10 @@ const streamsPath = 'streams';
 
 @AutoRouterConfig(replaceInRouteName: 'Screen|Tab,Route', argsEquality: false)
 class AppRouter extends RootStackRouter {
-  final bool hasServer;
+  final bool _startOnHome;
 
-  AppRouter({required this.hasServer});
+  AppRouter({required bool hasServer, bool restoredLibrary = false})
+      : _startOnHome = hasServer || restoredLibrary;
 
   @override
   List<AutoRoute> get routes {
@@ -132,9 +134,9 @@ class AppRouter extends RootStackRouter {
         ? [
             AutoRoute(
               page: TvHomeRoute.page,
-              initial: hasServer,
+              initial: _startOnHome,
             ),
-            AutoRoute(page: TvWelcomeWizardRoute.page, initial: !hasServer),
+            AutoRoute(page: TvWelcomeWizardRoute.page, initial: !_startOnHome),
             AutoRoute(page: TvChannelRoute.page),
             AutoRoute(page: TvGridRoute.page),
             AutoRoute(page: TvVideoRoute.page),
@@ -161,7 +163,7 @@ class AppRouter extends RootStackRouter {
         : [
             AutoRoute(
               page: MainRoute.page,
-              initial: hasServer,
+              initial: _startOnHome,
               path: mainPath,
               children: [
                 AutoRoute(
@@ -235,7 +237,7 @@ class AppRouter extends RootStackRouter {
             AutoRoute(
                 page: ManageSingleServerRoute.page,
                 path: pathManageSingleServerFromWizard),
-            AutoRoute(page: WelcomeWizardRoute.page, initial: !hasServer),
+            AutoRoute(page: WelcomeWizardRoute.page, initial: !_startOnHome),
             AutoRoute(
               page: AddServerRoute.page,
             )
@@ -251,7 +253,8 @@ class AppRouter extends RootStackRouter {
       NavigationResolver resolver, StackRouter router) async {
     try {
       var routeName = resolver.route.name;
-      if (routeName == TvWelcomeWizardRoute.name ||
+      if (db.getSettings(restoredLibrarySettingName)?.value == 'true' ||
+          routeName == TvWelcomeWizardRoute.name ||
           routeName == WelcomeWizardRoute.name ||
           routeName == AddServerRoute.name ||
           routeName == TvTextFieldRoute.name ||

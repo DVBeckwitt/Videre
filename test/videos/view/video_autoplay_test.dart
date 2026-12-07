@@ -183,6 +183,10 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   void seek(Duration position) => sought = position;
 
   @override
+  bool publicWatchPrimaryChanged(Video video, BackendPlayback previous) =>
+      false;
+
+  @override
   void noteWatchSelection(String videoId) => selectedWatchIds.add(videoId);
 
   @override

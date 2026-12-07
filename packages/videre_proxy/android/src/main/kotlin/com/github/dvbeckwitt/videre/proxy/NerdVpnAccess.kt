@@ -103,6 +103,13 @@ internal object NerdVpnAccess {
     fun setKey(context: GatewayContext, key: String, expectedRevision: Long? = null) = manager().setKey(context, key, expectedRevision).also {
         if (expectedRevision == null && it["superseded"] != true) PlaybackMediaCache.revokeAccount(context.key)
     }
+    fun exportBackup(context: GatewayContext): Map<String, String> = manager().exportBackup(context)
+
+    fun restoreBackup(context: GatewayContext, key: String?, token: String?): Boolean =
+        manager().restoreBackup(context, key, token).also { restored ->
+            if (restored) PlaybackMediaCache.revokeAccount(context.key)
+        }
+
     fun clear(context: GatewayContext) = manager().clear(context).also { PlaybackMediaCache.revokeAccount(context.key) }
 
     fun resolve(context: GatewayContext, url: HttpUrl, manualKey: String? = null): NerdVpnResolvedAccess {

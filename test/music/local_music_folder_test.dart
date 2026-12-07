@@ -666,6 +666,8 @@ void main() {
     final secondRow = find.byKey(ValueKey(secondId));
     await tester.longPress(secondRow);
     await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    await tap(find.text('Select song'));
     expect(find.text('1 selected'), findsOneWidget);
     expect(tester.widget<CheckboxListTile>(secondRow).value, isTrue);
     expect(player.queue.single.uri, first['uri']);
@@ -2237,20 +2239,23 @@ void main() {
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
   testWidgets(
-    'long press selects an exact device row and shares the checked files',
+    'long press opens device song options with selection and sharing',
     (tester) async {
       consent = {...picked, 'selectionId': 'music-share-selection'};
       final third = {'title': 'Third', 'uri': '$tree/document/Third'};
       pendingScan = Completer<List<Object?>>()
         ..complete([first, second, third]);
       await show(tester, settings: false);
-      calls.clear();
 
       Finder action(String label) => find.byWidgetPredicate(
           (widget) => widget is IconButton && widget.tooltip == label);
       final share = action('Share selected audio');
       await tester.ensureVisible(find.text('Third'));
       await tester.longPress(find.text('Third'));
+      await tester.pumpAndSettle();
+      expect(find.text('1 selected'), findsNothing);
+      expect(find.text('File details'), findsOneWidget);
+      await tester.tap(find.text('Select song'));
       await tester.pumpAndSettle();
       expect(find.text('1 selected'), findsOneWidget);
       expect(
@@ -2263,6 +2268,7 @@ void main() {
       await tester.tap(find.text('First'));
       await tester.pumpAndSettle();
       expect(find.text('2 selected'), findsOneWidget);
+      calls.clear();
       await tester.tap(share);
       await tester.pumpAndSettle();
 

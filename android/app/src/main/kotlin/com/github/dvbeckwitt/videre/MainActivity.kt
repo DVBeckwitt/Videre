@@ -209,7 +209,8 @@ class MainActivity : AudioServiceActivity() {
                     "text/plain", "application/csv", "application/zip", "application/x-zip-compressed",
                     "application/octet-stream"))
             }
-            else if (!saving) putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("application/json", "text/plain"))
+            else if (!saving) putExtra(Intent.EXTRA_MIME_TYPES,
+                arrayOf("application/json", "text/plain", "application/octet-stream"))
         }
         try {
             startActivityForResult(intent, FILE_REQUEST_CODE)

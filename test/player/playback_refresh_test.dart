@@ -271,6 +271,10 @@ void main() {
     expect(requests.first.url, requests.last.url);
     expect(requests.first.headers, requests.last.headers);
     expect(requests.first.url.queryParameters['local'], 'true');
+    final fields = requests.first.url.queryParameters['fields']!.split(',');
+    expect(
+        fields, containsAll(['videoId', 'title', 'formatStreams', 'captions']));
+    expect(fields, isNot(contains('recommendedVideos')));
   });
 
   test('transient metadata consumes the second reservation without inner retry',

@@ -821,6 +821,103 @@ class NerdVpnAccessManagerTest {
         assertNull(nerdVpnRetryAfterSeconds("Thu, 19 Nov 2026 19:32:00 GMT", Long.MIN_VALUE))
     }
 
+    @Test fun `backup restores an approved saved key into a new account without network access`() {
+        val source = manager(MemoryStore())
+        source.setKey(account, originalKey)
+        val backedUp = source.exportBackup(account).getValue("nerdVpnKey")
+        val destinationStore = MemoryStore()
+        val destination = manager(destinationStore)
+        assertTrue(destination.restoreBackup(secondAccount, backedUp))
+        assertEquals(originalKey, manager(destinationStore).resolve(secondAccount, video).apiKey)
+        assertNull(destination.resolve(account, video).apiKey)
+        assertNull(destination.resolve(secondAccount, "https://other.example/api/v1/stats".toHttpUrl()).apiKey)
+    }
+
+    @Test fun `backed-up key can renew from the restored recovery token`() {
+        val source = manager(MemoryStore()) { _, _ -> NerdVpnKeyResult(200, key = originalKey) }
+        source.authorize(account, token)
+        val backup = source.exportBackup(account)
+        assertEquals(setOf("nerdVpnKey", "nerdVpnToken"), backup.keys)
+        var requests = 0
+        val destination = manager(MemoryStore()) { context, suppliedToken ->
+            assertEquals(secondAccount, context)
+            assertEquals(token, suppliedToken)
+            requests++
+            NerdVpnKeyResult(200, key = replacementKey)
+        }
+        assertTrue(destination.restoreBackup(secondAccount, backup["nerdVpnKey"], backup["nerdVpnToken"]))
+        val restored = destination.resolve(secondAccount, video)
+        assertEquals(originalKey, restored.apiKey)
+        assertEquals(0, requests)
+        destination.recover(secondAccount, "invalid_credentials", 401, null, restored.apiKey, restored.revision,
+            failedIntent = restored.intent)
+        assertEquals(replacementKey, destination.resolve(secondAccount, video).apiKey)
+        assertEquals(1, requests)
+    }
+
+    @Test fun `a pending recovery token restores without fetching until a normal request`() {
+        val source = manager(MemoryStore()) { _, _ ->
+            NerdVpnKeyResult(403, error = "not_yet_eligible")
+        }
+        source.authorize(account, token)
+        val backup = source.exportBackup(account)
+        assertEquals(setOf("nerdVpnToken"), backup.keys)
+
+        var requests = 0
+        val destination = manager(MemoryStore()) { _, suppliedToken ->
+            assertEquals(token, suppliedToken)
+            requests++
+            NerdVpnKeyResult(200, key = replacementKey)
+        }
+        assertTrue(destination.restoreBackup(secondAccount, null, backup["nerdVpnToken"]))
+        assertEquals(0, requests)
+        assertEquals(replacementKey, destination.resolve(secondAccount, video).apiKey)
+        assertEquals(1, requests)
+    }
+
+    @Test fun `backup skips a recovery token after a rejected sign-in`() {
+        val manager = manager(MemoryStore()) { _, _ -> NerdVpnKeyResult(401) }
+        assertEquals("signInRequired", manager.authorize(account, token)["state"])
+        assertTrue(manager.exportBackup(account).isEmpty())
+    }
+
+    @Test fun `backup preserves existing accounts and rejects bad keys and unsupported origins`() {
+        val store = MemoryStore()
+        val manager = manager(store)
+        val unsupported = account.copy(origin = "https://other.example".toHttpUrl())
+        manager.setKey(account, replacementKey)
+        val before = store.read(account)
+        assertTrue(manager.exportBackup(unsupported).isEmpty())
+        assertFalse(manager.restoreBackup(unsupported, originalKey))
+        assertFalse(manager.restoreBackup(secondAccount, "invalid-key"))
+        assertFalse(manager.restoreBackup(secondAccount, null, "bad\r\ntoken"))
+        assertFalse(manager.restoreBackup(secondAccount, originalKey, ""))
+        assertFalse(manager.restoreBackup(secondAccount, null, "t".repeat(65537)))
+        assertFalse(manager.restoreBackup(account, originalKey))
+        assertEquals(before, store.read(account))
+        assertNull(store.read(secondAccount))
+
+        manager.beginAuth(secondAccount)
+        val pending = store.read(secondAccount)
+        assertFalse(manager.restoreBackup(secondAccount, originalKey))
+        assertEquals(pending, store.read(secondAccount))
+
+        manager.clear(account)
+        val cleared = store.read(account)
+        assertFalse(manager.restoreBackup(account, originalKey))
+        assertEquals(cleared, store.read(account))
+    }
+
+    @Test fun `backup skips a saved key after the server denied access`() {
+        val manager = manager(MemoryStore())
+        manager.setKey(account, originalKey)
+        val resolved = manager.resolve(account, video)
+        manager.recover(account, "access_denied", 403, null,
+            resolved.apiKey, resolved.revision, failedIntent = resolved.intent)
+        assertEquals("denied", manager.resolve(account, video).error)
+        assertTrue(manager.exportBackup(account).isEmpty())
+    }
+
     private fun manager(store: NerdVpnStore,
         fetch: (GatewayContext, String) -> NerdVpnKeyResult = { _, _ -> error("Unexpected key retrieval") }) =
         NerdVpnAccessManager(store, fetch) { initialTime }

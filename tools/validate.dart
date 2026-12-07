@@ -141,6 +141,8 @@ const strictValidationTargets = [
   './test/videos/models/progress_test.dart',
   './test/utils/backup_test.dart',
   './test/utils/backup_restore_test.dart',
+  './test/utils/full_backup_test.dart',
+  './test/utils/full_backup_storage_test.dart',
   './test/utils/item_list_test.dart',
   './test/utils/select_list_test.dart',
   './test/utils/motion_test.dart',

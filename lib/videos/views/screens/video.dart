@@ -67,18 +67,14 @@ class _VideoScreenState extends State<VideoScreen> {
   Widget _preview(BuildContext context, Video video, VideoCubit cubit,
       {bool inNotes = false}) {
     final restart = context.select(
-        (PlayerCubit p) => p.state.currentlyPlaying?.videoId == video.videoId);
+        (PlayerCubit p) => cubit.canRestartVideo(p.state.currentlyPlaying));
     final play = PlayButton(
       watchStyle: true,
       icon: restart ? Icons.refresh : null,
       hasAudio: video.liveNow != true,
       onPressed: (audio) {
         if (inNotes) _closeNotes();
-        if (restart) {
-          cubit.restartVideo(audio);
-        } else {
-          cubit.playVideo(audio);
-        }
+        cubit.playOrRestartVideo(audio);
       },
     );
     return VideoThumbnailView(

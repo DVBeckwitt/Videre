@@ -42,6 +42,15 @@ class DeArrow {
 
   Map<String, dynamic> toJson() => _$DeArrowToJson(this);
 
+  static DeArrowCache? cachedMetadata(IDbClient owner, String videoId) {
+    try {
+      return owner.getDeArrowCache(videoId);
+    } catch (_) {
+      // An unreadable optional cache entry can be fetched again.
+      return null;
+    }
+  }
+
   static Future<List<Video>> processVideos(List<Video>? videos,
       {IDbClient? owner, Duration? timeout}) async {
     final library = owner ?? db.forProfile(db.profileId);
@@ -50,18 +59,16 @@ class DeArrow {
       bool doThumbnails =
           library.getSettings(dearrowThumbnailsSettingName)?.value == "true";
       final deadline = timeout == null ? null : _EnrichmentDeadline();
-      final futureTasks = videos
-          .map((e) => _deArrowVideo(e, doThumbnails, library, deadline))
-          .toList();
-
-      final pending = Future.wait(futureTasks);
-      if (deadline == null) return pending;
-      return pending.timeout(timeout!, onTimeout: () {
-        // Do not start thumbnail lookups or cache writes for a retired batch.
-        // Transport requests already in progress may still return later.
-        deadline.expire();
-        return videos;
-      });
+      final timer = deadline == null ? null : Timer(timeout!, deadline.expire);
+      try {
+        // Let each row keep the metadata it already received when the shared
+        // budget ends, even when another row or an optional thumbnail stalls.
+        return await Future.wait(videos.map((video) =>
+            _deArrowVideo(video, doThumbnails, library, deadline)
+                .catchError((Object _) => video)));
+      } finally {
+        timer?.cancel();
+      }
     } else {
       return videos ?? [];
     }
@@ -69,13 +76,15 @@ class DeArrow {
 
   static Future<Video> _deArrowVideo(Video video, bool doThumbnails,
       IDbClient library, _EnrichmentDeadline? deadline) async {
-    final cache = library.getDeArrowCache(video.videoId);
+    final cache = cachedMetadata(library, video.videoId);
     var result = video;
     if (cache != null) {
-      if (cache.title != null) result = result.copyWith(title: cache.title);
+      if (cache.title != null) {
+        result = result.copyWith(title: cache.title, deArrowed: true);
+      }
       if (!doThumbnails) return result;
       if (cache.url != null) {
-        return result.copyWith(deArrowThumbnailUrl: cache.url);
+        return result.copyWith(deArrowThumbnailUrl: cache.url, deArrowed: true);
       }
     }
 
@@ -85,7 +94,9 @@ class DeArrow {
         deadline == null ? await lookup : await deadline.wait(lookup);
     if (deadline?.expired == true) return result;
     final title = deArrow?.titles.firstOrNull?.title;
-    if (title != null) result = result.copyWith(title: title);
+    if (title != null) {
+      result = result.copyWith(title: title, deArrowed: true);
+    }
     String? verifiedThumbnail;
     final thumbnail = doThumbnails ? deArrow?.thumbnailUrl : null;
     if (thumbnail != null) {
@@ -95,7 +106,8 @@ class DeArrow {
       if (deadline?.expired == true) return result;
       if (available == true) {
         verifiedThumbnail = thumbnail;
-        result = result.copyWith(deArrowThumbnailUrl: thumbnail);
+        result =
+            result.copyWith(deArrowThumbnailUrl: thumbnail, deArrowed: true);
       }
     }
 
@@ -104,9 +116,14 @@ class DeArrow {
       ..url = verifiedThumbnail;
     if (newCache.title != null || newCache.url != null) {
       try {
-        await library
+        final write = library
             .upsertDeArrowCache(newCache)
             .timeout(const Duration(seconds: 1));
+        if (deadline == null) {
+          await write;
+        } else {
+          await deadline.wait(write);
+        }
       } catch (_) {
         // Once metadata is ready, a cache failure can leave it usable.
       }

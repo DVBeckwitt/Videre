@@ -18,6 +18,7 @@ import '../../player/states/player.dart';
 import '../../service.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
+import '../../settings/models/instance_activity_preferences.dart';
 import '../../settings/states/settings.dart';
 import '../models/community_video_filter.dart';
 import '../models/video.dart';
@@ -102,14 +103,20 @@ class VideoCubit extends Cubit<VideoState> {
     final api = service;
     final source = _restrictedSource ?? selection?.source;
     final publicContent = selection?.publicContent == true && source == null;
-    final serviceRevision =
-        publicContent || source != null ? api.sessionRevision : null;
+    final useFirstChoice = source == null &&
+        InstanceActivityPreferences.preference(database, InstanceActivity.video)
+                .primaryChoice !=
+            null;
+    final serviceRevision = publicContent || useFirstChoice || source != null
+        ? api.sessionRevision
+        : null;
     final proxy = NetworkProxy.instance.config;
     final videoId = state.videoId;
-    // Retry from a failed public Watch page starts a new operation. The
-    // instance settings can change while this page is underneath the chooser.
-    // A named backup still belongs to the failure that offered it.
-    if (publicContent &&
+    // A failed unbound Watch page follows the new first choice after an
+    // instance settings edit. A named backup belongs to its original failure.
+    if ((publicContent ||
+            useFirstChoice ||
+            (source == null && _origin?.activityRoute != null)) &&
         explicitBackup == null &&
         state.recordingFailure != null &&
         _origin?.preferredServer.profileId == profileId) {
@@ -183,11 +190,12 @@ class VideoCubit extends Cubit<VideoState> {
       }
       final activityRoute = explicitBackup != null
           ? pinnedOrigin?.activityRoute
-          : publicContent || originatingAccount != null
+          : publicContent || useFirstChoice || originatingAccount != null
               ? await ActivityInstanceRoute.resolve(
                   database, InstanceActivity.video,
                   publicContent: publicContent,
                   originatingAccount: originatingAccount,
+                  useFirstChoiceForUnbound: useFirstChoice,
                   recentlyFailed:
                       api.backendHealth.hasRecentInstanceStartupFailure)
               : null;
@@ -379,7 +387,9 @@ class VideoCubit extends Cubit<VideoState> {
         if (!await savedConnectionCurrent(saved)) return;
       }
       video = bindSelection(video);
-      if (publicContent) _restrictedSource = video.watchSource;
+      if (publicContent || useFirstChoice) {
+        _restrictedSource = video.watchSource;
+      }
       if (primaryFailure != null || explicitBackup != null || scoped != null) {
         video.playbackConnection?.allowInitialPlaybackHandoff();
       }
@@ -411,7 +421,7 @@ class VideoCubit extends Cubit<VideoState> {
       final instance =
           explicitBackup ?? primary?.server ?? _origin?.preferredServer;
       if (isCurrent() &&
-          publicContent &&
+          (publicContent || useFirstChoice) &&
           explicitBackup == null &&
           instance != null &&
           isPrivateRecordingPlaceholder(err)) {
@@ -524,6 +534,35 @@ class VideoCubit extends Cubit<VideoState> {
 
   togglePlayRecommendedNext(bool? value) {
     settings.setPlayRecommendedNext(value ?? false);
+  }
+
+  bool canRestartVideo(Video? current) {
+    final opened = state.video;
+    if (current == null ||
+        opened == null ||
+        current.videoId != opened.videoId) {
+      return false;
+    }
+    final request = opened.playbackConnection ?? opened.backendPlayback;
+    if (request != null && player.publicWatchPrimaryChanged(opened, request)) {
+      return false;
+    }
+    final active =
+        (current.playbackConnection ?? current.backendPlayback)?.server;
+    final requested = request?.server;
+    if (active == null || requested == null) {
+      return active == requested && current.watchSource == opened.watchSource;
+    }
+    return active.copyWith(inUse: requested.inUse, name: requested.name) ==
+        requested;
+  }
+
+  Future<void> playOrRestartVideo(bool? audio) async {
+    if (canRestartVideo(player.state.currentlyPlaying)) {
+      restartVideo(audio);
+      return;
+    }
+    await playVideo(audio);
   }
 
   void restartVideo(bool? audio) {

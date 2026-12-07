@@ -33,6 +33,8 @@ import '../../music/models/music_mini_player_preferences.dart';
 import '../../music/models/music_song_row_swipe_action.dart';
 import '../../music/models/music_song_tap_queue_scope.dart';
 import '../../music/models/song_transition.dart';
+import '../../music/services/music_library_service.dart';
+import '../../network/gateway_session_bridge.dart';
 import '../../player/models/music_audio_quality.dart';
 import '../../player/models/playback_pitch.dart';
 import '../../player/models/video_display_mode.dart';
@@ -41,12 +43,15 @@ import '../../recommendations/recommendation_service.dart';
 import '../../utils.dart';
 import '../../utils/motion.dart';
 import '../../utils/backup.dart';
+import '../../utils/full_backup.dart';
+import '../../utils/sembast_sqflite_database.dart';
 import '../../utils/interfaces/db.dart';
 import '../../utils/models/country.dart';
 import '../models/db/settings.dart';
 import '../models/music_unavailable_song_action.dart';
 import '../models/theme_palette.dart';
 import '../models/video_left_hold.dart';
+import '../views/components/full_backup_dialogs.dart';
 
 part 'settings.freezed.dart';
 
@@ -307,15 +312,26 @@ class SettingsCubit extends Cubit<SettingsState> {
     final profile = source.profileId;
     final session = appCubit.state.sessionRevision;
     bool isCurrent() => _isInteractiveSession(profile, session);
+    var fullBackup = false;
     try {
-      final database = source.forProfile(profile);
       if (!restore) {
-        final backup = await database.exportBackup();
-        if (!isCurrent() || !context.mounted) return;
+        final kind = await chooseBackupExport(context);
+        if (kind == null || !isCurrent() || !context.mounted) return;
+        fullBackup = kind == BackupExportKind.full;
+        final String? encoded;
+        if (fullBackup) {
+          if (source is! SembastSqfDb) throw FullBackupError.unsupported;
+          encoded = await _exportFullBackup(context, source, isCurrent);
+        } else {
+          encoded = (await source.forProfile(profile).exportBackup()).encode();
+        }
+        if (encoded == null || !isCurrent() || !context.mounted) return;
+        final date = DateTime.now().toIso8601String().split('T').first;
+        final name =
+            fullBackup ? 'videre-full-$date.json' : 'videre-$date.json';
         final saved = await files.invokeMethod<bool>('save', {
-          'name':
-              'videre-${DateTime.now().toIso8601String().split('T').first}.json',
-          'text': backup.encode(),
+          'name': name,
+          'text': encoded,
         });
         if (saved == true && isCurrent() && context.mounted) {
           ScaffoldMessenger.of(context)
@@ -325,6 +341,13 @@ class SettingsCubit extends Cubit<SettingsState> {
       }
       final text = await files.invokeMethod<String>('open');
       if (text == null || !isCurrent() || !context.mounted) return;
+      fullBackup = FullBackup.isEncrypted(text);
+      if (fullBackup) {
+        if (source is! SembastSqfDb) throw FullBackupError.unsupported;
+        await _restoreFullBackup(
+            context, source, text, profile, session, isCurrent);
+        return;
+      }
       final backup = UserBackup.parse(text);
       final replace = await showDialog<bool>(
           animationStyle: AppMotion.dialogStyle(context),
@@ -346,7 +369,8 @@ class SettingsCubit extends Cubit<SettingsState> {
                 ],
               ));
       if (replace == null || !isCurrent() || !context.mounted) return;
-      if (context.read<PlayerCubit>().state.hasVideo) {
+      final player = context.read<PlayerCubit>();
+      if (player.state.hasVideo) {
         showAlertDialog(
             context, locals.importBackup, [Text(locals.backupStopPlayback)]);
         return;
@@ -354,48 +378,132 @@ class SettingsCubit extends Cubit<SettingsState> {
       final downloads = backup.subscriptionsOnly
           ? null
           : context.read<DownloadManagerCubit>();
-      if (backup.subscriptionsOnly) {
-        await database.restoreBackup(backup, replace: replace);
-      } else {
-        await RecommendationService.forProfile(source, profile)
-            .restoreBackup(() async {
-          if (isCurrent()) {
+      final messenger = ScaffoldMessenger.of(context);
+      final restored = await appCubit.restoreLibrary(
+        profileId: profile,
+        sessionRevision: session,
+        restore: (database) async {
+          if (downloads == null) {
             await database.restoreBackup(backup, replace: replace);
-            DeviceMusicArtworkPreferences.notifySettingsReloaded();
+            return;
           }
-        });
-      }
-      if (!isCurrent()) return;
-      if (!backup.subscriptionsOnly) {
-        unawaited(communityFilters.reloadForProfile());
-      }
-      if (downloads != null) {
-        await downloads.setWifiOnly(
-            database.getSettings('downloads-wifi-only')?.value == 'true');
-      }
-      if (!isCurrent()) return;
-      await fileDb.syncWithDb();
-      if (!isCurrent()) return;
-      emit(state.copyWith(settings: {
-        for (final setting in database.getAllSettings()) setting.name: setting
-      }));
-      await appCubit.initState();
-      playbackHistoryRevision.value++;
-      if (isCurrent() && context.mounted) {
-        ScaffoldMessenger.of(context)
-            .showSnackBar(SnackBar(content: Text(locals.backupRestored)));
+          await player.prepareForProfileSwitch();
+          try {
+            await RecommendationService.forProfile(source, profile)
+                .restoreBackup(
+                    () => database.restoreBackup(backup, replace: replace));
+            DeviceMusicArtworkPreferences.notifySettingsReloaded();
+            MusicLibraryService.forProfile(source, profile).notifyChanged();
+            unawaited(communityFilters.reloadForProfile());
+            await downloads.setWifiOnly(
+                database.getSettings('downloads-wifi-only')?.value == 'true');
+            if (!isClosed) {
+              emit(state.copyWith(settings: {
+                for (final setting in database.getAllSettings())
+                  setting.name: setting,
+              }));
+            }
+          } finally {
+            await player.reloadForProfile();
+          }
+        },
+      );
+      if (restored && messenger.mounted) {
+        messenger.showSnackBar(SnackBar(content: Text(locals.backupRestored)));
       }
     } catch (error) {
       if (isCurrent() && context.mounted) {
-        final message = error is PlatformException
-            ? error.message ?? error.code
-            : error.toString();
+        final message = fullBackup
+            ? _fullBackupError(locals, error)
+            : error is PlatformException
+                ? error.message ?? error.code
+                : error.toString();
         showAlertDialog(context, locals.error, [Text(message)]);
       }
     } finally {
       _backupBusy = false;
     }
   }
+
+  Future<String?> _exportFullBackup(BuildContext context, SembastSqfDb source,
+      bool Function() isCurrent) async {
+    final password = await requestBackupPassword(context, creating: true);
+    if (password == null || !isCurrent() || !context.mounted) return null;
+    return withFullBackupProgress(context, () async {
+      final archive = await source.exportFullBackup();
+      final sessions = <Map<String, Object?>>[];
+      for (final account in archive.accounts) {
+        if (!isCurrent()) return null;
+        final session =
+            await GatewaySessionBridge.instance.exportBackup(account);
+        if (session.isNotEmpty) {
+          sessions.add({
+            'profileId': account.profileId,
+            'accountId': account.accountId,
+            'serverUrl': account.url,
+            'session': session,
+          });
+        }
+      }
+      if (!isCurrent()) return null;
+      return archive.withNativeSessions(sessions).encrypt(password);
+    });
+  }
+
+  Future<void> _restoreFullBackup(
+      BuildContext context,
+      SembastSqfDb source,
+      String text,
+      String profile,
+      int session,
+      bool Function() isCurrent) async {
+    final locals = AppLocalizations.of(context)!;
+    final password = await requestBackupPassword(context, creating: false);
+    if (password == null || !isCurrent() || !context.mounted) return;
+    final archive = await withFullBackupProgress(
+        context, () => FullBackup.decrypt(text, password));
+    if (!isCurrent() || !context.mounted) return;
+    final confirmed =
+        await confirmFullBackupRestore(context, archive.profileCount);
+    if (!confirmed || !isCurrent() || !context.mounted) return;
+    final messenger = ScaffoldMessenger.of(context);
+    var signInIncomplete = false;
+    final restored = await appCubit.restoreProfiles(
+      profileId: profile,
+      sessionRevision: session,
+      importProfiles: () async {
+        final imported = await source.restoreFullBackup(archive);
+        for (final entry in archive.nativeSessions) {
+          final id = imported.profileIds[entry.server.profileId];
+          final account = id == null
+              ? null
+              : source.forProfile(id).getAccount(entry.server.accountId);
+          if (account == null ||
+              account.url != entry.server.url ||
+              !await GatewaySessionBridge.instance
+                  .restoreBackup(account, entry.session)) {
+            signInIncomplete = true;
+          }
+        }
+        return imported.activeProfileId;
+      },
+    );
+    if (restored && messenger.mounted) {
+      messenger.showSnackBar(SnackBar(
+        content: Text(signInIncomplete
+            ? locals.fullBackupSignInIncomplete
+            : locals.fullBackupRestored),
+      ));
+    }
+  }
+
+  String _fullBackupError(AppLocalizations locals, Object error) =>
+      switch (error) {
+        FullBackupError.authentication => locals.fullBackupAuthenticationFailed,
+        FullBackupError.unsupported => locals.fullBackupUnsupported,
+        FullBackupError.tooLarge => locals.fullBackupTooLarge,
+        _ => locals.fullBackupInvalid,
+      };
 
   bool _isCurrentSession(String profile, int session) =>
       !isClosed &&
@@ -643,6 +751,10 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> updateMusicLayout(MusicLayout Function(MusicLayout) update) =>
       _saveSettingInOrder(
           musicLayoutSettingName, () => update(state.musicLayout).encode());
+
+  Future<void> toggleMusicLibraryGridView() => _saveSettingInOrder(
+      musicLibraryGridViewSettingName,
+      () => (!state.musicLibraryGridView).toString());
 
   Future<void> setMusicCollectionPreference(String name, String value) =>
       _saveSettingInOrder(name, () => value);
@@ -1071,6 +1183,9 @@ sealed class SettingsState with _$SettingsState {
 
   MusicLayout get musicLayout =>
       MusicLayout.decode(_get(musicLayoutSettingName)?.value);
+
+  bool get musicLibraryGridView =>
+      _get(musicLibraryGridViewSettingName)?.value == 'true';
 
   MusicDownloadOrder get musicDownloadOrder =>
       MusicDownloadOrder.fromStorage(

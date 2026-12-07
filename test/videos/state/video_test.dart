@@ -587,6 +587,22 @@ void main() {
         expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
       });
 
+      test('reopening the same video on a new first choice starts a new source',
+          () async {
+        final selection = WatchVideoSelection.fromVideo(
+            const Video(videoId: recording, isListed: true));
+        final original = (await open(selection: selection)).video!;
+        await saveVideoRoute(first: primary);
+        final reopened = (await open(selection: selection)).video!;
+        final screen = screens.last;
+
+        expect(original.playbackConnection?.server.url, 'https://inv.example');
+        expect(reopened.playbackConnection?.server.url, primary.url);
+        expect(screens.first.canRestartVideo(original), isFalse);
+        expect(screen.canRestartVideo(original), isFalse);
+        expect(screen.canRestartVideo(reopened), isTrue);
+      });
+
       for (final change in [
         'current instance',
         'Video primary',
@@ -641,17 +657,42 @@ void main() {
             isA<PrivateRecordingPlaceholder>());
       });
 
-      test('bare and source-bound Watch entries have no cross-instance retry',
+      test('a direct Watch link tries its configured first choice only',
           () async {
         await saveVideoRoute(first: primary, backups: [firstBackup]);
+        statuses['watch-a.example'] = 503;
+        final bare = await open();
+        expect(bare.error, contains('503'));
+        expect(bare.recordingFailure?.instance?.accountId, primary.accountId);
+        expect(bare.recordingFailure?.backup, isNull);
+        expect(getWatchRequests().map((uri) => uri.host),
+            ['watch-a.example', 'watch-a.example']);
+
+        await saveVideoRoute(first: firstBackup, backups: [secondBackup]);
+        requests.clear();
+        await screens.single.onReady();
+        final loaded = screens.single.state;
+        expect(loaded.error, isEmpty);
+        expect(loaded.video?.playbackConnection?.server.accountId,
+            firstBackup.accountId);
+        expect(loaded.video?.watchSource?.accountId, firstBackup.accountId);
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
+      });
+
+      test(
+          'a direct Watch link defaults to the current instance without a '
+          'first choice', () async {
+        await saveVideoRoute(backups: [firstBackup]);
         statuses['inv.example'] = 503;
-        statuses['watch-c.example'] = 503;
         final bare = await open();
         expect(bare.error, contains('503'));
         expect(getWatchRequests().map((uri) => uri.host),
             ['inv.example', 'inv.example']);
-        requests.clear();
+      });
 
+      test('source-bound Watch stays with its original instance', () async {
+        await saveVideoRoute(first: primary, backups: [firstBackup]);
+        statuses['watch-c.example'] = 503;
         final bound = await open(
             selection: WatchVideoSelection.fromVideo(WatchVideoSelection.bind(
                 const Video(videoId: recording, isListed: true),

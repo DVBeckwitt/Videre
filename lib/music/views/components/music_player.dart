@@ -1924,13 +1924,18 @@ class _MusicPlayerState extends State<MusicPlayer>
         child: Tooltip(
           message: label,
           triggerMode: TooltipTriggerMode.manual,
-          child: ValueListenableBuilder<int>(
-            valueListenable: player.musicRequestRevision,
-            builder: (context, _, icon) => IconButton(
+          child: ListenableBuilder(
+            listenable: Listenable.merge([
+              player.musicRequestRevision,
+              if (!previous) player.playlistLoadingRevision,
+            ]),
+            builder: (context, icon) => IconButton(
               key: ValueKey('music-player-$name'),
               iconSize: 26,
               onPressed: state.hasQueue ||
-                      (!previous && player.hasMusicRequestSuccessor)
+                      (!previous &&
+                          (player.hasMusicRequestSuccessor ||
+                              !player.playlistComplete))
                   ? (previous ? player.playPrevious : player.playNext)
                   : null,
               icon: icon!,

@@ -6089,6 +6089,51 @@ void main() {
     expect(find.byKey(ValueKey('music-queue-${song.videoId}')), findsOneWidget);
   });
 
+  testWidgets('full player can skip while a mix is loading', (tester) async {
+    final seed = song.copyWith(
+        videoId: 'MixSeed0001', formatStreams: [], adaptiveFormats: []);
+    final candidates = Completer<List<MusicTrack>>();
+    addTearDown(() {
+      if (!candidates.isCompleted) candidates.complete(const []);
+    });
+    await tester.runAsync(() async {
+      const server = Server(url: 'https://instance.example');
+      await db.upsertServer(server);
+      await db.useServer(server);
+      await db.saveSetting(
+          SettingsValue(SponsorSegmentType.sponsor.settingsName(), 'false'));
+      player.audioSession = await AudioSession.instance;
+      player.transportZone = Zone.current;
+      expect(
+          await player.playMusicMix(seed,
+              queueTitle: 'Mix from Song',
+              loadCandidates: (_) => candidates.future,
+              isCurrent: () => true),
+          isTrue);
+    });
+    expect(player.state.currentQueueId, seed.videoId);
+    expect(player.state.playQueue, isEmpty);
+    expect(player.playlistComplete, isFalse);
+
+    await pump(tester);
+    final nextButton = find.byKey(const ValueKey('music-player-next'));
+    final previousButton = find.byKey(const ValueKey('music-player-previous'));
+    expect(tester.widget<IconButton>(nextButton).onPressed, isNotNull);
+    expect(tester.widget<IconButton>(previousButton).onPressed, isNull);
+    await tap(tester, 'music-player-next');
+    expect(player.nextCalls, 1);
+    expect(player.state.currentQueueId, seed.videoId);
+
+    await tester.runAsync(() async {
+      candidates.complete(const []);
+      await Future<void>.delayed(Duration.zero);
+    });
+    await tester.pump();
+    expect(player.playlistComplete, isTrue);
+    expect(tester.widget<IconButton>(nextButton).onPressed, isNull);
+    expect(player.state.currentQueueId, seed.videoId);
+  });
+
   testWidgets('long-pressing next seeks without changing tracks',
       (tester) async {
     await pump(tester);

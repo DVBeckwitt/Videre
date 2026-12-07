@@ -147,6 +147,9 @@ void main() {
 
     await tester.tap(find.text('Playlists'));
     await tester.pumpAndSettle();
+    await tester
+        .tap(find.byKey(const ValueKey('music-library-playlist-tools')));
+    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('music-rule-playlists')));
     await tester.pumpAndSettle();
   }

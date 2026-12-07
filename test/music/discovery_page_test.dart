@@ -2522,6 +2522,48 @@ void main() {
     expect(catalog.genres, isEmpty);
   });
 
+  testWidgets('an empty Discover refresh keeps the admitted selection',
+      (tester) async {
+    const replacement =
+        MusicTrack(videoId: 'discover002', title: 'Refreshed recording');
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await finishDiscovery(tester, [_discovered]);
+    await tester.pumpAndSettle();
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+
+    Future<void> startRefresh() async {
+      await tester.ensureVisible(refresh);
+      await tester.tap(refresh);
+      await tester.pump();
+    }
+
+    await startRefresh();
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(tester.widget<IconButton>(refresh).onPressed, isNull);
+    await finishDiscovery(tester, []);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-discovery-empty')), findsNothing);
+    expect(find.byKey(const ValueKey('music-discovery-failure')), findsNothing);
+
+    await startRefresh();
+    await finishDiscovery(tester, [replacement]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsNothing);
+    expect(find.text(replacement.title), findsOneWidget);
+
+    await app.change(tester,
+        app.state.copyWith(server: const Server(url: 'https://other.example')));
+    await tester.pump();
+    await tester.pump();
+    await finishDiscovery(tester, []);
+    await tester.pumpAndSettle();
+    expect(find.text(replacement.title), findsNothing);
+    expect(find.byKey(const ValueKey('music-discovery-empty')), findsOneWidget);
+    expect(catalog.discoveryCalls, 4);
+  });
+
   testWidgets('Home pull waits for a different seed then refreshes its own',
       (tester) async {
     const refreshed = MusicTrack(

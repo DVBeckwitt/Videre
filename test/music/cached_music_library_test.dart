@@ -252,6 +252,10 @@ void main() {
     await tester.pumpAndSettle();
     await tester.longPress(find.text('Last song'));
     await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    expect(find.text('Remove from playback cache'), findsOneWidget);
+    await tester.tap(find.text('Select song'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('First song'));
     await tester.pumpAndSettle();
     expect(find.text('2 selected'), findsOneWidget);

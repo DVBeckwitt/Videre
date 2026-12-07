@@ -135,6 +135,39 @@ internal class NerdVpnAccessManager(
         status(record)
     }
 
+    private fun validBackupToken(token: String): Boolean =
+        token.length in 1..65536 && token.all { it in '!'..'~' }
+
+    fun exportBackup(context: GatewayContext): Map<String, String> {
+        if (!isNerdVpnOrigin(context.origin)) return emptyMap()
+        return synchronized(lock(context)) {
+            val record = read(context)
+            buildMap {
+                if (record.state == "ready") {
+                    record.key?.takeIf(::validNerdVpnKey)?.let { put("nerdVpnKey", it) }
+                }
+                if (record.state in setOf("ready", "waiting", "unavailable", "rateLimited", "proxyRequired")) {
+                    record.token?.takeIf(::validBackupToken)?.let { put("nerdVpnToken", it) }
+                }
+            }
+        }
+    }
+
+    fun restoreBackup(context: GatewayContext, key: String?, token: String? = null): Boolean {
+        if (!isNerdVpnOrigin(context.origin) || (key == null && token == null) ||
+            (key != null && !validNerdVpnKey(key)) || (token != null && !validBackupToken(token))) return false
+        return synchronized(lock(context)) {
+            // A record also reserves in-progress sign-ins and explicit sign-outs.
+            if (store.read(context) != null) return@synchronized false
+            // A token-only archive can request a key on its first normal request.
+            store.write(context, NerdVpnRecord(
+                token = token, key = key, state = if (key == null) "unavailable" else "ready",
+                revision = 1, intent = 1, credentialIntent = 1,
+            ))
+            true
+        }
+    }
+
     fun clear(context: GatewayContext): Map<String, Any> = synchronized(lock(context)) {
         // Keep only a tombstone revision so late failures cannot restore a login.
         val old = read(context)

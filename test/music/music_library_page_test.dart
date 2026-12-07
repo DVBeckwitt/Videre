@@ -521,6 +521,126 @@ void main() {
         return true;
       }).timeout(const Duration(seconds: 5));
 
+  Future<void> openLibraryMenu(WidgetTester tester, String key) async {
+    await tester.tap(find.byKey(ValueKey(key)));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> openLibraryDestination(WidgetTester tester, String key) async {
+    await openLibraryMenu(tester, 'music-library-more');
+    await tester.tap(find.byKey(ValueKey(key)));
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> startSelection(
+      WidgetTester tester, String key, Finder row) async {
+    await tester.tap(find.byKey(ValueKey(key)));
+    await tester.pumpAndSettle();
+    await tester.tap(row);
+    await tester.pumpAndSettle();
+  }
+
+  final libraryLayoutButton =
+      find.byKey(const ValueKey('music-library-layout'));
+
+  Future<void> chooseLibraryLayout(WidgetTester tester,
+      {required bool grid}) async {
+    await tester.ensureVisible(libraryLayoutButton);
+    await tester.pumpAndSettle();
+    expect(tester.widget<IconButton>(libraryLayoutButton).tooltip,
+        grid ? 'Grid view' : 'List view');
+    await tester.runAsync(() async {
+      await tester.tap(libraryLayoutButton);
+      await waitFor(() =>
+          db.getSettings(musicLibraryGridViewSettingName)?.value ==
+          grid.toString());
+    });
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('Music Library defaults to List and remembers the device choice',
+      (tester) async {
+    final otherProfile = (await tester.runAsync(() async {
+      await library.save(MusicLibraryEntry.song(song));
+      return db.createProfile('Another listener');
+    }))!;
+    expect(db.getSettings(musicLibraryGridViewSettingName), isNull);
+
+    Future<void> openSongs() async {
+      await show(tester);
+      await tester.tap(find.byKey(const ValueKey('music-library-tab-songs')));
+      await tester.pumpAndSettle();
+    }
+
+    void expectLayout({required bool grid}) {
+      expect(tester.widget<IconButton>(libraryLayoutButton).tooltip,
+          grid ? 'List view' : 'Grid view');
+      expect(find.byType(grid ? GridView : ListView), findsOneWidget);
+      expect(find.byType(grid ? ListView : GridView), findsNothing);
+    }
+
+    Future<void> reopenLibrary() async {
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.runAsync(settings.close);
+      settings = TestSettingsCubit(SettingsState.init(), app);
+      await openSongs();
+    }
+
+    await openSongs();
+    expectLayout(grid: false);
+    for (final grid in [true, false]) {
+      await chooseLibraryLayout(tester, grid: grid);
+      expectLayout(grid: grid);
+      expect(
+          db
+              .forProfile(otherProfile.id)
+              .getSettings(musicLibraryGridViewSettingName)
+              ?.value,
+          grid.toString());
+      await reopenLibrary();
+      expectLayout(grid: grid);
+    }
+  });
+
+  testWidgets('Long press opens song actions before selecting in List and Grid',
+      (tester) async {
+    await tester.runAsync(() async {
+      await library.save(MusicLibraryEntry.song(song));
+      await library.save(const MusicLibraryEntry(
+          kind: MusicLibraryKind.song,
+          id: 'othersong01',
+          title: 'Another saved song'));
+    });
+    await show(tester);
+    await tester.tap(find.byKey(const ValueKey('music-library-tab-songs')));
+    await tester.pumpAndSettle();
+
+    final saved = find.byKey(ValueKey('music-saved-song-${song.videoId}'));
+    final another = find.byKey(const ValueKey('music-saved-song-othersong01'));
+    const selectKey = 'music-saved-songs-select';
+    final playNext = find.byKey(const ValueKey('music-song-play-next'));
+    for (final grid in [false, true]) {
+      if (grid) await chooseLibraryLayout(tester, grid: true);
+      expect(find.text('Select songs').hitTestable(), findsOneWidget);
+      await tester.longPress(saved);
+      await tester.pumpAndSettle();
+      expect(playNext, findsOneWidget);
+      expect(find.text('1 selected'), findsNothing);
+      expect(player.online, isEmpty);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+
+      await startSelection(tester, selectKey, saved);
+      expect(find.text('1 selected'), findsOneWidget);
+      await tester.tap(another);
+      await tester.pumpAndSettle();
+      expect(find.text('2 selected'), findsOneWidget);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+    expect(player.online, isEmpty);
+  });
+
   void mockVoiceRecognizer(Future<String?> Function() recognize) {
     const channel = MethodChannel('videre/music_voice_search');
     final messenger =
@@ -568,8 +688,7 @@ void main() {
       return db.createProfile('Other listener');
     }))!;
     await show(tester);
-    await tester.tap(find.byKey(const ValueKey('music-library-history')));
-    await tester.pumpAndSettle();
+    await openLibraryDestination(tester, 'music-library-history');
     final everyListen = find.widgetWithText(ChoiceChip, 'Every listen');
     await tester.tap(everyListen);
     await tester.pumpAndSettle();
@@ -629,8 +748,7 @@ void main() {
     });
 
     await show(tester);
-    await tester.tap(find.byKey(const ValueKey('music-library-statistics')));
-    await tester.pumpAndSettle();
+    await openLibraryDestination(tester, 'music-library-statistics');
     final period = find.widgetWithText(ChoiceChip, 'Last 7 days');
     await tester.tap(period);
     await tester.pumpAndSettle();
@@ -691,7 +809,6 @@ void main() {
     final downloadsTab = control('music-library-tab-downloads');
     final songsShortcut = control('music-library-shortcut-songs');
     final downloadsShortcut = control('music-library-shortcut-downloads');
-    final arrange = control('music-library-arrange');
     final songsToggle = control('music-library-category-songs-toggle');
 
     Future<void> tap(Finder target) async {
@@ -710,10 +827,10 @@ void main() {
 
     expect(tester.getTopLeft(downloadsTab).dx,
         lessThan(tester.getTopLeft(songsTab).dx));
-    expect(tester.getTopLeft(downloadsShortcut).dx,
-        lessThan(tester.getTopLeft(songsShortcut).dx));
+    expect(tester.getTopLeft(downloadsShortcut).dy,
+        lessThan(tester.getTopLeft(songsShortcut).dy));
     await tap(songsTab);
-    await tap(arrange);
+    await openLibraryDestination(tester, 'music-library-arrange');
     await tap(control('music-library-category-songs-move'));
     await tap(find.text('Move earlier'));
     await tap(songsToggle);
@@ -726,7 +843,7 @@ void main() {
     expect(songsShortcut, findsNothing);
     expect(downloadsShortcut, findsOneWidget);
 
-    await tap(arrange);
+    await openLibraryDestination(tester, 'music-library-arrange');
     expect(tester.widget<SwitchListTile>(songsToggle).value, isFalse);
     await tap(songsToggle);
     await settleSave();
@@ -734,10 +851,10 @@ void main() {
     await tester.pumpAndSettle();
     expect(tester.getTopLeft(songsTab).dx,
         lessThan(tester.getTopLeft(downloadsTab).dx));
-    expect(tester.getTopLeft(songsShortcut).dx,
-        lessThan(tester.getTopLeft(downloadsShortcut).dx));
+    expect(tester.getTopLeft(songsShortcut).dy,
+        lessThan(tester.getTopLeft(downloadsShortcut).dy));
 
-    await tap(arrange);
+    await openLibraryDestination(tester, 'music-library-arrange');
     await tap(control('music-layout-reset'));
     await settleSave();
     expect(settings.state.musicLayout.libraryCategories,
@@ -769,7 +886,10 @@ void main() {
         hiddenLibraryCategories: MusicLibraryCategory.values.toSet())));
     await tester.pumpAndSettle();
     expect(find.byType(ChoiceChip), findsNothing);
+    await openLibraryMenu(tester, 'music-library-more');
     expect(find.byKey(const ValueKey('music-library-arrange')), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     await tester.runAsync(() => settings.setMusicLayout(defaults));
     await tester.pumpAndSettle();
     expect(chip(playlists).selected, isTrue);
@@ -805,7 +925,6 @@ void main() {
     }))!;
     await show(tester);
     final playlistTile = find.byKey(ValueKey('music-local-$id'));
-    final recentlyDeleted = find.byTooltip('Recently deleted playlists');
     await tester.tap(playlistTile);
     await tester.pumpAndSettle();
 
@@ -828,7 +947,9 @@ void main() {
     });
     await tester.pumpAndSettle();
     expect(playlistTile, findsNothing);
-    await tester.tap(recentlyDeleted);
+    await openLibraryMenu(tester, 'music-library-playlist-tools');
+    await tester
+        .tap(find.byKey(const ValueKey('music-library-recently-deleted')));
     await tester.pumpAndSettle();
     expect(find.text('Other deletion'), findsOneWidget);
     final restore = find.byTooltip('Restore Trip songs');
@@ -1187,7 +1308,7 @@ void main() {
     expect(find.text('Saved song'), findsOneWidget);
     expect(find.text('Play all'), findsOneWidget);
     expect(find.text('Unrelated playlist'), findsNothing);
-    expect(find.byKey(const ValueKey('music-library-history')), findsNothing);
+    expect(find.byKey(const ValueKey('music-library-more')), findsNothing);
     await tester.tap(find.byKey(const ValueKey('music-local-playlist-search')));
     await tester.pumpAndSettle();
     final query = find.byKey(const ValueKey('music-local-playlist-query'));
@@ -1644,8 +1765,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.collections, hasLength(1));
     expectFilteredQueue(2);
-    await tester.longPress(lastRow);
-    await tester.pumpAndSettle();
+    await startSelection(tester, 'music-local-playlist-select', lastRow);
     await tester.tap(find.byTooltip('Select all'));
     await tester.pumpAndSettle();
     expect(find.text('3 selected'), findsOneWidget);
@@ -1784,8 +1904,14 @@ void main() {
     await tester.enterText(query, 'ensemble');
     await tester.pumpAndSettle();
     expect(find.text('Interlude'), findsNothing);
-    await tester.longPress(find.text('Last take'));
+    final last = find.text('Last take');
+    await tester.longPress(last);
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-song-play-next')), findsOneWidget);
+    expect(find.text('1 selected'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await startSelection(tester, 'music-local-playlist-select', last);
     expect(find.text('1 selected'), findsOneWidget);
     await tester.tap(find.byTooltip('Select all'));
     await tester.pumpAndSettle();
@@ -1919,8 +2045,7 @@ void main() {
 
     await show(tester, body: MusicLibraryPage(source: source));
     await tester.ensureVisible(secondCopy);
-    await tester.longPress(secondCopy);
-    await tester.pumpAndSettle();
+    await startSelection(tester, 'music-local-playlist-select', secondCopy);
     await tester.tap(otherRow);
     await tester.pumpAndSettle();
     expect(find.text('2 selected'), findsOneWidget);
@@ -2076,6 +2201,47 @@ void main() {
     expect(order(), before);
   });
 
+  for (final sourceRoute in [false, true]) {
+    testWidgets(
+        'narrow local playlist retains its title and Select at large text (source: $sourceRoute)',
+        (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(320, 800);
+      tester.platformDispatcher.textScaleFactorTestValue = 2.5;
+      addTearDown(tester.view.reset);
+      addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+
+      const title = 'Practice';
+      final id = (await tester.runAsync(() async {
+        final id = (await service.createPlayList(title, 'local'))!;
+        await service.addVideoToPlaylist(id, song.videoId, video: song);
+        return id;
+      }))!;
+      final source = sourceRoute
+          ? PlaylistReference(
+              kind: PlaylistSourceKind.local,
+              profileId: db.profileId,
+              playlistId: id)
+          : null;
+      await show(tester, body: MusicLibraryPage(source: source));
+      if (!sourceRoute) {
+        final playlist = find.byKey(ValueKey('music-local-$id'));
+        await tester.ensureVisible(playlist);
+        await tester.tap(playlist);
+        await tester.pumpAndSettle();
+      }
+
+      expect(tester.takeException(), isNull);
+      expect(tester.getSize(find.text(title).first).width, greaterThan(0));
+      final select = find.byKey(const ValueKey('music-local-playlist-select'));
+      expect(select.hitTestable(), findsOneWidget);
+      await tester.tap(select);
+      await tester.pumpAndSettle();
+      expect(find.text('0 selected'), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   testWidgets(
       'playlist selection menu rejects Play after the open source is deleted',
       (tester) async {
@@ -2089,8 +2255,8 @@ void main() {
         profileId: db.profileId,
         playlistId: id);
     await show(tester, body: MusicLibraryPage(source: source));
-    await tester.longPress(find.text('Saved song'));
-    await tester.pumpAndSettle();
+    await startSelection(
+        tester, 'music-local-playlist-select', find.text('Saved song'));
     await tester
         .tap(find.byKey(const ValueKey('music-playlist-selection-actions')));
     await tester.pumpAndSettle();
@@ -2254,8 +2420,9 @@ void main() {
 
     final select = find.byKey(const ValueKey('music-local-playlist-select'));
     expect(find.byTooltip('Select songs').hitTestable(), findsOneWidget);
-    final selectIcon = find.descendant(of: select, matching: find.byType(Icon));
-    Focus.of(tester.element(selectIcon)).requestFocus();
+    final selectLabel =
+        find.descendant(of: select, matching: find.text('Select songs'));
+    Focus.of(tester.element(selectLabel)).requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -2268,7 +2435,7 @@ void main() {
     expect(find.text('1 selected'), findsNothing);
     expect(tester.widget<TextField>(query).controller!.text, 'Evening');
     expect(offset(), resultsOffset);
-    expect(Focus.of(tester.element(selectIcon)).hasFocus, isTrue);
+    expect(Focus.of(tester.element(selectLabel)).hasFocus, isTrue);
 
     final navigator = Navigator.of(tester.element(query));
     unawaited(navigator.push<void>(MaterialPageRoute(
@@ -2336,8 +2503,7 @@ void main() {
           HistoryVideoCache('both', 'Video title', 'Uploader', ''));
     });
     await show(tester);
-    await tester.tap(find.byTooltip('Music history'));
-    await tester.pumpAndSettle();
+    await openLibraryDestination(tester, 'music-library-history');
     expect(find.text('Song title'), findsOneWidget);
     expect(find.text('Video title'), findsNothing);
     await tester.tap(find.byKey(const ValueKey('music-history-more')));
@@ -2418,8 +2584,7 @@ void main() {
           trackId: 'olderSong01');
     });
     await show(tester);
-    await tester.tap(find.byKey(const ValueKey('music-library-statistics')));
-    await tester.pumpAndSettle();
+    await openLibraryDestination(tester, 'music-library-statistics');
     expect(find.text('Listening statistics'), findsOneWidget);
     expect(find.text('1 play · 1 song'), findsOneWidget);
     expect(find.text('The song'), findsOneWidget);
@@ -2483,8 +2648,7 @@ void main() {
     expect(find.text('The playlist'), findsNothing);
     await tester.pageBack();
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('music-library-statistics')));
-    await tester.pumpAndSettle();
+    await openLibraryDestination(tester, 'music-library-statistics');
     for (final (period, _) in periods) {
       await selectChip(period);
       expect(find.text('No recorded plays in this period.'), findsOneWidget);
@@ -2558,8 +2722,7 @@ void main() {
             ..created = newest);
     });
     await show(tester);
-    await tester.tap(find.byKey(const ValueKey('music-library-statistics')));
-    await tester.pumpAndSettle();
+    await openLibraryDestination(tester, 'music-library-statistics');
     await tester.tap(find.byTooltip('Listening recap'));
     await tester.pumpAndSettle();
     expect(find.byKey(replay), findsNothing);
@@ -2670,8 +2833,7 @@ void main() {
     });
 
     Future<void> openRecap() async {
-      await tester.tap(find.byKey(const ValueKey('music-library-statistics')));
-      await tester.pumpAndSettle();
+      await openLibraryDestination(tester, 'music-library-statistics');
       await tester.tap(find.byTooltip('Listening recap'));
       await tester.pumpAndSettle();
     }
@@ -2958,8 +3120,7 @@ void main() {
             ),
         ]));
     await show(tester);
-    await tester.tap(find.byKey(const ValueKey('music-library-statistics')));
-    await tester.pumpAndSettle();
+    await openLibraryDestination(tester, 'music-library-statistics');
 
     final custom = find.byKey(const ValueKey('music-listening-custom-dates'));
     final material = MaterialLocalizations.of(tester.element(custom));
@@ -3098,8 +3259,7 @@ void main() {
         }
 
         expectProxiedFrame();
-        await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-        await tester.pumpAndSettle();
+        await chooseLibraryLayout(tester, grid: true);
         expectProxiedFrame();
         expect(library.entries.first.thumbnails.single.url, artwork);
         expect(library.coversBySongId, isEmpty);
@@ -3182,9 +3342,6 @@ void main() {
     }
 
     await show(tester);
-    const layout = ValueKey('music-library-layout');
-    await tester.tap(find.byKey(layout));
-    await tester.pumpAndSettle();
     expectOrder([middle, zulu, alpha]);
     await changePin(zulu, pinned: true);
     await changePin(alpha, pinned: true);
@@ -3201,8 +3358,7 @@ void main() {
     expectOrder([alpha, zulu, middle]);
     expect(find.byIcon(Icons.push_pin), findsNWidgets(2));
 
-    await tester.tap(find.byKey(layout));
-    await tester.pumpAndSettle();
+    await chooseLibraryLayout(tester, grid: true);
     expectOrder([alpha, zulu, middle], grid: true);
     await changePin(zulu, pinned: false);
     expectOrder([alpha, middle, zulu], grid: true);
@@ -3242,6 +3398,7 @@ void main() {
     await show(tester);
     await tester.tap(find.text('Playlists'));
     await tester.pumpAndSettle();
+    await chooseLibraryLayout(tester, grid: true);
 
     for (final hasPoster in [true, false]) {
       final card = find.byKey(keys[hasPoster]!);
@@ -3363,9 +3520,8 @@ void main() {
     final query = find.byKey(const ValueKey('music-saved-songs-query'));
     await tester.enterText(query, 'Saved song');
     await tester.pumpAndSettle();
-    await tester
-        .longPress(find.byKey(ValueKey('music-saved-song-${song.videoId}')));
-    await tester.pumpAndSettle();
+    await startSelection(tester, 'music-saved-songs-select',
+        find.byKey(ValueKey('music-saved-song-${song.videoId}')));
     expect(find.text('1 selected'), findsOneWidget);
     final next = (await tester.runAsync(() => db.createProfile('Second')))!;
     await tester.runAsync(() async {
@@ -3508,8 +3664,6 @@ void main() {
     await show(tester);
     await tester.tap(find.byKey(const ValueKey('music-library-tab-songs')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-    await tester.pumpAndSettle();
 
     final row = find.byKey(ValueKey('music-saved-song-${song.videoId}'));
     final actions =
@@ -3580,9 +3734,7 @@ void main() {
     await show(tester);
     await tester.tap(find.text('Songs'));
     await tester.pumpAndSettle();
-    expect(find.byType(GridView), findsOneWidget);
-    await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-    await tester.pumpAndSettle();
+    expect(find.byType(ListView), findsOneWidget);
     expect(tester.getTopLeft(find.text('Zulu song')).dy,
         lessThan(tester.getTopLeft(find.text('Alpha song')).dy));
 
@@ -3592,8 +3744,7 @@ void main() {
         lessThan(tester.getTopLeft(find.text('Zulu song')).dy));
     expect(library.entries.map((entry) => entry.id), [last.id, first.id]);
 
-    await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-    await tester.pumpAndSettle();
+    await chooseLibraryLayout(tester, grid: true);
     expect(find.byType(GridView), findsOneWidget);
     await tester.tap(find.text('Zulu song'));
     await tester.pump();
@@ -3674,6 +3825,9 @@ void main() {
           () => savedLibraryOrder('songs') == 'title:ascending');
       expect(
           find.byTooltip('Search saved songs').hitTestable(), findsOneWidget);
+      if (listMenu) {
+        await chooseLibraryLayout(tester, grid: true);
+      }
       await tester.tap(search);
       await tester.pumpAndSettle();
       await tester.enterText(query, 'unknown song');
@@ -3684,12 +3838,9 @@ void main() {
       expect(find.text('Aube'), findsOneWidget);
       await tester.enterText(query, ' LUCIA   etude ');
       await tester.pumpAndSettle();
-      if (listMenu) {
-        await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-        await tester.pumpAndSettle();
-        expect(tester.widget<TextField>(query).controller!.text,
-            ' LUCIA   etude ');
-      }
+      await chooseLibraryLayout(tester, grid: !listMenu);
+      expect(
+          tester.widget<TextField>(query).controller!.text, ' LUCIA   etude ');
       expect(
           find.descendant(
               of: find.byKey(const ValueKey('music-saved-songs-results')),
@@ -3729,15 +3880,14 @@ void main() {
       });
       await show(tester);
       final select = find.byKey(const ValueKey('music-saved-songs-select'));
-      expect(select, findsNothing);
+      expect(select.hitTestable(), findsOneWidget);
       await tester.tap(find.byKey(const ValueKey('music-library-tab-songs')));
       await tester.pumpAndSettle();
       expect(select.hitTestable(), findsOneWidget);
       await chooseOrder(tester, 'music-library-sort', 'Title',
           () => savedLibraryOrder('songs') == 'title:ascending');
-      if (list) {
-        await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-        await tester.pumpAndSettle();
+      if (!list) {
+        await chooseLibraryLayout(tester, grid: true);
       }
       await tester.tap(find.byTooltip('Search saved songs'));
       await tester.pumpAndSettle();
@@ -3746,8 +3896,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(select.hitTestable(), findsOneWidget);
       expect(find.text('Interlude'), findsNothing);
-      await tester.longPress(find.text('Zulu'));
-      await tester.pumpAndSettle();
+      await startSelection(
+          tester, 'music-saved-songs-select', find.text('Zulu'));
       expect(find.text('1 selected'), findsOneWidget);
       bool selected(String title) =>
           tester.getSemantics(find.text(title)).flagsCollection.isSelected;
@@ -3827,8 +3977,9 @@ void main() {
     await tester.pumpAndSettle();
     final select = find.byKey(const ValueKey('music-saved-songs-select'));
     expect(find.byTooltip('Select songs').hitTestable(), findsOneWidget);
-    final icon = find.descendant(of: select, matching: find.byType(Icon));
-    Focus.of(tester.element(icon)).requestFocus();
+    final label =
+        find.descendant(of: select, matching: find.text('Select songs'));
+    Focus.of(tester.element(label)).requestFocus();
     await tester.pump();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pumpAndSettle();
@@ -3870,12 +4021,10 @@ void main() {
     }))!;
     player.showCurrentSong(song);
     await show(tester);
-    await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-    await tester.pumpAndSettle();
 
     Future<void> selectPair() async {
-      await tester.longPress(find.text('Zulu'));
-      await tester.pumpAndSettle();
+      await startSelection(
+          tester, 'music-saved-songs-select', find.text('Zulu'));
       expect(find.text('1 selected'), findsOneWidget);
       final second = find.widgetWithText(ListTile, 'Alpha');
       expect(tester.widget<ListTile>(second).selected, isFalse);
@@ -3948,8 +4097,7 @@ void main() {
     expect(
         saved().map((entry) => entry.videoId), ['alpha000001', 'zulu0000001']);
 
-    await tester.longPress(find.text('Zulu'));
-    await tester.pumpAndSettle();
+    await startSelection(tester, 'music-saved-songs-select', find.text('Zulu'));
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsNothing);
@@ -3986,8 +4134,6 @@ void main() {
     final query = find.byKey(const ValueKey('music-saved-songs-query'));
     await tester.tap(songs);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-    await tester.pumpAndSettle();
     final list = find.byType(ListView);
     final results = find.byKey(const ValueKey('music-saved-songs-results'));
     double normalOffset() => tester
@@ -4008,11 +4154,13 @@ void main() {
     expect(findOffset(), 0);
     await tester.drag(results, const Offset(0, -180));
     await tester.pumpAndSettle();
+    // Reverse briefly to reveal the floating Select toolbar without returning to the top.
+    await tester.drag(results, const Offset(0, 105));
+    await tester.pumpAndSettle();
     final resultsOffset = findOffset();
     expect(resultsOffset, greaterThan(0));
-    await tester
-        .longPress(find.textContaining('Recording ').hitTestable().first);
-    await tester.pumpAndSettle();
+    await startSelection(tester, 'music-saved-songs-select',
+        find.textContaining('Recording ').hitTestable().first);
     expect(find.text('1 selected'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -4062,8 +4210,6 @@ void main() {
     await show(tester);
     await tester.tap(find.byKey(const ValueKey('music-library-tab-songs')));
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-    await tester.pumpAndSettle();
     await tester.tap(find.byKey(const ValueKey('music-saved-songs-search')));
     await tester.pumpAndSettle();
     await tester.enterText(
@@ -4109,6 +4255,7 @@ void main() {
     await tester.ensureVisible(find.text('Songs'));
     await tester.tap(find.text('Songs'));
     await tester.pumpAndSettle();
+    await chooseLibraryLayout(tester, grid: true);
     expect(find.byType(GridView), findsOneWidget);
     expect(tester.takeException(), isNull);
     tester.view.physicalSize = const Size(680, 800);
@@ -4130,8 +4277,7 @@ void main() {
     expect(tester.widget<Text>(find.text(longTitle)).maxLines, 1);
     tester.view.physicalSize = const Size(360, 800);
     await tester.pumpAndSettle();
-    await tester.tap(find.byKey(const ValueKey('music-library-layout')));
-    await tester.pumpAndSettle();
+    await chooseLibraryLayout(tester, grid: false);
     expect(find.byType(ListView), findsOneWidget);
     final row = find.byKey(const ValueKey('music-saved-song-longtitle01'));
     expect(tester.getSize(row).height, greaterThanOrEqualTo(48));
@@ -4163,8 +4309,6 @@ void main() {
       } else {
         await tester.tap(find.text('Playlists'));
       }
-      await tester.pumpAndSettle();
-      await tester.tap(find.byKey(const ValueKey('music-library-layout')));
       await tester.pumpAndSettle();
       final list = tester.widget<ListView>(find.byType(ListView));
       final delegate = list.childrenDelegate;
@@ -4234,7 +4378,8 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text('Saved song'), findsNothing);
       expect(find.text('Music list'), findsOneWidget);
-      expect(find.byTooltip('Create new playlist'), findsOneWidget);
+      expect(find.byKey(const ValueKey('music-library-playlist-tools')),
+          findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       active.dispose();
     });
@@ -4280,7 +4425,9 @@ void main() {
   testWidgets('empty Music playlist creation is visible immediately',
       (tester) async {
     await show(tester);
-    await tester.tap(find.byTooltip('Create new playlist'));
+    await openLibraryMenu(tester, 'music-library-playlist-tools');
+    await tester
+        .tap(find.byKey(const ValueKey('music-library-create-playlist')));
     await tester.pumpAndSettle();
     await tester.enterText(find.byType(TextField), 'My music');
     await tester.runAsync(() async {
@@ -4957,8 +5104,14 @@ void main() {
     await tester.pumpAndSettle();
     expect(player.offline, [long, outside, short, unknown]);
     expect(player.start, 2);
-    await tester.longPress(find.text('Unmeasured'));
+    final unknownRow = find.text('Unmeasured');
+    await tester.longPress(unknownRow);
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-song-play-next')), findsOneWidget);
+    expect(find.text('1 selected'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await startSelection(tester, 'music-downloads-select', unknownRow);
     await tester.tap(find.text('Long take'));
     await tester.pumpAndSettle();
     await tester
@@ -5492,11 +5645,12 @@ void main() {
     expect(offset(), 0);
     await tester.drag(vertical, const Offset(0, -180));
     await tester.pumpAndSettle();
+    await tester.drag(vertical, const Offset(0, 105));
+    await tester.pumpAndSettle();
     final resultsOffset = offset();
     expect(resultsOffset, greaterThan(0));
-    await tester
-        .longPress(find.textContaining('Recording ').hitTestable().first);
-    await tester.pumpAndSettle();
+    await startSelection(tester, 'music-downloads-select',
+        find.textContaining('Recording ').hitTestable().first);
     expect(find.text('1 selected'), findsOneWidget);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
@@ -5554,6 +5708,8 @@ void main() {
         find.byKey(ValueKey('music-download-${file.videoId}'));
     await tester.longPress(row(queued));
     await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    await startSelection(tester, 'music-downloads-select', row(queued));
     expect(find.text('1 selected'), findsOneWidget);
     expect(tester.getSemantics(find.text('Waiting')).flagsCollection.isSelected,
         isTrue);
@@ -5632,8 +5788,7 @@ void main() {
       Finder row(DownloadedVideo file) =>
           find.byKey(ValueKey('music-download-${file.videoId}'));
       Future<void> selectFiles() async {
-        await tester.longPress(row(owned));
-        await tester.pumpAndSettle();
+        await startSelection(tester, 'music-downloads-select', row(owned));
         await tester.tap(row(legacy));
         await tester.pumpAndSettle();
         await tester.tap(
@@ -5712,9 +5867,9 @@ void main() {
           _Downloads(DownloadManagerState(videos: [ready, queued, outside]));
       await showDownloads(tester, manager);
       final select = find.byKey(const ValueKey('music-downloads-select'));
-      Focus.of(tester.element(
-              find.descendant(of: select, matching: find.byType(Icon))))
-          .requestFocus();
+      final label =
+          find.descendant(of: select, matching: find.text('Select songs'));
+      Focus.of(tester.element(label)).requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.enter);
       await tester.pumpAndSettle();

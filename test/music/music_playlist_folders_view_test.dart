@@ -198,7 +198,6 @@ void main() {
     await tap('music-playlist-folder-$childId');
     expect(localRow, findsOneWidget);
     expect(publicRow, findsOneWidget);
-    await tap('music-library-layout');
     await tap('music-local-${source.playlistId}');
     await tap('music-playlist-resume');
     expect(player.source, source);

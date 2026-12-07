@@ -1439,8 +1439,54 @@ class MusicLibraryActions extends StatefulWidget {
       {required bool inPlayer,
       bool shareCurrentPosition = false,
       PlaylistReference? recommendationSource,
+      PlaylistReference? replacementPlaylist,
       bool Function()? isCurrent}) async {
     if (!context.mounted || !session.isCurrent || isCurrent?.call() == false) {
+      return;
+    }
+    if (action == _LibraryAction.replacePlaylistEntry) {
+      final reference = replacementPlaylist;
+      final entry = videos.singleOrNull;
+      if (reference == null || entry == null || !reference.matchesOwner(db)) {
+        return;
+      }
+      final api = session._service;
+      final playlist = api.getLocalPlaylistWithUniqueEntry(reference, entry);
+      if (playlist == null || playlist.isEditLocked) return;
+      final database = db;
+      await showMusicPlaylistEntryReplacement(
+        context,
+        original: entry,
+        isCurrent: () =>
+            context.mounted &&
+            identical(db, database) &&
+            session.isCurrent &&
+            isCurrent?.call() != false,
+        hasOfflineSource: (isCurrent) async {
+          final saved =
+              admittedMusicDownload(await prepareDownloadedPlaybackVideo(
+            database: database,
+            video: entry,
+            server: session.app.state.server,
+            audioOnly: true,
+            isCurrent: isCurrent,
+          ));
+          if (saved == null || !isCurrent()) return false;
+          final proof = await DownloadStorage()
+              .musicFileProof(saved, verifyCompletion: true);
+          if (proof == null) {
+            throw StateError('The saved Music file could not be verified.');
+          }
+          return true;
+        },
+        onReplace: (replacement, isCurrent) async {
+          final changed = await api.replaceLocalPlaylistMusicEntry(
+              reference, entry, replacement,
+              isCurrent: isCurrent);
+          if (changed) session.library.notifyChanged();
+          return changed;
+        },
+      );
       return;
     }
     if (action == _LibraryAction.preview || action == _LibraryAction.radio) {
@@ -2146,6 +2192,7 @@ class MusicLibraryActions extends StatefulWidget {
       {Future<void> Function()? onPlay,
       String? localPlaylistId,
       PlaylistReference? playlistVisibility,
+      PlaylistReference? replacementPlaylist,
       bool inPlayer = false,
       PlaylistReference? recommendationSource,
       List<DownloadedVideo>? downloads,
@@ -2181,6 +2228,7 @@ class MusicLibraryActions extends StatefulWidget {
         ..._items(context, videos, localPlaylistId,
             downloads: saved,
             canHideInPlaylist: playlistVisibility != null,
+            canReplacePlaylistEntry: replacementPlaylist != null,
             canSelectSong: onSelectSong != null,
             first: (child) => Builder(builder: (context) {
                   route ??= ModalRoute.of(context);
@@ -2243,6 +2291,7 @@ class MusicLibraryActions extends StatefulWidget {
             currentDownloads,
             inPlayer: inPlayer,
             recommendationSource: recommendationSource,
+            replacementPlaylist: replacementPlaylist,
             isCurrent: recommendation?.isCurrent);
       } else if (action is _RecommendationAction && recommendation != null) {
         final reason = recommendation.reason;
@@ -2617,49 +2666,12 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
       } else if (action == _LibraryAction.hideInPlaylist && playlist != null) {
         await MusicVisibility.forProfile(db, db.profileId)
             .setHiddenInPlaylist(playlist, videos.single.videoId, true);
-      } else if (action == _LibraryAction.replacePlaylistEntry) {
-        final reference = source.replacementPlaylist;
-        if (reference == null || !reference.matchesOwner(db)) return;
-        final entry = videos.single;
-        final api = session._service;
-        final playlist = api.getLocalPlaylistWithUniqueEntry(reference, entry);
-        if (playlist == null || playlist.isEditLocked) return;
-        final database = db;
-        await showMusicPlaylistEntryReplacement(
-          context,
-          original: entry,
-          isCurrent: () =>
-              mounted && identical(db, database) && session.isCurrent,
-          hasOfflineSource: (isCurrent) async {
-            final saved =
-                admittedMusicDownload(await prepareDownloadedPlaybackVideo(
-              database: database,
-              video: entry,
-              server: session.app.state.server,
-              audioOnly: true,
-              isCurrent: isCurrent,
-            ));
-            if (saved == null || !isCurrent()) return false;
-            final proof = await DownloadStorage()
-                .musicFileProof(saved, verifyCompletion: true);
-            if (proof == null) {
-              throw StateError('The saved Music file could not be verified.');
-            }
-            return true;
-          },
-          onReplace: (replacement, isCurrent) async {
-            final changed = await api.replaceLocalPlaylistMusicEntry(
-                reference, entry, replacement,
-                isCurrent: isCurrent);
-            if (changed) session.library.notifyChanged();
-            return changed;
-          },
-        );
       } else {
         await MusicLibraryActions._apply(context, session, action, videos,
             source.localPlaylistId, source.onPlay, downloads,
             inPlayer: source.inPlayer,
-            recommendationSource: source.recommendationSource);
+            recommendationSource: source.recommendationSource,
+            replacementPlaylist: source.replacementPlaylist);
       }
     } catch (_) {
       if (mounted && session.isCurrent) _showActionError(context);
@@ -2700,6 +2712,8 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
                     context, widget.videos.single,
                     onPlay: widget.onPlay,
                     localPlaylistId: widget.localPlaylistId,
+                    playlistVisibility: widget.playlistVisibility,
+                    replacementPlaylist: widget.replacementPlaylist,
                     recommendationSource: widget.recommendationSource,
                     downloads: widget.downloads,
                     inPlayer: widget.inPlayer,

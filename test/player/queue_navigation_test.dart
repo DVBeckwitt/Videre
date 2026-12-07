@@ -973,6 +973,39 @@ void main() {
         contains(MediaControl.skipToNext));
   });
 
+  test('queue edits preserve the running native playback clock', () async {
+    final songs = [
+      for (final video in videos.take(2))
+        video.copyWith(
+          lengthSeconds: 120,
+          musicMetadata: MusicMetadata(title: video.videoId, artist: 'Artist'),
+        ),
+    ];
+    await player.playVideo([songs.first], audio: true, fromMusic: true);
+    expect(handler.mediaItem.value?.id, songs.first.videoId);
+    final playing = PlaybackState(
+      processingState: AudioProcessingState.ready,
+      playing: true,
+      controls: const [MediaControl.pause, MediaControl.fastForward],
+      queueIndex: 0,
+      updatePosition: const Duration(seconds: 7),
+      updateTime: DateTime.now().subtract(const Duration(seconds: 20)),
+      speed: 1.5,
+    );
+    handler.playbackState.add(playing);
+    final projectedPosition = playing.position;
+    final updatedControls = handler.playbackState.firstWhere(
+        (state) => state.controls.contains(MediaControl.skipToNext));
+
+    expect(await player.enqueueMusicSongs([songs.last], next: false), isTrue);
+    final updated = await updatedControls.timeout(const Duration(seconds: 2));
+
+    expect(updated.playing, isTrue);
+    expect(updated.speed, playing.speed);
+    expect(updated.queueIndex, playing.queueIndex);
+    expect(updated.updatePosition, greaterThanOrEqualTo(projectedPosition));
+  });
+
   test(
       'unsupported saved queue selections are rejected without any partial insertion',
       () async {
@@ -1591,6 +1624,203 @@ void main() {
     expect(next.playQueue, [...expected.skip(1), appended]);
   });
 
+  test('a song mix starts its seed while related tracks are pending', () async {
+    const seed = Video(
+        videoId: 'MixSeed0001',
+        lengthSeconds: 120,
+        musicMetadata: MusicMetadata(title: 'Seed', artist: 'Seed Artist'),
+        adaptiveFormats: [],
+        formatStreams: []);
+    const manual = MusicTrack(videoId: 'MixManual01', title: 'Manual song');
+    const related = MusicTrack(videoId: 'MixTrack001', title: 'Related song');
+    final candidates = Completer<List<MusicTrack>>();
+    final lookupStartedWith = Completer<String?>();
+    var selectionIsCurrent = true;
+    final started = player.playMusicMix(seed,
+        queueTitle: 'Mix from Seed',
+        loadCandidates: (_) {
+          lookupStartedWith.complete(player.state.currentQueueId);
+          return candidates.future;
+        },
+        isCurrent: () => selectionIsCurrent);
+    addTearDown(() async {
+      if (!candidates.isCompleted) candidates.complete([]);
+      await started;
+    });
+
+    expect(await lookupStartedWith.future.timeout(const Duration(seconds: 2)),
+        seed.videoId);
+    expect(await started.timeout(const Duration(seconds: 2)), isTrue);
+    expect(player.state.isAudio, isTrue);
+    expect(player.isPlaylistLoading, isTrue);
+    expect(player.playlistComplete, isFalse);
+    expect(player.state.playQueue, isEmpty);
+
+    selectionIsCurrent = false;
+    player.enqueueQueueCopies([manual.toVideo()], next: false);
+    player.seek(const Duration(seconds: 17));
+    final before = player.state;
+    final playbackGeneration = player.backendPlaybackGeneration;
+    final playlistGeneration = player.playlistGeneration;
+    final filled = player.stream
+        .firstWhere((state) => state.playQueue.contains(related.videoId));
+    candidates.complete([
+      const MusicTrack(videoId: 'MixSeed0001', title: 'Seed'),
+      manual,
+      related,
+      related,
+    ]);
+    final after = await filled.timeout(const Duration(seconds: 2));
+
+    expect(after.playQueue, [manual.videoId, related.videoId]);
+    expect(player.isPlaylistLoading, isFalse);
+    expect(player.playlistComplete, isTrue);
+    expect(after.currentQueueId, seed.videoId);
+    expect(after.currentlyPlaying, same(before.currentlyPlaying));
+    expect(after.position, const Duration(seconds: 17));
+    expect(after.mediaCommand, same(before.mediaCommand));
+    expect(player.backendPlaybackGeneration, playbackGeneration);
+    expect(player.playlistGeneration, playlistGeneration);
+  });
+
+  test('a failed song mix lookup leaves the seed playing', () async {
+    const seed = Video(
+        videoId: 'MixSeed0001',
+        musicMetadata: MusicMetadata(title: 'Seed', artist: 'Seed Artist'),
+        adaptiveFormats: [],
+        formatStreams: []);
+    final candidates = Completer<List<MusicTrack>>();
+    addTearDown(() {
+      if (!candidates.isCompleted) candidates.complete([]);
+    });
+    expect(
+        await player
+            .playMusicMix(seed,
+                queueTitle: 'Mix from Seed',
+                loadCandidates: (_) => candidates.future,
+                isCurrent: () => true)
+            .timeout(const Duration(seconds: 2)),
+        isTrue);
+    final before = player.state;
+    final finished = Completer<void>();
+    void watchLoading() {
+      if (player.playlistComplete && !finished.isCompleted) finished.complete();
+    }
+
+    player.playlistLoadingRevision.addListener(watchLoading);
+    try {
+      candidates.completeError(StateError('Related tracks unavailable'));
+      await finished.future.timeout(const Duration(seconds: 2));
+    } finally {
+      player.playlistLoadingRevision.removeListener(watchLoading);
+    }
+
+    expect(player.isPlaylistLoading, isFalse);
+    expect(player.playlistLoadingError, isNull);
+    expect(player.state.playQueue, isEmpty);
+    expect(player.state.currentQueueId, seed.videoId);
+    expect(player.state.currentlyPlaying, same(before.currentlyPlaying));
+    expect(player.state.mediaEvent, same(before.mediaEvent));
+    expect(player.state.mediaCommand, same(before.mediaCommand));
+  });
+
+  for (final userInitiated in [true, false]) {
+    test(
+        userInitiated
+            ? 'Next waits for pending song mix tracks and advances'
+            : 'song completion waits for pending mix tracks and advances',
+        () async {
+      const seed = Video(
+          videoId: 'MixSeed0001',
+          musicMetadata: MusicMetadata(title: 'Seed', artist: 'Seed Artist'),
+          adaptiveFormats: [],
+          formatStreams: []);
+      const related = MusicTrack(videoId: 'MixTrack001', title: 'Related song');
+      final previousService = service;
+      final catalog = _AdjacentService();
+      service = catalog;
+      addTearDown(() => service = previousService);
+      final candidates = Completer<List<MusicTrack>>();
+      addTearDown(() {
+        if (!candidates.isCompleted) candidates.complete([]);
+      });
+
+      expect(
+          await player
+              .playMusicMix(seed,
+                  queueTitle: 'Mix from Seed',
+                  loadCandidates: (_) => candidates.future,
+                  isCurrent: () => true)
+              .timeout(const Duration(seconds: 2)),
+          isTrue);
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      if (userInitiated) {
+        player.playNext();
+      } else {
+        player.setEvent(const MediaEvent(state: MediaState.completed));
+      }
+      expect(player.state.currentQueueId, seed.videoId);
+      expect(player.state.playQueue, isEmpty);
+
+      final advanced = player.stream
+          .firstWhere((state) => state.currentQueueId == related.videoId);
+      candidates.complete([related]);
+      final next = await advanced.timeout(const Duration(seconds: 2));
+
+      expect(next.playedVideos, [seed.videoId]);
+      expect(next.playQueue, isEmpty);
+      expect(catalog.requests, [related.videoId]);
+    });
+  }
+
+  test('waiting Next opens a manual song before mix lookup completes',
+      () async {
+    const seed = Video(
+        videoId: 'MixSeed0001',
+        musicMetadata: MusicMetadata(title: 'Seed', artist: 'Seed Artist'),
+        adaptiveFormats: [],
+        formatStreams: []);
+    const manual = Video(
+        videoId: 'MixManual01',
+        musicMetadata: MusicMetadata(title: 'Manual song', artist: 'Other'),
+        adaptiveFormats: [],
+        formatStreams: []);
+    const related = MusicTrack(videoId: 'MixTrack001', title: 'Related song');
+    final candidates = Completer<List<MusicTrack>>();
+    addTearDown(() {
+      if (!candidates.isCompleted) candidates.complete([]);
+    });
+    expect(
+        await player
+            .playMusicMix(seed,
+                queueTitle: 'Mix from Seed',
+                loadCandidates: (_) => candidates.future,
+                isCurrent: () => true)
+            .timeout(const Duration(seconds: 2)),
+        isTrue);
+
+    player.playNext();
+    expect(player.state.currentQueueId, seed.videoId);
+    expect(player.state.playQueue, isEmpty);
+    final advanced = player.stream
+        .firstWhere((state) => state.currentQueueId == manual.videoId);
+    expect(await player.enqueueMusicSongs([manual], next: false), isTrue);
+    final next = await advanced.timeout(const Duration(seconds: 2));
+
+    expect(next.playedVideos, [seed.videoId]);
+    expect(next.playQueue, isEmpty);
+    expect(player.isPlaylistLoading, isTrue);
+    expect(player.playlistComplete, isFalse);
+
+    final filled = player.stream
+        .firstWhere((state) => state.playQueue.contains(related.videoId));
+    candidates.complete([related]);
+    final after = await filled.timeout(const Duration(seconds: 2));
+    expect(after.currentQueueId, manual.videoId);
+    expect(after.playQueue, [related.videoId]);
+  });
+
   test('steering a seeded mix preserves the active track and manual edits',
       () async {
     const seed = Video(
@@ -1609,12 +1839,15 @@ void main() {
       MusicTrack(
           videoId: 'MixTrack007', title: 'Seven', artists: ['Seed Artist']),
     ];
+    final filled = player.stream
+        .firstWhere((state) => state.playQueue.contains(pool.first.videoId));
     expect(
         await player.playMusicMix(seed,
             queueTitle: 'Mix from Seed',
             loadCandidates: (_) async => pool,
             isCurrent: () => true),
         isTrue);
+    await filled.timeout(const Duration(seconds: 2));
     expect(player.state.currentQueueId, seed.videoId);
     expect(player.state.playQueue, pool.take(4).map((track) => track.videoId));
 
@@ -1689,12 +1922,15 @@ void main() {
     await library.save(MusicLibraryEntry.song(pool[6].toVideo()));
     await db.recordPlaybackHistory(PlaybackHistoryOrigin.music,
         HistoryVideoCache(pool[4].videoId, pool[4].title, 'Seed Artist', ''));
+    final filled = player.stream
+        .firstWhere((state) => state.playQueue.contains(pool.first.videoId));
     expect(
         await player.playMusicMix(seed,
             queueTitle: 'Mix from Seed',
             loadCandidates: (_) async => pool,
             isCurrent: () => true),
         isTrue);
+    await filled.timeout(const Duration(seconds: 2));
     player.enqueueQueueCopies([pool[1].toVideo()], next: true);
     final manual = player.state.playQueue.first;
     expect(manual, isNot(pool[1].videoId));
@@ -1731,27 +1967,35 @@ void main() {
     expect(player.state.playQueue, [manual, 'MixTrack001', 'MixTrack005']);
   });
 
-  test('starting a seeded mix cannot replace a newer queue', () async {
+  test('pending song mix tracks cannot enter a newer queue', () async {
     const seed = Video(
         videoId: 'MixSeed0001',
         musicMetadata: MusicMetadata(title: 'Seed', artist: 'Seed Artist'),
         adaptiveFormats: [],
         formatStreams: []);
     final result = Completer<List<MusicTrack>>();
-    late bool Function() current;
+    final lookupStarted = Completer<bool Function()>();
     final pending = player.playMusicMix(seed,
         queueTitle: 'Mix from Seed',
         loadCandidates: (isCurrent) {
-          current = isCurrent;
+          lookupStarted.complete(isCurrent);
           return result.future;
         },
         isCurrent: () => true);
+    addTearDown(() {
+      if (!result.isCompleted) result.complete([]);
+    });
+    expect(await pending.timeout(const Duration(seconds: 2)), isTrue);
+    final current =
+        await lookupStarted.future.timeout(const Duration(seconds: 2));
     expect(current(), isTrue);
-    await player.playVideo(videos.reversed.toList());
+    await player
+        .playVideo([seed, ...videos.reversed], audio: true, fromMusic: true);
     expect(current(), isFalse);
     result.complete([const MusicTrack(videoId: 'MixTrack001', title: 'One')]);
-    expect(await pending, isNull);
-    expect(player.state.currentQueueId, 'c');
+    await Future<void>.delayed(Duration.zero);
+    expect(player.state.currentQueueId, seed.videoId);
+    expect(player.state.playQueue, ['c', 'b', 'a']);
     expect(player.hasActiveMusicMix, isFalse);
   });
 

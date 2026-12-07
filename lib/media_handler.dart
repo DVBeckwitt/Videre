@@ -390,6 +390,7 @@ class MediaHandler extends BaseAudioHandler with SeekHandler {
       if (active != null && controller.androidAutoSession != null) {
         final state = playbackState.value;
         playbackState.add(state.copyWith(
+          updatePosition: state.position,
           queueIndex: active,
           systemActions: {...state.systemActions, MediaAction.skipToQueueItem},
         ));

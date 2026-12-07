@@ -48,14 +48,21 @@ final class ActivityInstanceRoute {
     InstanceActivity activity, {
     required bool publicContent,
     Server? originatingAccount,
+    bool useFirstChoiceForUnbound = false,
     bool allowSharedBackups = true,
     bool Function(Server)? recentlyFailed,
   }) async {
     final profile = source.profileId;
     final owner = source.forProfile(profile);
     final preference = InstanceActivityPreferences.preference(owner, activity);
+    // An ID from a link can use the person's explicit first choice without
+    // authorizing additional instances before visibility is known.
+    final useActivityPrimary = publicContent ||
+        (useFirstChoiceForUnbound &&
+            originatingAccount == null &&
+            preference.primaryChoice != null);
     final Server? primary;
-    if (!publicContent) {
+    if (!useActivityPrimary) {
       final selected =
           originatingAccount ?? await owner.getCurrentlySelectedServer();
       final saved = owner.getAccount(selected.accountId);
@@ -94,7 +101,7 @@ final class ActivityInstanceRoute {
     }
     return ActivityInstanceRoute._(
         source, owner, activity, primary, backups, preference, shared,
-        requiresScopedPlayback: publicContent
+        requiresScopedPlayback: useActivityPrimary
             ? preference.primaryChoice != null ||
                 preference.backups.isNotEmpty ||
                 InstanceActivityPreferences.isConfigured(owner, activity)

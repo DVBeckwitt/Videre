@@ -5,14 +5,21 @@ import android.content.SharedPreferences
 import android.os.Handler
 import android.os.Looper
 import android.webkit.CookieManager
+import androidx.webkit.CookieManagerCompat
 import androidx.webkit.ProfileStore
 import androidx.webkit.Profile
 import androidx.webkit.ServiceWorkerControllerCompat
 import androidx.webkit.WebViewFeature
+import java.text.ParsePosition
+import java.text.SimpleDateFormat
+import java.util.Locale
+import java.util.TimeZone
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import okhttp3.HttpUrl
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 
 /**
  * Chromium's app-private, account-isolated profile owns cookie scope and expiry.
@@ -139,6 +146,84 @@ object GatewaySessions : GatewayCookieAccess {
         }
     }
 
+    // Only the completed, account-owned profile can contribute to a backup.
+    // Chromium exposes cookies by URL, so query the instance and its API paths.
+    fun exportBackup(context: GatewayContext, serverUrl: String): List<String> = onMain {
+        if (!enabled(context) || store().getBoolean("pending_${context.key}", false) ||
+            store().getBoolean("expired_${context.key}", false) || !supported() ||
+            !WebViewFeature.isFeatureSupported(WebViewFeature.GET_COOKIE_INFO)) return@onMain emptyList()
+        val url = serverUrl.toHttpUrlOrNull()?.takeIf(context::allows) ?: return@onMain emptyList()
+        val instance = url.newBuilder().query(null).fragment(null).build()
+        val instanceRoot = instance.newBuilder().encodedPath(instance.encodedPath.trimEnd('/') + "/").build()
+        val paths = listOfNotNull(context.origin, instance,
+            instanceRoot.resolve("api/v1/"), instanceRoot.resolve("api/v1/auth/api_key"),
+            context.origin.resolve("api/v1/"), context.origin.resolve("api/v1/auth/api_key"),
+            context.origin.resolve("outpost.goauthentik.io/")).distinct()
+        val manager = cookieManager(context)
+        val selected = linkedMapOf<String, String>()
+        val now = System.currentTimeMillis()
+        for (path in paths) {
+            for (cookie in CookieManagerCompat.getCookieInfo(manager, path.toString())) {
+                val parsed = gatewayBackupCookie(cookie, context.origin.host, now) ?: continue
+                selected.putIfAbsent(parsed.identity, cookie)
+                if (selected.size == MAX_BACKUP_GATEWAY_COOKIES) return@onMain selected.values.toList()
+            }
+        }
+        selected.values.toList()
+    }
+
+    /** Install into a fresh profile without replacing any existing sign-in. */
+    fun restoreBackup(context: GatewayContext, cookies: List<String>): Boolean {
+        if (Looper.myLooper() == Looper.getMainLooper() || cookies.size !in 1..MAX_BACKUP_GATEWAY_COOKIES) {
+            return false
+        }
+        val now = System.currentTimeMillis()
+        val valid = cookies.mapNotNull { gatewayBackupCookie(it, context.origin.host, now) }
+            .distinctBy { it.identity }
+        if (valid.isEmpty()) return false
+
+        val settled = CountDownLatch(1)
+        val installed = AtomicBoolean(false)
+        val stagedRevision = onMain {
+            if (!supported() || enabled(context) || store().getBoolean("pending_${context.key}", false)) {
+                return@onMain null
+            }
+            val next = revision(context) + 1
+            fun current() = revision(context) == next && store().getBoolean("pending_${context.key}", false)
+            fun finish(accepted: Boolean) {
+                try {
+                    if (current() && accepted) {
+                        installed.set(runCatching { completeSignIn(context, next) }.getOrDefault(false))
+                    }
+                    if (!installed.get() && current()) runCatching { cancelSignIn(context, next) }
+                } finally {
+                    settled.countDown()
+                }
+            }
+            try {
+                beginSignIn(context)
+                val manager = protectedProfile(signInProfileName(context, next)).cookieManager
+                var pending = valid.size
+                var accepted = true
+                valid.forEach { cookie ->
+                    manager.setCookie(context.origin.toString(), cookie.setCookieValue) { success ->
+                        accepted = accepted && success
+                        if (--pending == 0) finish(accepted)
+                    }
+                }
+            } catch (_: Exception) {
+                finish(false)
+            }
+            next
+        } ?: return false
+        if (!runCatching { settled.await(10, TimeUnit.SECONDS) }.getOrDefault(false)) onMain {
+            if (revision(context) == stagedRevision && store().getBoolean("pending_${context.key}", false)) {
+                cancelSignIn(context, stagedRevision)
+            }
+        }
+        return installed.get()
+    }
+
     override fun resolve(context: GatewayContext, url: HttpUrl): GatewayCookies = onMain {
         if (context.allows(url) && store().getBoolean("pending_${context.key}", false)) {
             return@onMain GatewayCookies(true, true, revision = revision(context))
@@ -222,6 +307,63 @@ object GatewaySessions : GatewayCookieAccess {
         if (!ready.await(10, TimeUnit.SECONDS)) throw GatewaySessionUnavailable()
         return result.get().getOrThrow()
     }
+}
+
+private const val MAX_BACKUP_GATEWAY_COOKIES = 100
+
+internal class GatewayBackupCookie(val identity: String, val setCookieValue: String)
+private val backupCookieToken = Regex("[!#$%&'*+.^_`|~0-9a-zA-Z-]+")
+
+/** Narrow Chromium's attribute output to the matching account origin. Session,
+ * expired, parent-domain, partitioned, and unrecognized cookies stay behind. */
+internal fun gatewayBackupCookie(line: String, host: String, now: Long): GatewayBackupCookie? {
+    if (line.length !in 1..16384 || line.any { it !in ' '..'~' }) return null
+    val parts = line.split(';').map(String::trim)
+    val token = parts.first()
+    val separator = token.indexOf('=')
+    if (separator <= 0 || !backupCookieToken.matches(token.substring(0, separator))) return null
+    val attributes = linkedMapOf<String, String?>()
+    for (attribute in parts.drop(1)) {
+        val index = attribute.indexOf('=')
+        val name = (if (index >= 0) attribute.substring(0, index) else attribute)
+            .trim().lowercase(Locale.US)
+        val value = if (index >= 0) attribute.substring(index + 1).trim() else null
+        if (attributes.containsKey(name)) return null
+        when (name) {
+            "domain", "path", "expires" -> if (value.isNullOrEmpty()) return null
+            "samesite" -> if (value?.lowercase(Locale.US) !in setOf("strict", "lax", "none")) return null
+            "secure", "httponly" -> if (value != null) return null
+            else -> return null
+        }
+        attributes[name] = value
+    }
+    val domain = attributes["domain"]?.lowercase(Locale.US) ?: return null
+    if (domain != host && domain != ".$host") return null
+    val path = attributes["path"]?.takeIf { it.startsWith('/') } ?: return null
+    val expires = attributes["expires"] ?: return null
+    val format = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).apply {
+        isLenient = false
+        timeZone = TimeZone.getTimeZone("GMT")
+    }
+    val position = ParsePosition(0)
+    val expiration = format.parse(expires, position) ?: return null
+    if (position.index != expires.length || expiration.time <= now) return null
+
+    // Chromium writes the exact host without a dot for host-only cookies. A
+    // Domain attribute on replay would widen one to matching subdomains.
+    if (domain == host) attributes.remove("domain")
+    val value = buildString {
+        append(token)
+        attributes.forEach { (name, value) ->
+            append("; ")
+            append(name)
+            if (value != null) {
+                append('=')
+                append(value)
+            }
+        }
+    }
+    return GatewayBackupCookie("${token.substring(0, separator)}|$domain|$path", value)
 }
 
 /** Only run on first initialization: another Flutter engine must not cancel a live sign-in. */

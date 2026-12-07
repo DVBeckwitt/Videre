@@ -62,17 +62,7 @@ class _MusicSongRadio {
         _exhausted = false;
       }
     }
-    if (player._waitingForPlaylist && snapshot.playQueue.isNotEmpty) {
-      // onChange sees the successor before Cubit installs the new state.
-      // An explicit Play next can satisfy EOF while the page is still loading.
-      scheduleMicrotask(() {
-        if (_current &&
-            player._waitingForPlaylist &&
-            player._firstPlayableUpcomingId(player.state) != null) {
-          player._onQueuePageChanged(complete: complete, error: error);
-        }
-      });
-    }
+    player._wakePlaylistWait(snapshot, () => _current);
     if (snapshot.playQueue.length <= _lowWater) schedule();
   }
 
@@ -150,7 +140,7 @@ class _MusicSongRadio {
             if (_seen.add(video.videoId)) video,
         ];
         if (additions.isNotEmpty) {
-          player._appendRadioSongs(additions);
+          player._appendGeneratedMusic(additions);
           _radioIds.addAll(additions.map((video) => video.videoId));
           appended = true;
           break;

@@ -24,6 +24,7 @@ import 'package:clipious/subscription_management/models/subscription.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
+import 'package:clipious/videos/models/dearrow.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
@@ -50,7 +51,15 @@ class _FeedService extends Service {
   final metadataSeeds = <String>[];
   final relatedBySeed = <String, List<Video>>{};
   FutureOr<List<Video>> Function(String?)? discoveryResults;
+  FutureOr<DeArrow?> Function(String)? branding;
+  final brandedIds = <String>[];
   List<Subscription> follows = [];
+
+  @override
+  Future<DeArrow?> getDeArrow(String videoId) async {
+    brandedIds.add(videoId);
+    return branding?.call(videoId);
+  }
 
   @override
   Future<void> deleteFromUserHistory(String videoId) async {
@@ -380,6 +389,41 @@ void main() {
     final refreshed = refresh.onRefresh();
     await tester.pumpAndSettle();
     await refreshed;
+  }
+
+  for (final television in [false, true]) {
+    testWidgets(
+        'For You shows DeArrow as each preview finishes (TV: $television)',
+        (tester) async {
+      const publicVideo = Video(
+          videoId: 'public00001', title: 'Original title', isListed: true);
+      final branding = Completer<DeArrow>();
+      api.branding = (_) => branding.future;
+      await tester.runAsync(() async {
+        await settings.setDearrow(true);
+        await db.recordPlaybackHistory(
+            PlaybackHistoryOrigin.video,
+            HistoryVideoCache(
+                publicVideo.videoId, publicVideo.title!, 'Creator', '')
+              ..rememberPlaybackSource(publicVideo, profileId: db.profileId));
+      });
+      await show(tester, television: television);
+      expect(find.text('Original title'), findsOneWidget);
+      expect(api.brandedIds, [publicVideo.videoId]);
+
+      branding.complete(DeArrow(
+          titles: [DeArrowTitle(title: 'Community title')], thumbnails: []));
+      await tester.pumpAndSettle();
+      expect(find.text('Community title'), findsOneWidget);
+      expect(find.text('Original title'), findsNothing);
+
+      await tester.runAsync(() => settings.setDearrow(false));
+      await tester.pumpAndSettle();
+      expect(find.text('Original title'), findsOneWidget);
+      expect(find.text('Community title'), findsNothing);
+      expect(api.brandedIds, [publicVideo.videoId]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   testWidgets('offline Home offers only readable completed video downloads',

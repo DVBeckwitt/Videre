@@ -727,7 +727,11 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       final recommendations = RecommendationService.forProfile(
           session.database, session.app.profileId);
       final batch = await _rank(recommendations, songs);
-      if (current()) _batches[artist] = batch;
+      if (current() &&
+          (batch.songs.isNotEmpty ||
+              _batches[artist]?.songs.isNotEmpty != true)) {
+        _batches[artist] = batch;
+      }
     } catch (error) {
       if (current()) {
         _failures[artist] = error;

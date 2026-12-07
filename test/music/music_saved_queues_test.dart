@@ -199,6 +199,7 @@ void main() {
       (tester) async {
     player.queues.insert(0, unavailableQueue);
     await show(tester, const MusicLibraryPage());
+    await tap(tester, find.byKey(const ValueKey('music-library-more')));
     await tap(tester, find.byKey(const ValueKey('music-library-saved-queues')));
     expect(find.text('Save current queue'), findsNothing);
     await tap(tester, find.text('Missing source'));
@@ -213,6 +214,7 @@ void main() {
   testWidgets('leaving a profile closes its saved queues and open row menu',
       (tester) async {
     await show(tester, const MusicLibraryPage());
+    await tap(tester, find.byKey(const ValueKey('music-library-more')));
     await tap(tester, find.byKey(const ValueKey('music-library-saved-queues')));
     await tap(tester,
         find.byKey(const ValueKey(('music-saved-queue-actions', 'previous'))));

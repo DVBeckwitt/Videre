@@ -35,9 +35,8 @@ class VideoTabletInnerView extends StatelessWidget {
     var textTheme = Theme.of(context).textTheme;
     var cubit = context.read<VideoCubit>();
     var settings = context.read<SettingsCubit>();
-    String? currentlyPlayingVideoId = context
-        .select((PlayerCubit player) => player.state.currentlyPlaying?.videoId);
-    final bool restart = currentlyPlayingVideoId == video.videoId;
+    final restart = context.select((PlayerCubit player) =>
+        cubit.canRestartVideo(player.state.currentlyPlaying));
     var distractionFreeMode = settings.state.distractionFreeMode;
     return [
       ConditionalWrap(
@@ -70,8 +69,7 @@ class VideoTabletInnerView extends StatelessWidget {
                       PlayButton(
                         icon: restart ? Icons.refresh : null,
                         hasAudio: !(video.liveNow ?? false),
-                        onPressed:
-                            restart ? cubit.restartVideo : cubit.playVideo,
+                        onPressed: cubit.playOrRestartVideo,
                       ),
                       Positioned(
                           right: 5,

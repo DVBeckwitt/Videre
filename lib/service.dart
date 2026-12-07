@@ -120,8 +120,12 @@ const urlAddDeleteHistory = '/api/v1/auth/history/:id';
 class VideoLoadObserver {
   final bool Function() isCurrent;
   final void Function() onRetry;
+  final bool playbackOnly;
 
-  const VideoLoadObserver({required this.isCurrent, required this.onRetry});
+  const VideoLoadObserver(
+      {required this.isCurrent,
+      required this.onRetry,
+      this.playbackOnly = false});
 }
 
 enum _MetadataRetry { sameRoute, preferAlternate, none }
@@ -995,6 +999,7 @@ class Service {
     }
     final observer =
         serverOverride == null || catalogSong ? loadObserver : null;
+    final playbackOnly = observer?.playbackOnly == true;
     final originalDb = db;
     final profileId = originalDb.profileId;
     final interactivePlayback = activityRoute != null ||
@@ -1067,6 +1072,7 @@ class Service {
             onBackendRequest: onBackendRequest,
             loadObserver: observer,
             beforeRequest: beforeRequest,
+            playbackOnly: playbackOnly,
             metadataRetry: (playback?.retryIndex ?? 0) == 0
                 ? firstRetry
                 : _MetadataRetry.none);
@@ -1085,12 +1091,13 @@ class Service {
       }
     }
     if (!active()) throw StateError('The video load was cancelled.');
-    final processed = await _processVideo(
-        video.copyWith(
-            backendPlayback: playback,
-            playbackConnection: playback ?? connection,
-            playbackSourceId: Object()),
-        enrichResults: enrichResults);
+    final admitted = video.copyWith(
+        backendPlayback: playback,
+        playbackConnection: playback ?? connection,
+        playbackSourceId: Object());
+    final processed = playbackOnly
+        ? admitted
+        : await _processVideo(admitted, enrichResults: enrichResults);
     if (initialRequest != null &&
         !await _playbackRouteIsCurrent(initialRequest, originalDb)) {
       throw StateError(
@@ -1105,11 +1112,13 @@ class Service {
   /// saved server as its admission baseline. It never bypasses proxy/auth checks.
   Future<Video> getVideoForBackend(String videoId, BackendPlayback request,
           {void Function(BackendPlayback request)? onBackendRequest,
-          bool Function()? isCurrent}) =>
+          bool Function()? isCurrent,
+          bool playbackOnly = false}) =>
       _getVideoForBackend(videoId, request,
           enrichResults: true,
           onBackendRequest: onBackendRequest,
-          isCurrent: isCurrent);
+          isCurrent: isCurrent,
+          playbackOnly: playbackOnly);
 
   Future<Video> getMusicVideoForBackend(String videoId, BackendPlayback request,
           {void Function(BackendPlayback request)? onBackendRequest,
@@ -1122,7 +1131,8 @@ class Service {
   Future<Video> _getVideoForBackend(String videoId, BackendPlayback request,
       {required bool enrichResults,
       void Function(BackendPlayback request)? onBackendRequest,
-      bool Function()? isCurrent}) async {
+      bool Function()? isCurrent,
+      bool playbackOnly = false}) async {
     if (request.activityRoute?.reserveAttempt() == false) {
       throw const BackendPlaybackFailure();
     }
@@ -1144,6 +1154,7 @@ class Service {
             rejectPrivatePlaceholder: true,
             backendRequest: playback,
             onBackendRequest: onBackendRequest,
+            playbackOnly: playbackOnly,
             metadataRetry: playback.canRetry
                 ? _MetadataRetry.preferAlternate
                 : _MetadataRetry.sameRoute,
@@ -1161,12 +1172,13 @@ class Service {
         playback = next;
         continue;
       }
-      final processed = await _processVideo(
-          loaded.copyWith(
-              backendPlayback: playback,
-              playbackConnection: playback,
-              playbackSourceId: Object()),
-          enrichResults: enrichResults);
+      final admitted = loaded.copyWith(
+          backendPlayback: playback,
+          playbackConnection: playback,
+          playbackSourceId: Object());
+      final processed = playbackOnly
+          ? admitted
+          : await _processVideo(admitted, enrichResults: enrichResults);
       if (!active() ||
           !await _playbackRouteIsCurrent(playback, database) ||
           !active()) {
@@ -1221,12 +1233,20 @@ class Service {
     }
   }
 
+  // On instances that support field selection, keep the playback response
+  // small. Title and visibility still participate in source admission.
+  static const _playbackMetadataFields =
+      'videoId,title,isListed,paid,premium,isUpcoming,premiereTimestamp,liveNow,'
+      'lengthSeconds,dashUrl,hlsUrl,formatStreams,adaptiveFormats,captions,'
+      'storyboards';
+
   Future<Video> _getVideoMetadata(String videoId, Server server,
       {BackendPlayback? backendRequest,
       bool rejectPrivatePlaceholder = false,
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver,
       Future<void> Function()? beforeRequest,
+      bool playbackOnly = false,
       _MetadataRetry metadataRetry = _MetadataRetry.sameRoute}) async {
     final _VideoMetadata metadata;
     try {
@@ -1235,6 +1255,7 @@ class Service {
           onBackendRequest: onBackendRequest,
           loadObserver: loadObserver,
           beforeRequest: beforeRequest,
+          playbackOnly: playbackOnly,
           metadataRetry: metadataRetry);
     } on InvidiousServiceError catch (error) {
       if (backendRequest != null && error.statusCode == 429) {
@@ -1328,6 +1349,7 @@ class Service {
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver,
       Future<void> Function()? beforeRequest,
+      required bool playbackOnly,
       required _MetadataRetry metadataRetry}) async {
     final originalDb = db;
     final profileId = originalDb.profileId;
@@ -1335,13 +1357,15 @@ class Service {
     final proxy = NetworkProxy.instance.config;
     final sharedBackup = backendRequest?.isInstanceFallback == true &&
         server.profileId != profileId;
+    final query = playbackOnly ? {'fields': _playbackMetadataFields} : null;
     final request = sharedBackup
         ? await _buildRequest(urlGetVideo,
             pathParams: {':id': videoId},
+            query: query,
             migrateNerdVpnKey: false,
             serverOverride: server)
         : await buildRequest(urlGetVideo,
-            pathParams: {':id': videoId}, serverOverride: server);
+            pathParams: {':id': videoId}, query: query, serverOverride: server);
     Server? sharedPlaybackOwner;
     if (backendRequest != null) {
       final callerBeforeRequest = beforeRequest;
@@ -1620,6 +1644,8 @@ class Service {
       return null;
     }
     final original = playback;
+    final keepWatch =
+        video.musicMetadata == null && video.hasOnlinePlaybackDetails;
     try {
       while (active() && await _playbackRouteIsCurrent(playback!, database)) {
         if (!active()) return null;
@@ -1632,6 +1658,7 @@ class Service {
               rejectPrivatePlaceholder: true,
               backendRequest: next,
               onBackendRequest: onRetry,
+              playbackOnly: keepWatch,
               metadataRetry: next.canRetry
                   ? _MetadataRetry.preferAlternate
                   : _MetadataRetry.sameRoute,
@@ -1649,12 +1676,14 @@ class Service {
         if (!active() || !await _playbackRouteIsCurrent(next, database)) {
           return null;
         }
-        final processed = await _processVideo(
-            loaded.copyWith(
-                backendPlayback: next,
-                playbackConnection: next,
-                playbackSourceId: Object()),
-            enrichResults: video.musicMetadata == null);
+        final admitted = loaded.copyWith(
+            backendPlayback: next,
+            playbackConnection: next,
+            playbackSourceId: Object());
+        final processed = keepWatch
+            ? video.withPlaybackSourceFrom(admitted)
+            : await _processVideo(admitted,
+                enrichResults: video.musicMetadata == null);
         if (!active() ||
             !await _playbackRouteIsCurrent(next, database) ||
             !active()) {
@@ -1834,6 +1863,8 @@ class Service {
       loaded = await _getVideoMetadata(original.videoId, server,
           rejectPrivatePlaceholder: true,
           backendRequest: route,
+          playbackOnly: original.musicMetadata == null &&
+              original.hasOnlinePlaybackDetails,
           loadObserver: VideoLoadObserver(isCurrent: admitted, onRetry: () {}),
           metadataRetry: _MetadataRetry.none);
     } catch (error) {
@@ -1897,6 +1928,8 @@ class Service {
           loaded = await _getVideoMetadata(original.videoId, server,
               rejectPrivatePlaceholder: true,
               backendRequest: route,
+              playbackOnly: original.musicMetadata == null &&
+                  original.hasOnlinePlaybackDetails,
               loadObserver:
                   VideoLoadObserver(isCurrent: admitted, onRetry: () {}),
               metadataRetry: _MetadataRetry.none);
@@ -1936,15 +1969,19 @@ class Service {
       loaded.preservingMusicMetadataFrom(selection);
 
   Video _videoOnBackup(Video original, Video loaded, BackendPlayback route) {
+    final admitted = loaded.copyWith(
+        lengthSeconds: loaded.lengthSeconds ?? original.lengthSeconds,
+        backendPlayback: null,
+        playbackConnection: route,
+        playbackSourceId: Object());
+    if (original.musicMetadata == null && original.hasOnlinePlaybackDetails) {
+      return original.withPlaybackSourceFrom(admitted);
+    }
     return _preservePlaybackVisibility(
-        loaded.copyWith(
-            lengthSeconds: loaded.lengthSeconds ?? original.lengthSeconds,
+        admitted.copyWith(
             recommendedVideos: loaded.recommendedVideos
                 .map((video) => _bindAccountListing(video, route.server))
-                .toList(),
-            backendPlayback: null,
-            playbackConnection: route,
-            playbackSourceId: Object()),
+                .toList()),
         original);
   }
 
@@ -1979,6 +2016,8 @@ class Service {
       loaded = await _getVideoMetadata(video.videoId, connection.server,
           rejectPrivatePlaceholder: true,
           backendRequest: connection,
+          playbackOnly:
+              video.musicMetadata == null && video.hasOnlinePlaybackDetails,
           loadObserver: VideoLoadObserver(isCurrent: active, onRetry: () {}),
           metadataRetry: _MetadataRetry.none);
     } catch (error) {

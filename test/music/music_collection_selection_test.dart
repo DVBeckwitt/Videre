@@ -274,8 +274,6 @@ void main() {
       (tester) async {
     catalog.pending = Completer<MusicCollection>();
     await showPlaylists(tester);
-    await tester.tap(find.byTooltip('List view'));
-    await tester.pumpAndSettle();
     await tester.longPress(find.text(_album.title));
     await tester.pumpAndSettle();
 

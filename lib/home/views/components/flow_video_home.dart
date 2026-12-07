@@ -31,6 +31,7 @@ import '../../../videos/views/tv/components/video_item.dart';
 import '../../../videos/models/community_video_filter.dart';
 import '../../../videos/models/db/history_video_cache.dart';
 import '../../../videos/models/db/progress.dart';
+import '../../../videos/models/dearrow.dart';
 import '../../../videos/models/video.dart';
 import '../../../videos/services/watch_history.dart';
 import '../../../videos/views/components/community_browse.dart';
@@ -170,6 +171,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   final Map<String, Timer> _visibleDwell = {};
   final Set<String> _seenInViewport = {};
   final Map<String, Video> _impressionBatch = {};
+  final _deArrowPreviews =
+      <(String, bool), Future<({String? title, String? thumbnail})>>{};
   Timer? _impressionFlush;
   bool _impressionSurface = false;
   bool _discoveryVisible = false;
@@ -298,6 +301,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   Future<void> _refreshFeed() async {
     if (!_current || _online == false) return;
+    _deArrowPreviews.clear();
     final reconnect = _refreshOnReconnect;
     if (reconnect) {
       setState(() {
@@ -808,6 +812,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   void _resetConnection() {
     _clearImpressions();
+    _deArrowPreviews.clear();
     setState(() {
       _revision++;
       _offlineShelfVisible = false;
@@ -1405,25 +1410,83 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     );
   }
 
+  Widget _withDeArrow(Video video, Widget Function(Video) card) {
+    if (!video.canRoutePublicly || video.filtered || video.deArrowed) {
+      return card(video);
+    }
+    return BlocSelector<SettingsCubit, SettingsState, (bool, bool)>(
+      selector: (settings) => (settings.dearrow, settings.dearrowThumbnails),
+      builder: (context, options) {
+        final (enabled, thumbnails) = options;
+        final key = (video.videoId, thumbnails);
+        var lookup = enabled ? _deArrowPreviews[key] : null;
+        if (enabled &&
+            lookup == null &&
+            _discoveryVisible &&
+            _sessionCurrent &&
+            _online != false) {
+          // Enrich cards as they are built. Candidate loading, ranking and
+          // impression tracking continue to use the original metadata.
+          lookup = DeArrow.processVideos([video],
+                  owner: _owner, timeout: const Duration(seconds: 4))
+              .then((videos) {
+            final preview = videos.single;
+            return (
+              title: preview.title == video.title ? null : preview.title,
+              thumbnail: preview.deArrowThumbnailUrl,
+            );
+          });
+          _deArrowPreviews[key] = lookup;
+          if (_deArrowPreviews.length > 128) {
+            _deArrowPreviews.remove(_deArrowPreviews.keys.first);
+          }
+        }
+        return FutureBuilder(
+          future: lookup,
+          builder: (context, snapshot) {
+            if (!enabled || !_sessionCurrent) return card(video);
+            final cached = DeArrow.cachedMetadata(_owner, video.videoId);
+            final preview = snapshot.connectionState == ConnectionState.done
+                ? snapshot.data
+                : null;
+            final title = cached?.title ?? preview?.title;
+            final thumbnail =
+                thumbnails ? cached?.url ?? preview?.thumbnail : null;
+            return card(title == null && thumbnail == null
+                ? video
+                : video.copyWith(
+                    title: title ?? video.title,
+                    deArrowThumbnailUrl: thumbnail ?? video.deArrowThumbnailUrl,
+                  ));
+          },
+        );
+      },
+    );
+  }
+
   Widget _phoneCard(Video video) => _observeFeedCard(
       video,
-      VideoListItem(
-        key: ValueKey('flow-video-${video.videoId}'),
-        video: video,
-        layout: VideoCardLayout.flowFeed,
-        showCommunityLabels: true,
-        showVideoModalSheet: _available
-            ? (menuContext, video) => VideoModalSheet.showVideoModalSheet(
+      _withDeArrow(
+          video,
+          (display) => VideoListItem(
+                key: ValueKey('flow-video-${video.videoId}'),
+                video: display,
+                layout: VideoCardLayout.flowFeed,
+                showCommunityLabels: true,
+                showVideoModalSheet: (menuContext, _) =>
+                    VideoModalSheet.showVideoModalSheet(
                   menuContext,
-                  video,
-                  recommendationActions: (_) => VideoRecommendationActions(
-                    video: video,
-                    reason: _reasons[video.videoId] ?? '',
-                    onFeedback: (feedback) => _feedback(video, feedback),
-                  ),
-                )
-            : null,
-      ));
+                  display,
+                  recommendationActions: _available
+                      ? (_) => VideoRecommendationActions(
+                            video: video,
+                            reason: _reasons[video.videoId] ?? '',
+                            onFeedback: (feedback) =>
+                                _feedback(video, feedback),
+                          )
+                      : null,
+                ),
+              )));
 
   Widget _grid(List<Video> videos,
       {required int columns, required double width}) {
@@ -1455,11 +1518,13 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
                   Expanded(
-                    child: TvVideoItem(
-                      video: video,
-                      autoFocus: false,
-                      showCommunityLabels: true,
-                    ),
+                    child: _withDeArrow(
+                        video,
+                        (display) => TvVideoItem(
+                              video: display,
+                              autoFocus: false,
+                              showCommunityLabels: true,
+                            )),
                   ),
                   if (_available)
                     VideoRecommendationActions(

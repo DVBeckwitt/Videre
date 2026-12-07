@@ -1239,6 +1239,79 @@ void main() {
     }
   });
 
+  group('instance-provided DASH for Android public videos', () {
+    const origin = 'https://instance.example';
+    const dash = '$origin/api/manifest/dash/id/watchtest01';
+    const hls = '$origin/api/manifest/hls_playlist/id/watchtest01';
+    const mpd = '<MPD type="static" mediaPresentationDuration="PT60S">'
+        '<Period><AdaptationSet mimeType="audio/mp4">'
+        '<Representation id="server-audio" bandwidth="128000">'
+        '<BaseURL>/instance-selected-audio.m4a</BaseURL>'
+        '</Representation></AdaptationSet></Period></MPD>';
+    late List<Uri> requests;
+
+    setUp(() async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      await settings.setUseDash(true);
+      requests = [];
+    });
+
+    Future<_VideoPlayer> open({
+      bool live = false,
+      bool upcoming = false,
+      bool listed = true,
+      int manifestStatus = 200,
+    }) async {
+      service.httpClient.close();
+      service = Service(httpClient: MockClient((request) async {
+        requests.add(request.url);
+        return http.Response(manifestStatus == 200 ? mpd : '', manifestStatus,
+            request: request);
+      }));
+      final entry = _video('watchtest01', heights: [360]).copyWith(
+        dashUrl: dash,
+        hlsUrl: hls,
+        isListed: listed,
+        isUpcoming: upcoming,
+        liveNow: live,
+      );
+      final cubit = await createWatch(entry);
+      await cubit.playVideo(false);
+      await _flush();
+      return cubit;
+    }
+
+    test('tries the instance MPD and preserves its advertised audio', () async {
+      final cubit = await open();
+      expect(requests, [Uri.parse('$dash?local=true')]);
+      expect(sources, ['$dash?local=true']);
+      expect(cubit.videoController!.betterPlayerDataSource!.inlineDashManifest,
+          mpd);
+    });
+
+    test('a missing DASH manifest falls through to HLS then progressive',
+        () async {
+      failedSources.add('$hls?local=true');
+      await open(manifestStatus: 404);
+      expect(requests, [Uri.parse('$dash?local=true')]);
+      expect(sources, ['$hls?local=true', '$origin/watchtest01-360.mp4']);
+    });
+
+    for (final kind in ['live', 'upcoming', 'unlisted', 'DASH disabled']) {
+      test('retains HLS priority for $kind', () async {
+        if (kind == 'DASH disabled') await settings.setUseDash(false);
+        await open(
+          live: kind == 'live',
+          upcoming: kind == 'upcoming',
+          listed: kind != 'unlisted',
+        );
+        expect(sources, ['$hls?local=true']);
+        expect(requests, isEmpty);
+      });
+    }
+  });
+
   test('DASH startup and progressive fallback both honor remembered quality',
       () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
@@ -1510,7 +1583,9 @@ void main() {
           {bool grant = true,
           String? requested = '1',
           bool live = false,
-          bool progressive = false}) async {
+          bool progressive = false,
+          bool normalStart = false,
+          String manifestTarget = signedManifest}) async {
         mockMediaCompanionTransport();
         final selector = BackendSelector('PREFS',
             const [BackendOption('0', 'First'), BackendOption('1', 'Second')],
@@ -1531,15 +1606,16 @@ void main() {
           manifestRequests.add(request.url);
           if (requested != null) {
             expect(Uri.decodeComponent(request.headers['cookie']!),
-                contains('"current_companion":1'));
+                contains('"current_companion":${normalStart ? 0 : 1}'));
           }
           return http.Response('', 302,
-              request: request, headers: {'location': signedManifest});
+              request: request, headers: {'location': manifestTarget});
         }));
 
         final entry = Video(
             videoId: 'startup',
             lengthSeconds: 60,
+            isListed: true,
             liveNow: live,
             dashUrl: '$origin$dashPath',
             formatStreams: progressive
@@ -1547,12 +1623,43 @@ void main() {
                     .formatStreams
                 : [],
             adaptiveFormats: formats,
-            backendPlayback: BackendPlayback.manual(saved, requested));
+            backendPlayback: normalStart
+                ? BackendPlayback(saved)
+                : BackendPlayback.manual(saved, requested));
         final video = await createWatch(entry);
         await video.playVideo(false);
         await _flush();
         return video;
       }
+
+      test('uses the published DASH before the chosen tracks on normal start',
+          () async {
+        failedSources.add(signedManifest);
+        final video = await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140'),
+        ], normalStart: true);
+
+        expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
+        expect(sources, [signedManifest, '$origin$dashQuery']);
+        expect(nativeSources.first['headers'], isEmpty);
+        expect(
+            video.videoController!.betterPlayerDataSource!.inlineDashManifest,
+            contains(audio.replaceAll('&', '&amp;')));
+      });
+
+      test('an unapproved published DASH uses the admitted fallback only once',
+          () async {
+        failedSources.add('$origin$dashQuery');
+        await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140'),
+        ], normalStart: true, manifestTarget: '$unapproved/manifest.mpd');
+
+        expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
+        expect(sources, ['$origin$dashQuery']);
+        expect(player.state.mediaEvent.state, MediaState.error);
+      });
 
       test('mounts admitted signed tracks without requesting the generic DASH',
           () async {

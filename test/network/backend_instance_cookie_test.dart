@@ -315,8 +315,32 @@ void main() {
           .toList();
       expect(metadataRequests.map((request) => request.url.origin),
           everyElement(fixture.origin));
+      final retryQuery = Map.of(metadataRequests.last.url.queryParameters);
       expect(
-          metadataRequests.map((request) => request.url.queryParameters),
+          retryQuery.remove('fields')?.split(','),
+          unorderedEquals([
+            'videoId',
+            'title',
+            'isListed',
+            'paid',
+            'premium',
+            'isUpcoming',
+            'premiereTimestamp',
+            'liveNow',
+            'lengthSeconds',
+            'dashUrl',
+            'hlsUrl',
+            'formatStreams',
+            'adaptiveFormats',
+            'captions',
+            'storyboards',
+          ]));
+      expect(
+          [
+            for (final request in metadataRequests.take(2))
+              request.url.queryParameters,
+            retryQuery,
+          ],
           fixture.name == 'ChocolateMoo'
               ? [
                   {'local': 'true', 'companion': '3'},

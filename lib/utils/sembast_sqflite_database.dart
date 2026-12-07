@@ -43,7 +43,9 @@ import '../playlists/models/playlist_reference.dart';
 import '../playlists/models/saved_playlist.dart';
 import '../recommendations/subscription_revision.dart';
 import '../videos/models/watch_video_selection.dart';
+import '../videos/services/watch_history.dart' show WatchStatus;
 import 'backup.dart';
+import 'full_backup.dart';
 
 const maxLogs = 1000;
 const singleId = 1;
@@ -70,6 +72,7 @@ class SembastSqfDb extends IDbClient {
     skipSslVerificationSettingName,
     'download-folder',
     forceTvUiSettingName,
+    musicLibraryGridViewSettingName,
   };
 
   // Default keeps the original stores. Migrating never duplicates or removes
@@ -1219,6 +1222,416 @@ class SembastSqfDb extends IDbClient {
             .toJson());
   }
 
+  static const _fullBackupStores = [
+    'settings',
+    'serviers',
+    'homeLayout',
+    'searchHistory',
+    'videoFilters',
+    'historyVideoCache',
+    'videoPlaybackHistory',
+    'musicPlaybackHistory',
+    _musicListeningEvents,
+    'progress',
+    'offline_subscriptions',
+    _subscriptionGroups,
+    _authoredMusicLyrics,
+    'watchState',
+  ];
+  static const _fullBackupDeviceSettings = {musicLibraryGridViewSettingName};
+  static const _nonportableProfileSettings = {
+    playbackSessionSetting,
+    suspendedMusicSessionSetting,
+    'podcast-downloads-v1',
+    'downloads-paused',
+  };
+  static final _backupProfileId = RegExp(r'^[A-Za-z0-9_-]{1,128}$');
+  static final _backupHeaderName = RegExp(r"^[!#$%&'*+.^_`|~0-9A-Za-z-]+$");
+  static final _backupHeaderControl = RegExp(r'[\x00-\x1f\x7f]');
+  static const _instanceChoicePrefix = '@profile:';
+
+  static StoreRef<Object, Map<String, Object?>> _fullBackupStore(
+      String profile, String name) {
+    final store = name == 'watchState'
+        ? 'watchState:$profile'
+        : _profileStoreName(name, profile);
+    return name == 'homeLayout'
+        ? intMapStoreFactory.store(store)
+        : stringMapStoreFactory.store(store);
+  }
+
+  bool _fullBackupProfileSetting(String name) =>
+      !_deviceSettings.contains(name) &&
+      !_nonportableProfileSettings.contains(name);
+
+  Future<FullBackup> exportFullBackup() async {
+    if (_fixedProfileId != null) {
+      throw StateError('Open a full backup from the active profile selector.');
+    }
+    await _initializeProfiles();
+    return db.transaction((txn) async {
+      final profiles = await _profilesStore.find(txn);
+      final active = await _profileStateStore.record('active').get(txn);
+      final snapshots = <Map<String, Object?>>[];
+      for (final profile in profiles) {
+        final stores = <String, Object?>{};
+        for (final name in _fullBackupStores) {
+          final rows = await _fullBackupStore(profile.key, name).find(txn);
+          stores[name] = [
+            for (final row in rows)
+              if (name != 'settings' ||
+                  _fullBackupProfileSetting(row.key as String))
+                {'key': row.key, 'value': row.value},
+          ];
+        }
+        snapshots.add({...profile.value, 'stores': stores});
+      }
+      return FullBackup.fromPayload({
+        'activeProfileId': active?['id'],
+        'profiles': snapshots,
+        'deviceSettings': [
+          for (final row in await _globalSettingsStore.find(txn))
+            if (_fullBackupDeviceSettings.contains(row.key))
+              {'key': row.key, 'value': row.value},
+        ],
+      });
+    });
+  }
+
+  Future<FullBackupRestoreResult> restoreFullBackup(FullBackup backup) async {
+    if (_fixedProfileId != null) {
+      throw StateError('Open a full backup from the active profile selector.');
+    }
+    final rawProfiles = backup.payload['profiles'];
+    if (rawProfiles is! List ||
+        rawProfiles.isEmpty ||
+        rawProfiles.length > 1000) {
+      throw const FormatException('Invalid full backup profiles.');
+    }
+    final profiles = <String, (String, Map<String, Object?>)>{};
+    for (final profile in rawProfiles) {
+      if (profile
+          case {
+            'id': final String id,
+            'name': final String name,
+            'stores': final Map<String, Object?> stores,
+          }
+          when _backupProfileId.hasMatch(id) &&
+              !_unknownFullBackupStore(stores) &&
+              !profiles.containsKey(id)) {
+        profiles[id] = (_profileName(name), stores);
+      } else {
+        throw const FormatException('Invalid full backup profile.');
+      }
+    }
+    if (!profiles.containsKey(backup.activeProfileId)) {
+      throw const FormatException('Invalid full backup selection.');
+    }
+    await _initializeProfiles();
+    final profileIds = await db.transaction((txn) async {
+      final occupied = {
+        for (final row in await _profilesStore.find(txn)) row.key,
+        ...profiles.keys,
+      };
+      final ids = <String, String>{};
+      for (final id in profiles.keys) {
+        if (!await _profilesStore.record(id).exists(txn)) {
+          ids[id] = id;
+          continue;
+        }
+        String replacement;
+        do {
+          replacement = const Uuid().v4();
+        } while (!occupied.add(replacement));
+        ids[id] = replacement;
+      }
+      for (final entry in profiles.entries) {
+        final (name, stores) = entry.value;
+        final id = ids[entry.key]!;
+        await _profilesStore
+            .record(id)
+            .put(txn, PersonProfile(id: id, name: name).toJson());
+        final settings = _fullBackupStore(id, 'settings');
+        for (final store in stores.entries) {
+          final rows = _fullBackupRows(store.value,
+              integerKey: store.key == 'homeLayout');
+          final target = _fullBackupStore(id, store.key);
+          var selected = false;
+          var latestWatchRevision = 0;
+          for (final (key, value) in rows) {
+            if (store.key == 'settings') {
+              final setting = _readFullBackupSetting(key, value);
+              if (!_fullBackupProfileSetting(setting.name)) continue;
+              final rebound = _rebindFullBackupReference(setting.name, ids);
+              await settings.record(rebound).put(
+                  txn,
+                  SettingsValue(
+                          rebound, _rebindFullBackupSetting(setting.value, ids))
+                      .toJson());
+            } else if (store.key == 'serviers') {
+              final account = _readFullBackupAccount(key, value, entry.key);
+              if (account.inUse && selected) {
+                throw const FormatException(
+                    'A backup profile has multiple selected instances.');
+              }
+              selected = selected || account.inUse;
+              // An imported profile has no native media-companion grants.
+              await target.record(key).put(
+                  txn,
+                  account.copyWith(
+                      profileId: id, mediaCompanionOrigins: []).toJson());
+            } else {
+              final rebound =
+                  _rebindFullBackupValue(value, ids) as Map<String, Object?>;
+              _validateFullBackupRecord(store.key, key, rebound);
+              await target.record(key).put(txn, rebound);
+              if (rebound['revision'] case final int revision
+                  when store.key == 'watchState') {
+                latestWatchRevision = max(latestWatchRevision, revision);
+              }
+            }
+          }
+          if (latestWatchRevision > 0) {
+            await stringMapStoreFactory
+                .store('watchSync:$id')
+                .record('playback-revision')
+                .put(txn, {'value': latestWatchRevision});
+          }
+        }
+        await settings.record(restoredLibrarySettingName).put(
+            txn, SettingsValue(restoredLibrarySettingName, 'true').toJson());
+      }
+      for (final (key, value)
+          in _fullBackupRows(backup.payload['deviceSettings'] ?? const [])) {
+        final setting = _readFullBackupSetting(key, value);
+        if (!_fullBackupDeviceSettings.contains(setting.name)) continue;
+        if (setting.value != 'true' && setting.value != 'false') {
+          throw const FormatException('Invalid full backup device preference.');
+        }
+        final record = _globalSettingsStore.record(setting.name);
+        if (!await record.exists(txn)) {
+          await record.put(txn, setting.toJson());
+        }
+      }
+      return ids;
+    });
+    return (
+      activeProfileId: profileIds[backup.activeProfileId]!,
+      profileIds: Map<String, String>.unmodifiable(profileIds),
+    );
+  }
+
+  static bool _unknownFullBackupStore(Map<String, Object?> stores) =>
+      stores.keys.any((key) => !_fullBackupStores.contains(key));
+
+  static List<(Object, Map<String, Object?>)> _fullBackupRows(Object? input,
+      {bool integerKey = false}) {
+    if (input is! List || input.length > 50000) {
+      throw const FormatException('Invalid full backup entries.');
+    }
+    final entries = <(Object, Map<String, Object?>)>[];
+    final seen = <Object>{};
+    for (final row in input) {
+      if (row
+          case {
+            'key': final Object key,
+            'value': final Map<String, Object?> value
+          }
+          when (integerKey
+                  ? key is int && key == singleId
+                  : key is String && key.isNotEmpty && key.length <= 16384) &&
+              seen.add(key)) {
+        entries.add((key, value));
+      } else {
+        throw const FormatException('Invalid full backup entry.');
+      }
+    }
+    return entries;
+  }
+
+  static SettingsValue _readFullBackupSetting(
+      Object key, Map<String, Object?> value) {
+    final name = value['name'];
+    final stored = value['value'];
+    if (name is! String || name != key || stored is! String) {
+      throw const FormatException('Invalid full backup setting.');
+    }
+    final setting = SettingsValue(name, stored);
+    // These preferences are read with strict numeric parsers by startup UI.
+    const numericPreferences = {
+      playerRepeat,
+      searchHistoryLimitSettingName,
+      skipStepSettingName,
+      subtitleSizeSettingName,
+    };
+    if (numericPreferences.contains(name) &&
+            !UserBackup.validSetting(setting) ||
+        name == backgroundCheckFrequency && ((int.tryParse(stored) ?? 0) < 1)) {
+      throw const FormatException('Invalid full backup preference value.');
+    }
+    return setting;
+  }
+
+  static void _validateFullBackupRecord(
+      String store, Object key, Map<String, Object?> value) {
+    try {
+      if (store == 'homeLayout') {
+        HomeLayout.fromJson(value);
+        return;
+      }
+      final storedKey = switch (store) {
+        'videoFilters' => VideoFilter.fromJson(value).uuid,
+        'historyVideoCache' ||
+        'videoPlaybackHistory' ||
+        'musicPlaybackHistory' =>
+          HistoryVideoCache.fromJson(value).videoId,
+        _musicListeningEvents => MusicListeningEvent.fromJson(value).id,
+        'progress' => Progress.fromJson(value).videoId,
+        'offline_subscriptions' =>
+          OfflineSubscription.fromJson(value).channelId,
+        _subscriptionGroups =>
+          SubscriptionGroup.fromJson(key as String, value).id,
+        'watchState' => WatchStatus.fromJson(value).revision >= 0 &&
+                (value['revision'] == null ||
+                    value['revision'] is int &&
+                        (value['revision'] as int) <= 1000000000000000)
+            ? key
+            : null,
+        'searchHistory' => SearchHistoryItem.fromJson(value).search,
+        _ => key,
+      };
+      if (storedKey == key) return;
+    } catch (_) {
+      // Decoder errors can contain portions of the imported data.
+    }
+    throw const FormatException('Invalid full backup library record.');
+  }
+
+  static Server _readFullBackupAccount(
+      Object key, Map<String, Object?> value, String originalOwner) {
+    late final Server account;
+    try {
+      account = Server.fromJson(value);
+    } catch (_) {
+      throw const FormatException('Invalid full backup instance.');
+    }
+    final uri = Uri.tryParse(account.url);
+    if (account.profileId != originalOwner ||
+        account.accountId != key ||
+        account.url.length > 4096 ||
+        uri == null ||
+        (uri.scheme != 'https' && uri.scheme != 'http') ||
+        uri.host.isEmpty ||
+        uri.userInfo.isNotEmpty ||
+        uri.hasFragment ||
+        !_validBackupCookieOrToken(account.authToken) ||
+        !_validBackupCookieOrToken(account.sidCookie) ||
+        account.customHeaders.length > 64 ||
+        account.customHeaders.entries.any((header) =>
+            header.key.length > 128 ||
+            !_backupHeaderName.hasMatch(header.key) ||
+            !_validBackupCookieOrToken(header.value))) {
+      throw const FormatException('Invalid full backup instance.');
+    }
+    return account;
+  }
+
+  static bool _validBackupCookieOrToken(String? value) =>
+      value == null ||
+      (value.length <= 16384 && !_backupHeaderControl.hasMatch(value));
+
+  static String _rebindFullBackupSetting(
+      String value, Map<String, String> profiles) {
+    if (value.startsWith('{') || value.startsWith('[')) {
+      try {
+        final decoded = jsonDecode(value);
+        return jsonEncode(_rebindFullBackupValue(decoded, profiles));
+      } on FormatException {
+        // Some settings are free-form text, including text that starts with
+        // a bracket rather than a serialized value.
+      }
+    }
+    return _rebindFullBackupReference(value, profiles);
+  }
+
+  static Object? _rebindFullBackupValue(
+          Object? value, Map<String, String> profiles) =>
+      switch (value) {
+        Map<String, Object?> map => {
+            for (final field in map.entries)
+              _rebindFullBackupReference(field.key, profiles):
+                  _rebindFullBackupField(field.key, field.value, profiles),
+          },
+        List items => [
+            for (final item in items) _rebindFullBackupValue(item, profiles)
+          ],
+        String text => _rebindFullBackupReference(text, profiles),
+        _ => value,
+      };
+
+  static Object? _rebindFullBackupField(
+      String key, Object? value, Map<String, String> profiles) {
+    if ((key == 'profileId' || key == 'ownerProfileId') && value is String) {
+      return profiles[value] ?? 'unrestored:$value';
+    }
+    if (value
+        case [final String profile, final String account, final String endpoint]
+        when (key == 'watchSource' || key == 'source' || key == 'account') &&
+            WatchVideoAccount.tryParse(value) != null) {
+      return [profiles[profile] ?? 'unrestored:$profile', account, endpoint];
+    }
+    return _rebindFullBackupValue(value, profiles);
+  }
+
+  static String _rebindFullBackupReference(
+      String value, Map<String, String> profiles) {
+    if (value.startsWith(_instanceChoicePrefix) && value.length <= 16384) {
+      try {
+        final pair = jsonDecode(utf8.decode(
+            base64Url.decode(value.substring(_instanceChoicePrefix.length))));
+        if (pair case [final String profile, final String account]) {
+          final owner = profiles[profile];
+          if (owner == null) return '';
+          return '$_instanceChoicePrefix${base64Url.encode(utf8.encode(jsonEncode([
+                owner,
+                account
+              ])))}';
+        }
+      } on FormatException {
+        return value;
+      }
+    }
+    const sortPrefix = 'music-collection-playlist-order:';
+    final prefix = value.startsWith(sortPrefix) ? sortPrefix : '';
+    final reference = value.substring(prefix.length);
+    if (reference.startsWith('["') && reference.length <= 16384) {
+      try {
+        final decoded = jsonDecode(reference);
+        if (decoded
+            case [
+              final String kind,
+              final String profile,
+              final String playlist,
+              final String? account,
+              final String? origin,
+            ]
+            when PlaylistSourceKind.values
+                .any((source) => source.name == kind)) {
+          return '$prefix${jsonEncode([
+                kind,
+                profiles[profile] ?? '',
+                playlist,
+                account,
+                origin,
+              ])}';
+        }
+      } on FormatException {
+        return value;
+      }
+    }
+    return value;
+  }
+
   @override
   Future<UserBackup> exportBackup() async {
     if (_fixedProfileId == null) return forProfile(profileId).exportBackup();
@@ -1449,6 +1862,9 @@ class SembastSqfDb extends IDbClient {
           await _resetPlaylistProgress(txn);
         }
       }
+      await settingsStore
+          .record(restoredLibrarySettingName)
+          .put(txn, SettingsValue(restoredLibrarySettingName, 'true').toJson());
     }
 
     if (backup.subscriptionsOnly) {

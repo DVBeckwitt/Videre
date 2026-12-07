@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 
+import '../settings/models/db/server.dart';
 import 'gateway_context.dart';
 
 class GatewayAuthenticationRequired implements Exception {
@@ -45,6 +46,48 @@ class GatewaySessionBridge {
 
   GatewaySessionBridge(
       {this.channel = const MethodChannel('videre/gateway_sessions')});
+
+  GatewayRequestContext? _backupContext(Server server) {
+    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return null;
+    return GatewayRequestContext.forAccount(
+        server.profileId, server.accountId, server.url);
+  }
+
+  /// For the password-encrypted backup only. The account's native store
+  /// remains authoritative and no cookies are read from external browsers.
+  Future<Map<String, Object?>> exportBackup(Server server) async {
+    final context = _backupContext(server);
+    if (context == null) return const {};
+    final data =
+        await channel.invokeMapMethod<String, Object?>('exportBackup', {
+      'context': context.encoded,
+      'serverUrl': server.url,
+    });
+    return data ?? const {};
+  }
+
+  Future<bool> restoreBackup(
+      Server server, Map<String, Object?> session) async {
+    if (session.isEmpty) return true;
+    final context = _backupContext(server);
+    if (context == null) return false;
+    try {
+      return await channel.invokeMethod<bool>('restoreBackup', {
+            'context': context.encoded,
+            if (session.containsKey('gatewayCookies'))
+              'gatewayCookies': session['gatewayCookies'],
+            if (session.containsKey('nerdVpnKey'))
+              'nerdVpnKey': session['nerdVpnKey'],
+            if (session.containsKey('nerdVpnToken'))
+              'nerdVpnToken': session['nerdVpnToken'],
+          }) ==
+          true;
+    } on PlatformException {
+      return false;
+    } on MissingPluginException {
+      return false;
+    }
+  }
 
   Future<GatewayResolvedSession> resolve(String encodedContext, Uri url) async {
     final context = GatewayRequestContext.tryParse(encodedContext);

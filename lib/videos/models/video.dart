@@ -385,6 +385,40 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
           );
   }
 
+  bool get hasOnlinePlaybackDetails =>
+      !downloadPlaybackOnly &&
+      (playbackSourceId != null &&
+              (playbackConnection != null || backendPlayback != null) ||
+          formatStreams != null ||
+          adaptiveFormats != null);
+
+  /// The player already has the Watch presentation for this recording.
+  /// Install the fresh source while retaining its loaded presentation.
+  Video withPlaybackSourceFrom(Video source) {
+    if (source.videoId != videoId) return source;
+    return copyWith(
+      title: title?.isNotEmpty == true ? title : source.title ?? title,
+      formatStreams: source.formatStreams,
+      adaptiveFormats: source.adaptiveFormats,
+      dashUrl: source.dashUrl,
+      hlsUrl: source.hlsUrl,
+      captions: source.captions,
+      storyboards: source.storyboards,
+      lengthSeconds: source.lengthSeconds ?? lengthSeconds,
+      liveNow: source.liveNow ?? liveNow,
+      isUpcoming: source.isUpcoming ?? isUpcoming,
+      premiereTimestamp: source.premiereTimestamp ?? premiereTimestamp,
+      paid: paid == true ? true : source.paid,
+      premium: premium == true ? true : source.premium,
+      isListed: isListed == false ? false : source.isListed ?? isListed,
+      backendPlayback: source.backendPlayback,
+      playbackConnection: source.playbackConnection,
+      playbackSourceId: source.playbackSourceId,
+      downloadPlaybackOnly: source.downloadPlaybackOnly,
+      watchSource: watchSource ?? source.watchSource,
+    );
+  }
+
   /// Playback responses describe the upload; retain its queue occurrence and
   /// the song's catalog identity and known visibility when fetching streams.
   Video preservingMusicMetadataFrom(Video source) {

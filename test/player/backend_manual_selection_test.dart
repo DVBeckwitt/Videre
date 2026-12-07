@@ -21,6 +21,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
@@ -34,10 +35,12 @@ import '../test_settings_cubit.dart';
 
 class _ManualService extends Service {
   final requested = <BackendPlayback>[];
+  final playbackOnlyRequests = <bool>[];
   int metadataCalls = 0;
   final started = Completer<void>();
   Completer<void>? hold;
   Object? failure;
+  Video? response;
 
   @override
   Future<Video> getVideo(String videoId,
@@ -45,24 +48,29 @@ class _ManualService extends Service {
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver}) async {
     metadataCalls++;
+    playbackOnlyRequests.add(loadObserver?.playbackOnly == true);
     final request = BackendPlayback(await db.getCurrentlySelectedServer());
     onBackendRequest?.call(request);
     if (!started.isCompleted) started.complete();
     if (hold != null) await hold!.future;
     if (failure != null) throw failure!;
-    return _loaded(videoId, request);
+    return response?.copyWith(backendPlayback: request) ??
+        _loaded(videoId, request);
   }
 
   @override
   Future<Video> getVideoForBackend(String videoId, BackendPlayback request,
       {void Function(BackendPlayback request)? onBackendRequest,
-      bool Function()? isCurrent}) async {
+      bool Function()? isCurrent,
+      bool playbackOnly = false}) async {
     requested.add(request);
+    playbackOnlyRequests.add(playbackOnly);
     onBackendRequest?.call(request);
     if (!started.isCompleted) started.complete();
     if (hold != null) await hold!.future;
     if (failure != null) throw failure!;
-    return _loaded(videoId, request);
+    return response?.copyWith(backendPlayback: request) ??
+        _loaded(videoId, request);
   }
 
   @override
@@ -336,6 +344,60 @@ void main() {
     expect(player.state.position, const Duration(seconds: 42));
     expect(player.state.speed, 1.5);
     expect(player.shouldStartPlayback, isTrue);
+  });
+
+  test('Retry keeps Watch details across a failed refresh and success',
+      () async {
+    const originalRelated = Video(videoId: 'first', title: 'First related');
+    const newRelated = Video(videoId: 'different', title: 'Different related');
+    final current = player.state.currentlyPlaying!.copyWith(
+      title: 'Visible title',
+      description: 'Visible description',
+      recommendedVideos: [originalRelated],
+      playbackSourceId: Object(),
+    );
+    player.seed(player.state.copyWith(currentlyPlaying: current));
+    manualService.failure = StateError('Metadata unavailable');
+
+    await player.retryCurrentVideo();
+
+    expect(player.state.mediaEvent.state, MediaState.error);
+    expect(player.state.currentlyPlaying!.recommendedVideos, [originalRelated]);
+    manualService.failure = null;
+    final signedStream = FormatStream('https://instance.example/latest.mp4',
+        '18', 'video/mp4', 'medium', null, null, null, null, null);
+    manualService.response = _loaded('video', initial).copyWith(
+      title: 'Unprocessed title',
+      formatStreams: [signedStream],
+      recommendedVideos: [newRelated],
+      playbackSourceId: Object(),
+    );
+
+    await player.retryCurrentVideo();
+
+    expect(manualService.playbackOnlyRequests, [true, true]);
+    final updated = player.state.currentlyPlaying!;
+    expect(updated.title, current.title);
+    expect(updated.description, current.description);
+    expect(updated.recommendedVideos, [originalRelated]);
+    expect(updated.playbackSourceId, manualService.response!.playbackSourceId);
+    final command = player.state.mediaCommand!.value as SwitchVideoValue;
+    expect(command.video.formatStreams, [signedStream]);
+  });
+
+  test('Retry can fill in Watch details after an initial metadata failure',
+      () async {
+    const pending = Video(videoId: 'video', queueEntryId: 'entry-1');
+    const related = Video(videoId: 'related', title: 'Related result');
+    player.seed(player.state.copyWith(
+        videos: [pending], currentlyPlaying: pending, requestedBackend: null));
+    manualService.response =
+        _loaded('video', initial).copyWith(recommendedVideos: [related]);
+
+    await player.retryCurrentVideo();
+
+    expect(manualService.playbackOnlyRequests, [false]);
+    expect(player.state.currentlyPlaying!.recommendedVideos, [related]);
   });
 
   for (final withNext in [false, true]) {

@@ -2447,7 +2447,7 @@ void main() {
     });
   }
 
-  test('genre search inspects at most four recordings on the selected instance',
+  test('genre search stops after four inspections when enough songs verify',
       () async {
     respond = (request) async {
       expect(request.url.origin, 'https://invidious.example');
@@ -2471,6 +2471,114 @@ void main() {
     expect(requests.map((request) => request.url.path), [
       '/api/v1/search',
       for (var index = 0; index < 4; index++)
+        '/api/v1/videos/${_discoveryId(index)}',
+    ]);
+  });
+
+  for (final isGenre in [false, true]) {
+    test('${isGenre ? 'genre' : 'discovery'} looks past a nonmusic first batch',
+        () async {
+      final initialLimit = isGenre ? 4 : 8;
+      final songIndex = initialLimit + 1;
+      respond = (request) async {
+        expect(request.url.origin, 'https://invidious.example');
+        if (request.url.path == '/api/v1/search') {
+          return _json([
+            for (var index = 0; index < initialLimit + 6; index++)
+              _discoveryVideo(index),
+          ], request);
+        }
+        final index =
+            int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+        return _json(
+            _discoveryVideo(index,
+                genre: index == songIndex ? 'Music' : 'Entertainment'),
+            request);
+      };
+
+      final songs = isGenre
+          ? await catalog.getGenreSongs('jazz')
+          : await catalog.getDiscoverySongs();
+      expect(songs.map((song) => song.videoId), [_discoveryId(songIndex)]);
+      expect(requests.map((request) => request.url.path), [
+        '/api/v1/search',
+        for (var index = 0; index < initialLimit + 4; index++)
+          '/api/v1/videos/${_discoveryId(index)}',
+      ]);
+    });
+  }
+
+  test('discovery supplements a single verified song from the first eight',
+      () async {
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([
+          for (var index = 0; index < 12; index++) _discoveryVideo(index),
+        ], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      return _json(
+          _discoveryVideo(index,
+              genre: index == 7 || index == 8 ? 'Music' : 'Entertainment'),
+          request);
+    };
+
+    final songs = await catalog.getDiscoverySongs();
+    expect(
+        songs.map((song) => song.videoId), [_discoveryId(7), _discoveryId(8)]);
+    expect(requests.where((request) => request.url.path == '/api/v1/search'),
+        hasLength(1));
+  });
+
+  test('an unsuccessful detail request keeps the original genre budget',
+      () async {
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([
+          for (var index = 0; index < 8; index++) _discoveryVideo(index),
+        ], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      if (index == 1) {
+        return http.Response('Unavailable', 503, request: request);
+      }
+      return _json(_discoveryVideo(index, genre: 'Entertainment'), request);
+    };
+
+    await expectLater(catalog.getGenreSongs('jazz'),
+        throwsA(isA<MusicCatalogConnectionFailure>()));
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/search',
+      for (var index = 0; index < 4; index++)
+        '/api/v1/videos/${_discoveryId(index)}',
+    ]);
+  });
+
+  test('a failed supplemental batch preserves tracks and stops further lookups',
+      () async {
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([
+          for (var index = 0; index < 8; index++) _discoveryVideo(index),
+        ], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      if (index == 4) {
+        return http.Response('Unavailable', 503, request: request);
+      }
+      return _json(
+          _discoveryVideo(index, genre: index == 5 ? 'Music' : 'Entertainment'),
+          request);
+    };
+
+    final songs = await catalog.getGenreSongs('jazz');
+    expect(songs.map((song) => song.videoId), [_discoveryId(5)]);
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/search',
+      for (var index = 0; index < 6; index++)
         '/api/v1/videos/${_discoveryId(index)}',
     ]);
   });
@@ -2566,7 +2674,7 @@ void main() {
   });
 
   test(
-      'discovery deduplicates and bounds candidates to eight and results to six',
+      'discovery deduplicates and finds six songs in its first eight inspections',
       () async {
     respond = (request) async {
       if (request.url.path == '/api/v1/search') {

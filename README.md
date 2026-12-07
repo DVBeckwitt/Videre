@@ -87,7 +87,7 @@ An approved host can see the media it serves and the IP address used to reach it
 - **Watch Later and playlists.** Choose **Add to playlist → Watch Later** from a video’s menu. Signed-in users can use **Save a copy on server** after a playlist fully loads.
 - **History.** **Video history** and **Music history** track playback separately on this device. **All history on this device** includes older entries. **All history on your server** shows the selected account’s combined history.
 - **TV remote.** Select **Receive from phone** on TV, then enter its IP, port, and six-digit code under **Send to TV / remote control** on your phone. Pairing uses unencrypted local HTTP.
-- **Backups.** Use **Export backup** or **Restore or import subscriptions** in Settings. Review the preview before merging or replacing, then reopen Videre. Credentials, downloaded files, and podcast subscriptions and progress are excluded.
+- **Backups.** Use **Export backup** in Settings and choose **Encrypted full backup** to save profiles, libraries, instance settings, and available saved sign-ins. Keep the backup password to unlock it through **Restore or import subscriptions**. Library-only backups carry portable data for the current profile. Videre opens Home when the restore finishes. Downloaded files and device-specific storage permissions stay on the original device.
 
 ## Updates and contributing
 

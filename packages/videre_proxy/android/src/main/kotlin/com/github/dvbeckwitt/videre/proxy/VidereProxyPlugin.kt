@@ -173,6 +173,22 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     val context = GatewayContext.parse(call.argument<String>("context") ?: "")
                     when (call.method) {
                         "status" -> result.success(GatewaySessions.status(context))
+                        "exportBackup" -> {
+                            val cookies = GatewaySessions.exportBackup(context, call.argument<String>("serverUrl") ?: "")
+                            result.success(buildMap<String, Any> {
+                                if (cookies.isNotEmpty()) put("gatewayCookies", cookies)
+                                putAll(NerdVpnAccess.exportBackup(context))
+                            })
+                        }
+                        "restoreBackup" -> {
+                            val cookies = call.argument<List<String>>("gatewayCookies").orEmpty()
+                            val key = call.argument<String>("nerdVpnKey")
+                            val token = call.argument<String>("nerdVpnToken")
+                            val restoredCookies = cookies.isEmpty() || GatewaySessions.restoreBackup(context, cookies)
+                            val restoredAccess = (key == null && token == null) ||
+                                NerdVpnAccess.restoreBackup(context, key, token)
+                            result.success(restoredCookies && restoredAccess)
+                        }
                         "resolve" -> {
                             val url = (call.argument<String>("url") ?: "").toHttpUrlOrNull()
                                 ?: throw IllegalArgumentException()
