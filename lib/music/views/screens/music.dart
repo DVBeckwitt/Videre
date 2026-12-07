@@ -4854,11 +4854,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           appBar: widget.embedded && !_hasBrowsePage
               ? null
               : AppBar(
-                  title: Text(widget.embedded
-                      ? _collection?.title ??
-                          _artistPage?.artist.name ??
-                          locals.music
-                      : locals.music),
+                  title: widget.embedded ? null : Text(locals.music),
                   leading: _hasBrowsePage ? _browseUp(context, locals) : null,
                   actions: [
                     if (widget.embedded && TickerMode.of(context))
