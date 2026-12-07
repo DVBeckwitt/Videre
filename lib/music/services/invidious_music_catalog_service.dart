@@ -724,6 +724,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getDiscoverySongs(
       {String? artist,
+      Set<String> excludeVideoIds = const {},
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure}) {
     final artistName =
@@ -734,6 +735,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             : '$artistName official music video',
         candidateLimit: _discoveryCandidateLimit,
         additionalCandidatesWhenEmpty: _emptyDiscoveryCandidates,
+        excludeVideoIds: excludeVideoIds,
         skipSavedSongs: artistName.isNotEmpty,
         onInstanceFailure: onInstanceFailure,
         isCurrent: isCurrent);
@@ -753,6 +755,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   Future<List<MusicTrack>> _verifiedSongSearch(String query,
       {required int candidateLimit,
       int additionalCandidatesWhenEmpty = 0,
+      Set<String> excludeVideoIds = const {},
       bool skipSavedSongs = false,
       void Function(InvidiousServiceError)? onInstanceFailure,
       bool Function()? isCurrent}) async {
@@ -769,6 +772,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final candidates = <String>[];
       final filters = db.getAllFilters();
       final seen = <String>{
+        ...excludeVideoIds,
         if (skipSavedSongs)
           for (final entry
               in MusicLibraryService.forProfile(db, server.profileId).entries)

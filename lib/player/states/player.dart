@@ -1119,6 +1119,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   int? _interruptionVideoGeneration;
   StreamSubscription<AudioInterruptionEvent>? _interruptionSubscription;
   int _progressGeneration = 0;
+  final _decoderPositionClock = Stopwatch()..start();
+  ({
+    int generation,
+    Duration position,
+    Duration sampledAt
+  })? _latestDecoderPosition;
+  ({
+    int generation,
+    Duration position,
+    bool Function()? canExecute
+  })? _pendingDecoderSeek;
   int _videoSwitchGeneration = 0;
   (int, int, int, int)? _automaticMusicSwitch;
   (int, int, int, int) get _musicSwitchEpoch => (
@@ -3929,6 +3940,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (event.type == MediaEventType.playbackSample) {
       final rewind = _sponsorRewind;
       final measured = event.value;
+      if (event.state == MediaState.playing &&
+          measured is Duration &&
+          !measured.isNegative &&
+          _pendingModeSwitchSeek == null) {
+        _latestDecoderPosition = (
+          generation: _progressGeneration,
+          position: measured,
+          sampledAt: _decoderPositionClock.elapsed,
+        );
+      }
       if (rewind != null &&
           state.isAudio &&
           event.state == MediaState.playing &&
@@ -3943,9 +3964,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     if (event.state == MediaState.error ||
         event.state == MediaState.completed) {
+      _latestDecoderPosition = null;
       invalidateSponsorReplay();
       _clearPlaybackRecovery();
       _mediaVolumePause = null;
+    }
+    if (event.type == MediaEventType.backendRetry) {
+      _latestDecoderPosition = null;
     }
     if (event.state == MediaState.error || event.state == MediaState.idle) {
       _alternateReady.value = false;
@@ -3986,6 +4011,15 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         event.type == MediaEventType.pause) {
       _backendProgressPosition = null;
       _recoveryProgressPosition = null;
+    }
+    if (event.type == MediaEventType.seek) {
+      _latestDecoderPosition = null;
+      final pending = _pendingDecoderSeek;
+      if (event is! DecoderSeekEvent &&
+          pending?.generation == _progressGeneration &&
+          pending?.position == event.value) {
+        _pendingDecoderSeek = null;
+      }
     }
     _observePlaybackClocks(event);
     handleMediaEvent(event);
@@ -6208,6 +6242,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   Future<void> onProgress(Duration? position) async {
     if (isClosed || _switchingProfile) return;
+    _latestDecoderPosition = null;
     final generation = _progressGeneration;
     final sponsorRevision = _sponsorTransportRevision;
     final videoId = state.currentlyPlaying?.videoId ??
@@ -7318,9 +7353,6 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       void Function(BackendPlayback)? onBackendRequest,
       VoidCallback? onRetry}) async {
     final previous = state.currentlyPlaying;
-    final watchDetails = (retainOnFailure || backendRequest != null)
-        ? _currentWatchDetailsFor(video)
-        : null;
     final incomingRoute = video.playbackConnection ?? video.backendPlayback;
     final mounted = previous != null && _samePlaybackSource(previous, video);
     final handedOff = !mounted &&
@@ -7328,6 +7360,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         incomingRoute != null &&
         incomingRoute.takeInitialPlaybackHandoff() &&
         !publicWatchPrimaryChanged(video, incomingRoute);
+    final watchDetails = (retainOnFailure || backendRequest != null)
+        ? _currentWatchDetailsFor(video)
+        : handedOff &&
+                video.musicMetadata == null &&
+                video.hasOnlinePlaybackDetails
+            ? video
+            : null;
     if (incomingRoute != null &&
         incomingRoute.isInstanceFallback &&
         !mounted &&
@@ -7390,11 +7429,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               saved.sponsorSegmentsRemoved ? saved : video.playbackSourceId,
           lengthSeconds: saved.lengthSeconds);
     }
-    ActivityInstanceRoute? activityRoute;
-    if (backendRequest == null &&
-        !handedOff &&
+    final useActivityRoute = backendRequest == null &&
         (!mounted || retainOnFailure) &&
-        (video.canRoutePublicly || video.watchSource != null)) {
+        (video.canRoutePublicly || video.watchSource != null);
+    Future<ActivityInstanceRoute?> resolveActivityRoute() async {
       final boundAccount = video.watchSource?.resolve(db);
       if (video.watchSource != null && boundAccount == null) {
         throw StateError('The recording’s original instance is unavailable.');
@@ -7408,9 +7446,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           originatingAccount: boundAccount,
           recentlyFailed:
               service.backendHealth.hasRecentInstanceStartupFailure);
-      if (!active()) return null;
-      if (route.requiresScopedPlayback) activityRoute = route;
+      return route.requiresScopedPlayback ? route : null;
     }
+
+    var activityRoute =
+        useActivityRoute && !handedOff ? await resolveActivityRoute() : null;
+    if (!active()) return null;
     if (backendRequest == null && !retainOnFailure) {
       final downloaded = await prepareDownloadedPlaybackVideo(
           database: db,
@@ -7454,10 +7495,55 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         (previous == null || !_samePlaybackSource(previous, video)) &&
         connection.backendRetryLimit !=
             PlaybackInstanceFallback.backendRetries(db);
+    bool hasWatchStreams(Video source) =>
+        source.formatStreams?.any((stream) => !stream.isLegacyHd720) == true ||
+        (audio
+            ? source.adaptiveFormats
+                    ?.any((format) => format.type.startsWith('audio/')) ==
+                true
+            : source.dashUrl?.isNotEmpty == true ||
+                source.hlsUrl?.isNotEmpty == true);
+
+    final watchHandoff = handedOff && video.musicMetadata == null;
+    final playableWatchHandoff = watchHandoff && hasWatchStreams(video);
+    if (watchHandoff &&
+        audio &&
+        backendRequest == null &&
+        !playableWatchHandoff &&
+        connection?.isInstanceFallback == true &&
+        connection!.isAdmitted(db)) {
+      // Continue the admitted route and its attempt budget when a Watch
+      // backup only supplied a video manifest.
+      var candidate = video;
+      (Object, StackTrace)? refreshFailure;
+      try {
+        candidate =
+            await service.refreshPlaybackVideo(video, isCurrent: active);
+      } catch (error, stack) {
+        if (!active()) return null;
+        if (!isPlaybackMetadataRetryable(error)) rethrow;
+        refreshFailure = (error, stack);
+      }
+      while (active()) {
+        if (hasWatchStreams(candidate)) return candidate;
+        final fallback = await _loadPlaybackInstanceFallback(candidate,
+            isCurrent: active,
+            reserve:
+                reserveInstanceFallback ?? _reservePlaybackInstanceFallback);
+        if (fallback == null) break;
+        candidate = fallback;
+      }
+      if (!active()) return null;
+      if (refreshFailure case (final error, final stack)) {
+        Error.throwWithStackTrace(error, stack);
+      }
+      throw StateError('No supported audio source');
+    }
     if (!staleActivityRoute &&
         !oldRetryLimit &&
         backendRequest == null &&
         (connection?.isInstanceFallback == true ||
+            playableWatchHandoff ||
             (video.formatStreams != null && video.adaptiveFormats != null))) {
       if (connection == null ||
           (leasedPlan != null
@@ -7466,6 +7552,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                   db, await db.getCurrentlySelectedServer()))) {
         return active() ? video : null;
       }
+      if (!active()) return null;
+    }
+    // An incomplete or outdated handoff still reloads on the Watch route.
+    if (useActivityRoute && handedOff) {
+      activityRoute = await resolveActivityRoute();
       if (!active()) return null;
     }
     final music = video.musicMetadata != null;
@@ -11887,9 +11978,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   int? _sponsorDecoderGeneration;
 
-  /// Keep an opening skip on the first mount. Later decoder mounts within the
-  /// same queue occurrence (quality changes or retries) retire the old action.
-  void beginSponsorPlaybackSource() {
+  /// Retire samples from the previous decoder. An opening SponsorBlock skip
+  /// survives the first mount, but a quality change or retry retires it.
+  void beginDecoderPlaybackSource() {
+    _latestDecoderPosition = null;
     if (_sponsorDecoderGeneration == _videoSwitchGeneration) {
       invalidateSponsorReplay();
     }
@@ -12168,6 +12260,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       position = end;
     }
     _prepareSeek(position, sponsorTransport: sponsorTransport);
+    _pendingDecoderSeek = (
+      generation: _progressGeneration,
+      position: position,
+      canExecute: canExecute,
+    );
     emit(state.copyWith(
         position: position,
         mediaCommand: MediaCommand(MediaCommandType.seek,
@@ -12182,6 +12279,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void _prepareSeek(Duration position, {required bool sponsorTransport}) {
+    _latestDecoderPosition = null;
+    _pendingDecoderSeek = null;
     if (!sponsorTransport) invalidateSponsorReplay();
     _clearVideoAutoplayCountdown();
     _clearMusicHandoff(endAudioWait: true);
@@ -12630,6 +12729,32 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         : (state.position.inMilliseconds / length).clamp(0.0, 1.0);
   }
 
+  Duration? get _pendingModeSwitchSeek {
+    final pending = _pendingDecoderSeek;
+    if (pending != null &&
+        pending.generation == _progressGeneration &&
+        pending.canExecute?.call() != false) {
+      return pending.position;
+    }
+    return null;
+  }
+
+  Duration get _modeSwitchPosition {
+    final seek = _pendingModeSwitchSeek;
+    if (seek != null) return seek;
+    final sample = _latestDecoderPosition;
+    // Music polls native playback every two seconds. A delayed result can
+    // arrive after progress has already published a newer position.
+    if (sample != null &&
+        sample.generation == _progressGeneration &&
+        sample.position >= state.position &&
+        _decoderPositionClock.elapsed - sample.sampledAt <
+            const Duration(seconds: 3)) {
+      return sample.position;
+    }
+    return state.position;
+  }
+
   void switchAudio(bool value) {
     if (!value &&
         (isLocalMusicPlaybackId(state.currentlyPlaying?.videoId) ||
@@ -12650,10 +12775,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         _resumeReplacedAudioAfterInterruption =
             value && _audioInterruptionType == AudioInterruptionType.pause;
       }
+      final startAt = _modeSwitchPosition;
       _progressGeneration++;
       // The replacement decoder reads its starting position when it mounts.
       videoDragCancelled();
-      emit(state.copyWith(isAudio: value, startAt: state.position));
+      emit(state.copyWith(isAudio: value, startAt: startAt, position: startAt));
       if (resumeVideo) play();
       if (_playlistReference != null) {
         unawaited(saveProgress(state.position.inSeconds));

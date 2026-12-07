@@ -138,6 +138,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   int _playbackGeneration = 0;
   int _parentPlaybackGeneration = 0;
   bool get _ownsParentPlayback =>
+      player.state.isAudio &&
       _parentPlaybackGeneration == player.backendPlaybackGeneration;
   bool get _selectedSourceIsMusic =>
       (state.video?.musicMetadata ?? state.offlineVideo?.musicMetadata) != null;
@@ -2011,7 +2012,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               final start =
                   providerCanSeek == false ? null : _pendingSeek ?? startAt;
               checkFallbackRoute();
-              player.beginSponsorPlaybackSource();
+              player.beginDecoderPlaybackSource();
               final shared = _crossProfileRoute(playbackRoute);
               _crossProfileSource =
                   shared == null ? null : (route: shared, startAt: start);

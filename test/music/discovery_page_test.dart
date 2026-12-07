@@ -112,6 +112,7 @@ class _Catalog extends MusicCatalogService {
   final discoveryFailures = <void Function(InvidiousServiceError)?>[];
   final discoveryGuards = <bool Function()?>[];
   final discoveryArtists = <String?>[];
+  final discoveryExclusions = <Set<String>>[];
   final relatedSeeds = <List<String>>[];
   final relatedGuards = <bool Function()?>[];
   final relatedResponses = <Completer<List<MusicTrack>>>[];
@@ -177,12 +178,14 @@ class _Catalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getDiscoverySongs(
       {String? artist,
+      Set<String> excludeVideoIds = const {},
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure}) {
     discoveryCalls++;
     discoveryFailures.add(onInstanceFailure);
     discoveryGuards.add(isCurrent);
     discoveryArtists.add(artist);
+    discoveryExclusions.add(excludeVideoIds);
     if (!holdDiscovery) return Future.value([]);
     final response = Completer<List<MusicTrack>>();
     discoveries.add(response);
@@ -3806,6 +3809,9 @@ void main() {
                 MusicMetadata(title: familiar.title, artist: 'Artist'))));
     catalog.holdDiscovery = true;
     await show(tester, settle: false);
+    expect(catalog.discoveryExclusions, [
+      {familiar.videoId},
+    ]);
     await finishDiscovery(tester, [familiar, _discovered]);
     await tester.pumpAndSettle();
     expect(find.text(familiar.title), findsOneWidget);
@@ -3839,6 +3845,50 @@ void main() {
     await tester.pumpAndSettle();
     expect(listen, findsNothing);
     expect(discover, findsNothing);
+  });
+
+  testWidgets('hiding Listen now reconsiders its excluded Discover songs',
+      (tester) async {
+    const familiar = MusicTrack(videoId: 'familiar001', title: 'Familiar song');
+    await tester.runAsync(() => db.recordPlaybackHistory(
+        PlaybackHistoryOrigin.music,
+        HistoryVideoCache(familiar.videoId, familiar.title, 'Artist', '',
+            musicMetadata:
+                MusicMetadata(title: familiar.title, artist: 'Artist'))));
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    addTearDown(settings.close);
+    catalog.holdDiscovery = true;
+    await show(tester, settings: settings, settle: false);
+    expect(catalog.discoveryExclusions, [
+      {familiar.videoId},
+    ]);
+    await finishDiscovery(tester, [_discovered]);
+    final original =
+        find.byKey(ValueKey('music-discovery-${_discovered.videoId}'));
+    final recovered =
+        find.byKey(ValueKey('music-discovery-${familiar.videoId}'));
+    expect(original, findsOneWidget);
+    expect(recovered, findsNothing);
+
+    await tester.runAsync(() => settings.setMusicLayout(
+        settings.state.musicLayout.copyWith(showRecentActivity: false)));
+    await tester.pumpAndSettle();
+    expect(catalog.discoveryExclusions, hasLength(1));
+
+    await tester.runAsync(() => settings.setMusicLayout(settings
+        .state.musicLayout
+        .copyWith(homeSections: const [MusicHomeSection.discover()])));
+    await tester.pump();
+    expect(catalog.discoveryExclusions, [
+      {familiar.videoId},
+      <String>{},
+    ]);
+    expect(original, findsOneWidget);
+    await finishDiscovery(tester, [_discovered, familiar]);
+    await tester.pumpAndSettle();
+    expect(original, findsOneWidget);
+    expect(recovered, findsOneWidget);
+    expect(catalog.discoveryExclusions, hasLength(2));
   });
 
   for (final transition in ['server', 'revision', 'loading', 'recovery']) {

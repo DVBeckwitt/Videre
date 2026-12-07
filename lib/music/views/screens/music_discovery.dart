@@ -145,6 +145,7 @@ class MusicHomePageState extends State<MusicHomePage> {
         _DiscoverySongs(
           key: _songs,
           displayedIds: displayedIds,
+          listenNowVisible: hasListenNow,
           filter: hasDiscover ? _filter : null,
           refreshGenres: () =>
               _genres.currentState?.refresh() ?? Future.value(),
@@ -604,12 +605,14 @@ typedef _DiscoveryBatch = ({
 class _DiscoverySongs extends StatefulWidget {
   final _DiscoverFilter? filter;
   final Set<String> displayedIds;
+  final bool listenNowVisible;
   final Future<void> Function() refreshGenres;
   final Widget Function(Widget fresh, Widget songs) builder;
   const _DiscoverySongs({
     super.key,
     required this.filter,
     required this.displayedIds,
+    required this.listenNowVisible,
     required this.refreshGenres,
     required this.builder,
   });
@@ -624,6 +627,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   _DiscoverySession? _session;
   final _batches = <String?, _DiscoveryBatch>{};
   final _failures = <String?, Object>{};
+  final _requestedExclusions = <String?, Set<String>>{};
+  final _refreshForLayout = <String?>{};
   String? _artist;
   int _artistSelectionRevision = 0;
   UndoMusicDismissal? _visibleUndo;
@@ -645,6 +650,22 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
     NetworkProxy.instance.addBeforeApply(_beforeProxyChange);
+  }
+
+  @override
+  void didUpdateWidget(covariant _DiscoverySongs oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.listenNowVisible == widget.listenNowVisible) return;
+    if (widget.listenNowVisible) {
+      _refreshForLayout.clear();
+      return;
+    }
+    // Only an explicit section change can reopen completed lookups.
+    for (final entry in _requestedExclusions.entries) {
+      if (entry.value.any((id) => !widget.displayedIds.contains(id))) {
+        _refreshForLayout.add(entry.key);
+      }
+    }
   }
 
   @override
@@ -671,6 +692,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _artist = null;
     _batches.clear();
     _failures.clear();
+    _requestedExclusions.clear();
+    _refreshForLayout.clear();
     _loading = false;
     _showCommunityHidden = false;
   }
@@ -736,14 +759,18 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   Future<void> _loadDiscovery(_DiscoverySession session, String? artist) async {
     final generation = _generation;
     bool current() => generation == _generation && _current(session, artist);
+    final exclusions = widget.displayedIds;
     setState(() {
       _loadingArtist = artist;
       _loading = true;
       _failures.remove(artist);
+      _requestedExclusions[artist] = exclusions;
+      _refreshForLayout.remove(artist);
     });
     try {
       final songs = await musicCatalogService.getDiscoverySongs(
           artist: artist,
+          excludeVideoIds: exclusions,
           isCurrent: current,
           onInstanceFailure: (error) {
             if (current()) _pause(error);
@@ -986,16 +1013,18 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     };
     _batches.removeWhere((seed, _) => !seeds.contains(seed));
     _failures.removeWhere((seed, _) => !seeds.contains(seed));
+    _requestedExclusions.removeWhere((seed, _) => !seeds.contains(seed));
+    _refreshForLayout.retainAll(seeds);
     if (_loading && !seeds.contains(_loadingArtist)) _cancelLoading();
-    final pending = seeds.where(
-        (seed) => !_batches.containsKey(seed) && !_failures.containsKey(seed));
+    bool needsLoad(String? seed) =>
+        !_failures.containsKey(seed) &&
+        (!_batches.containsKey(seed) || _refreshForLayout.contains(seed));
+    final pending = seeds.where(needsLoad);
     if (_visible && !_loading && !_paused && pending.isNotEmpty) {
       final next = pending.first;
       final generation = _generation;
       WidgetsBinding.instance.addPostFrameCallback((_) {
-        if (generation == _generation &&
-            !_batches.containsKey(next) &&
-            !_failures.containsKey(next)) {
+        if (generation == _generation && needsLoad(next)) {
           _load(session, next);
         }
       });

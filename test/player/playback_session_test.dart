@@ -5141,6 +5141,108 @@ void main() {
       expect(player.state.currentlyPlaying?.videoId, 'a');
     });
 
+    test('switching audio uses the fresh native playhead in both directions',
+        () async {
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      const video = Video(videoId: 'a', lengthSeconds: 100);
+      await player.playVideo([video]);
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+
+      for (final (audio, progress, native) in [
+        (true, 13000, 13750),
+        (false, 24000, 24750),
+      ]) {
+        await player.onProgress(Duration(milliseconds: progress));
+        player.setEvent(MediaEvent<Duration>(
+            state: MediaState.playing,
+            type: MediaEventType.playbackSample,
+            value: Duration(milliseconds: native)));
+
+        player.switchAudio(audio);
+
+        expect(player.state.isAudio, audio);
+        expect(player.state.startAt, Duration(milliseconds: native));
+      }
+    });
+
+    for (final delayedSample in [false, true]) {
+      test(
+          'switching audio keeps newer published progress, '
+          'delayed native sample: $delayedSample', () async {
+        player.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = MediaHandler(player);
+        const video = Video(videoId: 'a', lengthSeconds: 100);
+        await player.playVideo([video]);
+        player.setEvent(const MediaEvent(
+            state: MediaState.playing, type: MediaEventType.play));
+        const published = Duration(milliseconds: 14250);
+        const sample = MediaEvent<Duration>(
+            state: MediaState.playing,
+            type: MediaEventType.playbackSample,
+            value: Duration(milliseconds: 13750));
+        if (delayedSample) {
+          await player.onProgress(published);
+          player.setEvent(sample);
+        } else {
+          player.setEvent(sample);
+          await player.onProgress(published);
+        }
+
+        player.switchAudio(true);
+
+        expect(player.state.startAt, published);
+      });
+    }
+
+    test('switching audio preserves an explicit seek awaiting the decoder',
+        () async {
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      const video = Video(videoId: 'a', lengthSeconds: 100);
+      await player.playVideo([video]);
+      player.reportVideoDecoderDuration(player.state.currentQueueId!,
+          player.playbackPositionGeneration, const Duration(seconds: 100));
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      await player.onProgress(const Duration(seconds: 13));
+
+      const seekTo = Duration(seconds: 4);
+      player.seek(seekTo);
+      expect(player.state.mediaCommand?.type, MediaCommandType.seek);
+      expect(player.state.position, seekTo);
+      player.setEvent(const MediaEvent<Duration>(
+          state: MediaState.playing,
+          type: MediaEventType.playbackSample,
+          value: Duration(milliseconds: 13750)));
+      await player.onProgress(const Duration(seconds: 14));
+
+      player.switchAudio(true);
+
+      expect(player.state.startAt, seekTo);
+    });
+
+    test('switching audio discards samples from a replaced decoder source',
+        () async {
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      const video = Video(videoId: 'a', lengthSeconds: 100);
+      await player.playVideo([video]);
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      await player.onProgress(const Duration(seconds: 13));
+      player.setEvent(const MediaEvent<Duration>(
+          state: MediaState.playing,
+          type: MediaEventType.playbackSample,
+          value: Duration(milliseconds: 13750)));
+
+      player.beginDecoderPlaybackSource();
+      player.switchAudio(true);
+
+      expect(player.state.startAt, const Duration(seconds: 13));
+    });
+
     test('Watch audio choice stays with one occurrence across mode and retry',
         () async {
       player.audioSession = await AudioSession.instance;

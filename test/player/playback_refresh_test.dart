@@ -11,6 +11,7 @@ import 'package:clipious/music/services/android_music_output.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
@@ -50,6 +51,7 @@ const _server = Server(
 
 http.Response _response(http.Request request, int status,
         {Map<String, String> headers = const {},
+        Map<String, Object?> metadata = const {},
         String error = 'Temporary upstream failure'}) =>
     http.Response(
         jsonEncode(status == 200
@@ -59,6 +61,7 @@ http.Response _response(http.Request request, int status,
                 'lengthSeconds': 120,
                 'formatStreams': [],
                 'adaptiveFormats': [],
+                ...metadata,
               }
             : {'error': error}),
         status,
@@ -275,6 +278,58 @@ void main() {
     expect(
         fields, containsAll(['videoId', 'title', 'formatStreams', 'captions']));
     expect(fields, isNot(contains('recommendedVideos')));
+  });
+
+  for (final restrictions in [
+    {'isListed': false},
+    {'paid': true},
+    {'premium': true},
+  ]) {
+    test('refresh confines a recording after $restrictions', () async {
+      const backup = Server(url: 'https://backup.example', id: 'backup');
+      await database.upsertServer(backup);
+      await database.useServer(_server);
+      await PlaybackInstanceFallback.save(database, backup.accountId);
+      expect((await api.savedRecordingBackup(_server, videoId: _id))?.accountId,
+          backup.accountId);
+      const related = [Video(videoId: 'related', title: 'Visible related')];
+      final visible = original.copyWith(
+          title: 'Visible title', isListed: true, recommendedVideos: related);
+      player.seed(
+          player.state.copyWith(videos: [visible], currentlyPlaying: visible));
+      respond =
+          (request) async => _response(request, 200, metadata: restrictions);
+
+      final refreshed = (await refresh(visible))!;
+      expect(refreshed.canRoutePublicly, isFalse);
+      expect(refreshed.toJson(),
+          containsPair(restrictions.keys.single, restrictions.values.single));
+      expect(refreshed.title, visible.title);
+      expect(refreshed.recommendedVideos, related);
+      expect(refreshed.playbackConnection, same(visible.playbackConnection));
+      expect(refreshed.watchSource?.resolve(database)?.accountId,
+          _server.accountId);
+      expect(
+          await api.fetchPlaybackInstanceFallback(refreshed,
+              isCurrent: () => true),
+          isNull);
+      expect(requests.map((request) => request.url.origin), [_server.url]);
+
+      respond = (request) async => _response(request, 200);
+      final omitted =
+          await api.refreshPlaybackVideo(refreshed, isCurrent: () => true);
+      expect(omitted.canRoutePublicly, isFalse);
+      expect(omitted.watchSource, refreshed.watchSource);
+    });
+  }
+
+  test('refresh visibility does not add public backup admission', () async {
+    respond = (request) async =>
+        _response(request, 200, metadata: {'isListed': true});
+    final refreshed =
+        await api.refreshPlaybackVideo(original, isCurrent: () => true);
+    expect(refreshed.canRoutePublicly, isFalse);
+    expect(refreshed.isListed, original.isListed);
   });
 
   test('transient metadata consumes the second reservation without inner retry',

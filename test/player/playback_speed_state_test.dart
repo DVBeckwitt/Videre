@@ -123,6 +123,10 @@ void main() {
 
   test('audio speed stream follows changes and resets with a new decoder',
       () async {
+    player.emit(player.state
+        .copyWith(currentlyPlaying: const Video(videoId: 'same-recording')));
+    player.switchAudio(true);
+    expect(player.state.isAudio, isTrue);
     final audio =
         _AudioWithoutSource(const AudioPlayerState(), player, settings);
     try {
@@ -143,6 +147,13 @@ void main() {
       expect(player.state.speed, 1);
 
       await audio.audioPlayer!.setSpeed(2.25);
+      await Future<void>.delayed(Duration.zero);
+      expect(player.state.speed, 2.25);
+      expect(player.state.isPlaying, isFalse);
+
+      player.switchAudio(false);
+      expect(player.state.isAudio, isFalse);
+      await audio.audioPlayer!.setSpeed(3.5);
       await Future<void>.delayed(Duration.zero);
       expect(player.state.speed, 2.25);
       expect(player.state.isPlaying, isFalse);

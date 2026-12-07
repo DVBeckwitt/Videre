@@ -1151,6 +1151,39 @@ void main() {
     expect(retryService.retryCalls, 1);
   });
 
+  for (final processing in [ProcessingState.completed, ProcessingState.ready]) {
+    test('retired Listen $processing cannot act on Watch for the same video',
+        () async {
+      final native = _NativeAudio();
+      final audio = create(native);
+      await audio.playVideo(false, startAt: const Duration(seconds: 12));
+      final selected = player.state.currentlyPlaying;
+      native.nativeProcessingState = processing;
+      native.nativePlaying = false;
+      final event = native_audio.PlayerState(false, processing);
+
+      player.switchAudio(false);
+      expect(player.state.isAudio, isFalse);
+      player.events.clear();
+      audio.onStateStreamChange(event);
+
+      expect(player.state.currentlyPlaying, same(selected));
+      expect(player.events, isEmpty);
+      expect(native.sources, hasLength(1));
+
+      // Retained playback still delivers the event if it owns the active mode.
+      player.switchAudio(true);
+      expect(player.state.isAudio, isTrue);
+      audio.onStateStreamChange(event);
+      if (processing == ProcessingState.completed) {
+        expect(player.events.single.state, MediaState.completed);
+      } else {
+        expect(player.events.last.type, MediaEventType.pause);
+      }
+      expect(native.sources, hasLength(1));
+    });
+  }
+
   test('audio backend recovery retains music catalog labels', () async {
     retryService.stripMusicMetadata = true;
     const music =

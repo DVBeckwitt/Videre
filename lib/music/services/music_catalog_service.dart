@@ -172,11 +172,13 @@ abstract class MusicCatalogService {
 
   /// Bounded discovery verified against full Invidious video metadata. An
   /// artist seed narrows the search and excludes the profile's saved songs.
+  /// Already displayed [excludeVideoIds] do not consume verification slots.
   /// Callers can revoke the request when its screen or session is replaced.
   /// [onInstanceFailure] stops further batches while this one can still
   /// return recordings verified before the instance rejected a request.
   Future<List<MusicTrack>> getDiscoverySongs(
           {String? artist,
+          Set<String> excludeVideoIds = const {},
           bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure}) async =>
       throw const MusicCatalogUnsupported();

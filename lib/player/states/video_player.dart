@@ -499,6 +499,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   @override
   Future<void> close() async {
+    // Retire native callbacks before awaiting teardown. A new Watch decoder
+    // can mount for the same queue occurrence after a quick mode round trip.
+    _playbackGeneration++;
     PlaybackInstanceFallback.revision.removeListener(_revalidateBackupConsent);
     await _subtitleSizeSubscription.cancel();
     await stopForProxyChange();
@@ -607,9 +610,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         break;
 
       case BetterPlayerEventType.progress:
+        final generation = _playbackGeneration;
+        final sourceIndex = _playbackSourceIndex;
         EasyThrottle.throttle(
             'video-player-progress', const Duration(seconds: 1), () {
-          if (isClosed ||
+          if (!_isCurrentAttempt(generation, sourceIndex) ||
               _terminalErrorSent ||
               _backendRecoveryPending ||
               _cancelRewindHold != null) {
@@ -1052,6 +1057,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
 
   bool _isCurrentAttempt(int generation, int sourceIndex) =>
       !isClosed &&
+      !player.state.isAudio &&
       _parentPlaybackGeneration == player.backendPlaybackGeneration &&
       generation == _playbackGeneration &&
       sourceIndex == _playbackSourceIndex &&
@@ -1303,7 +1309,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _nativePositionSubscription = null;
     if (!_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex)) return;
     _cancelRewindHold?.call();
-    player.beginSponsorPlaybackSource();
+    player.beginDecoderPlaybackSource();
     _sourceBackendRetryable = false;
     _nativeStartupTransportFailure = null;
     _sourceMediaOriginBlocked = false;
@@ -1612,6 +1618,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           }
           return;
         }
+        if (_pendingSeek != null) return;
         final value = native.value;
         player.setEvent(MediaEvent<Duration>(
           type: MediaEventType.playbackSample,

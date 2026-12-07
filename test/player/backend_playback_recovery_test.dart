@@ -1926,6 +1926,46 @@ void main() {
     }
   });
 
+  for (final nativeEvent in ['completed', 'pause']) {
+    test('retired Watch $nativeEvent cannot act on Listen for the same video',
+        () async {
+      final video = cubit();
+      addTearDown(video.close);
+      await video.playVideo(false, startAt: const Duration(seconds: 12));
+      await _flush();
+      final selected = player.state.currentlyPlaying;
+
+      Future<void> emitNativeEvent() async {
+        await messenger.handlePlatformMessage(
+            events.name,
+            const StandardMethodCodec()
+                .encodeSuccessEnvelope({'event': nativeEvent}),
+            (_) {});
+        await _flush();
+      }
+
+      player.switchAudio(true);
+      expect(player.state.isAudio, isTrue);
+      final listenEvent = player.state.mediaEvent;
+      await emitNativeEvent();
+
+      expect(player.state.currentlyPlaying, same(selected));
+      expect(player.state.mediaEvent, same(listenEvent));
+      expect(sources, hasLength(1));
+
+      // A round trip before the widget unmounts can retain this decoder.
+      player.switchAudio(false);
+      expect(player.state.isAudio, isFalse);
+      await emitNativeEvent();
+      if (nativeEvent == 'completed') {
+        expect(player.state.mediaEvent.state, MediaState.completed);
+      } else {
+        expect(player.state.mediaEvent.type, MediaEventType.pause);
+      }
+      expect(sources, hasLength(1));
+    });
+  }
+
   test('empty native buffering ranges reset progress without throwing',
       () async {
     final video = cubit();

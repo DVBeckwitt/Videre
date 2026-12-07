@@ -2570,6 +2570,35 @@ void main() {
     });
   }
 
+  test('discovery does not spend lookups on recordings already displayed',
+      () async {
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([
+          for (var index = 0; index < 14; index++) _discoveryVideo(index),
+        ], request);
+      }
+      final index =
+          int.parse(request.url.pathSegments.last.replaceAll('v', ''));
+      return _json(
+          _discoveryVideo(index,
+              genre: index < 2 || index == 10 || index == 11
+                  ? 'Music'
+                  : 'Entertainment'),
+          request);
+    };
+
+    final songs = await catalog
+        .getDiscoverySongs(excludeVideoIds: {_discoveryId(0), _discoveryId(1)});
+    expect(songs.map((song) => song.videoId),
+        [_discoveryId(10), _discoveryId(11)]);
+    expect(requests.map((request) => request.url.path), [
+      '/api/v1/search',
+      for (var index = 2; index < 14; index++)
+        '/api/v1/videos/${_discoveryId(index)}',
+    ]);
+  });
+
   test('an empty discovery does not extend its scan after a server error',
       () async {
     respond = (request) async {

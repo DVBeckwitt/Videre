@@ -2030,7 +2030,16 @@ class Service {
       throw const FormatException('The server returned another video.');
     }
     _recordPlayableBackend(connection, loaded);
+    // A refresh can narrow this occurrence's known visibility. Missing fields
+    // retain prior evidence, and newly public flags cannot authorize backups.
     return video.copyWith(
+        isListed: loaded.isListed == false ? false : video.isListed,
+        paid: loaded.paid == true ? true : video.paid,
+        premium: loaded.premium == true ? true : video.premium,
+        watchSource: video.watchSource ??
+            (loaded.hasRestrictedDownloadVisibility
+                ? WatchVideoAccount.fromServer(connection.server)
+                : null),
         downloadPlaybackOnly: false,
         formatStreams: loaded.formatStreams,
         adaptiveFormats: loaded.adaptiveFormats,

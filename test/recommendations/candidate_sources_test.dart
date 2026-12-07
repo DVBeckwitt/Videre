@@ -48,6 +48,7 @@ class _MusicCatalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getDiscoverySongs(
       {String? artist,
+      Set<String> excludeVideoIds = const {},
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure}) async {
     calls++;
