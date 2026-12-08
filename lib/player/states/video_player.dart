@@ -2837,7 +2837,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   /// Plays backward while held, then continues from the displayed position.
-  VoidCallback? startRewindHold({required double rate, VoidCallback? onEnded}) {
+  ({VoidCallback release, VoidCallback cancel})? startRewindHold(
+      {required double rate, VoidCallback? onEnded}) {
     final controller = videoController;
     final decoder = controller?.videoPlayerController;
     final generation = _playbackGeneration;
@@ -2869,22 +2870,25 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     return _startNativeRewindHold(controller, rate, onEnded);
   }
 
-  VoidCallback _startNativeRewindHold(
+  ({VoidCallback release, VoidCallback cancel}) _startNativeRewindHold(
       BetterPlayerController controller, double rate, VoidCallback? onEnded) {
     final generation = _playbackGeneration;
     final seekRevision = _seekRevision;
     late final VoidCallback cancel;
     bool ownsHold() => identical(_cancelRewindHold, cancel);
 
-    void finish({required bool resume, bool stopNative = true}) {
+    void finish(
+        {required bool resume,
+        bool commitTarget = false,
+        bool stopNative = true}) {
       if (!ownsHold()) return;
       _cancelRewindHold = null;
       _nativeRewindActive = false;
       if (stopNative) {
         unawaited(() async {
           try {
-            final position =
-                await controller.stopReversePlayback(resume: resume);
+            final position = await controller.stopReversePlayback(
+                resume: resume, commitTarget: commitTarget);
             if (position != null &&
                 !isClosed &&
                 generation == _playbackGeneration &&
@@ -2919,7 +2923,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         finish(resume: true);
       }
     }());
-    return () => finish(resume: _shouldPlay);
+    return (
+      release: () => finish(resume: _shouldPlay, commitTarget: true),
+      cancel: () => finish(resume: _shouldPlay),
+    );
   }
 
   /// Plays at 2× until the returned callback is called or playback changes.

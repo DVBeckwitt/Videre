@@ -94,6 +94,9 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
             },
             child: Focus(
               autofocus: true,
+              onFocusChange: (focused) {
+                if (!focused) cubit.cancelSeekPress();
+              },
               onKeyEvent: failedRecovery || (recovery == null && errored)
                   ? null
                   : (node, event) {

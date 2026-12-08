@@ -50,7 +50,8 @@ class _MusicCatalog extends MusicCatalogService {
       {String? artist,
       Set<String> excludeVideoIds = const {},
       bool Function()? isCurrent,
-      void Function(InvidiousServiceError)? onInstanceFailure}) async {
+      void Function(InvidiousServiceError)? onInstanceFailure,
+      void Function(List<MusicTrack>)? onPartialResults}) async {
     calls++;
     this.artist = artist;
     return pending == null ? tracks : await pending!.future;

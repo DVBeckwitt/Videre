@@ -96,12 +96,14 @@ String? mediaCompanionInstanceAddress(Server server) {
   return '$origin$path';
 }
 
-bool hasChocolateMooCompanionSelector(Server server) =>
-    server.backendSelector?.preferenceField == 'current_companion' &&
-    const {
+bool isChocolateMooInstance(Server server) => const {
       chocolateMooInstanceUrl,
       'https://eu.yt.chocolatemoo53.com',
     }.contains(mediaCompanionInstanceAddress(server));
+
+bool hasChocolateMooCompanionSelector(Server server) =>
+    server.backendSelector?.preferenceField == 'current_companion' &&
+    isChocolateMooInstance(server);
 
 /// The explicit companion number used by ChocolateMoo's video metadata API.
 int? selectedChocolateMooCompanion(Server server) {

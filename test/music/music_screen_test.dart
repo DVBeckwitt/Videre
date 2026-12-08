@@ -25,6 +25,7 @@ import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_artist_page.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
+import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_collection_order.dart';
@@ -61,6 +62,7 @@ import 'package:clipious/player/views/components/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_load_session.dart';
+import 'package:clipious/playlists/views/components/playlist_information.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/service.dart' show Service, VideoLoadObserver;
@@ -3806,6 +3808,49 @@ void main() {
     expect(player.calls.single.queueTitle, 'Playlist');
     expect(player.calls.single.videos.map((entry) => entry.videoId),
         [first.videoId, second.videoId, first.videoId]);
+  });
+
+  testWidgets('a full Top 100 opens with tracks visible on a phone',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 720);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final chartId = musicCharts.first.playlistId;
+    final tracks = List.generate(
+        100,
+        (index) => MusicTrack(
+              videoId: 'chartSong${index.toString().padLeft(2, '0')}',
+              title: 'Ranked song ${index + 1}',
+            ));
+    catalog.collection = MusicCollection(
+        id: chartId,
+        title: 'Top 100 Songs Global',
+        artists: const ['YouTube Music Global Charts'],
+        description: 'Official weekly ranking.',
+        tracks: tracks,
+        videoCount: tracks.length);
+
+    await show(tester,
+        screen: MusicScreen(playlistId: chartId, publicPlaylist: true));
+    await tester.pumpAndSettle();
+
+    final playAll = find.byKey(const ValueKey('music-play-all'));
+    final details = find.text('View details');
+    expect(catalog.publicPlaylistRequests, [chartId]);
+    expect(find.text('Ranked song 1').hitTestable(), findsOneWidget);
+    expect(playAll.hitTestable(), findsOneWidget);
+    expect(find.byType(PlaylistInformation), findsNothing);
+
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    expect(find.byType(PlaylistInformation), findsOneWidget);
+    await tester.tap(details);
+    await tester.pumpAndSettle();
+    await tester.tap(playAll);
+    await tester.pumpAndSettle();
+    expect(player.calls.single.videos.map((video) => video.videoId),
+        tracks.map((track) => track.videoId));
   });
 
   testWidgets('offline catalog playlist queues displayed cached occurrences',

@@ -113,12 +113,10 @@ import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
 
 //import com.google.android.exoplayer2.LoadControl
-import androidx.media3.exoplayer.LoadControl
 
 import androidx.media3.common.Player
 
 //import com.google.android.exoplayer2.DefaultLoadControl
-import androidx.media3.exoplayer.DefaultLoadControl
 
 import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
@@ -164,7 +162,7 @@ internal class RiverPlayer(
     private val exoPlayer: ExoPlayer?
     private val eventSink = QueuingEventSink()
     private val trackSelector: DefaultTrackSelector = DefaultTrackSelector(context)
-    private val loadControl: LoadControl
+    private val loadControl: RewindResumeLoadControl
     private var isInitialized = false
     var videoOnly = false
         set(value) {
@@ -199,19 +197,10 @@ internal class RiverPlayer(
     private var drmSessionManager: DrmSessionManager? = null
     private val workManager: WorkManager
     private val workerObserverMap: HashMap<UUID, Observer<WorkInfo?>>
-    private val customDefaultLoadControl: CustomDefaultLoadControl =
-        customDefaultLoadControl ?: CustomDefaultLoadControl()
     private var lastSendBufferedPosition = 0L
 
     init {
-        val loadBuilder = DefaultLoadControl.Builder()
-        loadBuilder.setBufferDurationsMs(
-            this.customDefaultLoadControl.minBufferMs,
-            this.customDefaultLoadControl.maxBufferMs,
-            this.customDefaultLoadControl.bufferForPlaybackMs,
-            this.customDefaultLoadControl.bufferForPlaybackAfterRebufferMs
-        )
-        loadControl = loadBuilder.build()
+        loadControl = RewindResumeLoadControl(customDefaultLoadControl ?: CustomDefaultLoadControl())
         // Apply rate changes at the mixer, so queued PCM does not prolong a
         // temporary speed boost after the user releases the player surface.
         exoPlayer = ExoPlayer.Builder(
@@ -259,6 +248,7 @@ internal class RiverPlayer(
         liveStream: Boolean = false
     ) {
         endReversePlayback(resume = false, settle = false)
+        loadControl.cancelRewindResume()
         reverseFrames?.clearHistory()
         reverseAudio.clear()
         val uri = Uri.parse(dataSource)
@@ -529,7 +519,7 @@ internal class RiverPlayer(
         exoPlayerEventListener?.let { exoPlayerEventListener ->
             exoPlayer?.addListener(exoPlayerEventListener)
         }
-        exoPlayer?.seekTo(0)
+        seekForwardPlayer(0)
     }
 
     fun disposeRemoteNotifications() {
@@ -664,6 +654,7 @@ internal class RiverPlayer(
         setAudioAttributes(exoPlayer, true)
         exoPlayer?.addListener(object : Player.Listener {
             override fun onPlaybackStateChanged(playbackState: Int) {
+                if (playbackState != Player.STATE_BUFFERING) loadControl.cancelRewindResume()
                 when (playbackState) {
                     Player.STATE_BUFFERING -> {
                         sendBufferingUpdate(true)
@@ -703,6 +694,7 @@ internal class RiverPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                loadControl.cancelRewindResume()
                 endReversePlayback(resume = false, settle = false)
                 val retry = BackendRetryability.classify(error)
                 eventSink.error(
@@ -733,7 +725,7 @@ internal class RiverPlayer(
                 }
                 if (hdr) {
                     // The rewind frame store is SDR. Preserve the direct HDR output.
-                    stopReversePlayback(resume = true)
+                    endReversePlayback(resume = true, settle = true)
                     val previousDecoder = reverseDecoder
                     previousDecoder?.close()
                     reverseDecoder = null
@@ -760,7 +752,7 @@ internal class RiverPlayer(
         // A Flutter texture may stop consuming frames with the screen off.
         // Keep the existing player and audio running without that output.
         if (!enabled) {
-            stopReversePlayback(resume = true)
+            endReversePlayback(resume = true, settle = true)
             reverseFrames?.clearHistory()
         }
         videoOutputEnabled = enabled
@@ -818,7 +810,7 @@ internal class RiverPlayer(
             }
         }, onFailure = {
             if (reverseFrames === bridge) {
-                stopReversePlayback(resume = true)
+                endReversePlayback(resume = true, settle = true)
                 configureReverseOutput(false)
             }
         })
@@ -855,12 +847,13 @@ internal class RiverPlayer(
     }
 
     fun play() {
-        stopReversePlayback(resume = true)
+        endReversePlayback(resume = true, settle = true)
         exoPlayer?.playWhenReady = true
     }
 
     fun pause() {
-        stopReversePlayback(resume = false)
+        loadControl.cancelRewindResume()
+        endReversePlayback(resume = false, settle = true)
         exoPlayer?.playWhenReady = false
     }
 
@@ -910,24 +903,28 @@ internal class RiverPlayer(
 
     fun seekTo(location: Int) {
         endReversePlayback(resume = false, settle = false)
-        exoPlayer?.seekTo(location.toLong())
+        seekForwardPlayer(location.toLong())
+    }
+
+    private fun seekForwardPlayer(positionMs: Long, rewindResume: Boolean = false) {
+        val player = exoPlayer ?: return
+        loadControl.setRewindResumePending(rewindResume)
+        player.seekTo(positionMs)
     }
 
     val position: Long
-        get() = reverseRun?.let {
-            if (it.rendering) reverseFrames?.reverseFramePositionMs ?: it.startMs else it.startMs
-        }
+        get() = reverseRun?.clock?.positionMs(System.nanoTime())
             ?: exoPlayer?.currentPosition ?: 0L
 
-    private class ReverseRun(val startMs: Long, val rate: Double, val playAudio: Boolean) {
-        var anchorNanos: Long? = null
-        var anchorMs = startMs
+    private class ReverseRun(
+        val startMs: Long,
+        val rate: Double,
+        val playAudio: Boolean,
+        val clock: RewindHoldClock,
+    ) {
         var rendering = false
+        var playingFrames = false
         var backfillUnavailable = false
-
-        fun targetMs(nowNanos: Long): Long =
-            (anchorMs - ((nowNanos - (anchorNanos ?: nowNanos)).coerceAtLeast(0L) * rate / 1_000_000).toLong())
-                .coerceAtLeast(0L)
     }
 
     private class ReverseBackfill(val joinMs: Long) {
@@ -954,67 +951,63 @@ internal class RiverPlayer(
         // Begin on the visible frame when it still belongs to this playhead.
         val newestAgeMs = history?.let { startMs - it.last }
         val warmStartMs = history?.last?.takeIf { startMs - it in 0L..MAX_RECENT_FRAME_AGE_MS } ?: startMs
-        val enoughHistory = history != null &&
-            (history.first == 0L || warmStartMs - history.first >= MIN_IMMEDIATE_REVERSE_MS)
-        val hasHistory = (enoughHistory || !backfillSupported) && frames.beginReverse(warmStartMs)
-        if (!hasHistory && !backfillSupported) return false
+        // Start with the frames already displayed after a seek. Even a short
+        // history can rewind while the decoder fills the preceding range.
+        val hasHistory = frames.beginReverse(warmStartMs)
         Log.d(REVERSE_TAG, if (hasHistory) "Reverse from frame history" else
             "Reverse requires a decoded window (historyMs=${history?.let { it.last - it.first }}, newestAgeMs=$newestAgeMs)")
-        val run = ReverseRun(startMs, rate, playAudio)
+        val nowNanos = System.nanoTime()
+        val clock = RewindHoldClock(if (hasHistory) warmStartMs else startMs, rate, nowNanos)
+        val run = ReverseRun(startMs, rate, playAudio, clock)
+        run.rendering = hasHistory
+        run.backfillUnavailable = !backfillSupported
         reverseRun = run
         player.playWhenReady = false
-        if (hasHistory) {
-            startReverseClock(run, warmStartMs)
-        } else {
-            requestReverseBackfill(run, startMs)
-        }
+        renderReverseFrame(nowNanos)
         return true
-    }
-
-    private fun startReverseClock(run: ReverseRun, positionMs: Long) {
-        val anchor = System.nanoTime()
-        run.rendering = true
-        run.anchorMs = positionMs
-        run.anchorNanos = anchor
-        if (run.playAudio) {
-            val volume = exoPlayer?.volume ?: 0f
-            reverseAudio.start({
-                (positionMs * 1_000 - ((System.nanoTime() - anchor).coerceAtLeast(0L) * run.rate / 1_000).toLong())
-                    .coerceAtLeast(0L)
-            }, run.rate, volume)
-        }
-        Choreographer.getInstance().postFrameCallback(reverseFrameCallback)
     }
 
     private fun renderReverseFrame(frameTimeNanos: Long) {
         val run = reverseRun ?: return
         val frames = reverseFrames ?: return
-        val range = frames.historyRangeMs
-        if (range == null) {
-            reverseAudio.stop()
-            run.anchorMs = frames.reverseFramePositionMs ?: run.startMs
-            run.anchorNanos = null
-            if (reverseBackfill == null && !run.backfillUnavailable) requestReverseBackfill(run, run.anchorMs)
-            return
+        val target = run.clock.positionMs(frameTimeNanos)
+        var range = frames.historyRangeMs?.takeIf { run.rendering }
+        if ((range == null || target <= range.first + REVERSE_JOIN_MARGIN_MS) && adoptReverseBackfill()) {
+            range = frames.historyRangeMs
+            if (!run.rendering && range != null) {
+                run.rendering = frames.beginReverse(range.last)
+            }
         }
-        val first = if (range.first <= 80L) 0L else range.first
-        val target = run.targetMs(frameTimeNanos).coerceAtLeast(first)
-        if (first > 0L && target - first <= REVERSE_LOOKAHEAD_MS &&
-            !run.backfillUnavailable && reverseBackfill == null) {
-            requestReverseBackfill(run, first)
-        }
-        if (target <= first + REVERSE_JOIN_MARGIN_MS && adoptReverseBackfill()) {
+
+        val first = range?.first?.let { if (it <= 80L) 0L else it }
+        val coversTarget = run.rendering && range != null && first != null &&
+            target >= first && target <= range.last + REVERSE_JOIN_MARGIN_MS
+        // Leave the most recent preview on screen through a gap. A late window
+        // can still show its earliest frame without resetting the rewind clock.
+        if (run.rendering && range != null && target <= range.last + REVERSE_JOIN_MARGIN_MS) {
             frames.renderReverse(target)
-            Choreographer.getInstance().postFrameCallback(reverseFrameCallback)
-            return
         }
-        frames.renderReverse(target)
-        if (target > first) {
+        val playingFrames = coversTarget && target > 0L
+        if (playingFrames != run.playingFrames && run.playAudio) {
+            if (playingFrames) {
+                reverseAudio.start(
+                    { run.clock.positionUs(System.nanoTime()) },
+                    run.rate,
+                    exoPlayer?.volume ?: 0f,
+                )
+            } else {
+                reverseAudio.stop()
+            }
+        }
+        run.playingFrames = playingFrames
+        val approachingWindow = run.rendering && range != null && target > range.last + REVERSE_JOIN_MARGIN_MS
+        if (playingFrames || approachingWindow) {
             Choreographer.getInstance().postFrameCallback(reverseFrameCallback)
-        } else {
-            run.anchorMs = target
-            run.anchorNanos = null
-            reverseAudio.stop()
+        }
+
+        if (target > 0L && first != 0L && reverseBackfill == null && !run.backfillUnavailable &&
+            (first == null || target - first <= REVERSE_LOOKAHEAD_MS)) {
+            requestReverseBackfill(run, min(target, first ?: target))
         }
     }
 
@@ -1029,7 +1022,12 @@ internal class RiverPlayer(
             run.backfillUnavailable = true
             return
         }
-        val windowMs = if (run.rendering) REVERSE_WINDOW_MS else FIRST_REVERSE_WINDOW_MS
+        val remainingHistoryMs = run.clock.positionMs(System.nanoTime()) - joinMs
+        val windowMs = if (run.playingFrames && remainingHistoryMs / run.rate >= FULL_REVERSE_WINDOW_LEAD_MS) {
+            REVERSE_WINDOW_MS
+        } else {
+            FIRST_REVERSE_WINDOW_MS
+        }
         val startMs = (joinMs - windowMs).coerceAtLeast(0L)
         val endMs = (joinMs + REVERSE_OVERLAP_MS).coerceAtMost(player.duration)
         val fill = ReverseBackfill(joinMs)
@@ -1076,13 +1074,8 @@ internal class RiverPlayer(
                                 } else {
                                     fill.range = range
                                     fill.audio?.commit()
-                                    if (run.anchorNanos == null && adoptReverseBackfill()) {
-                                        // A cold hold or a hold stalled by buffering restarts
-                                        // at the same playhead when its matching frames arrive.
-                                        if (run.rendering || frames.beginReverse(run.anchorMs)) {
-                                            frames.renderReverse(run.anchorMs)
-                                            startReverseClock(run, run.anchorMs)
-                                        }
+                                    if (!run.playingFrames) {
+                                        renderReverseFrame(System.nanoTime())
                                     }
                                 }
                             }
@@ -1110,19 +1103,29 @@ internal class RiverPlayer(
         if (decoder != null) decoder.cancel { stage?.close() } else stage?.close()
     }
 
-    fun stopReversePlayback(resume: Boolean): Long? = endReversePlayback(resume, settle = true)
+    fun stopReversePlayback(resume: Boolean, commitTarget: Boolean = true): Long? =
+        endReversePlayback(resume, settle = true, touchRelease = true, commitTarget = commitTarget)
 
-    private fun endReversePlayback(resume: Boolean, settle: Boolean): Long? {
+    private fun endReversePlayback(
+        resume: Boolean,
+        settle: Boolean,
+        touchRelease: Boolean = false,
+        commitTarget: Boolean = false,
+    ): Long? {
         val run = reverseRun ?: return null
         val frames = reverseFrames
-        val position = frames?.reverseFramePositionMs?.takeIf { run.rendering }
+        val position = run.clock.settlePositionMs(
+            System.nanoTime(),
+            frames?.reverseFramePositionMs,
+            commitTarget = commitTarget && resume,
+        )
         reverseRun = null
         discardReverseBackfill()
         Choreographer.getInstance().removeFrameCallback(reverseFrameCallback)
         reverseAudio.stop()
         frames?.finishReverse()
         if (settle && position != null && position != run.startMs) {
-            exoPlayer?.seekTo(position)
+            seekForwardPlayer(position, rewindResume = touchRelease && resume)
         }
         if (resume) exoPlayer?.playWhenReady = true
         return position
@@ -1284,7 +1287,7 @@ internal class RiverPlayer(
 
     private fun sendSeekToEvent(positionMs: Long) {
         endReversePlayback(resume = true, settle = false)
-        exoPlayer?.seekTo(positionMs)
+        seekForwardPlayer(positionMs)
         val event: MutableMap<String, Any> = HashMap()
         event["event"] = "seek"
         event["position"] = positionMs
@@ -1336,7 +1339,7 @@ internal class RiverPlayer(
 
     companion object {
         private const val REVERSE_TAG = "VidereReversePlayback"
-        private const val MIN_IMMEDIATE_REVERSE_MS = 650L
+        private const val FULL_REVERSE_WINDOW_LEAD_MS = 2_000L
         private const val MAX_RECENT_FRAME_AGE_MS = 600L
         private const val FIRST_REVERSE_WINDOW_MS = 2_500L
         private const val REVERSE_WINDOW_MS = 8_000L

@@ -73,6 +73,7 @@ class SembastSqfDb extends IDbClient {
     'download-folder',
     forceTvUiSettingName,
     musicLibraryGridViewSettingName,
+    musicPublicDiscoverCacheSettingName,
   };
 
   // Default keeps the original stores. Migrating never duplicates or removes
@@ -633,11 +634,14 @@ class SembastSqfDb extends IDbClient {
         // Watch notes have a direct lookup and are private library data.
         .where((setting) =>
             !_deviceSettings.contains(setting.name) &&
+            setting.name != musicDiscoverCacheSettingName &&
             !setting.name.startsWith(watchNotesSettingPrefix));
     final device = _globalSettingsStore
         .findSync(db)
         .map((e) => SettingsValue.fromJson(e.value))
-        .where((setting) => _deviceSettings.contains(setting.name));
+        .where((setting) =>
+            _deviceSettings.contains(setting.name) &&
+            setting.name != musicPublicDiscoverCacheSettingName);
     return [...personal, ...device];
   }
 
@@ -1240,6 +1244,7 @@ class SembastSqfDb extends IDbClient {
   ];
   static const _fullBackupDeviceSettings = {musicLibraryGridViewSettingName};
   static const _nonportableProfileSettings = {
+    musicDiscoverCacheSettingName,
     playbackSessionSetting,
     suspendedMusicSessionSetting,
     'podcast-downloads-v1',

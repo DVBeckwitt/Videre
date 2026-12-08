@@ -5,10 +5,12 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/motion.dart';
 import 'package:river_player/river_player.dart';
 
 import '../../../videos/models/video.dart';
 import '../../models/backend_recovery.dart';
+import '../../models/media_command.dart';
 import '../../models/media_event.dart';
 import '../../states/interfaces/media_player.dart';
 import '../../states/player.dart';
@@ -39,12 +41,34 @@ class VideoPlayer extends StatefulWidget {
   State<VideoPlayer> createState() => _VideoPlayerState();
 }
 
-class _VideoPlayerState extends State<VideoPlayer> {
+class _VideoPlayerState extends State<VideoPlayer>
+    with SingleTickerProviderStateMixin {
   final GlobalKey _betterPlayerKey = GlobalKey();
   final _zoom = FullscreenVideoZoom();
+  late final AnimationController _fullscreenBounce;
+  late final _fullscreenScale = TweenSequence<double>([
+    TweenSequenceItem(
+      tween: Tween(begin: 0.975, end: 1.016)
+          .chain(CurveTween(curve: Curves.easeOutCubic)),
+      weight: 55,
+    ),
+    TweenSequenceItem(
+      tween: Tween(begin: 1.016, end: 1.0)
+          .chain(CurveTween(curve: Curves.easeInOut)),
+      weight: 45,
+    ),
+  ]).animate(_fullscreenBounce);
+
+  @override
+  void initState() {
+    super.initState();
+    _fullscreenBounce = AnimationController(
+        vsync: this, duration: const Duration(milliseconds: 180), value: 1);
+  }
 
   @override
   void dispose() {
+    _fullscreenBounce.dispose();
     _zoom.dispose();
     super.dispose();
   }
@@ -59,6 +83,7 @@ class _VideoPlayerState extends State<VideoPlayer> {
     var settings = context.read<SettingsCubit>();
     final displayMode =
         context.select((SettingsCubit cubit) => cubit.state.videoDisplayMode);
+    final animateFullscreen = AppMotion.allowsMovement(context);
     final canZoom = !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android &&
         !isTv &&
@@ -113,8 +138,15 @@ class _VideoPlayerState extends State<VideoPlayer> {
                 listenWhen: (previous, current) =>
                     previous.mediaCommand != current.mediaCommand &&
                     current.mediaCommand != null,
-                listener: (context, state) =>
-                    cubit.handleCommand(state.mediaCommand!),
+                listener: (context, state) {
+                  final command = state.mediaCommand!;
+                  cubit.handleCommand(command);
+                  if (command.type == MediaCommandType.enterFullScreen &&
+                      command.value == true &&
+                      animateFullscreen) {
+                    _fullscreenBounce.forward(from: 0);
+                  }
+                },
               ),
               BlocListener<PlayerCubit, PlayerState>(
                 listenWhen: (previous, current) =>
@@ -122,7 +154,13 @@ class _VideoPlayerState extends State<VideoPlayer> {
                     previous.isPip != current.isPip ||
                     previous.isMini != current.isMini ||
                     previous.currentQueueId != current.currentQueueId,
-                listener: (context, state) => _zoom.reset(),
+                listener: (context, state) {
+                  _zoom.reset();
+                  if (_fullscreenBounce.isAnimating &&
+                      state.fullScreenState != FullScreenState.fullScreen) {
+                    _fullscreenBounce.value = 1;
+                  }
+                },
               ),
               BlocListener<SettingsCubit, SettingsState>(
                 listenWhen: (previous, current) =>
@@ -130,7 +168,12 @@ class _VideoPlayerState extends State<VideoPlayer> {
                 listener: (context, state) => _zoom.reset(),
               ),
             ],
-            child: surface,
+            child: ScaleTransition(
+              scale: animateFullscreen
+                  ? _fullscreenScale
+                  : const AlwaysStoppedAnimation(1.0),
+              child: surface,
+            ),
           );
         },
       ),

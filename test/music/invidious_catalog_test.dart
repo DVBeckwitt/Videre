@@ -9,9 +9,11 @@ import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_playlist.dart';
+import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
 import 'package:clipious/network/gateway_context.dart';
@@ -184,6 +186,383 @@ void main() {
             primaryChoice: InstanceActivityPreferences.choiceId(musicPrimary),
             backups: [InstanceActivityPreferences.choiceId(musicBackup)]));
   }
+
+  group('public Top 100 charts', () {
+    final chartId = musicCharts.first.playlistId;
+
+    setUp(() async {
+      await setMusicSource();
+      await db.useServer(musicBackup);
+      await db.saveSetting(SettingsValue(browsingCountry, 'JP'));
+    });
+
+    Map<String, Object?> chart(List<Object> rows,
+            {required int count, bool isListed = true, String? id}) =>
+        {
+          ..._playlist(songs: rows, count: count),
+          'playlistId': id ?? chartId,
+          'title': 'Top 100',
+          'isListed': isListed,
+        };
+
+    String? requestedPage(http.Request request) {
+      expect(request.url.origin, musicPrimary.url);
+      expect(request.headers['x-activity-account'], 'music');
+      expect(request.url.path, '/api/v1/playlists/$chartId');
+      expect(request.url.queryParameters['region'], 'JP');
+      expect(request.url.queryParameters['local'], 'true');
+      return request.url.queryParameters['page'];
+    }
+
+    Map<String, Object?> rankedSong(int rank, {String? id}) => {
+          ..._song(index: rank, id: id ?? _discoveryId(rank)),
+          'title': 'Rank ${rank + 1}',
+        };
+
+    MusicDiscoverCache chartCache() =>
+        MusicDiscoverCache.forProfile(db, db.profileId,
+            source: db.getAccount(musicPrimary.accountId)!,
+            country: 'JP',
+            filters: MusicDiscoverCache.filterFingerprint(db),
+            proxy: NetworkProxy.instance.config);
+
+    for (final openFullChart in [false, true]) {
+      final entry = openFullChart ? 'Full chart' : 'Chart preview';
+
+      Future<List<MusicTrack>> load() async {
+        if (!openFullChart) return catalog.getChartSongs(chartId);
+        final collection = await catalog.getPublicPlaylistProgressively(chartId,
+            isCurrent: () => true, onProgress: (_) {});
+        expect(collection.catalogAccount?.accountId, musicPrimary.accountId);
+        expect(collection.loadingComplete, isTrue);
+        return collection.tracks;
+      }
+
+      test('$entry skips an invalid row in a complete source page', () async {
+        respond = (request) async {
+          expect(requestedPage(request), '1');
+          return _json(
+              chart([
+                for (var rank = 99; rank >= 0; rank--)
+                  if (rank == 19)
+                    {...rankedSong(rank), 'lengthSeconds': 'missing'}
+                  else
+                    rankedSong(rank),
+              ], count: 100),
+              request);
+        };
+
+        final tracks = await load();
+        final ranks = List.generate(100, (rank) => rank)..remove(19);
+        expect(tracks.map((track) => track.videoId), ranks.map(_discoveryId));
+        expect(tracks.map((track) => track.playlistIndex), ranks);
+        expect(requests, hasLength(1));
+      });
+
+      test('$entry follows a second ranked page despite a changed total',
+          () async {
+        respond = (request) async {
+          return switch (requestedPage(request)) {
+            '1' => _json(
+                chart([
+                  rankedSong(3),
+                  rankedSong(0),
+                  {...rankedSong(1), 'isListed': false},
+                  {...rankedSong(2), 'title': <String>[]},
+                ], count: 8),
+                request),
+            '2' => _json(
+                chart([
+                  rankedSong(5),
+                  rankedSong(4),
+                  rankedSong(7, id: _discoveryId(0)),
+                  {...rankedSong(6), 'lengthSeconds': 0},
+                ], count: 9),
+                request),
+            _ => throw StateError('Unexpected extra chart request.'),
+          };
+        };
+
+        final tracks = await load();
+        expect(tracks.map((track) => track.videoId),
+            [0, 3, 4, 5].map(_discoveryId));
+        expect(tracks.map((track) => track.playlistIndex), [0, 3, 4, 5]);
+        expect(tracks.first.title, 'Rank 1');
+        expect(requests, hasLength(2));
+      });
+
+      test('$entry reads past unusable rows and overlapping page windows',
+          () async {
+        respond = (request) async {
+          final rows = switch (requestedPage(request)) {
+            '1' => [rankedSong(1), rankedSong(0)],
+            '2' => [
+                {...rankedSong(2), 'isListed': false},
+                {...rankedSong(3), 'lengthSeconds': 0},
+              ],
+            '3' => [rankedSong(1), rankedSong(4)],
+            '4' => [rankedSong(4), rankedSong(5)],
+            _ => throw StateError('Unexpected extra chart request.'),
+          };
+          return _json(chart(rows, count: 6), request);
+        };
+
+        final tracks = await load();
+        expect(tracks.map((track) => track.videoId),
+            [0, 1, 4, 5].map(_discoveryId));
+        expect(tracks.map((track) => track.playlistIndex), [0, 1, 4, 5]);
+        expect(requests.map((request) => request.url.queryParameters['page']),
+            ['1', '2', '3', '4']);
+      });
+    }
+
+    test('full chart presents the prefetched chart before refreshing',
+        () async {
+      final cachedId = _discoveryId(1);
+      await chartCache().writeChart(chartId,
+          [MusicTrack(videoId: cachedId, title: 'Cached song', isListed: true)],
+          isCurrent: () => true);
+      final snapshots = <MusicCollection>[];
+      respond = (request) async {
+        expect(requestedPage(request), '1');
+        expect(snapshots.single.tracks.single.videoId, cachedId);
+        expect(snapshots.single.loadingComplete, isFalse);
+        return _json(chart([rankedSong(0)], count: 1), request);
+      };
+
+      final refreshed = await catalog.getPublicPlaylistProgressively(chartId,
+          isCurrent: () => true, onProgress: snapshots.add);
+      expect(refreshed.tracks.single.videoId, _discoveryId(0));
+      expect(refreshed.loadingComplete, isTrue);
+    });
+
+    test('a successful empty full chart replaces its cached rows', () async {
+      final cache = chartCache();
+      const cached =
+          MusicTrack(videoId: _songId, title: 'Cached song', isListed: true);
+      await cache.writeChart(chartId, [cached], isCurrent: () => true);
+      final cacheCleared = db
+          .watchSetting(musicDiscoverCacheSettingName)
+          .firstWhere((_) => cache.readChart(chartId) == null);
+      respond = (request) async {
+        expect(requestedPage(request), '1');
+        return _json(chart([], count: 0), request);
+      };
+
+      final snapshots = <MusicCollection>[];
+      final refreshed = await catalog.getPublicPlaylistProgressively(chartId,
+          isCurrent: () => true, onProgress: snapshots.add);
+      expect(snapshots.single.tracks.single.title, cached.title);
+      expect(refreshed.loadingComplete, isTrue);
+      expect(refreshed.tracks, isEmpty);
+      await cacheCleared.timeout(const Duration(seconds: 3));
+      expect(cache.readChart(chartId), isNull);
+    });
+
+    test('full chart presents page one before a later page returns HTTP 503',
+        () async {
+      final snapshots = <MusicCollection>[];
+      final secondRequested = Completer<http.Request>();
+      final secondPage = Completer<http.Response>();
+      respond = (request) async {
+        switch (requestedPage(request)) {
+          case '1':
+            return _json(
+                chart([rankedSong(0), rankedSong(1)], count: 4), request);
+          case '2':
+            secondRequested.complete(request);
+            return secondPage.future;
+          default:
+            throw StateError('Unexpected extra chart request.');
+        }
+      };
+
+      final loading = expectLater(
+          catalog.getPublicPlaylistProgressively(chartId,
+              isCurrent: () => true, onProgress: snapshots.add),
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'status', 503)));
+      final request = await secondRequested.future;
+      expect(snapshots.single.tracks.map((track) => track.videoId),
+          [0, 1].map(_discoveryId));
+      expect(snapshots.single.loadingComplete, isFalse);
+      secondPage.complete(http.Response('Unavailable', 503, request: request));
+      await loading;
+      expect(snapshots, hasLength(1));
+      expect(requests, hasLength(2));
+      expect(chartCache().readChart(chartId), isNull);
+    });
+
+    test('a failed chart refresh keeps the complete cached list', () async {
+      final cache = chartCache();
+      final cachedTracks = [
+        for (var rank = 0; rank < 4; rank++)
+          MusicTrack(
+              videoId: _discoveryId(rank),
+              title: 'Cached rank $rank',
+              isListed: true),
+      ];
+      await cache.writeChart(chartId, cachedTracks, isCurrent: () => true);
+      respond = (request) async {
+        if (requestedPage(request) == '1') {
+          return _json(
+              chart([rankedSong(0), rankedSong(1)], count: 4), request);
+        }
+        return http.Response('Unavailable', 503, request: request);
+      };
+      final snapshots = <MusicCollection>[];
+      await expectLater(
+          catalog.getPublicPlaylistProgressively(chartId,
+              isCurrent: () => true, onProgress: snapshots.add),
+          throwsA(isA<InvidiousServiceError>()));
+      final ids = cachedTracks.map((track) => track.videoId);
+      expect(snapshots.single.tracks.map((track) => track.videoId), ids);
+      expect(cache.readChart(chartId)!.map((track) => track.videoId), ids);
+    });
+
+    for (final mode in ['repeated', 'short', 'page limit']) {
+      test('a $mode chart refresh preserves the complete cache', () async {
+        final cache = chartCache();
+        final cached = [
+          for (var rank = 0; rank < 6; rank++)
+            MusicTrack(
+                videoId: _discoveryId(rank),
+                title: 'Cached rank $rank',
+                isListed: true),
+        ];
+        await cache.writeChart(chartId, cached, isCurrent: () => true);
+        respond = (request) async {
+          final page = int.parse(requestedPage(request)!);
+          final rows = switch (mode) {
+            'repeated' => [rankedSong(0)],
+            'short' when page > 1 => <Object>[],
+            _ => [rankedSong(page - 1)],
+          };
+          return _json(chart(rows, count: 6), request);
+        };
+        final snapshots = <MusicCollection>[];
+        await expectLater(
+            catalog.getPublicPlaylistProgressively(chartId,
+                isCurrent: () => true, onProgress: snapshots.add),
+            throwsA(isA<MusicChartIncomplete>().having(
+                (error) => error.tracks.length,
+                'available ranked rows',
+                mode == 'page limit' ? 5 : 1)));
+
+        expect(requests, hasLength(mode == 'page limit' ? 5 : 2));
+        expect(snapshots.single.tracks.map((track) => track.title),
+            cached.map((track) => track.title));
+        expect(snapshots.single.loadingComplete, isFalse);
+        expect(cache.readChart(chartId)!.map((track) => track.title),
+            cached.map((track) => track.title));
+      });
+    }
+
+    test('malformed source rows do not confirm an empty chart', () async {
+      final cache = chartCache();
+      const track =
+          MusicTrack(videoId: _songId, title: 'Cached song', isListed: true);
+      await cache.writeChart(chartId, [track], isCurrent: () => true);
+      for (final payload in [
+        chart([
+          false,
+          {'title': <String>[]}
+        ], count: 2),
+        chart([], count: -1),
+        chart([rankedSong(0)], count: 0),
+      ]) {
+        respond = (request) async {
+          expect(requestedPage(request), '1');
+          return _json(payload, request);
+        };
+        final snapshots = <MusicCollection>[];
+        await expectLater(
+            catalog.getPublicPlaylistProgressively(chartId,
+                isCurrent: () => true, onProgress: snapshots.add),
+            throwsA(isA<FormatException>()));
+        expect(snapshots.single.tracks.single.title, track.title);
+        expect(cache.readChart(chartId)!.single.title, track.title);
+      }
+    });
+
+    test('rejects a response that names a different playlist', () async {
+      respond = (request) async {
+        expect(requestedPage(request), '1');
+        return _json(
+            chart([rankedSong(0)], count: 1, id: _playlistId), request);
+      };
+      await expectLater(catalog.getChartSongs(chartId),
+          throwsA(isA<MusicCatalogException>()));
+      await expectLater(
+          catalog.getPublicPlaylistProgressively(chartId,
+              isCurrent: () => true, onProgress: (_) {}),
+          throwsA(isA<MusicCatalogException>()));
+    });
+
+    test('does not display tracks from a chart marked private', () async {
+      respond = (request) async {
+        expect(requestedPage(request), '1');
+        return _json(
+            chart([rankedSong(0)], count: 1, isListed: false), request);
+      };
+      await expectLater(catalog.getChartSongs(chartId),
+          throwsA(isA<MusicPlaylistAccessChanged>()));
+      await expectLater(
+          catalog.getPublicPlaylistProgressively(chartId,
+              isCurrent: () => true,
+              onProgress: (_) => fail('Published a private playlist.')),
+          throwsA(isA<MusicPlaylistAccessChanged>()));
+    });
+
+    test('a private chart response retires only the matching cached chart',
+        () async {
+      final cache = chartCache();
+      final otherId = musicCharts[1].playlistId;
+      const track =
+          MusicTrack(videoId: _songId, title: 'Cached song', isListed: true);
+      await cache.writeChart(chartId, [track], isCurrent: () => true);
+      await cache.writeChart(otherId, [track], isCurrent: () => true);
+      respond = (request) async {
+        expect(requestedPage(request), '1');
+        return _json(
+            chart([rankedSong(0)], count: 1, isListed: false), request);
+      };
+      final snapshots = <MusicCollection>[];
+      await expectLater(
+          catalog.getPublicPlaylistProgressively(chartId,
+              isCurrent: () => true, onProgress: snapshots.add),
+          throwsA(isA<MusicPlaylistAccessChanged>()));
+
+      expect(snapshots.single.tracks.single.title, track.title);
+      expect(cache.readChart(chartId), isNull);
+      expect(cache.readChart(otherId)!.single.title, track.title);
+    });
+
+    test('a private response without videos survives a filter change',
+        () async {
+      final initialCache = chartCache();
+      const track =
+          MusicTrack(videoId: _songId, title: 'Cached song', isListed: true);
+      await initialCache.writeChart(chartId, [track], isCurrent: () => true);
+      final filter = VideoFilter(value: 'A different title');
+      await db.saveFilter(filter);
+      final changedCache = chartCache();
+      await changedCache.writeChart(chartId, [track], isCurrent: () => true);
+      await db.deleteFilter(filter);
+      respond = (request) async {
+        expect(requestedPage(request), '1');
+        await db.saveFilter(filter);
+        return _json({'playlistId': chartId, 'isListed': false}, request);
+      };
+
+      await expectLater(
+          catalog.getPublicPlaylistProgressively(chartId,
+              isCurrent: () => true, onProgress: (_) {}),
+          throwsA(isA<MusicPlaylistAccessChanged>()));
+      expect(initialCache.readChart(chartId), isNull);
+      expect(changedCache.readChart(chartId), isNull);
+    });
+  });
 
   test(
       'Music entry points keep the saved primary after the current account changes',
@@ -2376,6 +2755,46 @@ void main() {
     expect(requests, isEmpty);
   });
 
+  test('discovery displays verified results while a later batch is held',
+      () async {
+    final laterBatchStarted = Completer<void>();
+    final releaseLaterBatch = Completer<void>();
+    respond = (request) async {
+      if (request.url.path == '/api/v1/search') {
+        return _json([
+          for (var index = 0; index < 4; index++) _discoveryVideo(index),
+        ], request);
+      }
+      final index = int.parse(request.url.pathSegments.last.substring(10));
+      if (index >= 2) {
+        if (!laterBatchStarted.isCompleted) laterBatchStarted.complete();
+        await releaseLaterBatch.future;
+      }
+      return _json(
+          _discoveryVideo(index, genre: index == 1 ? 'Sports' : 'Music'),
+          request);
+    };
+
+    final snapshots = <List<MusicTrack>>[];
+    final loading = catalog.getDiscoverySongs(onPartialResults: snapshots.add);
+    try {
+      await laterBatchStarted.future;
+      expect(snapshots, hasLength(1));
+      expect(snapshots.single.map((song) => song.videoId), [_discoveryId(0)]);
+      expect(() => snapshots.single.clear(), throwsUnsupportedError);
+    } finally {
+      releaseLaterBatch.complete();
+    }
+
+    final completed = await loading;
+    expect(completed.map((song) => song.videoId),
+        [_discoveryId(0), _discoveryId(2), _discoveryId(3)]);
+    expect(snapshots, hasLength(2));
+    expect(snapshots.first.map((song) => song.videoId), [_discoveryId(0)]);
+    expect(snapshots.last, completed);
+    expect(requests, hasLength(5));
+  });
+
   test('discovery verifies full categories, never search labels or credits',
       () async {
     final details = [
@@ -2417,6 +2836,220 @@ void main() {
     expect(requests, hasLength(9));
     expect(requests.every((request) => request.url.host == 'invidious.example'),
         isTrue);
+  });
+
+  for (final (origin, genre, title, category, acceptsMissingCategory) in [
+    (
+      'https://yt.chocolatemoo53.com',
+      null,
+      'Test Artist - Sunrise (Official Music Video)',
+      '',
+      true,
+    ),
+    (
+      'https://eu.yt.chocolatemoo53.com',
+      'jazz',
+      'Relaxing Jazz Music at the Blue Note',
+      null,
+      true,
+    ),
+    (
+      'https://yt.chocolatemoo53.com',
+      'pop',
+      'Pop Songs for the Drive',
+      '',
+      true,
+    ),
+    (
+      'https://yt.chocolatemoo53.com.example',
+      null,
+      'Test Artist - Sunrise (Official Music Video)',
+      '',
+      false,
+    ),
+  ]) {
+    test(
+        'Discover checks missing categories on $origin for ${genre ?? 'For You'}',
+        () async {
+      final instance = Server(url: origin);
+      await db.upsertServer(instance);
+      await db.useServer(instance);
+      final searchRows = [
+        for (var index = 0; index < 7; index++)
+          {
+            ..._discoveryVideo(index, genre: null),
+            'title': title,
+            'authorVerified': index != 2,
+          },
+      ];
+      respond = (request) async {
+        expect(request.url.origin, origin);
+        if (request.url.path == '/api/v1/search') {
+          expect(request.url.queryParameters['q'],
+              genre == null ? 'official music video' : '$genre music');
+          return _json(searchRows, request);
+        }
+        final index = int.parse(request.url.pathSegments.last.substring(10));
+        return _json({
+          ..._discoveryVideo(index,
+              genre: switch (index) {
+                1 => 'Entertainment',
+                5 => 'Music',
+                _ => category,
+              }),
+          'title': index == 4 || index == 6 ? 'Ordinary upload' : title,
+          if (index == 3) 'authorId': 'UC0123456789012345678902',
+          if (index == 6) 'authorVerified': true,
+          if (index == 4) 'description': 'A background song plays at 00:48.',
+        }, request);
+      };
+
+      final tracks = genre == null
+          ? await catalog.getDiscoverySongs()
+          : await catalog.getGenreSongs(genre);
+
+      expect(tracks.map((track) => track.videoId), [
+        if (acceptsMissingCategory) _discoveryId(0),
+        _discoveryId(5),
+      ]);
+      expect(tracks.every((track) => track.playbackVideo == null), isTrue);
+    });
+  }
+
+  group('ChocolateMoo Discover recovery', () {
+    const instance = Server(url: 'https://yt.chocolatemoo53.com');
+
+    setUp(() async {
+      await db.upsertServer(instance);
+      await db.useServer(instance);
+    });
+
+    test('uses verified details when search uploader evidence differs',
+        () async {
+      const title = 'Test Artist - Sunrise (Official Music Video)';
+      const detailsAuthor = 'UC0123456789012345678902';
+      respond = (request) async {
+        expect(request.url.origin, instance.url);
+        if (request.url.path == '/api/v1/search') {
+          return _json([
+            for (final index in [0, 1, 2, 3])
+              {
+                ..._discoveryVideo(index, genre: null),
+                'title': title,
+                'authorVerified': index != 0,
+              }
+          ], request);
+        }
+        expect(request.url.path, startsWith('/api/v1/videos/'));
+        final index = int.parse(request.url.pathSegments.last.substring(10));
+        return _json({
+          ..._discoveryVideo(index, genre: index == 2 ? 'Sports' : ''),
+          'title': title,
+          'authorId': index == 0 ? _channelId : detailsAuthor,
+          'authorVerified': index != 3,
+        }, request);
+      };
+
+      final tracks = await catalog.getDiscoverySongs();
+
+      expect(tracks.map((track) => track.videoId),
+          unorderedEquals([_discoveryId(0), _discoveryId(1)]));
+      expect(requests, hasLength(5));
+    });
+
+    test('checks further genre candidates after one failed video detail',
+        () async {
+      respond = (request) async {
+        expect(request.url.origin, instance.url);
+        if (request.url.path == '/api/v1/search') {
+          expect(request.url.queryParameters['q'], 'jazz music');
+          return _json([
+            for (var index = 0; index < 8; index++) _discoveryVideo(index),
+          ], request);
+        }
+        expect(request.url.path, startsWith('/api/v1/videos/'));
+        final index = int.parse(request.url.pathSegments.last.substring(10));
+        if (index == 1) {
+          return http.Response('{"error":"Could not retrieve video"}', 500,
+              headers: {'content-type': 'application/json'}, request: request);
+        }
+        return _json(
+            _discoveryVideo(index, genre: index == 5 ? 'Music' : 'Sports'),
+            request);
+      };
+
+      final tracks = await catalog.getGenreSongs('jazz');
+
+      expect(tracks.single.videoId, _discoveryId(5));
+      expect(requests.map((request) => request.url.path), [
+        '/api/v1/search',
+        for (var index = 0; index < 8; index++)
+          '/api/v1/videos/${_discoveryId(index)}',
+      ]);
+    });
+
+    for (final status in [200, 500]) {
+      test('For You uses same-instance charts after search HTTP $status',
+          () async {
+        final chartId = musicCharts.first.playlistId;
+        respond = (request) async {
+          expect(request.url.origin, instance.url);
+          if (request.url.path == '/api/v1/search') {
+            expect(request.url.queryParameters['q'], 'official music video');
+            return status == 200
+                ? _json([], request)
+                : http.Response('{"error":"Search unavailable"}', status,
+                    headers: {'content-type': 'application/json'},
+                    request: request);
+          }
+          expect(request.url.path, '/api/v1/playlists/$chartId');
+          return _json({
+            ..._playlist(songs: [
+              {..._discoveryVideo(0), 'isListed': true},
+              {..._discoveryVideo(1), 'isListed': true},
+              {..._discoveryVideo(2), 'isListed': false},
+            ]),
+            'playlistId': chartId,
+          }, request);
+        };
+
+        final tracks =
+            await catalog.getDiscoverySongs(excludeVideoIds: {_discoveryId(0)});
+
+        expect(tracks.single.videoId, _discoveryId(1));
+        expect(requests.map((request) => request.url.path),
+            ['/api/v1/search', '/api/v1/playlists/$chartId']);
+      });
+    }
+
+    test('empty artist and genre searches stay specific to their query',
+        () async {
+      respond = (request) async {
+        expect(request.url.path, '/api/v1/search');
+        return _json([], request);
+      };
+
+      expect(await catalog.getDiscoverySongs(artist: 'Test artist'), isEmpty);
+      expect(await catalog.getGenreSongs('jazz'), isEmpty);
+      expect(requests.map((request) => request.url.queryParameters['q']),
+          ['Test artist official music video', 'jazz music']);
+    });
+
+    for (final status in [401, 429]) {
+      test('For You does not bypass HTTP $status with charts', () async {
+        respond = (request) async {
+          expect(request.url.path, '/api/v1/search');
+          return http.Response('{"error":"Search unavailable"}', status,
+              headers: {'content-type': 'application/json'}, request: request);
+        };
+
+        await expectLater(
+            catalog.getDiscoverySongs(),
+            throwsA(isA<InvidiousServiceError>()
+                .having((error) => error.statusCode, 'statusCode', status)));
+        expect(requests, isNotEmpty);
+      });
+    }
   });
 
   for (final isGenre in [false, true]) {

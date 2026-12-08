@@ -94,7 +94,8 @@ class _FeedService extends Service {
   Future<Video> getDiscoveryVideoMetadata(String videoId,
       {required Server serverOverride,
       bool Function()? isCurrent,
-      Future<void> Function()? beforeRequest}) async {
+      Future<void> Function()? beforeRequest,
+      void Function(bool)? onAuthorVerified}) async {
     await beforeRequest?.call();
     metadataSeeds.add(videoId);
     return Video(

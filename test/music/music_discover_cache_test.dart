@@ -1,0 +1,537 @@
+import 'package:clipious/music/models/music_charts.dart';
+import 'package:clipious/music/models/music_collection.dart';
+import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/services/music_discover_cache.dart';
+import 'package:clipious/network/socks_proxy.dart';
+import 'package:clipious/settings/models/db/person_profile.dart';
+import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/db/video_filter.dart';
+import 'package:clipious/utils/interfaces/db.dart';
+import 'package:clipious/utils/models/image_object.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:flutter_test/flutter_test.dart';
+
+void main() {
+  late SembastSqfDb database;
+  const profile = PersonProfile.defaultId;
+  const source =
+      Server(id: 'music', url: 'https://catalog.example', profileId: profile);
+  const song = MusicTrack(
+    videoId: 'discover001',
+    title: 'Public recording',
+    uploaderChannelId: 'UC1234567890123456789012',
+    uploaderChannelUrl: '/@catalog-artist',
+    uploaderName: 'Catalog Artist',
+    isListed: true,
+  );
+
+  MusicDiscoverCache cache({
+    IDbClient? owner,
+    Server server = source,
+    String country = 'US',
+    String filters = '[]',
+    SocksProxyConfig? proxy,
+  }) =>
+      MusicDiscoverCache.forProfile(owner ?? database, server.profileId,
+          source: server,
+          country: country,
+          filters: filters,
+          proxy: proxy ?? SocksProxyConfig());
+
+  setUp(() async => database = await SembastSqfDb.createInMemory());
+  tearDown(() async => database.close());
+
+  test('Discover restores display metadata across cache owners in one scope',
+      () async {
+    await cache().writeSongs(null, [song], isCurrent: () => true);
+    final restored =
+        cache(owner: database.forProfile(profile)).readSongs(null)!.single;
+    expect(restored.videoId, song.videoId);
+    expect(restored.uploaderChannelId, song.uploaderChannelId);
+    expect(restored.uploaderChannelUrl, song.uploaderChannelUrl);
+    expect(restored.uploaderName, song.uploaderName);
+    expect(cache().readSongs('Other artist'), isNull);
+
+    expect(cache(server: source.copyWith(id: 'other')).readSongs(null), isNull);
+    expect(
+        cache(server: source.copyWith(url: 'https://other.example'))
+            .readSongs(null),
+        isNull);
+    expect(cache(country: 'GB').readSongs(null), isNull);
+    expect(cache(filters: '[["new"]] ').readSongs(null), isNull);
+    expect(
+        cache(proxy: SocksProxyConfig(enabled: true)).readSongs(null), isNull);
+
+    final other = await database.createProfile('Other listener');
+    expect(cache(server: source.copyWith(profileId: other.id)).readSongs(null),
+        isNull);
+  });
+
+  test('chart cache preserves only current bound entries with unknown listing',
+      () async {
+    final account = WatchVideoAccount.fromServer(source);
+    final foreign = WatchVideoAccount.fromServer(source.copyWith(id: 'other'));
+    final rows = [
+      song,
+      MusicTrack(
+        videoId: 'discover002',
+        title: 'Account-bound chart recording',
+        watchSource: account,
+      ),
+      MusicTrack(
+        videoId: 'discover003',
+        title: 'Foreign chart recording',
+        watchSource: foreign,
+      ),
+      MusicTrack(
+        videoId: 'discover004',
+        title: 'Unlisted chart recording',
+        isListed: false,
+        watchSource: account,
+      ),
+      const MusicTrack(
+        videoId: 'discover005',
+        title: 'Immediate playback only',
+        isListed: true,
+        playbackVideo: Video(videoId: 'discover005'),
+      ),
+    ];
+    await cache().writeChart('chart', rows, isCurrent: () => true);
+    await cache().writeGenre('Rock', rows, isCurrent: () => true);
+
+    final restored = cache().readChart('chart')!;
+    expect(
+        restored.map((track) => track.videoId), ['discover001', 'discover002']);
+    expect(restored.last.watchSource, account);
+    expect(restored.last.isListed, isNull);
+    expect(cache().readGenre('Rock')!.map((track) => track.videoId),
+        ['discover001']);
+
+    final other = await database.createProfile('Other listener');
+    final destination = cache(
+        server: source.copyWith(
+            profileId: other.id, url: 'https://destination.example'));
+    expect(destination.readChart('chart'), isNull);
+    expect(destination.readGenre('Rock')!.map((track) => track.videoId),
+        [song.videoId]);
+  });
+
+  test('For You shares verified candidates without another profile’s ranking',
+      () async {
+    final other = await database.createProfile('Other listener');
+    final target = source.copyWith(
+        profileId: other.id, id: 'other', url: 'https://destination.example');
+    final origin = cache();
+    final portable = MusicTrack(
+      videoId: 'discover006',
+      title: 'Verified candidate',
+      isListed: true,
+      thumbnails: [
+        ImageObject(
+            null, 'https://catalog.example/foreign-art?key=fixture', 320, 320),
+      ],
+      videoThumbnails: [
+        ImageObject(null,
+            'https://catalog.example/vi/discover006/hqdefault.jpg', 320, 180),
+      ],
+    );
+    final candidates = [
+      portable,
+      MusicTrack(
+        videoId: 'discover007',
+        title: 'Account-bound candidate',
+        watchSource: WatchVideoAccount.fromServer(source),
+      ),
+      const MusicTrack(
+        videoId: 'discover008',
+        title: 'Private candidate',
+        isListed: false,
+      ),
+      const MusicTrack(
+        videoId: 'discover009',
+        title: 'Immediate playback candidate',
+        isListed: true,
+        playbackVideo: Video(videoId: 'discover009'),
+      ),
+    ];
+    await origin.writeSongs(null, [song],
+        publicCandidates: candidates, isCurrent: () => true);
+    await origin.writeSongs('Saved artist', [song],
+        publicCandidates: candidates, isCurrent: () => true);
+
+    final destination =
+        cache(owner: database.forProfile(other.id), server: target);
+    final restored = destination.readSongs(null)!.single;
+    expect(origin.readSongs(null)!.single.videoId, song.videoId);
+    expect(restored.videoId, portable.videoId);
+    expect(restored.watchSource, isNull);
+    expect(restored.playbackVideo, isNull);
+    expect(restored.thumbnails, isEmpty);
+    expect(restored.videoThumbnails.map((image) => image.url),
+        ['/vi/discover006/hqdefault.jpg']);
+    expect(destination.readSongs('Saved artist'), isNull);
+    expect(cache(server: target, country: 'GB').readSongs(null), isNull);
+
+    await destination.writeSongs(null, [song], isCurrent: () => true);
+    expect(destination.readSongs(null)!.single.videoId, song.videoId);
+
+    final targetDb = database.forProfile(other.id);
+    await targetDb
+        .saveFilter(VideoFilter(value: 'different')..hideFromFeed = true);
+    final targetWithFilter = cache(
+        server: target,
+        filters: MusicDiscoverCache.filterFingerprint(targetDb));
+    expect(targetWithFilter.readSongs(null), isNull);
+
+    await database
+        .saveFilter(VideoFilter(value: 'different')..hideFromFeed = true);
+    await cache(filters: MusicDiscoverCache.filterFingerprint(database))
+        .writeSongs(null, [song],
+            publicCandidates: [portable], isCurrent: () => true);
+    expect(targetWithFilter.readSongs(null)!.single.videoId, portable.videoId);
+  });
+
+  test(
+      'a private chart stays hidden after cache eviction and another instance republishes',
+      () async {
+    final other = await database.createProfile('Other listener');
+    final target = source.copyWith(
+        profileId: other.id, id: 'other', url: 'https://destination.example');
+    final origin = cache();
+    final destination = cache(server: target);
+    const fresh = MusicTrack(
+      videoId: 'discover006',
+      title: 'New chart recording',
+      isListed: true,
+    );
+
+    await origin.writeChart('chart', [song], isCurrent: () => true);
+    expect(destination.readChart('chart')!.single.videoId, song.videoId);
+    await destination.invalidateChart('chart', isCurrent: () => true);
+    expect(destination.readChart('chart'), isNull);
+    expect(origin.readChart('chart')!.single.videoId, song.videoId);
+    for (var index = 0; index < 34; index++) {
+      await destination.writeSongs('Artist $index', [song],
+          isCurrent: () => true);
+    }
+    await origin.writeChart('chart', [fresh], isCurrent: () => true);
+
+    final reopened =
+        cache(owner: database.forProfile(other.id), server: target);
+    expect(reopened.readChart('chart'), isNull);
+    await reopened.writeChart('chart', [fresh], isCurrent: () => true);
+    expect(reopened.readChart('chart')!.single.videoId, fresh.videoId);
+  });
+
+  test('chart access denial applies across the account’s filters and regions',
+      () async {
+    final target = source.copyWith(id: 'other', url: 'https://other.example');
+    final unfiltered = cache(server: target);
+    final otherRegion = cache(server: target, country: 'GB');
+    for (final connection in [unfiltered, otherRegion]) {
+      await connection.writeChart('chart', [song], isCurrent: () => true);
+      expect(connection.readChart('chart')!.single.videoId, song.videoId);
+    }
+
+    await database
+        .saveFilter(VideoFilter(value: 'Example')..hideFromFeed = true);
+    final filtered = cache(
+        server: target,
+        filters: MusicDiscoverCache.filterFingerprint(database));
+    await filtered.invalidateChart('chart', isCurrent: () => true);
+    expect(unfiltered.readChart('chart'), isNull);
+    expect(otherRegion.readChart('chart'), isNull);
+  });
+
+  test('a failed chart denial write still hides the previous snapshot',
+      () async {
+    final owner = _CacheWriteFailure(database);
+    final discover = cache(owner: owner);
+    final other = await database.createProfile('Other listener');
+    final otherServer = source.copyWith(
+        profileId: other.id, id: 'other', url: 'https://other.example');
+    final destination = cache(owner: owner, server: otherServer);
+    await discover.writeChart('chart', [song], isCurrent: () => true);
+    expect(discover.readChart('chart')!.single.videoId, song.videoId);
+    expect(destination.readChart('chart')!.single.videoId, song.videoId);
+
+    owner.failWrites = true;
+    await discover.invalidateChart('chart', isCurrent: () => true);
+    expect(cache(owner: owner).readChart('chart'), isNull);
+    expect(destination.readChart('chart'), isNull);
+
+    owner.failWrites = false;
+    await destination.writeGenre('Pop', [song], isCurrent: () => true);
+    final reopened =
+        cache(owner: _CacheWriteFailure(database), server: otherServer);
+    expect(reopened.readChart('chart'), isNull);
+    expect(reopened.readGenre('Pop')!.single.videoId, song.videoId);
+
+    const fresh = MusicTrack(
+      videoId: 'discover006',
+      title: 'New chart recording',
+      isListed: true,
+    );
+    await discover.writeChart('chart', [fresh], isCurrent: () => true);
+    expect(
+        cache(owner: owner).readChart('chart')!.single.videoId, fresh.videoId);
+    expect(destination.readChart('chart')!.single.videoId, fresh.videoId);
+  });
+
+  test('a failed release reset persists the destination’s empty result',
+      () async {
+    final owner = _CacheWriteFailure(database);
+    final discover = cache(owner: owner);
+    final target = source.copyWith(id: 'other', url: 'https://other.example');
+    final destination = cache(owner: owner, server: target);
+    const artist = 'UC1234567890123456789012';
+    const release = MusicCollection(
+        id: 'OLAK5uy_catalog', title: 'Public release', isListed: true);
+    await discover.writeReleases(artist, [release], isCurrent: () => true);
+    expect(destination.readReleases(artist)!.single.id, release.id);
+
+    owner.failWrites = true;
+    await destination.clearReleases(artist, isCurrent: () => true);
+    owner.failWrites = false;
+    await destination.writeGenre('Jazz', [song], isCurrent: () => true);
+    await discover.writeReleases(artist, [release], isCurrent: () => true);
+
+    final reopened = cache(owner: _CacheWriteFailure(database), server: target);
+    expect(reopened.readReleases(artist), isEmpty);
+  });
+
+  test('failed settings reads leave existing cache rows on disk', () async {
+    final owner = _CacheWriteFailure(database);
+    final discover = cache(owner: owner);
+    await discover.writeGenre('Jazz', [song], isCurrent: () => true);
+
+    owner.failReads = true;
+    await discover.writeGenre('Pop', [song], isCurrent: () => true);
+    owner.failReads = false;
+
+    final reopened = cache(owner: _CacheWriteFailure(database));
+    expect(reopened.readGenre('Jazz')!.single.videoId, song.videoId);
+    expect(reopened.readGenre('Pop'), isNull);
+  });
+
+  test('a private chart hides only its bound tracks in the For You cache',
+      () async {
+    final discover = cache();
+    final bound = MusicTrack(
+      videoId: 'discover006',
+      title: 'Recording from the chart fallback',
+      watchSource: WatchVideoAccount.fromServer(source),
+    );
+    await discover.writeSongs(null, [song, bound], isCurrent: () => true);
+
+    await discover.invalidateChart(musicCharts.last.playlistId,
+        isCurrent: () => true);
+    expect(discover.readSongs(null)!.map((track) => track.videoId),
+        [song.videoId, bound.videoId]);
+
+    await discover.invalidateChart(musicCharts.first.playlistId,
+        isCurrent: () => true);
+    expect(discover.readSongs(null)!.single.videoId, song.videoId);
+  });
+
+  test('partial For You snapshots survive a switch and keep a complete batch',
+      () async {
+    final other = await database.createProfile('Other listener');
+    final otherSource = source.copyWith(
+        profileId: other.id, url: 'https://destination.example');
+    final destination = cache(server: otherSource);
+    final origin = cache();
+    final bound = MusicTrack(
+      videoId: 'discover006',
+      title: 'Known chart recording with a bound source',
+      watchSource: WatchVideoAccount.fromServer(source),
+    );
+    const nextSong = MusicTrack(
+        videoId: 'discover007',
+        title: 'Verified in the next batch',
+        isListed: true);
+
+    await origin.writePartialSongs(null, [song, bound], isCurrent: () => false);
+    expect(origin.readSongs(null), isNull);
+    await origin.writePartialSongs(null, [song, bound], isCurrent: () => true);
+    expect(origin.readSongs(null)!.map((track) => track.videoId),
+        [song.videoId, bound.videoId]);
+    expect(destination.readSongs(null)!.single.videoId, song.videoId);
+    await origin.writePartialSongs(null, [song, bound, nextSong],
+        isCurrent: () => true);
+    await origin.writePartialSongs(null, [song], isCurrent: () => true);
+    final reopened = cache(owner: database.forProfile(source.profileId));
+    final reopenedDestination =
+        cache(owner: database.forProfile(other.id), server: otherSource);
+    expect(reopened.readSongs(null)!.map((track) => track.videoId),
+        [song.videoId, bound.videoId, nextSong.videoId]);
+    expect(reopenedDestination.readSongs(null)!.map((track) => track.videoId),
+        [song.videoId, nextSong.videoId]);
+
+    await origin.writeSongs(null, [song],
+        publicCandidates: [song], isCurrent: () => true);
+    await origin.writePartialSongs(null, [song, bound, nextSong],
+        isCurrent: () => true);
+    expect(origin.readSongs(null)!.single.videoId, song.videoId);
+    expect(destination.readSongs(null)!.single.videoId, song.videoId);
+  });
+
+  test('one profile retains warmed Discover shelves for two instances',
+      () async {
+    final secondSource =
+        source.copyWith(id: 'other', url: 'https://other.example');
+    const secondSong = MusicTrack(
+      videoId: 'discover006',
+      title: 'Second instance recording',
+      isListed: true,
+    );
+    for (final (server, track) in [
+      (source, song),
+      (secondSource, secondSong)
+    ]) {
+      final connection = cache(server: server);
+      await connection.writeSongs(null, [track], isCurrent: () => true);
+      for (var index = 0; index < 12; index++) {
+        await connection.writeSongs('Artist $index', [track],
+            isCurrent: () => true);
+      }
+    }
+
+    final reopened = database.forProfile(profile);
+    for (final (server, track) in [
+      (source, song),
+      (secondSource, secondSong)
+    ]) {
+      final connection = cache(owner: reopened, server: server);
+      expect(connection.readSongs(null)!.single.videoId, track.videoId);
+      expect(connection.readSongs('Artist 0')!.single.videoId, track.videoId);
+      expect(connection.readSongs('Artist 11')!.single.videoId, track.videoId);
+    }
+  });
+
+  test('release artwork is sanitized and latest successful snapshots survive',
+      () async {
+    final discover = cache();
+    const artist = 'UC1234567890123456789012';
+    final releases = [
+      MusicCollection(
+        id: 'OLAK5uy_catalog',
+        title: 'Public release',
+        artists: const ['Catalog Artist'],
+        isListed: true,
+        thumbnails: [
+          ImageObject(
+              null,
+              'https://images.example/cover.png?signed=fixture-marker',
+              320,
+              320),
+        ],
+      ),
+      MusicCollection(
+        id: 'PL_Private',
+        title: 'Restricted release',
+        catalogAccount: WatchVideoAccount.fromServer(source),
+      ),
+    ];
+
+    await Future.wait([
+      discover.writeSongs(null, [song], isCurrent: () => true),
+      discover.writeReleases(artist, releases, isCurrent: () => true),
+    ]);
+    await discover.writeSongs(null, const [], isCurrent: () => true);
+    await discover.writeReleases(artist, const [], isCurrent: () => false);
+
+    final restored = discover.readReleases(artist)!.single;
+    expect(restored.title, 'Public release');
+    expect(restored.thumbnails.single.url, 'https://images.example/cover.png');
+    expect(discover.readSongs(null)!.single.title, song.title);
+    final other = await database.createProfile('Other listener');
+    final otherCache = cache(
+        server: source.copyWith(
+            profileId: other.id, url: 'https://second.example'));
+    final shared = otherCache.readReleases(artist)!.single;
+    expect(shared.title, restored.title);
+    expect(shared.thumbnails, isEmpty);
+    final saved = database.getSettings(musicDiscoverCacheSettingName)!.value;
+    expect(saved, isNot(contains('fixture-marker')));
+    expect(saved, isNot(contains('Restricted release')));
+    expect(saved, isNot(contains('catalog.example')));
+
+    await discover.clearReleases(artist, isCurrent: () => true);
+    expect(otherCache.readReleases(artist), isNull);
+    await otherCache.writeReleases(artist, releases, isCurrent: () => true);
+    expect(discover.readReleases(artist), isEmpty);
+  });
+
+  test('credential changes revoke cached catalog connections', () async {
+    final authenticated = source.copyWith(
+      authToken: 'fictional-token',
+      sidCookie: 'fictional-cookie',
+      customHeaders: {
+        'Z-Access': 'fictional-access',
+        'A-Route': 'fictional-route'
+      },
+    );
+    await cache(server: authenticated)
+        .writeChart('chart', [song], isCurrent: () => true);
+    expect(
+        cache(
+            server: authenticated.copyWith(
+          customHeaders: {
+            'A-Route': 'fictional-route',
+            'Z-Access': 'fictional-access'
+          },
+        )).readChart('chart')!.single.videoId,
+        song.videoId);
+    expect(
+        cache(server: authenticated.copyWith(sidCookie: null))
+            .readChart('chart'),
+        isNull);
+    expect(
+        cache(server: authenticated.copyWith(gatewayEnabled: true))
+            .readChart('chart'),
+        isNull);
+    final saved = database.getSettings(musicDiscoverCacheSettingName)!.value;
+    expect(saved, isNot(contains('fictional-')));
+  });
+
+  test('malformed snapshots are discarded and recovered by the next write',
+      () async {
+    final discover = cache();
+    await database.saveSetting(
+        SettingsValue(musicDiscoverCacheSettingName, '{"not valid'));
+    expect(discover.readSongs(null), isNull);
+    await discover.writeSongs(null, [song], isCurrent: () => true);
+    expect(discover.readSongs(null)!.single.videoId, song.videoId);
+  });
+}
+
+class _CacheWriteFailure extends IDbClient {
+  _CacheWriteFailure(this.owner);
+
+  final IDbClient owner;
+  bool failWrites = false;
+  bool failReads = false;
+
+  @override
+  IDbClient forProfile(String id) =>
+      id == profileId ? this : owner.forProfile(id);
+
+  @override
+  SettingsValue? getSettings(String name) {
+    if (failReads) throw StateError('Storage is unavailable');
+    return owner.getSettings(name);
+  }
+
+  @override
+  Future<void> saveSetting(SettingsValue setting) async {
+    if (failWrites) throw StateError('Storage is read-only');
+    await owner.saveSetting(setting);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}

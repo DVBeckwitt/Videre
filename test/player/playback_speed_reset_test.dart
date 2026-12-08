@@ -201,7 +201,7 @@ void main() {
   late bool nativeVideoPlaying;
   late int videoPlayCalls;
   late List<({double rate, bool audio})> reverseStarts;
-  late List<bool> reverseStops;
+  late List<({bool resume, bool commitTarget})> reverseStops;
   late bool nativeReverseReady;
   Completer<void>? nextReverseStart;
 
@@ -258,7 +258,10 @@ void main() {
       }
       if (call.method == 'stopReversePlayback') {
         final resume = call.arguments['resume'] as bool;
-        reverseStops.add(resume);
+        reverseStops.add((
+          resume: resume,
+          commitTarget: call.arguments['commitTarget'] as bool,
+        ));
         nativeVideoPlaying = resume;
         return nativeVideoPosition;
       }
@@ -483,15 +486,37 @@ void main() {
     await tester.pump(const Duration(milliseconds: 350));
     expect(player.state.position.inMilliseconds, 8300);
     nativeVideoPosition = 8123;
-    release!();
+    release!.release();
     await tester.pump();
-    expect(reverseStops, [true]);
+    expect(reverseStops, [(resume: true, commitTarget: true)]);
     expect(player.state.position.inMilliseconds, 8123);
     expect(nativeVideoPlaying, isTrue);
     expect(videoPlayCalls, forwardPlays);
     expect(videoSeeks, isEmpty);
     video.pause();
     await tester.pump();
+  });
+
+  testWidgets(
+      'Android touch cancellation resumes without committing the rewind target',
+      (tester) async {
+    final video = (await tester.runAsync(() async {
+      final video = videoCubit();
+      addTearDown(video.close);
+      await video.playVideo(false);
+      await video.seek(const Duration(seconds: 10));
+      videoSeeks.clear();
+      return video;
+    }))!;
+    final hold = video.startRewindHold(rate: 2)!;
+    await tester.pump();
+    expect(nativeVideoPlaying, isFalse);
+
+    hold.cancel();
+    await tester.pump();
+    expect(reverseStops, [(resume: true, commitTarget: false)]);
+    expect(videoSeeks, isEmpty);
+    expect(nativeVideoPlaying, isTrue);
   });
 
   testWidgets('Android cancels a muted rewind even while start is pending',
@@ -512,11 +537,11 @@ void main() {
     expect(reverseStarts, [(rate: 1.0, audio: false)]);
     video.pause();
     await tester.pump();
-    expect(reverseStops, [false]);
+    expect(reverseStops, [(resume: false, commitTarget: false)]);
     pending.complete();
-    release!();
+    release!.release();
     await tester.pump();
-    expect(reverseStops, [false]);
+    expect(reverseStops, [(resume: false, commitTarget: false)]);
     expect(videoSeeks, isEmpty);
     expect(nativeVideoPlaying, isFalse);
   });
@@ -536,7 +561,7 @@ void main() {
     final release = video.startRewindHold(rate: 2, onEnded: () => ended++);
     await tester.pump();
     expect(ended, 1);
-    release!();
+    release!.release();
     await tester.pump();
     expect(reverseStops, isEmpty);
     expect(videoSeeks, isEmpty);

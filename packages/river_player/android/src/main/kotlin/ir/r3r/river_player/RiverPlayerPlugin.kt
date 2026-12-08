@@ -218,7 +218,10 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
                 result.success(player.startReversePlayback(rate, call.argument<Boolean>("playAudio") == true))
             }
             "stopReversePlayback" -> {
-                result.success(player.stopReversePlayback(call.argument<Boolean>("resume") == true))
+                result.success(player.stopReversePlayback(
+                    resume = call.argument<Boolean>("resume") == true,
+                    commitTarget = call.argument<Boolean>("commitTarget") != false,
+                ))
             }
             POSITION_METHOD -> {
                 result.success(player.position)

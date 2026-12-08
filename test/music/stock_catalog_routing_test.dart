@@ -1080,47 +1080,58 @@ void main() {
     expect(calls, hasLength(2));
   });
 
-  test('charts read a single page even when more tracks are advertised',
-      () async {
+  test('charts stop when a later page repeats already seen tracks', () async {
     final chart = musicCharts.first.playlistId;
+    final playable = [
+      for (var i = 0; i < 24; i++)
+        {
+          ...song,
+          'videoId': 'excluded${i.toString().padLeft(3, '0')}',
+          'title': 'Excluded',
+          'lengthSeconds': 210,
+        },
+      {...song, 'lengthSeconds': 210},
+    ];
     respond = (request) async => json(request, {
           ...playlist,
           'playlistId': chart,
           'videoCount': 100,
           'videos': [
-            privateSong,
+            {...privateSong, 'lengthSeconds': 210},
             {
               ...song,
               'videoId': 'premiere001',
+              'lengthSeconds': 210,
               'premiereTimestamp': DateTime.now()
                       .add(const Duration(days: 1))
                       .millisecondsSinceEpoch ~/
                   1000,
             },
-            for (var i = 0; i < 24; i++)
-              {
-                ...song,
-                'videoId': 'excluded${i.toString().padLeft(3, '0')}',
-                'title': 'Excluded'
-              },
-            song,
-            song,
+            ...playable,
+            playable.last,
           ],
         });
     await db.saveFilter(VideoFilter(value: 'Excluded')..hideFromFeed = true);
     final music = InvidiousMusicCatalogService(api: api);
-    final tracks = await music.getChartSongs(chart);
-    expect(tracks, hasLength(25));
-    expect(tracks.last.videoId, videoId);
     final recommendations = RecommendationService.forProfile(db, db.profileId);
-    expect(recommendations.eligibleMusic(tracks).single.videoId, videoId);
-    final url = calls.single;
-    expect(url.origin, instance);
-    expect(url.path, '/api/v1/playlists/$chart');
-    expect(url.queryParameters['page'], '1');
+    await expectLater(
+        music.getChartSongs(chart),
+        throwsA(isA<MusicChartIncomplete>()
+            .having((error) => error.tracks, 'partial tracks', hasLength(25))
+            .having((error) => error.tracks.last.videoId, 'last track', videoId)
+            .having(
+                (error) =>
+                    recommendations.eligibleMusic(error.tracks).single.videoId,
+                'recommendation-eligible track',
+                videoId)));
+    expect(calls.map((url) => url.queryParameters['page']), ['1', '2']);
+    for (final url in calls) {
+      expect(url.origin, instance);
+      expect(url.path, '/api/v1/playlists/$chart');
+    }
     expect(() => music.getChartSongs('PLunknown'),
         throwsA(isA<MusicCatalogException>()));
-    expect(calls, hasLength(1));
+    expect(calls, hasLength(2));
   });
 
   test(

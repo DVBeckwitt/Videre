@@ -210,11 +210,12 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
 
   @override
   Future<Duration?> stopReversePlayback(int? textureId,
-      {required bool resume}) async {
+      {required bool resume, bool commitTarget = true}) async {
     final milliseconds =
         await _channel.invokeMethod<int>('stopReversePlayback', {
       'textureId': textureId,
       'resume': resume,
+      'commitTarget': commitTarget,
     });
     return milliseconds == null ? null : Duration(milliseconds: milliseconds);
   }

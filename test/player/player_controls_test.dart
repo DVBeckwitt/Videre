@@ -69,6 +69,7 @@ class _SpeedBoostVideo extends VideoPlayerCubit {
   final speedChanges = <double>[];
   final rewindChanges = <double>[];
   int rewindReleases = 0;
+  int rewindCancels = 0;
   bool onionPlayback = false;
   List<String> qualityTracks = [];
   List<String> audioTracks = [];
@@ -143,12 +144,19 @@ class _SpeedBoostVideo extends VideoPlayerCubit {
   }
 
   @override
-  VoidCallback? startRewindHold({required double rate, VoidCallback? onEnded}) {
+  ({VoidCallback release, VoidCallback cancel})? startRewindHold(
+      {required double rate, VoidCallback? onEnded}) {
     rewindChanges.add(rate);
-    return () {
-      rewindReleases++;
-      onEnded?.call();
-    };
+    return (
+      release: () {
+        rewindReleases++;
+        onEnded?.call();
+      },
+      cancel: () {
+        rewindCancels++;
+        onEnded?.call();
+      },
+    );
   }
 }
 
@@ -279,7 +287,8 @@ void main() {
       int lengthSeconds = 60,
       Video? source,
       DownloadedVideo? download,
-      bool playing = true}) async {
+      bool playing = true,
+      Orientation orientation = Orientation.portrait}) async {
     final video = download == null
         ? source ?? Video(videoId: 'boost-test', lengthSeconds: lengthSeconds)
         : null;
@@ -295,6 +304,7 @@ void main() {
         rewindStep: settings.state.skipStep,
         speed: 1.37,
         aspectRatio: aspectRatio,
+        orientation: orientation,
       ),
       settings,
     );
@@ -763,6 +773,118 @@ void main() {
     expect(exits, 1);
   });
 
+  testWidgets('a held swipe cannot reverse its action when fullscreen changes',
+      (tester) async {
+    await tester.runAsync(() => settings.setScreenControls(false));
+    final video = await createPlayingVideo(tester, playing: false);
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 540,
+      height: 320,
+      child: PlayerControls(mediaPlayerCubit: video),
+    )));
+    await tester.pump();
+
+    final surface = tester.getRect(find.byType(FlowVideoGestures));
+    final left = surface.centerLeft + Offset(surface.width / 6, 0);
+    final swipe = await tester.startGesture(left);
+    await swipe.moveBy(const Offset(0, -36));
+    player.setFullScreen(FullScreenState.fullScreen);
+    await tester.pump();
+    await swipe.moveBy(const Offset(0, 116));
+    await swipe.up();
+    await tester.pump();
+    expect(player.state.fullScreenState, FullScreenState.fullScreen);
+
+    await tester.dragFrom(
+        surface.center - const Offset(0, 45), const Offset(0, 105));
+    await tester.pump();
+    expect(player.state.fullScreenState, FullScreenState.notFullScreen);
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final (orientation, viewport, stage) in [
+    (Orientation.portrait, const Size(390, 844), const Size(390, 220)),
+    (Orientation.landscape, const Size(844, 390), const Size(460, 260)),
+  ]) {
+    testWidgets(
+        'an upward video swipe enters fullscreen in ${orientation.name}',
+        (tester) async {
+      tester.view.physicalSize = viewport;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.resetPhysicalSize);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      final video = await createPlayingVideo(tester,
+          orientation: orientation, lengthSeconds: 180);
+      const initialPosition = Duration(seconds: 60);
+      player.seek(initialPosition);
+      final minimizeUpdates = <double>[];
+      final minimizeEndings = <bool>[];
+      await tester.pumpWidget(hostControls(MinimizeDragScope(
+        identity: video,
+        onUpdate: minimizeUpdates.add,
+        onEnd: minimizeEndings.add,
+        child: MinimizeOnSwipeDown(
+          enabled: orientation == Orientation.portrait,
+          onSwipeDown: player.showMiniPlayer,
+          child: SizedBox.fromSize(
+            size: stage,
+            child: PlayerControls(mediaPlayerCubit: video),
+          ),
+        ),
+      )));
+      await tester.pump(const Duration(seconds: 4));
+
+      final bounds = tester.getRect(find.byType(PlayerControls));
+      final start =
+          bounds.topLeft + Offset(bounds.width * .42, stage.height * .7);
+      final short = await tester.startGesture(start);
+      await short.moveBy(const Offset(0, -28));
+      await short.up();
+      await tester.pump();
+      expect(player.state.fullScreenState, FullScreenState.notFullScreen);
+
+      final canceled = await tester.startGesture(start);
+      await canceled.moveBy(const Offset(0, -36));
+      await canceled.moveBy(const Offset(0, -86));
+      await canceled.cancel();
+      await tester.pump();
+      expect(player.state.fullScreenState, FullScreenState.notFullScreen);
+      expect(player.state.position, initialPosition);
+
+      final seek = await tester.startGesture(start);
+      await seek.moveBy(const Offset(36, 0));
+      await seek.moveBy(const Offset(100, -122));
+      await tester.pump();
+      expect(find.byType(SeekPreview), findsOneWidget);
+      await seek.up();
+      await tester.pump();
+      expect(player.state.fullScreenState, FullScreenState.notFullScreen);
+      expect(player.state.mediaCommand?.type, MediaCommandType.seek);
+      expect(player.state.position, greaterThan(initialPosition));
+
+      final beforeFullscreen = player.state.position;
+      final upward = await tester.startGesture(start);
+      await upward.moveBy(const Offset(0, -36));
+      await upward.moveBy(const Offset(0, -86));
+      await tester.pump();
+      expect(player.state.fullScreenState, FullScreenState.notFullScreen);
+      expect(player.state.isDragging, isFalse);
+      expect(find.byType(SeekPreview), findsNothing);
+      await upward.up();
+      await tester.pump();
+      expect(player.state.fullScreenState, FullScreenState.fullScreen);
+      expect(player.state.mediaCommand?.type, MediaCommandType.enterFullScreen);
+      expect(player.state.mediaCommand?.value, isTrue);
+      expect(player.state.isMini, isFalse);
+      expect(player.state.isDragging, isFalse);
+      expect(player.state.position, beforeFullscreen);
+      expect(minimizeUpdates, isEmpty);
+      expect(minimizeEndings, isEmpty);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
   testWidgets('cancelled mini-player drag restores its docked position',
       (tester) async {
     final videoPlayer = await createPlayingVideo(tester);
@@ -1175,6 +1297,13 @@ void main() {
     expect(videoPlayer.rewindChanges, [2]);
     expect(videoPlayer.speedChanges, isEmpty);
     expect(rewindIndicator, findsOneWidget);
+    player.reportVideoRewindPosition(const Duration(seconds: 12));
+    expect(player.state.position, const Duration(seconds: 12));
+    await tester.pumpAndSettle();
+    expect(find.text('00:12'), findsOneWidget);
+    player.reportVideoRewindPosition(const Duration(seconds: 10));
+    await tester.pumpAndSettle();
+    expect(find.text('00:10'), findsOneWidget);
 
     // The controls can auto-hide while the same finger is still held down.
     await tester.pump(const Duration(seconds: 4));
@@ -1185,6 +1314,16 @@ void main() {
     // Restoring speed must not wait for another frame or a release timer.
     expect(videoPlayer.rewindReleases, 1);
     await tester.pump();
+    expect(rewindIndicator, findsNothing);
+    expect(find.text('00:10'), findsNothing);
+
+    final interrupted = await tester.startGesture(pointAt(.15));
+    await tester.pump(const Duration(milliseconds: 200));
+    expect(rewindIndicator, findsOneWidget);
+    await interrupted.cancel();
+    await tester.pump();
+    expect(videoPlayer.rewindReleases, 1);
+    expect(videoPlayer.rewindCancels, 1);
     expect(rewindIndicator, findsNothing);
 
     final right = await tester.startGesture(pointAt(.85));
@@ -1200,7 +1339,7 @@ void main() {
     await tester.pump(kLongPressTimeout);
     await center.up();
     await tester.pump();
-    expect(videoPlayer.rewindChanges, [2]);
+    expect(videoPlayer.rewindChanges, [2, 2]);
     expect(videoPlayer.speedChanges, [2, 1.37]);
     expect(boostIndicator, findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());

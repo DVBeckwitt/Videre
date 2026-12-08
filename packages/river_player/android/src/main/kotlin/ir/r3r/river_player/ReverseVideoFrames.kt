@@ -117,17 +117,7 @@ internal class ReverseVideoFrames(
 
     /** Prepares an independent input without displacing the frames being shown. */
     fun beginBackfill(onReady: (StagedFrames) -> Unit, onFailure: () -> Unit) {
-        val posted = handler.post {
-            val staging = if (closed || failed) null else try {
-                renderer.createStaging(onFailure)
-            } catch (error: RuntimeException) {
-                Log.w(TAG, "Could not allocate a reverse video input.", error)
-                null
-            }
-            main.post {
-                if (!closed && !failed && staging != null) onReady(staging) else onFailure()
-            }
-        }
+        val posted = handler.post { renderer.requestStaging(onReady, onFailure) }
         if (!posted) main.post(onFailure)
     }
 
@@ -201,6 +191,7 @@ internal class ReverseVideoFrames(
         private val frames = ArrayDeque<Frame>()
         private val unusedTextures = ArrayDeque<Int>()
         private var staging: StagedFrames? = null
+        private var nextStaging: (() -> Unit)? = null
         private val outputWidth = IntArray(1)
         private val outputHeight = IntArray(1)
         private val transform = FloatArray(16)
@@ -293,8 +284,25 @@ internal class ReverseVideoFrames(
             checkNotNull(externalProgram).draw(input, matrix)
         }
 
-        fun createStaging(onFailure: () -> Unit): StagedFrames? {
-            if (staging != null || cacheWidth <= 0) return null
+        fun requestStaging(onReady: (StagedFrames) -> Unit, onFailure: () -> Unit) {
+            if (!closed && !failed && staging != null) {
+                // The decoder releases its input asynchronously. Only the newest
+                // hold can still need this slot once the old input is disposed.
+                nextStaging = { requestStaging(onReady, onFailure) }
+                return
+            }
+            val stage = if (closed || failed || cacheWidth <= 0) null else try {
+                createStaging(onFailure)
+            } catch (error: RuntimeException) {
+                Log.w(TAG, "Could not allocate a reverse video input.", error)
+                null
+            }
+            main.post {
+                if (!closed && !failed && stage != null) onReady(stage) else onFailure()
+            }
+        }
+
+        private fun createStaging(onFailure: () -> Unit): StagedFrames {
             val external = newTexture(GL_TEXTURE_EXTERNAL_OES)
             val texture = SurfaceTexture(external)
             val stage = StagedFrames(texture, external, cacheWidth, cacheHeight)
@@ -353,6 +361,9 @@ internal class ReverseVideoFrames(
             stage.texture.release()
             deleteStagedFrames(stage)
             GL.glDeleteTextures(1, intArrayOf(stage.externalTexture), 0)
+            val pending = nextStaging
+            nextStaging = null
+            pending?.invoke()
         }
 
         private fun deleteStagedFrames(stage: StagedFrames) {

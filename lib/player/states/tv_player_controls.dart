@@ -3,7 +3,6 @@ import 'dart:async';
 import 'package:bloc/bloc.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:easy_debounce/easy_debounce.dart';
-import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
@@ -23,16 +22,23 @@ final log = Logger('TvPlayerController');
 class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   final PlayerCubit player;
   Timer? _previewTimer;
+  Timer? _seekRepeatTimer;
   bool _chapterListOpen = false;
+  ({
+    LogicalKeyboardKey key,
+    String queueId,
+    int generation,
+    bool repeated
+  })? _seekPress;
 
   TvPlayerControlsCubit(super.initialState, this.player);
 
-  fastForward() {
+  void fastForward() {
     player.fastForward();
     _showSeekPreview();
   }
 
-  fastRewind() {
+  void fastRewind() {
     player.rewind();
     _showSeekPreview();
   }
@@ -49,13 +55,67 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
     });
   }
 
+  void _handleTimelineArrow(KeyEvent event) {
+    final key = event.logicalKey;
+    if (event is KeyDownEvent) {
+      cancelSeekPress();
+      final queueId = player.state.currentQueueId;
+      if (queueId != null && !event.synthesized) {
+        _seekPress = (
+          key: key,
+          queueId: queueId,
+          generation: player.backendPlaybackGeneration,
+          repeated: false,
+        );
+      }
+      return;
+    }
+    final press = _seekPress;
+    if (press == null || press.key != key) return;
+    if (event.synthesized ||
+        press.queueId != player.state.currentQueueId ||
+        press.generation != player.backendPlaybackGeneration) {
+      cancelSeekPress();
+      return;
+    }
+
+    if (event is KeyRepeatEvent) {
+      if (_seekRepeatTimer != null) return;
+      _seekRepeatTimer = Timer(throttleDuration, () => _seekRepeatTimer = null);
+      _seekPress = (
+        key: press.key,
+        queueId: press.queueId,
+        generation: press.generation,
+        repeated: true,
+      );
+    } else if (event is KeyUpEvent) {
+      cancelSeekPress();
+      // The last repeat already sought to the position shown in the preview.
+      if (press.repeated) return;
+    }
+
+    if (key == LogicalKeyboardKey.arrowLeft) {
+      fastRewind();
+    } else {
+      fastForward();
+    }
+  }
+
+  void cancelSeekPress() {
+    _seekPress = null;
+    _seekRepeatTimer?.cancel();
+    _seekRepeatTimer = null;
+  }
+
   @override
   Future<void> close() {
     _previewTimer?.cancel();
+    cancelSeekPress();
     return super.close();
   }
 
   displaySettings() {
+    cancelSeekPress();
     emit(state.copyWith(
         showSettings: true, displayControls: false, seekPreviewPosition: null));
   }
@@ -81,6 +141,14 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
     log.fine(
         'Key: ${event.logicalKey}, Timeline control: $timeLineControl, showQueue: ${state.showQueue}, showSettings: ${state.showSettings}, showControls: ${state.displayControls}');
     showUi();
+
+    final key = event.logicalKey;
+    if (timeLineControl &&
+        (key == LogicalKeyboardKey.arrowLeft ||
+            key == LogicalKeyboardKey.arrowRight)) {
+      _handleTimelineArrow(event);
+      return KeyEventResult.handled;
+    }
 
     // looks like back is activate on pressdown and not press up
     if (event is KeyUpEvent &&
@@ -121,32 +189,16 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
           break;
       }
 
-      if (timeLineControl) {
-        if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-          fastForward();
-        } else if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-          fastRewind();
-        } else if (isOk(event.logicalKey)) {
-          emit(state.copyWith(displayControls: true));
-        }
-      }
-    }
-    if (event is KeyRepeatEvent) {
-      if (timeLineControl) {
-        if (event.logicalKey == LogicalKeyboardKey.arrowRight) {
-          EasyThrottle.throttle(
-              'hold-seek-forward', throttleDuration, fastForward);
-        }
-        if (event.logicalKey == LogicalKeyboardKey.arrowLeft) {
-          EasyThrottle.throttle(
-              'hold-seek-backward', throttleDuration, fastRewind);
-        }
+      if (timeLineControl && isOk(key)) {
+        cancelSeekPress();
+        emit(state.copyWith(displayControls: true));
       }
     }
     return KeyEventResult.ignored;
   }
 
   hideSettings() {
+    cancelSeekPress();
     emit(state.copyWith(
         controlsOpacity: 0,
         showSettings: false,
@@ -158,6 +210,7 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
     EasyDebounce.debounce('tv-controls', controlFadeOut, () {
       // Settings remain open while sliders consume held remote key events.
       if (!isClosed && !state.showSettings && !_chapterListOpen) {
+        cancelSeekPress();
         emit(state.copyWith(
             controlsOpacity: 0,
             showSettings: false,
@@ -168,6 +221,7 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
   }
 
   displayQueue() {
+    cancelSeekPress();
     emit(state.copyWith(
         showQueue: true, displayControls: false, seekPreviewPosition: null));
   }

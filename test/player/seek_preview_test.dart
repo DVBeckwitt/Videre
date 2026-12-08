@@ -65,6 +65,17 @@ class _SpriteCache extends cache.BaseCacheManager {
 class _PreviewPlayer extends TestPlayerCubit {
   _PreviewPlayer(super.initialState, super.settings);
 
+  final seeks = <Duration>[];
+
+  @override
+  void seek(Duration duration) {
+    seeks.add(duration);
+    super.seek(duration);
+  }
+
+  void reportPlayback(Duration position, {required bool playing}) =>
+      emit(state.copyWith(position: position, isPlaying: playing));
+
   void changeVideo(Video video) => emit(state.copyWith(
       currentlyPlaying: video,
       position: Duration.zero,
@@ -426,5 +437,65 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));
     expect(tester.takeException(), isNull);
+  });
+
+  for (final playing in [true, false]) {
+    testWidgets(
+        'releasing a held TV rewind does not seek past the preview, playing=$playing',
+        (tester) async {
+      const left = LogicalKeyboardKey.arrowLeft;
+      const repeatInterval = Duration(milliseconds: 300);
+      player.reportPlayback(const Duration(seconds: 35), playing: playing);
+      await tester.pumpWidget(host(const TvPlayerControls()));
+      await tester.pumpAndSettle();
+
+      await tester.sendKeyDownEvent(left);
+      await tester.sendKeyRepeatEvent(left);
+      await tester.pump();
+      expect(tester.widget<SeekPreview>(find.byType(SeekPreview)).position,
+          const Duration(seconds: 25));
+      expect(player.seeks, [const Duration(seconds: 25)]);
+
+      await tester.pump(repeatInterval);
+      await tester.sendKeyRepeatEvent(left);
+      await tester.pump();
+      final target =
+          tester.widget<SeekPreview>(find.byType(SeekPreview)).position;
+      expect(target, const Duration(seconds: 14));
+
+      await tester.sendKeyUpEvent(left);
+      await tester.pump();
+      expect(player.seeks, [const Duration(seconds: 25), target]);
+      expect(player.state.position, target);
+      expect(player.state.isPlaying, playing);
+
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump(const Duration(seconds: 5));
+    });
+  }
+
+  testWidgets('releasing TV rewind after a video change leaves it at the start',
+      (tester) async {
+    const left = LogicalKeyboardKey.arrowLeft;
+    player.reportPlayback(const Duration(seconds: 35), playing: true);
+    await tester.pumpWidget(host(const TvPlayerControls()));
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyDownEvent(left);
+    await tester.sendKeyRepeatEvent(left);
+    await tester.pump();
+    expect(find.byType(SeekPreview), findsOneWidget);
+    expect(player.seeks, [const Duration(seconds: 25)]);
+
+    player.changeVideo(video.copyWith(videoId: 'next'));
+    await tester.pump();
+    await tester.sendKeyUpEvent(left);
+    await tester.pump();
+    expect(player.seeks, [const Duration(seconds: 25)]);
+    expect(player.state.position, Duration.zero);
+    expect(find.byType(SeekPreview), findsNothing);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
   });
 }

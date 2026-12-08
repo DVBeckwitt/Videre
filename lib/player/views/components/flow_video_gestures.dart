@@ -23,6 +23,7 @@ class FlowVideoGestures extends StatefulWidget {
   final VoidCallback fastForward;
   final ValueChanged<Duration> seek;
   final ValueChanged<bool>? skipChapter;
+  final VoidCallback? enterFullscreen;
   final VoidCallback? exitFullscreen;
   final Widget child;
 
@@ -38,6 +39,7 @@ class FlowVideoGestures extends StatefulWidget {
     required this.fastForward,
     required this.seek,
     this.skipChapter,
+    this.enterFullscreen,
     this.exitFullscreen,
     required this.child,
   });
@@ -65,6 +67,9 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
   Duration? _dragTarget;
   final _fullscreenTouches = <int>{};
   bool _fullscreenMultitouch = false;
+
+  bool get _canSwipeFullscreen =>
+      widget.enterFullscreen != null || widget.exitFullscreen != null;
 
   _Zone _zone(Offset point) {
     final width = context.size!.width;
@@ -96,6 +101,11 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
 
   void _fullscreenTouchEnded(PointerEvent event) =>
       _fullscreenTouches.remove(event.pointer);
+
+  void _runFullscreenSwipe(VoidCallback? callback) {
+    // A late second finger can arrive after the drag wins.
+    if (!_fullscreenMultitouch) callback?.call();
+  }
 
   void _clearRepeat() {
     _repeatTimer?.cancel();
@@ -194,7 +204,7 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
   @override
   void didUpdateWidget(covariant FlowVideoGestures oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (widget.exitFullscreen == null) _fullscreenTouches.clear();
+    if (!_canSwipeFullscreen) _fullscreenTouches.clear();
     if (!widget.canSeek) {
       _clearRepeat();
       _dragTarget = null;
@@ -237,17 +247,24 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
             ..gestureSettings = gestureSettings
             ..onTapUp = _tap,
         ),
-        if (widget.exitFullscreen != null)
-          _FullscreenExitDragRecognizer: GestureRecognizerFactoryWithHandlers<
-              _FullscreenExitDragRecognizer>(
-            _FullscreenExitDragRecognizer.new,
+        // Separate arena entries so a held swipe cannot reverse its action
+        // if rotation or another control changes fullscreen mid-gesture.
+        if (widget.enterFullscreen != null)
+          _FullscreenEnterDragRecognizer: GestureRecognizerFactoryWithHandlers<
+              _FullscreenEnterDragRecognizer>(
+            _FullscreenEnterDragRecognizer.new,
+            (recognizer) => recognizer
+              ..gestureSettings = gestureSettings
+              ..onSwipe = () => _runFullscreenSwipe(widget.enterFullscreen),
+          )
+        else if (widget.exitFullscreen != null)
+          _FullscreenDragRecognizer:
+              GestureRecognizerFactoryWithHandlers<_FullscreenDragRecognizer>(
+            _FullscreenDragRecognizer.new,
             (recognizer) => recognizer
               ..gestureSettings = gestureSettings
               ..acceptPosition = _inFullscreenCenter
-              ..onExit = () {
-                // A late second finger can arrive after the drag wins.
-                if (!_fullscreenMultitouch) widget.exitFullscreen?.call();
-              },
+              ..onSwipe = () => _runFullscreenSwipe(widget.exitFullscreen),
           ),
         if (widget.canSeek)
           _FlowSeekDragRecognizer:
@@ -293,44 +310,73 @@ class _FlowVideoGesturesState extends State<FlowVideoGestures> {
     return FullscreenVideoZoomGestures(
       zoom: FullscreenVideoZoomScope.maybeOf(context),
       child: Listener(
-        onPointerDown:
-            widget.exitFullscreen == null ? null : _fullscreenTouchDown,
-        onPointerUp:
-            widget.exitFullscreen == null ? null : _fullscreenTouchEnded,
-        onPointerCancel:
-            widget.exitFullscreen == null ? null : _fullscreenTouchEnded,
+        onPointerDown: _canSwipeFullscreen ? _fullscreenTouchDown : null,
+        onPointerUp: _canSwipeFullscreen ? _fullscreenTouchEnded : null,
+        onPointerCancel: _canSwipeFullscreen ? _fullscreenTouchEnded : null,
         child: surface,
       ),
     );
   }
 }
 
-class _FullscreenExitDragRecognizer extends VerticalDragGestureRecognizer {
-  _FullscreenExitDragRecognizer()
+class _FullscreenDragRecognizer extends VerticalDragGestureRecognizer {
+  _FullscreenDragRecognizer({this.swipeUp = false})
       : super(supportedDevices: {PointerDeviceKind.touch}) {
+    onlyAcceptDragOnThreshold = swipeUp;
     dragStartBehavior = DragStartBehavior.down;
+    onDown = (details) {
+      _startX = details.globalPosition.dx;
+      _horizontalTravel = 0;
+    };
     onStart = (_) => _distance = 0;
     onUpdate = (details) => _distance += details.delta.dy;
-    onEnd = (_) {
-      if (_released && _distance >= 56) onExit?.call();
+    onEnd = (details) {
+      if (!_released) return;
+      if (!swipeUp) {
+        if (_distance >= 56) onSwipe?.call();
+        return;
+      }
+      final travel = -_distance;
+      final fastSwipe = travel >= 32 && (details.primaryVelocity ?? 0) < -650;
+      if (travel > _horizontalTravel && (travel >= 56 || fastSwipe)) {
+        onSwipe?.call();
+      }
     };
   }
 
-  late bool Function(Offset) acceptPosition;
-  VoidCallback? onExit;
+  bool Function(Offset)? acceptPosition;
+  VoidCallback? onSwipe;
+  final bool swipeUp;
+  double _startX = 0;
+  double _horizontalTravel = 0;
   double _distance = 0;
   bool _released = false;
 
   @override
   bool isPointerAllowed(PointerEvent event) =>
-      acceptPosition(event.localPosition) && super.isPointerAllowed(event);
+      (acceptPosition?.call(event.localPosition) ?? true) &&
+      super.isPointerAllowed(event);
+
+  @override
+  bool hasSufficientGlobalDistanceToAccept(
+          PointerDeviceKind kind, double? touchSlop) =>
+      // Leave downward and horizontal drags to minimize and seek.
+      (!swipeUp || -globalDistanceMoved > _horizontalTravel) &&
+      super.hasSufficientGlobalDistanceToAccept(kind, touchSlop);
 
   @override
   void handleEvent(PointerEvent event) {
+    if (swipeUp && event is PointerMoveEvent) {
+      _horizontalTravel = (event.position.dx - _startX).abs();
+    }
     // Flutter calls onEnd even when an accepted drag is cancelled.
     _released = event is PointerUpEvent;
     super.handleEvent(event);
   }
+}
+
+class _FullscreenEnterDragRecognizer extends _FullscreenDragRecognizer {
+  _FullscreenEnterDragRecognizer() : super(swipeUp: true);
 }
 
 class _ChapterTapRecognizer extends OneSequenceGestureRecognizer {

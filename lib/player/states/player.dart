@@ -12565,20 +12565,21 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
   }
 
-  void setFullScreen(FullScreenState fsState) {
+  void setFullScreen(FullScreenState fsState, {bool fromSwipe = false}) {
     _requestedPortraitFullscreen = fsState == FullScreenState.fullScreen &&
         state.orientation == Orientation.portrait &&
         !state.isAudio;
-    _applyFullScreen(fsState);
+    _applyFullScreen(fsState, fromSwipe: fromSwipe);
   }
 
-  void _applyFullScreen(FullScreenState fsState) {
+  void _applyFullScreen(FullScreenState fsState, {bool fromSwipe = false}) {
     if (state.fullScreenState == fsState) return;
     emit(state.copyWith(
         fullScreenState: fsState,
-        mediaCommand: MediaCommand(fsState == FullScreenState.notFullScreen
-            ? MediaCommandType.exitFullScreen
-            : MediaCommandType.enterFullScreen),
+        mediaCommand: fsState == FullScreenState.notFullScreen
+            ? MediaCommand(MediaCommandType.exitFullScreen)
+            : MediaCommand<bool>(MediaCommandType.enterFullScreen,
+                value: fromSwipe ? true : null),
         mediaEvent: MediaEvent(
             state: state.mediaEvent.state,
             type: MediaEventType.fullScreenChanged,

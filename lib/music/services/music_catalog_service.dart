@@ -79,6 +79,13 @@ class MusicPlaylistAccessChanged extends MusicCatalogException {
       : super('The playlist access changed. Retry the request.');
 }
 
+class MusicChartIncomplete extends MusicCatalogException {
+  final List<MusicTrack> tracks;
+
+  const MusicChartIncomplete(this.tracks)
+      : super('The chart could not finish loading. Retry the request.');
+}
+
 enum MusicRecordingAvailability { available, missing }
 
 /// Standard Invidious Music catalog contract with no network implementation. An
@@ -176,11 +183,14 @@ abstract class MusicCatalogService {
   /// Callers can revoke the request when its screen or session is replaced.
   /// [onInstanceFailure] stops further batches while this one can still
   /// return recordings verified before the instance rejected a request.
+  /// [onPartialResults] receives immutable snapshots of verified recordings
+  /// as verification batches finish.
   Future<List<MusicTrack>> getDiscoverySongs(
           {String? artist,
           Set<String> excludeVideoIds = const {},
           bool Function()? isCurrent,
-          void Function(InvidiousServiceError)? onInstanceFailure}) async =>
+          void Function(InvidiousServiceError)? onInstanceFailure,
+          void Function(List<MusicTrack>)? onPartialResults}) async =>
       throw const MusicCatalogUnsupported();
 
   /// Finds verified recordings for one of the Music Home Explore genres.

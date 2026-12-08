@@ -130,7 +130,7 @@ class VideoLoadObserver {
 
 enum _MetadataRetry { sameRoute, preferAlternate, none }
 
-typedef _VideoMetadata = ({Video video, int httpStatus});
+typedef _VideoMetadata = ({Video video, int httpStatus, bool authorVerified});
 
 class _InteractiveVideoRequest {
   final observers = <VideoLoadObserver>{};
@@ -782,7 +782,8 @@ class Service {
   Future<Video> getDiscoveryVideoMetadata(String videoId,
       {required Server serverOverride,
       bool Function()? isCurrent,
-      Future<void> Function()? beforeRequest}) async {
+      Future<void> Function()? beforeRequest,
+      void Function(bool)? onAuthorVerified}) async {
     final owner = db;
     final profileId = owner.profileId;
     final revision = _sessionRevision;
@@ -810,7 +811,8 @@ class Service {
 
     await check();
     try {
-      return await _getVideoMetadata(videoId, server, beforeRequest: check);
+      return await _getVideoMetadata(videoId, server,
+          beforeRequest: check, onAuthorVerified: onAuthorVerified);
     } finally {
       await check();
     }
@@ -1246,6 +1248,7 @@ class Service {
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver,
       Future<void> Function()? beforeRequest,
+      void Function(bool)? onAuthorVerified,
       bool playbackOnly = false,
       _MetadataRetry metadataRetry = _MetadataRetry.sameRoute}) async {
     final _VideoMetadata metadata;
@@ -1275,6 +1278,7 @@ class Service {
     if (rejectPrivatePlaceholder && video.title == privateVideoString) {
       throw PrivateRecordingPlaceholder(metadata.httpStatus);
     }
+    onAuthorVerified?.call(metadata.authorVerified);
     return video;
   }
 
@@ -1336,7 +1340,11 @@ class Service {
     // object. Keep its actual HTTP status so invalid data cannot grant a retry.
     if (json is! Map<String, dynamic>) throw invalidMetadata();
     try {
-      return (video: Video.fromJson(json), httpStatus: response.statusCode);
+      return (
+        video: Video.fromJson(json),
+        httpStatus: response.statusCode,
+        authorVerified: json['authorVerified'] == true,
+      );
     } on TypeError {
       throw invalidMetadata();
     } on FormatException {
@@ -5261,35 +5269,109 @@ class Service {
           beforeRequest: beforeRequest,
           onSourceVideos: onSourceVideos);
 
+  Future<Playlist> getMusicChartPlaylistPage(
+          String playlistId,
+          int page,
+          Server server,
+          String region,
+          Future<void> Function() beforeRequest) =>
+      _getPublicPlaylists(playlistId,
+          page: page,
+          saveLastSeen: false,
+          serverOverride: server,
+          enrichResults: false,
+          beforeRequest: beforeRequest,
+          chartRegion: region);
+
   Future<Playlist> _getPublicPlaylists(String playlistId,
       {int? page,
       required bool saveLastSeen,
       Server? serverOverride,
       required bool enrichResults,
       Future<void> Function()? beforeRequest,
-      void Function(List<Video>)? onSourceVideos}) async {
+      void Function(List<Video>)? onSourceVideos,
+      String? chartRegion}) async {
     if (playlistId.startsWith('local:')) {
       return getUserPlaylist(playlistId, serverOverride: serverOverride);
     }
     final req = await buildRequest(urlGetPublicPlaylist,
         pathParams: {':id': playlistId},
-        query: {'page': page?.toString()},
+        query: {
+          'page': page?.toString(),
+          if (chartRegion != null) 'region': chartRegion,
+        },
         serverOverride: serverOverride);
 
     final response = await _get(req, beforeRequest: beforeRequest);
     final data = handleResponse(response);
-    var playlist = Playlist.fromJson(data);
+    final Playlist parsed;
+    final int sourceCount;
+    if (chartRegion != null) {
+      if (data is! Map<String, dynamic>) {
+        throw const FormatException('Invalid music chart response.');
+      }
+      final responseId = data['playlistId'];
+      if (responseId is String &&
+          (data['isListed'] == false || data['type'] == invidiousPlaylist)) {
+        return Playlist(
+            title: '',
+            playlistId: responseId,
+            author: '',
+            videoCount: 0,
+            isListed: false);
+      }
+      if (data['videos'] is! List) {
+        throw const FormatException('Invalid music chart response.');
+      }
+      final rows = data['videos'] as List;
+      sourceCount = rows.length;
+      // Keep the wire row count for pagination. A private placeholder or a
+      // malformed video should not make the rest of a public chart disappear.
+      final metadata = Playlist.fromJson({...data, 'videos': const <Object>[]});
+      if (metadata.videoCount < 0 ||
+          (metadata.videoCount == 0 && rows.isNotEmpty)) {
+        throw const FormatException('Invalid music chart count.');
+      }
+      final videos = Video.parseFeedRows([
+        for (final row in rows.whereType<Map<String, dynamic>>())
+          {
+            ...row,
+            if (row['index'] case final String index)
+              'index': int.tryParse(index),
+            if (row['lengthSeconds'] case final String duration)
+              'lengthSeconds': int.tryParse(duration),
+          },
+      ], deduplicate: false);
+      final hasRecognizableRow = videos.any((video) =>
+              _recordingId.hasMatch(video.videoId) &&
+              video.title?.trim().isNotEmpty == true &&
+              ((video.lengthSeconds ?? -1) >= 0 ||
+                  video.liveNow == true ||
+                  video.isUpcoming == true)) ||
+          rows.whereType<Map<String, dynamic>>().any((row) =>
+              row['title'] == privateVideoString || row['isListed'] == false);
+      if (rows.isNotEmpty && !hasRecognizableRow) {
+        throw const FormatException(
+            'The music chart contains no readable rows.');
+      }
+      parsed = metadata.copyWith(
+        videos: videos,
+      );
+    } else {
+      parsed = Playlist.fromJson(data);
+      sourceCount = parsed.videos.length;
+    }
+    var playlist = parsed;
     // The public endpoint writes authorId. Keep the model's older internal
     // spelling for persisted playlists and decode this endpoint's wire key.
     if (data['authorId'] case final String authorId) {
       playlist = playlist.copyWith(authordId: authorId);
     }
-    var oldLength = playlist.videos.length;
     onSourceVideos?.call(playlist.videos);
     final videos =
         await postProcessVideos(playlist.videos, enrichResults: enrichResults);
     playlist = playlist.copyWith(
-        videos: videos, removedByFilter: oldLength - videos.length);
+        videos: videos, removedByFilter: sourceCount - videos.length);
 
     if (saveLastSeen) {
       await fileDb

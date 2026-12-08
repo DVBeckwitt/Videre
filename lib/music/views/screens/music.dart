@@ -17,6 +17,7 @@ import 'package:clipious/music/models/music_artist_identity.dart';
 import 'package:clipious/music/models/music_artist_page.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
+import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_collection_order.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
@@ -3786,45 +3787,85 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               ],
             ),
           );
+    final topChart = widget.publicPlaylist &&
+        musicCharts.any((chart) => chart.playlistId == collection.id);
+    final information = <Widget>[
+      if (validMusicAlbumPlaylistId(collection.id) != null)
+        Text(locals.musicCatalogRelease),
+      if (collection.playlistAuthor case final author?)
+        _artistByline(
+          [locals.musicCatalogPlaylistAuthor(author.name)],
+          [
+            MusicArtistCredit(
+              name: locals.musicCatalogPlaylistAuthor(author.name),
+              id: author.id,
+            ),
+          ],
+        )
+      else if (collection.artists.isNotEmpty)
+        _artistByline(
+          collection.artists,
+          MusicArtistCredit.fromCatalog(
+            collection.artists,
+            collection.artistLinks,
+          ),
+        ),
+      if (collection.description case final description?)
+        MusicCatalogDescription(title: collection.title, text: description),
+      PlaylistInformation(
+          playlist: Playlist(
+              title: collection.title,
+              playlistId: collection.id,
+              author: collection.artists.join(', '),
+              videoCount: collection.videoCount ?? collection.tracks.length,
+              updated: collection.updated,
+              videos: allVideos),
+          reference: reference,
+          complete: collection.loadingComplete,
+          enabled: !_starting),
+    ];
+    final secondaryActions = <Widget>[
+      if (!offline.enabled)
+        MusicPlaylistResume(
+            reference: reference,
+            videos: onlineQueue,
+            enabled: collection.loadingComplete && !_starting,
+            onPlay: (index, position) => _playVideos(onlineQueue,
+                reference: reference, startIndex: index, startAt: position)),
+      const SizedBox(height: 8),
+      if (collection.isListed != false &&
+          collection.tracks.isNotEmpty &&
+          isMusicPlaylistOverlapCandidate(collection.id))
+        MusicPlaylistOverlapShelf(
+          key: ValueKey((collection.id, collection.catalogAccount)),
+          playlistId: collection.id,
+          catalogAccount: collection.catalogAccount,
+          onOpen: (id) => _openCollection(id, knownPublic: true),
+        ),
+      if (collection.isListed != false)
+        MusicBookmarkButton(
+            entry: MusicLibraryEntry.collection(collection, album: false)),
+      if (collection.loadingComplete)
+        MusicLibraryActions(
+            videos: offline.enabled ? queue : onlineQueue,
+            compact: false,
+            recommendationSource: reference),
+      if (musicHomeCatalogReference(collection, db) case final homeReference?)
+        MusicHomePlaylistMenu(reference: homeReference),
+      MusicPlaylistRecommendationToggle(reference: reference),
+    ];
     final details = Padding(
       padding: const EdgeInsets.all(16),
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-        _artwork(collection.thumbnails),
-        const SizedBox(height: 12),
+        if (!topChart) ...[
+          _artwork(collection.thumbnails),
+          const SizedBox(height: 12),
+        ],
         Text(collection.title, style: Theme.of(context).textTheme.titleLarge),
-        if (validMusicAlbumPlaylistId(collection.id) != null)
-          Text(locals.musicCatalogRelease),
-        if (collection.playlistAuthor case final author?)
-          _artistByline(
-            [locals.musicCatalogPlaylistAuthor(author.name)],
-            [
-              MusicArtistCredit(
-                name: locals.musicCatalogPlaylistAuthor(author.name),
-                id: author.id,
-              ),
-            ],
-          )
-        else if (collection.artists.isNotEmpty)
-          _artistByline(
-            collection.artists,
-            MusicArtistCredit.fromCatalog(
-              collection.artists,
-              collection.artistLinks,
-            ),
-          ),
-        if (collection.description case final description?)
-          MusicCatalogDescription(title: collection.title, text: description),
-        PlaylistInformation(
-            playlist: Playlist(
-                title: collection.title,
-                playlistId: collection.id,
-                author: collection.artists.join(', '),
-                videoCount: collection.videoCount ?? collection.tracks.length,
-                updated: collection.updated,
-                videos: allVideos),
-            reference: reference,
-            complete: collection.loadingComplete,
-            enabled: !_starting),
+        if (topChart)
+          Text(locals.musicTrackCount(collection.tracks.length))
+        else
+          ...information,
         const SizedBox(height: 12),
         Wrap(
           spacing: 8,
@@ -3871,34 +3912,24 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             }),
           ],
         ),
-        if (!offline.enabled)
-          MusicPlaylistResume(
-              reference: reference,
-              videos: onlineQueue,
-              enabled: collection.loadingComplete && !_starting,
-              onPlay: (index, position) => _playVideos(onlineQueue,
-                  reference: reference, startIndex: index, startAt: position)),
-        const SizedBox(height: 8),
-        if (collection.isListed != false &&
-            collection.tracks.isNotEmpty &&
-            isMusicPlaylistOverlapCandidate(collection.id))
-          MusicPlaylistOverlapShelf(
-            key: ValueKey((collection.id, collection.catalogAccount)),
-            playlistId: collection.id,
-            catalogAccount: collection.catalogAccount,
-            onOpen: (id) => _openCollection(id, knownPublic: true),
-          ),
-        if (collection.isListed != false)
-          MusicBookmarkButton(
-              entry: MusicLibraryEntry.collection(collection, album: false)),
-        if (collection.loadingComplete)
-          MusicLibraryActions(
-              videos: offline.enabled ? queue : onlineQueue,
-              compact: false,
-              recommendationSource: reference),
-        if (musicHomeCatalogReference(collection, db) case final homeReference?)
-          MusicHomePlaylistMenu(reference: homeReference),
-        MusicPlaylistRecommendationToggle(reference: reference),
+        if (topChart)
+          ExpansionTile(
+            key: PageStorageKey((
+              'music-catalog-chart-details',
+              session.profileId,
+              collection.id,
+            )),
+            title: Text(locals.playlistViewDetails),
+            expandedCrossAxisAlignment: CrossAxisAlignment.start,
+            tilePadding: EdgeInsets.zero,
+            children: [
+              _artwork(collection.thumbnails),
+              ...information,
+              ...secondaryActions,
+            ],
+          )
+        else
+          ...secondaryActions,
         if (!_findingPlaylist && loadStatus != null) loadStatus,
         if (hidden.isNotEmpty)
           MusicPlaylistHiddenSongs(

@@ -227,17 +227,21 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
 
   /// Feed cards use the video ID as their widget key. Keep the first readable
   /// occurrence and let incomplete rows fail independently.
-  static List<Video> parseFeedRows(List<dynamic> rows) {
+  static List<Video> parseFeedRows(List<dynamic> rows,
+      {bool deduplicate = true}) {
     final videos = <Video>[];
     final ids = <String>{};
     for (final row in rows) {
       if (row is! Map<String, dynamic>) continue;
       try {
         final video = Video.fromJson(row);
-        if (video.videoId.trim().isNotEmpty && ids.add(video.videoId)) {
+        if (video.videoId.trim().isNotEmpty &&
+            (!deduplicate || ids.add(video.videoId))) {
           videos.add(video);
         }
       } on TypeError {
+        continue;
+      } on FormatException {
         continue;
       }
     }

@@ -866,8 +866,10 @@ class BetterPlayerController {
           playAudio: playAudio) ??
       false;
 
-  Future<Duration?> stopReversePlayback({required bool resume}) async =>
-      videoPlayerController?.stopReversePlayback(resume: resume);
+  Future<Duration?> stopReversePlayback(
+          {required bool resume, bool commitTarget = true}) async =>
+      videoPlayerController?.stopReversePlayback(
+          resume: resume, commitTarget: commitTarget);
 
   /// Sets audio pitch independently of speed. A factor of 1.0 is unchanged.
   /// Independent pitch is supported by the Android player.

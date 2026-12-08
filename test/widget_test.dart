@@ -273,7 +273,8 @@ class _TestMusicCatalog extends MusicCatalogService {
       {String? artist,
       Set<String> excludeVideoIds = const {},
       bool Function()? isCurrent,
-      void Function(InvidiousServiceError)? onInstanceFailure}) async {
+      void Function(InvidiousServiceError)? onInstanceFailure,
+      void Function(List<MusicTrack>)? onPartialResults}) async {
     discoveryCalls++;
     return isCurrent?.call() == false ? const [] : discoverySongs;
   }
@@ -4785,6 +4786,46 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('fullscreen swipe bounces only with motion enabled',
+      (tester) async {
+    await _pumpExpandedPlayer(tester, const Size(390, 844), selectedIndex: 0);
+    final player = tester.element(find.byType(Player)).read<PlayerCubit>();
+    final video = find.byKey(const ValueKey('player'));
+    final videoState = tester.state(video);
+    final transition = find
+        .descendant(of: video, matching: find.byType(ScaleTransition))
+        .first;
+    double scale() => tester.widget<ScaleTransition>(transition).scale.value;
+
+    player.setFullScreen(FullScreenState.fullScreen);
+    await tester.pump();
+    expect(scale(), 1);
+    player.setFullScreen(FullScreenState.notFullScreen);
+    await tester.pumpAndSettle();
+
+    player.setFullScreen(FullScreenState.fullScreen, fromSwipe: true);
+    await tester.pump();
+    expect(scale(), lessThan(1));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(scale(), greaterThan(1));
+    await tester.pump(const Duration(milliseconds: 80));
+    expect(scale(), 1);
+    expect(tester.state(video), same(videoState));
+    player.setFullScreen(FullScreenState.notFullScreen);
+    await tester.pumpAndSettle();
+
+    tester.platformDispatcher.accessibilityFeaturesTestValue =
+        const FakeAccessibilityFeatures(disableAnimations: true);
+    addTearDown(tester.platformDispatcher.clearAccessibilityFeaturesTestValue);
+    await tester.pump();
+    player.setFullScreen(FullScreenState.fullScreen, fromSwipe: true);
+    await tester.pump();
+    expect(player.state.fullScreenState, FullScreenState.fullScreen);
+    expect(scale(), 1);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('PiP fills the window and restores the mini player layout',
       (tester) async {

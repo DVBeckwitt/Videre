@@ -597,12 +597,13 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
         playAudio: playAudio);
   }
 
-  Future<Duration?> stopReversePlayback({required bool resume}) async {
+  Future<Duration?> stopReversePlayback(
+      {required bool resume, bool commitTarget = true}) async {
     if (!_created || _isDisposed) return null;
     final sourceGeneration = _sourceGeneration;
     final seekRevision = ++_seekRevision;
     final position = await _videoPlayerPlatform.stopReversePlayback(_textureId,
-        resume: resume);
+        resume: resume, commitTarget: commitTarget);
     if (_isDisposed ||
         sourceGeneration != _sourceGeneration ||
         seekRevision != _seekRevision) {

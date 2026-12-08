@@ -114,7 +114,7 @@ abstract class VideoPlayerPlatform {
 
   /// Stops reverse playback and returns the settled playhead, if it started.
   Future<Duration?> stopReversePlayback(int? textureId,
-          {required bool resume}) async =>
+          {required bool resume, bool commitTarget = true}) async =>
       null;
 
   /// Sets the volume to a range between 0.0 and 1.0.

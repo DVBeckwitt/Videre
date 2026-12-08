@@ -62,13 +62,22 @@ class _PlayerControlsState extends State<PlayerControls> {
 
   MediaPlayerCubit? get mediaPlayerCubit => widget.mediaPlayerCubit;
 
-  bool _inFullscreenVideo(PlayerState state) =>
-      state.fullScreenState == FullScreenState.fullScreen &&
+  bool _isExpandedVideo(PlayerState state) =>
       !state.isMini &&
       !state.isPip &&
       !state.isAudio &&
       !state.isHidden &&
       !state.isClosing;
+
+  bool _inFullscreenVideo(PlayerState state) =>
+      state.fullScreenState == FullScreenState.fullScreen &&
+      _isExpandedVideo(state);
+
+  bool _canSwipeToFullscreen(PlayerState state) =>
+      state.fullScreenState != FullScreenState.fullScreen &&
+      _isExpandedVideo(state) &&
+      state.hasVideo &&
+      !state.isDragging;
 
   void _lockTouchControls(PlayerCubit player, PlayerControlsCubit controls) {
     if (!_inFullscreenVideo(player.state) ||
@@ -608,6 +617,9 @@ class _PlayerControlsState extends State<PlayerControls> {
             final canLockTouch = flowGestures && fullscreenVideo;
             final touchLocked = canLockTouch && _touchLocked;
             final centerExitsFullscreen = flowGestures && fullscreenVideo;
+            final swipeToFullscreen = flowGestures &&
+                context.select((PlayerCubit player) =>
+                    _canSwipeToFullscreen(player.state));
             final zoom = FullscreenVideoZoomScope.maybeOf(context);
             final indicatorStyle = Theme.of(context).textTheme.bodySmall;
             final indicatorLineHeight = MediaQuery.textScalerOf(context)
@@ -719,6 +731,15 @@ class _PlayerControlsState extends State<PlayerControls> {
                                   !playerState.draggingPositionSlider
                               ? (forward) =>
                                   player.skipFullscreenChapter(forward: forward)
+                              : null,
+                          enterFullscreen: swipeToFullscreen
+                              ? () {
+                                  if (_canSwipeToFullscreen(player.state)) {
+                                    player.setFullScreen(
+                                        FullScreenState.fullScreen,
+                                        fromSwipe: true);
+                                  }
+                                }
                               : null,
                           exitFullscreen: centerExitsFullscreen
                               ? () => player
@@ -1545,7 +1566,12 @@ class _PlayerSurface extends StatefulWidget {
 }
 
 class _PlayerSurfaceState extends State<_PlayerSurface> {
-  ({VoidCallback stop, bool left, double? rewindRate})? _hold;
+  ({
+    VoidCallback release,
+    VoidCallback cancel,
+    bool left,
+    double? rewindRate,
+  })? _hold;
 
   bool _holdsLeft(Offset position) => position.dx < context.size!.width / 3;
 
@@ -1555,33 +1581,50 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
     if (mode == VideoLeftHold.off) return;
     final rewindRate = mode.rewindRate;
     var ended = false;
-    VoidCallback? stop;
+    VoidCallback? release;
     void onEnded() {
       ended = true;
-      if (mounted && stop != null && identical(_hold?.stop, stop)) {
+      if (mounted && release != null && identical(_hold?.release, release)) {
         setState(() => _hold = null);
       }
     }
 
     final player = widget.holdPlayer;
-    final stopHold = rewindRate == null
-        ? player?.startSpeedBoost(onEnded: onEnded)
-        : player?.startRewindHold(rate: rewindRate, onEnded: onEnded);
-    stop = stopHold;
-    if (stopHold != null && !ended) {
-      setState(
-          () => _hold = (stop: stopHold, left: left, rewindRate: rewindRate));
+    final ({VoidCallback release, VoidCallback cancel})? callbacks;
+    if (rewindRate == null) {
+      final stop = player?.startSpeedBoost(onEnded: onEnded);
+      callbacks = stop == null ? null : (release: stop, cancel: stop);
+    } else {
+      callbacks = player?.startRewindHold(rate: rewindRate, onEnded: onEnded);
+    }
+    if (callbacks case (release: final onRelease, cancel: final onCancel)
+        when !ended) {
+      release = onRelease;
+      setState(() => _hold = (
+            release: onRelease,
+            cancel: onCancel,
+            left: left,
+            rewindRate: rewindRate,
+          ));
     }
   }
 
-  void _stopHold() {
+  void _stopHold({required bool canceled}) {
     final hold = _hold;
     _hold = null;
-    hold?.stop();
+    if (canceled) {
+      hold?.cancel();
+    } else {
+      hold?.release();
+    }
   }
 
   void _endHold() {
-    if (_hold != null) setState(_stopHold);
+    if (_hold != null) setState(() => _stopHold(canceled: false));
+  }
+
+  void _cancelHold() {
+    if (_hold != null) setState(() => _stopHold(canceled: true));
   }
 
   @override
@@ -1589,13 +1632,13 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
     super.didUpdateWidget(oldWidget);
     if (widget.holdPlayer != oldWidget.holdPlayer ||
         (_hold?.left == true && widget.leftHold != oldWidget.leftHold)) {
-      _stopHold();
+      _stopHold(canceled: true);
     }
   }
 
   @override
   void dispose() {
-    _stopHold();
+    _stopHold(canceled: true);
     super.dispose();
   }
 
@@ -1632,7 +1675,7 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
               }
               ..onLongPressStart = _startHold
               ..onLongPressUp = _endHold
-              ..onLongPressCancel = _endHold,
+              ..onLongPressCancel = _cancelHold,
           ),
       },
       child: GestureDetector(
@@ -1658,14 +1701,28 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
                       child: Padding(
                         padding: const EdgeInsets.symmetric(
                             horizontal: 12, vertical: 4),
-                        child: Text(
-                          rewindRate == null
-                              ? '2×'
-                              : AppLocalizations.of(context)!
-                                  .videoRewindHoldIndicator(
-                                      MaterialLocalizations.of(context)
-                                          .formatDecimal(rewindRate.toInt())),
+                        child: DefaultTextStyle(
                           style: const TextStyle(color: Colors.white),
+                          child: Wrap(
+                            alignment: WrapAlignment.center,
+                            spacing: 10,
+                            children: [
+                              Text(rewindRate == null
+                                  ? '2×'
+                                  : AppLocalizations.of(context)!
+                                      .videoRewindHoldIndicator(
+                                          MaterialLocalizations.of(context)
+                                              .formatDecimal(
+                                                  rewindRate.toInt()))),
+                              if (rewindRate != null)
+                                BlocSelector<PlayerCubit, PlayerState, int>(
+                                  selector: (state) => state.position.inSeconds,
+                                  builder: (context, seconds) => Text(
+                                      prettyDurationCustom(
+                                          Duration(seconds: seconds))),
+                                ),
+                            ],
+                          ),
                         ),
                       ),
                     ),
