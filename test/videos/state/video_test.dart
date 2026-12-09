@@ -90,6 +90,18 @@ class FailingVideoService extends FakeService {
       throw StateError('Instance unavailable');
 }
 
+class _PreparationGateService extends Service {
+  _PreparationGateService({super.now, super.wait, super.httpClient});
+
+  Future<void> Function(Server?)? onPreparing;
+
+  @override
+  Future<Server> preparePlaybackServer({Server? serverOverride}) async {
+    await onPreparing?.call(serverOverride);
+    return super.preparePlaybackServer(serverOverride: serverOverride);
+  }
+}
+
 class MetadataStatusPlayerCubit extends TestPlayerCubit {
   MetadataStatusPlayerCubit(super.initialState, super.settings);
 
@@ -406,13 +418,16 @@ void main() {
           Server(url: 'https://watch-c.example', id: 'watch-third');
       final requests = <Uri>[];
       final statuses = <String, int>{};
+      final retryAfter = <String, String>{};
       final titles = <String, String>{};
       final listing = <String, bool>{};
+      final upcoming = <String>{};
       final screens = <VideoCubit>[];
       late TestAppCubit app;
       late TestSettingsCubit settings;
       late TestPlayerCubit player;
       late DownloadManagerCubit downloads;
+      late DateTime now;
 
       Iterable<Uri> getWatchRequests() =>
           requests.where((uri) => uri.path == '/api/v1/videos/$recording');
@@ -442,13 +457,17 @@ void main() {
       setUp(() async {
         requests.clear();
         statuses.clear();
+        retryAfter.clear();
         titles.clear();
         listing.clear();
+        upcoming.clear();
         screens.clear();
+        now = DateTime.utc(2026, 12, 9);
         for (final account in [primary, firstBackup, secondBackup]) {
           await db.upsertServer(account);
         }
         service = Service(
+            now: () => now,
             wait: (_) async {},
             httpClient: MockClient((request) async {
               requests.add(request.url);
@@ -461,6 +480,7 @@ void main() {
                 'title': titles[request.url.host] ?? 'Public recording',
                 if (listing[request.url.host] case final isListed?)
                   'isListed': isListed,
+                if (upcoming.contains(request.url.host)) 'isUpcoming': true,
                 if (isSearch) 'type': 'video',
               };
               return http.Response(
@@ -477,7 +497,11 @@ void main() {
                         }),
                   status,
                   request: request,
-                  headers: {'content-type': 'application/json'});
+                  headers: {
+                    'content-type': 'application/json',
+                    if (retryAfter[request.url.host] case final delay?)
+                      'retry-after': delay,
+                  });
             }));
         app = TestAppCubit(AppState(0, null, HomeLayout()));
         app.intentDataStreamSubscription =
@@ -553,6 +577,121 @@ void main() {
           'watch-c.example',
         ]);
       });
+
+      test('Watch continues when the first backup reports an upcoming video',
+          () async {
+        await saveVideoRoute(
+            first: primary, backups: [firstBackup, secondBackup]);
+        statuses['watch-a.example'] = 503;
+        upcoming.add('watch-b.example');
+
+        final state = await open(
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: recording, isListed: true)));
+
+        expect(getWatchRequests().map((uri) => uri.host), [
+          'watch-a.example',
+          'watch-a.example',
+          'watch-b.example',
+          'watch-c.example',
+        ]);
+        expect(state.error, isEmpty);
+        expect(state.video?.playbackConnection?.server.accountId,
+            secondBackup.accountId);
+      });
+
+      test('Watch skips a 503 backup until its Retry-After expires', () async {
+        await saveVideoRoute(
+            first: primary, backups: [firstBackup, secondBackup]);
+        statuses['watch-a.example'] = 503;
+        statuses['watch-b.example'] = 503;
+        retryAfter['watch-b.example'] = '60';
+        final selection = WatchVideoSelection.fromVideo(
+            const Video(videoId: recording, isListed: true));
+
+        expect((await open(selection: selection)).error, isNotEmpty);
+        expect(
+            getWatchRequests().map((uri) => uri.host).last, 'watch-b.example');
+
+        requests.clear();
+        statuses.remove('watch-b.example');
+        retryAfter.clear();
+        final duringCooldown = await open(selection: selection);
+        expect(getWatchRequests().map((uri) => uri.host), [
+          'watch-a.example',
+          'watch-a.example',
+          'watch-c.example',
+        ]);
+        expect(duringCooldown.video?.playbackConnection?.server.accountId,
+            secondBackup.accountId);
+
+        now = now.add(const Duration(seconds: 61));
+        requests.clear();
+        final afterCooldown = await open(selection: selection);
+        expect(
+            getWatchRequests().map((uri) => uri.host).last, 'watch-b.example');
+        expect(afterCooldown.video?.playbackConnection?.server.accountId,
+            firstBackup.accountId);
+      });
+
+      for (final ranked in [false, true]) {
+        test(
+            'Watch retains its last attempt when a backup cools while '
+            'preparing (ranked=$ranked)', () async {
+          final api = _PreparationGateService(
+              now: () => now,
+              wait: (_) async {},
+              httpClient: service.httpClient);
+          service = api;
+          await InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.video,
+              InstanceActivityPreference(
+                  primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                  backups: ranked
+                      ? [InstanceActivityPreferences.bestSaved]
+                      : [firstBackup, secondBackup]
+                          .map(InstanceActivityPreferences.choiceId)));
+          api.backendHealth.recordInstanceStartupFailure(
+              await db.getCurrentlySelectedServer());
+          final route = await ActivityInstanceRoute.resolve(
+              db, InstanceActivity.video,
+              publicContent: true,
+              recentlyFailed:
+                  api.backendHealth.hasRecentInstanceStartupFailure);
+          listing[Uri.parse(primary.url).host] = true;
+          final original = await api.getActivityVideo(recording, route);
+          for (var used = 0; used < 4; used++) {
+            expect(route.reserveAttempt(), isTrue);
+          }
+          final other = await ActivityInstanceRoute.resolve(
+              db, InstanceActivity.music,
+              publicContent: false, originatingAccount: firstBackup);
+          requests.clear();
+          api.onPreparing = (account) async {
+            expect(account?.accountId, firstBackup.accountId);
+            api.onPreparing = null;
+            final host = Uri.parse(firstBackup.url).host;
+            statuses[host] = 503;
+            retryAfter[host] = '60';
+            await expectLater(
+                api.getActivityVideo(recording, other),
+                throwsA(isA<InvidiousServiceError>()
+                    .having((error) => error.statusCode, 'status', 503)));
+          };
+
+          final recovered = await api.fetchPlaybackInstanceFallback(original,
+              isCurrent: () => true);
+
+          expect(recovered?.playbackConnection?.server.accountId,
+              secondBackup.accountId);
+          expect(route.hasAttempt, isFalse);
+          expect(getWatchRequests().map((uri) => uri.host), [
+            Uri.parse(firstBackup.url).host,
+            Uri.parse(secondBackup.url).host
+          ]);
+        });
+      }
 
       test('a public Watch 404 offers the named video backup for one tap',
           () async {

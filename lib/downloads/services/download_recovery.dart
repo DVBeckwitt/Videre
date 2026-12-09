@@ -11,6 +11,7 @@ import '../../network/instance_redirect_refused.dart';
 import '../../network/nerdvpn_origin.dart';
 import '../../player/media_source.dart';
 import '../../player/models/backend_playback.dart';
+import '../../player/models/playback_recovery.dart';
 import '../../service.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/db/settings.dart';
@@ -229,10 +230,14 @@ class DownloadRecovery {
         }
         final refusedRedirect = error is InstanceRedirectRefused ||
             (error is DioException && error.error is InstanceRedirectRefused);
-        final retryableSource = isBackendRetryable(failure) ||
+        final transferring = isTransferStage?.call() == true;
+        final retryableRequest = transferring
+            ? isBackendRetryable(failure)
+            : isPlaybackMetadataRetryable(failure);
+        final retryableSource = retryableRequest ||
             _transportFailure(error) ||
             error is DownloadFormatsUnavailable ||
-            (isTransferStage?.call() == true &&
+            (transferring &&
                 !refusedRedirect &&
                 !expiredMedia &&
                 (const {404, 410}.contains(response?.statusCode) ||

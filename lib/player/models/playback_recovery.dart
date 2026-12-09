@@ -1,4 +1,5 @@
 import '../../l10n/generated/app_localizations.dart';
+import '../../music/models/music_alternate_upload.dart';
 import '../../network/gateway_session_bridge.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../settings/models/db/server.dart';
@@ -43,6 +44,13 @@ bool isKnownPublicRecording(Video video) =>
     !isLocalMusicPlaybackId(video.videoId) &&
     video.explicitMusicDownload == null &&
     !video.downloadPlaybackOnly;
+
+bool canTryNextBackupForMissingRendition(Video? video, Object error) {
+  final route = video?.playbackConnection;
+  return error is NoPlayableMusicRendition &&
+      route?.isInstanceFallback == true &&
+      route?.activityRoute?.hasBackups == true;
+}
 
 enum RecordingFailureStage { metadata, audio, video }
 

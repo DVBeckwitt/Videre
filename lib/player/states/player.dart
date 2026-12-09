@@ -201,7 +201,7 @@ var log = Logger('MiniPlayerController');
 
 enum PlayerRepeat { noRepeat, repeatAll, repeatOne }
 
-enum _MusicEndWait { selection, replay }
+enum _MusicEndWait { selection, replay, skipUnavailable, manualSkip }
 
 typedef _MusicHandoff = ({
   int generation,
@@ -2240,12 +2240,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _clearMusicHandoff(endAudioWait: true);
       _waitingForPlaylist = true;
     }
+    if (_waitingForPlaylist &&
+        _musicEndWait == _MusicEndWait.manualSkip &&
+        error != null &&
+        _firstPlayableUpcomingId(state, automatic: _inMusicQueue) == null) {
+      _releaseMusicEndWait();
+    }
     if (_waitingForUnavailableSong) {
       if (!canSkipUnavailablePlaylistOccurrence || !intendsPlayback) {
         _waitingForUnavailableSong = false;
       } else if (_nextPlayableQueueId(state, automatic: true) != null) {
         _waitingForUnavailableSong = false;
         if (_hasAutomaticAudioIntent && !playbackInterrupted) {
+          _musicEndWait = _MusicEndWait.skipUnavailable;
           unawaited(_playNextNow(skipUnavailable: true));
         }
       } else if (complete || error != null) {
@@ -2258,15 +2265,19 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return;
     }
     if (_waitingForPlaylist && (state.playQueue.isNotEmpty || complete)) {
+      final keepMediaSessionActive = _canKeepAudioActiveForSkip;
       _waitingForPlaylist = false;
       if (_waitingForPlaylistUserSkip) {
-        unawaited(_playNextNow(userInitiated: true));
-      } else if (!_inMusicQueue) {
+        unawaited(_playNextNow(
+            userInitiated: true,
+            keepMediaSessionActive: keepMediaSessionActive));
+      } else if (!state.isAudio) {
         if (settings.state.autoplayQueue &&
             !_maybeStartVideoAutoplayCountdown()) {
           unawaited(_playNextNow());
         }
-      } else if (_musicHandoff != null || _mayAdvanceMusic) {
+      } else if (_musicHandoff != null ||
+          (_hasAutomaticAudioPageIntent && !playbackInterrupted)) {
         // Receiving a retried page does not restore playback permission
         // lost to a pause, focus change, or disabled queue autoplay.
         _advanceAfterSongEnd();
@@ -4009,7 +4020,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (event.type == MediaEventType.play ||
         event.type == MediaEventType.pause ||
         event.state == MediaState.error ||
-        event.state == MediaState.idle) {
+        event.state == MediaState.idle ||
+        (event.state == MediaState.completed &&
+            (_musicEndWait == _MusicEndWait.skipUnavailable ||
+                (_musicEndWait == _MusicEndWait.manualSkip &&
+                    !_waitingForPlaylist)))) {
       _musicEndWait = null;
     }
     if (event.state == MediaState.error ||
@@ -4713,6 +4728,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       case MediaState.completed:
         // A repeated EOF cannot restart a pause or advance a second entry.
         if (_hasPendingMusicHandoff ||
+            (_waitingForPlaylist &&
+                _musicEndWait == _MusicEndWait.manualSkip) ||
             (!state.isAudio &&
                 _videoAutoplayEndedGeneration == _videoSwitchGeneration)) {
           return;
@@ -4745,7 +4762,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         if (replay != null ||
             target != null ||
             (allowHandoff &&
-                _hasAutomaticMusicIntent &&
+                _hasAutomaticAudioPageIntent &&
                 state.playQueue.isEmpty &&
                 !playlistComplete &&
                 playlistLoadingError == null)) {
@@ -5974,10 +5991,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _sleepAtEndQueueId == null &&
       settings.state.autoplayQueue;
 
+  bool get _hasAutomaticAudioPageIntent =>
+      _hasAutomaticAudioIntent && _queueRepeatMode != PlayerRepeat.repeatOne;
+
   bool get _hasAutomaticMusicIntent =>
-      _hasAutomaticAudioIntent &&
-      _inMusicQueue &&
-      _queueRepeatMode != PlayerRepeat.repeatOne;
+      _hasAutomaticAudioPageIntent && _inMusicQueue;
 
   bool get _mayAdvanceMusic => _hasAutomaticMusicIntent && !playbackInterrupted;
 
@@ -5992,7 +6010,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         : null;
   }
 
-  // Keep the Android playback service alive across Music's audio boundaries.
+  // Keep the Android playback service alive across audio queue boundaries.
   String? get _nextMusicBoundaryId {
     if (!state.isAudio || _queueRepeatMode == PlayerRepeat.repeatOne) {
       return null;
@@ -6007,7 +6025,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (target == null || (target is DownloadedVideo && !target.audioOnly)) {
       return null;
     }
-    return _inMusicQueue || _isMusicEntry(target) ? next : null;
+    return next;
   }
 
   IdedVideo? get _automaticMusicTarget =>
@@ -6017,6 +6035,21 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   bool get _hasPendingMusicHandoff =>
       _musicHandoff?.generation == _videoSwitchGeneration;
+
+  bool get _canKeepAudioActiveForSkip =>
+      (_hasPendingMusicHandoff ||
+          (_waitingForPlaylist && _musicEndWait == _MusicEndWait.manualSkip)) &&
+      !state.isPlaying &&
+      shouldStartPlayback;
+
+  void _takeOverAudioHandoffForSkip({required bool waitForSource}) {
+    if (waitForSource) {
+      _musicEndWait = _MusicEndWait.manualSkip;
+    } else if (_musicEndWait == _MusicEndWait.manualSkip) {
+      _releaseMusicEndWait();
+    }
+    _clearMusicHandoff(endAudioWait: !waitForSource);
+  }
 
   /// The actual automatic traversal, including shuffle and a repeat-all wrap.
   /// The final track of a sleep countdown can play to its end in isolation.
@@ -6118,7 +6151,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final replay = handoff.replay;
     if (replay != null) return replay == _musicReplayMode;
     return handoff.to == null
-        ? _hasAutomaticMusicIntent
+        ? _hasAutomaticAudioPageIntent
         : handoff.to == _nextMusicBoundaryId;
   }
 
@@ -6349,16 +6382,22 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   Future<void> _playNextNow(
-      {bool userInitiated = false, bool skipUnavailable = false}) async {
+      {bool userInitiated = false,
+      bool skipUnavailable = false,
+      bool keepMediaSessionActive = false}) async {
     _clearVideoAutoplayCountdown();
     final skipped = userInitiated || _waitingForPlaylistUserSkip;
     final skipKnownFailures = !skipped || _inMusicQueue;
     final next = _firstPlayableUpcomingId(state, automatic: skipKnownFailures);
     if (hasMusicRequestSuccessor && next == null) {
+      if (keepMediaSessionActive) {
+        _takeOverAudioHandoffForSkip(waitForSource: shouldStartPlayback);
+      }
       final generation = _videoSwitchGeneration;
       final advanced =
           await _musicRequests.advance(userInitiated: userInitiated);
       if (!advanced && generation == _videoSwitchGeneration) {
+        if (_musicEndWait == _MusicEndWait.manualSkip) _releaseMusicEndWait();
         _clearMusicHandoff(endAudioWait: true);
         if (!userInitiated) pause();
       }
@@ -6371,6 +6410,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (next == null &&
         !playlistComplete &&
         (repeat != PlayerRepeat.repeatOne || skippingRepeatedSong)) {
+      if (keepMediaSessionActive) {
+        _takeOverAudioHandoffForSkip(
+            waitForSource: shouldStartPlayback && playlistLoadingError == null);
+      }
       // The end of a loaded page is not the end of the playlist. Keep the
       // current item until more metadata arrives or the user retries a failure.
       _waitingForPlaylist = true;
@@ -6379,12 +6422,20 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return;
     }
     _waitingForPlaylistUserSkip = false;
-    if (next == null && repeat == PlayerRepeat.noRepeat) return;
+    if (next == null && repeat == PlayerRepeat.noRepeat) {
+      if (keepMediaSessionActive) {
+        _takeOverAudioHandoffForSkip(waitForSource: false);
+      }
+      return;
+    }
     final pauseAtRepeat = !skipUnavailable && !skipped && _pauseAtMusicRepeat;
     final keepPaused = skipped && _keepMusicPausedOnSkip;
     final repeatsCurrent = repeat == PlayerRepeat.repeatOne &&
         (!skippingRepeatedSong || next == null);
     if (repeatsCurrent || (pauseAtRepeat && _musicReplayMode != null)) {
+      if (keepMediaSessionActive) {
+        _takeOverAudioHandoffForSkip(waitForSource: false);
+      }
       if (pauseAtRepeat) pause();
       final IdedVideo? entry =
           state.currentlyPlaying ?? state.offlineCurrentlyPlaying;
@@ -6401,6 +6452,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           (repeat == PlayerRepeat.repeatAll
               ? _firstPlayableQueueId(state, automatic: skipKnownFailures)
               : null);
+      if (keepMediaSessionActive) {
+        _takeOverAudioHandoffForSkip(
+            waitForSource:
+                toPlay != null && !keepPaused && shouldStartPlayback);
+      }
       if (toPlay == null) return;
       _sessionTransitionPending = true;
       //moving current video to played list
@@ -6481,13 +6537,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         _musicRequests._transitioning) {
       return;
     }
+    // A manual skip can take over an EOF handoff without dropping the wake
+    // lock. Give it priority over the automatic playlist wait's cooldown.
+    final keepMediaSessionActive = userInitiated && _canKeepAudioActiveForSkip;
     if (userInitiated) {
       _cancelMusicSelection();
-      _clearMusicHandoff();
+      if (!keepMediaSessionActive) _clearMusicHandoff();
     }
-    if (_inMusicQueue) {
+    if (_inMusicQueue || keepMediaSessionActive) {
       if (userInitiated || !_sessionTransitionPending) {
-        unawaited(_playNextNow(userInitiated: userInitiated));
+        unawaited(_playNextNow(
+            userInitiated: userInitiated,
+            keepMediaSessionActive: keepMediaSessionActive));
       }
       return;
     }
@@ -6541,19 +6602,31 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return true;
     }
     _automaticMusicSwitch = null;
+    // The missing occurrence never played, so there is no song handoff to
+    // keep Android's audio service active while opening the successor.
+    _musicEndWait = _MusicEndWait.skipUnavailable;
     unawaited(_playNextNow(skipUnavailable: true));
     return true;
   }
 
   void playPrevious() {
+    final keepMediaSessionActive = _canKeepAudioActiveForSkip;
     _cancelMusicSelection();
-    _clearMusicHandoff();
+    if (!keepMediaSessionActive) _clearMusicHandoff();
     _waitingForPlaylist = false;
     _waitingForPlaylistUserSkip = false;
     Future<void> previous() async {
       final keepPaused = _keepMusicPausedOnSkip;
       final toPlay = state.playedVideos.where(_canOpenQueueId).lastOrNull;
-      if (toPlay != null && !_musicPreviousRestartsCurrent) {
+      final restartsCurrent = _musicPreviousRestartsCurrent;
+      if (keepMediaSessionActive) {
+        _takeOverAudioHandoffForSkip(
+            waitForSource: toPlay != null &&
+                !restartsCurrent &&
+                !keepPaused &&
+                shouldStartPlayback);
+      }
+      if (toPlay != null && !restartsCurrent) {
         unawaited(_finishLearning(skipped: true));
         _sessionTransitionPending = true;
         // putting back current video in play queue
@@ -6576,7 +6649,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
     }
 
-    if (_inMusicQueue) {
+    if (_inMusicQueue || keepMediaSessionActive) {
       unawaited(previous());
     } else {
       EasyThrottle.throttle(
@@ -6951,8 +7024,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           }
           reportAudioFailure(failure);
           if (tap?.backupAttempt != null) break;
-          if (classifyMusicAlternateFailure(failure.cause) ==
-              MusicAlternateUploadStatus.exhausted) {
+          final missingBackupRendition =
+              canTryNextBackupForMissingRendition(failed, failure.cause);
+          if (!missingBackupRendition &&
+              classifyMusicAlternateFailure(failure.cause) ==
+                  MusicAlternateUploadStatus.exhausted) {
             final alternate = await _alternateAfterFailure(
                 failed, failure.cause,
                 active: mayRecover, stagedChoice: onUnavailable == null);
@@ -6965,17 +7041,31 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           if (failed.playbackSourceId is MusicAlternateUpload) break;
           // A saved-only candidate needs online metadata if its native open
           // failed. Both retries leave the active song's playback intact.
-          var next = failed.downloadPlaybackOnly
-              ? await service.refreshPlaybackVideo(failed, isCurrent: current)
-              : await service.retryVideoBackend(failed, isCurrent: current);
-          if (next == null &&
-              failure.canTryInstanceFallback &&
-              !failed.downloadPlaybackOnly &&
-              current()) {
+          final canTryInstanceFallback =
+              (failure.canTryInstanceFallback || missingBackupRendition) &&
+                  !failed.downloadPlaybackOnly;
+          Video? next;
+          Object? metadataFailure;
+          try {
+            next = failed.downloadPlaybackOnly
+                ? await service.refreshPlaybackVideo(failed, isCurrent: current)
+                : await service.retryVideoBackend(failed, isCurrent: current);
+          } catch (error) {
+            if (!canTryInstanceFallback ||
+                !isPlaybackMetadataRetryable(error)) {
+              rethrow;
+            }
+            metadataFailure = error;
+          }
+          if (next == null && canTryInstanceFallback && current()) {
             next = await _loadPlaybackInstanceFallback(failed,
                 isCurrent: current, reserve: reserveInstanceFallback);
           }
-          if (!current() || next == null) break;
+          if (!current()) break;
+          if (next == null) {
+            if (metadataFailure != null) throw metadataFailure;
+            break;
+          }
           skipDownload = skipDownload || failed.downloadPlaybackOnly;
           entry = next;
         }
@@ -7407,14 +7497,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       storyboards: const [],
       backendPlayback: null,
       playbackConnection: null,
-      playbackSourceId: null);
+      playbackSourceId: null,
+      downloadPlaybackOnly: false);
 
   // A new public Watch start or explicit Retry follows the current Video
   // primary. Private recordings and ongoing decoder recovery keep their route.
   bool publicWatchPrimaryChanged(Video video, BackendPlayback previous) {
     final old = previous.preferredServer;
     if (video.musicMetadata != null ||
-        !isKnownPublicRecording(video) ||
+        !video.canRoutePublicly ||
+        isLocalMusicPlaybackId(video.videoId) ||
+        video.explicitMusicDownload != null ||
         old.profileId != db.profileId) return false;
     final saved = db.getAccount(old.accountId);
     final primary = ActivityInstanceRoute.primaryFor(
@@ -7439,6 +7532,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         incomingRoute != null &&
         incomingRoute.takeInitialPlaybackHandoff() &&
         !publicWatchPrimaryChanged(video, incomingRoute);
+    final handoffPreferenceChanged = handedOff &&
+        video.canRoutePublicly &&
+        incomingRoute.activityRoute?.hasCurrentPreference == false;
+    final useHandoff = handedOff && !handoffPreferenceChanged;
     final watchDetails = (retainOnFailure || backendRequest != null)
         ? _currentWatchDetailsFor(video)
         : handedOff &&
@@ -7449,7 +7546,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (incomingRoute != null &&
         incomingRoute.isInstanceFallback &&
         !mounted &&
-        !handedOff) {
+        !useHandoff) {
       video = _withoutPlaybackSource(video);
     }
     if (backendRequest?.isInstanceFallback == true) {
@@ -7529,14 +7626,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
 
     var activityRoute =
-        useActivityRoute && !handedOff ? await resolveActivityRoute() : null;
+        useActivityRoute && !useHandoff ? await resolveActivityRoute() : null;
     if (!active()) return null;
     if (backendRequest == null && !retainOnFailure) {
+      final downloadRoute =
+          activityRoute ?? (useHandoff ? incomingRoute.activityRoute : null);
       final downloaded = await prepareDownloadedPlaybackVideo(
           database: db,
           video: video,
-          server: activityRoute?.primary,
-          requireSelectedAccount: activityRoute == null,
+          server: downloadRoute?.primary,
+          requireSelectedAccount: downloadRoute == null,
           audioOnly: audio,
           preferredQuality: settings.state.rememberVideoQuality
               ? settings.state.lastVideoQuality
@@ -7552,10 +7651,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               true) {
         final saved = prepared.playbackConnection;
         return prepared.preservingMusicMetadataFrom(video).copyWith(
-              playbackConnection: activityRoute != null &&
+              playbackConnection: downloadRoute != null &&
                       prepared.downloadPlaybackOnly &&
                       saved != null
-                  ? BackendPlayback(saved.server, activityRoute: activityRoute)
+                  ? BackendPlayback(saved.server, activityRoute: downloadRoute)
                   : saved,
             );
       }
@@ -7563,11 +7662,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final connection = video.playbackConnection ?? video.backendPlayback;
     final leasedPlan = connection?.activityRoute;
     final staleActivityRoute = !mounted &&
-        !handedOff &&
-        (activityRoute == null
-            ? leasedPlan != null
-            : leasedPlan == null ||
-                !activityRoute.sameDestinations(leasedPlan));
+        !useHandoff &&
+        (handoffPreferenceChanged ||
+            (activityRoute == null
+                ? leasedPlan != null
+                : leasedPlan == null ||
+                    !activityRoute.sameDestinations(leasedPlan)));
     final oldRetryLimit = connection != null &&
         !connection.isInstanceFallback &&
         !video.downloadPlaybackOnly &&
@@ -7583,7 +7683,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             : source.dashUrl?.isNotEmpty == true ||
                 source.hlsUrl?.isNotEmpty == true);
 
-    final watchHandoff = handedOff && video.musicMetadata == null;
+    final watchHandoff = useHandoff && video.musicMetadata == null;
     final playableWatchHandoff = watchHandoff && hasWatchStreams(video);
     if (watchHandoff &&
         audio &&
@@ -7634,7 +7734,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       if (!active()) return null;
     }
     // An incomplete or outdated handoff still reloads on the Watch route.
-    if (useActivityRoute && handedOff) {
+    if (useActivityRoute && useHandoff) {
       activityRoute = await resolveActivityRoute();
       if (!active()) return null;
     }
@@ -7674,10 +7774,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               resolved, result.playbackConnection?.server);
     } catch (error) {
       final attempt = primaryAttempt;
-      final retryable = music
-          ? isBackendRetryable(error)
-          : isPlaybackMetadataRetryable(error);
-      if (backendRequest != null || attempt == null || !retryable) {
+      if (backendRequest != null ||
+          attempt == null ||
+          !isPlaybackMetadataRetryable(error)) {
         rethrow;
       }
       final fallback = await _loadPlaybackInstanceFallback(

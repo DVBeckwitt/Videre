@@ -404,7 +404,11 @@ void main() {
   }
 
   Future<({Video current, Video remote, String uri})> savedVideo(
-      {bool metadataFree = false, bool document = false}) async {
+      {bool metadataFree = false,
+      bool document = false,
+      Server? account,
+      String videoId = 'video'}) async {
+    final owner = account ?? preferred;
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     final documents =
@@ -420,7 +424,7 @@ void main() {
         null,
         '128000',
         null,
-        'https://instance.example/videoplayback?itag=251&sig=audio',
+        '${owner.url}/videoplayback?itag=251&sig=audio',
         '251',
         'audio/webm; codecs="opus"',
         '12345',
@@ -436,7 +440,7 @@ void main() {
         null,
         '1000000',
         null,
-        'https://instance.example/videoplayback?itag=248&sig=video',
+        '${owner.url}/videoplayback?itag=248&sig=video',
         '248',
         'video/webm; codecs="vp9"',
         '54321',
@@ -446,11 +450,11 @@ void main() {
         'vp9',
         '1080p',
         '1080');
-    final remote = _video('video', BackendPlayback(preferred))
+    final remote = _video(videoId, BackendPlayback(owner))
         .copyWith(adaptiveFormats: [audio, rendition]);
     final proof = DownloadPlaybackProvenance.create(
         video: remote,
-        server: preferred,
+        server: owner,
         audioOnly: false,
         container: DownloadContainer.webm,
         audio: audio,
@@ -459,10 +463,10 @@ void main() {
         sha256: 'a' * 64)!;
     const tree = 'content://documents/tree/primary%3AVidere';
     final download = DownloadedVideo(
-        videoId: 'video',
+        videoId: videoId,
         title: 'Saved video',
-        profileId: preferred.profileId,
-        accountId: preferred.accountId,
+        profileId: owner.profileId,
+        accountId: owner.accountId,
         lengthSeconds: 60,
         quality: '1080p',
         downloadComplete: true,
@@ -477,13 +481,112 @@ void main() {
     final current = metadataFree
         ? (await prepareDownloadedPlaybackVideo(
             database: db,
-            video: const Video(videoId: 'video', queueEntryId: 'saved-entry'),
-            server: preferred,
+            video: Video(videoId: videoId, queueEntryId: 'saved-entry'),
+            server: owner,
             audioOnly: false,
+            requireSelectedAccount: account == null,
             isCurrent: () => true))!
         : remote;
     return (current: current, remote: remote, uri: uri);
   }
+
+  for (final savedOnPin in [false, true]) {
+    test(
+        'Watch handoff respects download ownership on its pinned instance '
+        '(savedOnPin=$savedOnPin)', () async {
+      const pinned = Server(id: 'watch-pin', url: 'https://watch.example');
+      await db.upsertServer(pinned);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(pinned)));
+      final saved =
+          await savedVideo(document: true, account: savedOnPin ? pinned : null);
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final handoff = BackendPlayback(plan.primary, activityRoute: plan)
+        ..allowInitialPlaybackHandoff();
+      final video = Video(
+          videoId: saved.remote.videoId,
+          isListed: true,
+          playbackConnection: handoff,
+          playbackSourceId: Object(),
+          dashUrl: '${pinned.url}/manifest.mpd');
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+
+      await player.playVideo([video], audio: false);
+
+      final mounted = player.state.currentlyPlaying!;
+      expect(mounted.playbackConnection?.server.accountId, pinned.accountId);
+      expect(mounted.playbackConnection?.activityRoute, same(plan));
+      expect(mounted.downloadPlaybackOnly, savedOnPin);
+      expect((await db.getCurrentlySelectedServer()).accountId,
+          preferred.accountId);
+    });
+  }
+
+  test('a saved Watch handoff follows a changed Video primary and backup',
+      () async {
+    final saved = await savedVideo(
+        metadataFree: true, document: true, videoId: 'recording01');
+    Future<void> pin(Server primary, {Server? backup}) =>
+        InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.video,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                backups: [
+                  if (backup != null)
+                    InstanceActivityPreferences.choiceId(backup)
+                ]));
+    await pin(preferred);
+    final old = await ActivityInstanceRoute.resolve(db, InstanceActivity.video,
+        publicContent: true);
+    final video = saved.current.copyWith(
+        isListed: true,
+        playbackConnection: BackendPlayback(old.primary, activityRoute: old)
+          ..allowInitialPlaybackHandoff());
+    const primary = Server(id: 'new-primary', url: 'https://new.example');
+    const backup = Server(id: 'new-backup', url: 'https://backup.example');
+    await db.upsertServer(primary);
+    await db.upsertServer(backup);
+    await pin(primary, backup: backup);
+    final origins = <String>[];
+    final client = MockClient((request) async {
+      const headers = {'content-type': 'application/json'};
+      if (request.url.path != '/api/v1/videos/${video.videoId}') {
+        return http.Response('[]', 200, request: request, headers: headers);
+      }
+      final origin = request.url.origin;
+      origins.add(origin);
+      return origin == backup.url
+          ? http.Response(
+              jsonEncode(Video(
+                      videoId: video.videoId,
+                      isListed: true,
+                      dashUrl: '${backup.url}/manifest.mpd')
+                  .toJson()),
+              200,
+              request: request,
+              headers: headers)
+          : http.Response('{"error":"Temporarily unavailable"}', 503,
+              request: request, headers: headers);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client, wait: (_) async {});
+    player.audioSession = await AudioSession.instance;
+    app_main.mediaHandler = MediaHandler(player);
+
+    await player.playVideo([video], audio: false);
+
+    expect(origins, [primary.url, primary.url, backup.url]);
+    final mounted = player.state.currentlyPlaying!;
+    expect(mounted.playbackConnection?.server.accountId, backup.accountId);
+    expect(mounted.downloadPlaybackOnly, isFalse);
+  });
 
   _VideoWithoutAutostart savedCubit(Video current) {
     player.emit(player.state.copyWith(currentlyPlaying: current));
@@ -1170,6 +1273,219 @@ void main() {
       backups[1].url,
     ]);
   });
+
+  test('backups on cooldown do not consume playback attempts', () async {
+    final primary = await db.getCurrentlySelectedServer();
+    const coolingFirst =
+        Server(id: 'cooling-first', url: 'https://one.example');
+    const coolingSecond =
+        Server(id: 'cooling-second', url: 'https://two.example');
+    const healthy = Server(id: 'healthy', url: 'https://three.example');
+    const backups = [coolingFirst, coolingSecond, healthy];
+    for (final backup in backups) {
+      await db.upsertServer(backup);
+    }
+    await PlaybackInstanceFallback.saveBackendRetries(db, 4);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            backups: backups.map(InstanceActivityPreferences.choiceId)));
+
+    const id = 'recording01';
+    final destinations = <String>[];
+    final client = MockClient((request) async {
+      final origin = request.url.origin;
+      destinations.add(origin);
+      const headers = {'content-type': 'application/json'};
+      if (origin == healthy.url) {
+        return http.Response(jsonEncode(_video(id, null).toJson()), 200,
+            request: request, headers: headers);
+      }
+      if (origin == primary.url) {
+        return http.Response('{"error":"Temporarily unavailable"}', 503,
+            request: request, headers: headers);
+      }
+      return http.Response('{"error":"Too many requests"}', 429,
+          request: request, headers: {...headers, 'retry-after': '60'});
+    });
+    addTearDown(client.close);
+    final api = Service(
+        httpClient: client, now: () => DateTime.utc(2026), wait: (_) async {});
+    for (final cooling in [coolingFirst, coolingSecond]) {
+      final warmup = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: false, originatingAccount: cooling);
+      await expectLater(
+          api.getActivityVideo(id, warmup),
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'status', 429)));
+    }
+    expect(destinations, [coolingFirst.url, coolingSecond.url]);
+    destinations.clear();
+
+    final plan = await ActivityInstanceRoute.resolve(db, InstanceActivity.video,
+        publicContent: true);
+    BackendPlayback? request;
+    await expectLater(
+        api.getActivityVideo(id, plan,
+            onBackendRequest: (value) => request = value),
+        throwsA(isA<InvidiousServiceError>()));
+    final selection =
+        Video(videoId: id, isListed: true, playbackConnection: request);
+    final recovered = await api.fetchPlaybackInstanceFallback(selection,
+        isCurrent: () => true);
+
+    expect(
+        destinations, [for (var i = 0; i < 4; i++) primary.url, healthy.url]);
+    expect(recovered?.playbackConnection?.server.accountId, healthy.accountId);
+  });
+
+  for (final (cooldownAfterOpening, named) in [
+    (false, false),
+    (true, false),
+    (true, true),
+  ]) {
+    test(
+        'Best saved skips a cooling instance '
+        '(late=$cooldownAfterOpening, named=$named)', () async {
+      final primary = await db.getCurrentlySelectedServer();
+      const cooling = Server(id: 'a-ranked', url: 'https://one.example');
+      const healthy = Server(id: 'b-ranked', url: 'https://two.example');
+      const unused = Server(id: 'c-ranked', url: 'https://three.example');
+      for (final backup in [cooling, healthy, unused]) {
+        await db.upsertServer(backup);
+      }
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              backups: [InstanceActivityPreferences.bestSaved]));
+
+      const id = 'recording01';
+      final destinations = <String>[];
+      final client = MockClient((request) async {
+        destinations.add(request.url.origin);
+        const headers = {'content-type': 'application/json'};
+        if (request.url.origin == cooling.url) {
+          return http.Response('{"error":"Too many requests"}', 429,
+              request: request, headers: {...headers, 'retry-after': '60'});
+        }
+        return http.Response(jsonEncode(_video(id, null).toJson()), 200,
+            request: request, headers: headers);
+      });
+      addTearDown(client.close);
+      final api = Service(
+          httpClient: client,
+          now: () => DateTime.utc(2026),
+          wait: (_) async {});
+      Future<void> coolBackup() async {
+        final warmup = await ActivityInstanceRoute.resolve(
+            db, InstanceActivity.video,
+            publicContent: false, originatingAccount: cooling);
+        await expectLater(
+            api.getActivityVideo(id, warmup),
+            throwsA(isA<InvidiousServiceError>()
+                .having((error) => error.statusCode, 'status', 429)));
+      }
+
+      if (!cooldownAfterOpening) await coolBackup();
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true,
+          recentlyFailed: api.backendHealth.hasRecentInstanceStartupFailure);
+      final original = await api.getActivityVideo(id, plan);
+      final request = original.playbackConnection!;
+      final offered = named
+          ? await api.savedRecordingBackupFor(request, videoId: id)
+          : null;
+      if (named) expect(offered?.accountId, cooling.accountId);
+      if (cooldownAfterOpening) await coolBackup();
+      destinations.clear();
+
+      final publicVideo = original.copyWith(isListed: true);
+      Future<Video?> recover() =>
+          api.fetchPlaybackInstanceFallback(publicVideo, isCurrent: () => true);
+      Future<Video?> openNamed(Server target) =>
+          api.fetchRecordingOnSavedBackup(publicVideo,
+              primary: primary, target: target, isCurrent: () => true);
+      final Video? recovered;
+      if (named) {
+        expect(await openNamed(offered!), isNull);
+        expect(destinations, isEmpty);
+        final replacement =
+            await api.savedRecordingBackupFor(request, videoId: id);
+        expect(replacement?.accountId, healthy.accountId);
+        recovered = await openNamed(replacement!);
+      } else {
+        recovered = await recover();
+      }
+
+      expect(destinations, [healthy.url]);
+      expect(
+          recovered?.playbackConnection?.server.accountId, healthy.accountId);
+      expect(await recover(), isNull);
+      expect(destinations, [healthy.url]);
+      expect(await db.getCurrentlySelectedServer(), primary);
+    });
+  }
+
+  for (final (label, isPublic, unbound, confirmed) in [
+    ('public', true, false, false),
+    ('confirmed Watch link', false, true, true),
+    ('unconfirmed Watch link', false, true, false),
+    ('account-bound', false, false, false),
+  ]) {
+    test('Best saved can recheck an initially empty $label route', () async {
+      final primary = await db.getCurrentlySelectedServer();
+      const backup = Server(id: 'ranked-backup', url: 'https://backup.example');
+      await db.upsertServer(backup);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              backups: [InstanceActivityPreferences.bestSaved]));
+
+      const id = 'recording01';
+      final destinations = <String>[];
+      final client = MockClient((request) async {
+        destinations.add(request.url.origin);
+        return http.Response(jsonEncode(_video(id, null).toJson()), 200,
+            request: request, headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      var clock = DateTime.utc(2026);
+      final api = Service(httpClient: client, now: () => clock);
+      api.backendHealth.recordInstanceStartupFailure(backup);
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: isPublic,
+          originatingAccount: isPublic || unbound ? null : primary,
+          captureUnboundWatchRoute: unbound,
+          recentlyFailed: api.backendHealth.hasRecentInstanceStartupFailure);
+      expect(plan.backups, isEmpty);
+      final original = await api.getActivityVideo(id, plan);
+      destinations.clear();
+      if (confirmed) plan.confirmPublicWatch();
+      clock = clock.add(const Duration(minutes: 5));
+      final eligible = isPublic || confirmed;
+      if (eligible) {
+        for (var attempt = 0; attempt < 4; attempt++) {
+          expect(plan.reserveSameInstanceRetry(), isTrue);
+        }
+        expect(plan.reserveSameInstanceRetry(), isFalse);
+      }
+
+      final request = original.playbackConnection!;
+      final recovered = await api.fetchPlaybackInstanceFallback(
+          original.copyWith(isListed: true),
+          isCurrent: () => true);
+      expect(destinations, [if (eligible) backup.url]);
+      expect(recovered?.playbackConnection?.server.accountId,
+          eligible ? backup.accountId : isNull);
+      expect(await api.savedRecordingBackupFor(request, videoId: id), isNull);
+    });
+  }
 
   test('opening a queued public video retries HTTP 500 on its backup',
       () async {

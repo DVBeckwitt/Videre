@@ -371,6 +371,70 @@ void main() {
     expect(command.video.recommendedVideos, [recommendation]);
   });
 
+  for (final useBackup in [true, false]) {
+    test('a new Watch start follows edited backups (backup=$useBackup)',
+        () async {
+      const oldBackup = Server(id: 'old-backup', url: 'https://old.example');
+      const newBackup = Server(id: 'new-backup', url: 'https://new.example');
+      final oldRoute = await watchHandoff(backups: [oldBackup]);
+      final recording = Video(
+          videoId: 'recording01',
+          title: 'Watch details',
+          isListed: true,
+          lengthSeconds: 120,
+          playbackConnection: oldRoute,
+          playbackSourceId: Object(),
+          dashUrl: '${oldBackup.url}/manifest.mpd');
+      await db.upsertServer(newBackup);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(watchFirst),
+              backups: [
+                if (useBackup) InstanceActivityPreferences.choiceId(newBackup)
+              ]));
+
+      final chosen = useBackup ? newBackup : watchFirst;
+      final manifest = '${chosen.url}/manifest.mpd';
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        const headers = {'content-type': 'application/json'};
+        if (request.url.path != '/api/v1/videos/${recording.videoId}') {
+          return http.Response('[]', 200, request: request, headers: headers);
+        }
+        requests.add(request.url.origin);
+        return request.url.origin == chosen.url
+            ? http.Response(
+                jsonEncode(Video(videoId: recording.videoId, dashUrl: manifest)
+                    .toJson()),
+                200,
+                request: request,
+                headers: headers)
+            : http.Response('{"error":"Instance unavailable"}', 503,
+                request: request, headers: headers);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+
+      await player.playVideo([recording], audio: false);
+
+      expect(requests, [
+        watchFirst.url,
+        if (useBackup) ...[
+          watchFirst.url,
+          newBackup.url,
+        ]
+      ]);
+      final command = player.state.mediaCommand!.value as SwitchVideoValue;
+      expect(command.video.playbackConnection?.server, chosen);
+      expect(command.video.dashUrl, manifest);
+      expect(command.video.title, recording.title);
+      expect((await db.getCurrentlySelectedServer()).accountId,
+          preferred.accountId);
+    });
+  }
+
   test(
       'manual choice retries current position without changing saved preference',
       () async {

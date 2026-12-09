@@ -1261,7 +1261,9 @@ class Service {
           playbackOnly: playbackOnly,
           metadataRetry: metadataRetry);
     } on InvidiousServiceError catch (error) {
-      if (backendRequest != null && error.statusCode == 429) {
+      if (backendRequest != null &&
+          (error.statusCode == 429 ||
+              (error.statusCode == 503 && !error.isGatewayAccessFailure))) {
         _rememberRecordingCooldown(server, error);
       }
       rethrow;
@@ -1300,6 +1302,10 @@ class Service {
     _recordingCooldowns.remove(origin);
     return null;
   }
+
+  bool _rankedRecordingBackupAvailable(Server account) =>
+      _recordingCooldown(account) == null &&
+      !backendHealth.hasRecentInstanceStartupFailure(account);
 
   void _rememberRecordingCooldown(Server server, InvidiousServiceError error) {
     final origin = _recordingOrigin(server);
@@ -1728,9 +1734,7 @@ class Service {
       return null;
     }
     final target = PlaybackInstanceFallback.target(owner, selected, accounts,
-        recentlyFailed: (account) =>
-            _recordingCooldown(account) != null ||
-            backendHealth.hasRecentInstanceStartupFailure(account));
+        recentlyFailed: (account) => !_rankedRecordingBackupAvailable(account));
     return target != null && _recordingCooldown(target) == null ? target : null;
   }
 
@@ -1763,7 +1767,15 @@ class Service {
       return savedRecordingBackup(primaryRequest.preferredServer,
           videoId: videoId);
     }
-    if (!primaryRequest.isAdmitted(db)) return null;
+    final owner = db;
+    final revision = _sessionRevision;
+    if (!primaryRequest.isAdmitted(owner)) return null;
+    await plan.refreshUnavailableRankedBackup(_rankedRecordingBackupAvailable);
+    if (!identical(db, owner) ||
+        _sessionRevision != revision ||
+        !primaryRequest.isAdmitted(owner)) {
+      return null;
+    }
     return plan.peekNextBackup(
         eligible: (account) => _recordingCooldown(account) == null);
   }
@@ -1842,7 +1854,8 @@ class Service {
     }
     final target = expectedTarget == null
         ? PlaybackInstanceFallback.target(owner, selected, accounts,
-            recentlyFailed: backendHealth.hasRecentInstanceStartupFailure)
+            recentlyFailed: (account) =>
+                !_rankedRecordingBackupAvailable(account))
         : PlaybackInstanceFallback.admittedTarget(owner, selected,
             PlaybackInstanceFallback.choiceId(owner, expectedTarget));
     if (target == null || _recordingCooldown(target) != null) return null;
@@ -1907,19 +1920,20 @@ class Service {
         !plan.acquireInstanceRecovery()) {
       return null;
     }
+    bool available(Server account) => _recordingCooldown(account) == null;
     try {
       while (active()) {
+        if (expectedTarget == null) {
+          await plan
+              .refreshUnavailableRankedBackup(_rankedRecordingBackupAvailable);
+          if (!active() || !source.isAdmitted(owner)) return null;
+        }
         final target = expectedTarget == null
-            ? plan.takeNextBackup()
-            : plan.takeNamedBackup(expectedTarget,
-                eligible: (account) => _recordingCooldown(account) == null);
+            ? plan.takeNextBackup(eligible: available)
+            : plan.takeNamedBackup(expectedTarget, eligible: available);
         if (target == null) return null;
         if (expectedTarget != null &&
             !_sameRecordingConnection(expectedTarget, target)) return null;
-        if (_recordingCooldown(target) != null) {
-          if (expectedTarget != null) return null;
-          continue;
-        }
         // Shared playback does not authorize editing its saved credentials.
         final server = target.profileId == owner.profileId
             ? await preparePlaybackServer(serverOverride: target)
@@ -1942,15 +1956,16 @@ class Service {
                   VideoLoadObserver(isCurrent: admitted, onRetry: () {}),
               metadataRetry: _MetadataRetry.none);
         } catch (error) {
+          if (expectedTarget == null && error is RecordingRetryCooldown) {
+            plan.releaseUndispatchedBackup();
+            continue;
+          }
           if (!active()) return null;
           if (!admitted()) {
             if (expectedTarget != null) return null;
             continue;
           }
-          final retryable = plan.activity == InstanceActivity.video
-              ? isPlaybackMetadataRetryable(error)
-              : isBackendRetryable(error);
-          if (!retryable) rethrow;
+          if (!isPlaybackMetadataRetryable(error)) rethrow;
           backendHealth.recordInstanceStartupFailure(target);
           route.recordDecoderOutcome(owner, success: false);
           if (expectedTarget != null) rethrow;
@@ -1960,10 +1975,14 @@ class Service {
           if (expectedTarget != null) return null;
           continue;
         }
-        if (loaded.isUpcoming == true ||
-            loaded.hasRestrictedDownloadVisibility ||
+        if (loaded.hasRestrictedDownloadVisibility ||
             loaded.title == privateVideoString) {
           return null;
+        }
+        if (loaded.isUpcoming == true) {
+          // This instance cannot play the known public recording yet.
+          if (expectedTarget != null) return null;
+          continue;
         }
         return _videoOnBackup(original, loaded, route);
       }

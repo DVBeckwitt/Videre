@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/globals.dart';
@@ -21,6 +22,8 @@ import 'package:clipious/videos/states/download_modal_sheet.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 class _Metadata extends Service {
   final Future<Video> Function() fetch;
@@ -162,6 +165,53 @@ void main() {
     await _loaded(cubit);
     expect(cubit.state.failed, isTrue);
     expect(metadata.accounts.single?.accountId, bound.accountId);
+  });
+
+  test('public picker tries saved backups after HTTP 408 and 500 metadata',
+      () async {
+    const backup = Server(id: 'backup', url: 'https://backup.invalid');
+    const next = Server(id: 'next', url: 'https://next.invalid');
+    await db.upsertServer(backup);
+    await db.upsertServer(next);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.downloads,
+        InstanceActivityPreference(
+            backups: [backup, next].map(InstanceActivityPreferences.choiceId)));
+    final statuses = {account.url: 408, backup.url: 500};
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      expect(request.url.path, '/api/v1/videos/video');
+      final origin = request.url.origin;
+      requests.add(origin);
+      final status = statuses[origin] ?? 200;
+      final body = status == 200
+          ? Video(videoId: 'video', adaptiveFormats: [
+              _format(url: '${next.url}/stream'),
+              _format(
+                  type: 'video/webm',
+                  quality: '480p',
+                  url: '${next.url}/video'),
+            ]).toJson()
+          : {'error': 'Temporary request failure'};
+      return http.Response(jsonEncode(body), status,
+          request: request, headers: {'content-type': 'application/json'});
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    final cubit = DownloadModalSheetCubit(const DownloadModalSheetState(),
+        const Video(videoId: 'video', isListed: true));
+    addTearDown(cubit.close);
+
+    await _loaded(cubit);
+
+    expect(requests, [account.url, backup.url, next.url]);
+    expect(cubit.state.failed, isFalse);
+    expect(cubit.state.quality, '480p');
+    final plan = cubit.transferPlan!;
+    expect(plan.accountAt(db, plan.startIndex)?.accountId, next.accountId);
+    expect(
+        (await db.getCurrentlySelectedServer()).accountId, account.accountId);
   });
 
   test('picker offers only audio extraction for an admitted combined MP4',

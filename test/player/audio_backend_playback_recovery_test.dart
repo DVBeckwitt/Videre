@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:audio_service/audio_service.dart'
@@ -29,6 +30,7 @@ import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/media_handler.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/nerdvpn_origin.dart';
@@ -44,6 +46,7 @@ import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/interfaces/db.dart';
@@ -59,6 +62,8 @@ import 'package:flutter/services.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart' hide PlayerState;
 import 'package:just_audio/just_audio.dart' as native_audio show PlayerState;
 
@@ -358,6 +363,7 @@ class _RetryService extends Service {
   Video? instanceFallbackVideo;
   Video? metadataResult;
   Object? metadataError;
+  Object? backendRetryError;
   Completer<void>? metadataGate;
   bool stripMusicMetadata = false;
   final retryVideos = <Video>[];
@@ -414,6 +420,7 @@ class _RetryService extends Service {
     onRetry?.call(next);
     if (held != null) await held!.future;
     if (!isCurrent()) return null;
+    if (backendRetryError case final error?) throw error;
     return video.copyWith(
         backendPlayback: next,
         musicMetadata: stripMusicMetadata ? null : video.musicMetadata,
@@ -1228,6 +1235,120 @@ void main() {
     expect(audio.state.video!.backendPlayback, isNull);
     expect(native.nativePlaying, isTrue);
   });
+
+  for (final (midstream, status, expectBackup) in [
+    (true, 500, true),
+    (true, 429, false),
+    (false, 408, true),
+    (false, 403, false),
+  ]) {
+    test('audio recovery handles metadata $status (midstream=$midstream)',
+        () async {
+      final source = _video('songtest001', preferred).copyWith(
+          backendPlayback: midstream ? null : BackendPlayback(preferred),
+          playbackConnection: BackendPlayback(preferred),
+          playbackSourceId: Object(),
+          queueEntryId: 'song-occurrence',
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final target = await enableBackup(source);
+      final native = _NativeAudio();
+      player.emit(player.state.copyWith(isHidden: false));
+      final audio = create(native, video: source);
+      final error = InvidiousServiceError('Audio metadata request failed',
+          statusCode: status);
+      if (midstream) {
+        await audio.playVideo(false);
+        player.refreshError = error;
+        native.progressSamples.add(_progress(2, 37));
+        final recovered = audio.stream.firstWhere((state) => !state.loading);
+        audio.onPlaybackError(_retryable());
+        await recovered.timeout(const Duration(seconds: 5));
+      } else {
+        retryService.backendRetryError = error;
+        native.errors.add(_retryable());
+        await audio.playVideo(false, startAt: const Duration(seconds: 37));
+      }
+
+      expect(player.refreshCalls, midstream ? 1 : 0);
+      expect(retryService.retryCalls, midstream ? 0 : 1);
+      expect(retryService.instanceFallbackCalls, expectBackup ? 1 : 0);
+      expect(
+          native.sources.map((source) => (source as UriAudioSource).uri.origin),
+          [preferred.url, if (expectBackup) target.url]);
+      expect(native.nativePlaying, expectBackup);
+      if (expectBackup) {
+        expect(native.sourcePositions.last, const Duration(seconds: 37));
+        expect(audio.state.video?.queueEntryId, source.queueEntryId);
+      }
+    });
+  }
+
+  for (final blockedHost in [false, true]) {
+    test(
+        'Music backup with no playable rendition handles blockedHost=$blockedHost',
+        () async {
+      const first = Server(id: 'first-backup', url: 'https://first.example');
+      const next = Server(id: 'next-backup', url: 'https://next.example');
+      await db.upsertServer(first);
+      await db.upsertServer(next);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(backups: [
+            InstanceActivityPreferences.choiceId(first),
+            InstanceActivityPreferences.choiceId(next),
+          ]));
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: true);
+      const id = 'songtest001';
+      final source = _video(id, preferred).copyWith(
+          backendPlayback: null,
+          playbackConnection:
+              BackendPlayback(plan.primary, activityRoute: plan),
+          playbackSourceId: Object(),
+          queueEntryId: 'song-occurrence',
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        const headers = {'content-type': 'application/json'};
+        if (request.url.path != '/api/v1/videos/$id') {
+          return http.Response('[]', 200, headers: headers, request: request);
+        }
+        final origin = request.url.origin;
+        requests.add(origin);
+        final audio = [
+          if (origin == next.url) _adaptive('$origin/audio.mp4'),
+          if (origin == first.url && blockedHost)
+            _adaptive('https://unapproved.example/audio.mp4'),
+        ];
+        return http.Response(
+            jsonEncode(Video(
+                videoId: id,
+                isListed: true,
+                adaptiveFormats: audio,
+                formatStreams: const []).toJson()),
+            200,
+            headers: headers,
+            request: request);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+
+      final native = _NativeAudio()..errors.add(_retryable());
+      player.emit(player.state.copyWith(isHidden: false));
+      final audio = create(native, video: source);
+      const position = Duration(seconds: 37);
+      await audio.playVideo(false, startAt: position);
+
+      expect(requests, [first.url, if (!blockedHost) next.url]);
+      expect(native.nativePlaying, !blockedHost);
+      if (!blockedHost) {
+        expect(native.sourcePositions.last, position);
+        expect(audio.state.video?.playbackConnection?.server, next);
+      }
+    });
+  }
 
   test(
       'Music backup waits for native readiness after same-instance alternatives',

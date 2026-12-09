@@ -1752,8 +1752,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       while (active()) {
         if (failure != null) {
           final source = instanceFallback ?? video;
+          final missingBackupRendition =
+              canTryNextBackupForMissingRendition(instanceFallback, failure);
           if (_playbackOffline ||
-              !_retryableAudioFailure(failure) ||
+              (!_retryableAudioFailure(failure) && !missingBackupRendition) ||
               source?.playbackSourceId is MusicAlternateUpload ||
               source == null) {
             throw failure;
@@ -1766,6 +1768,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           }
           _backendMetadataGeneration = generation;
           Video? next;
+          Object? metadataFailure;
           var sameRoute = false;
           try {
             if ((allowStreamRefresh && instanceFallback == null) ||
@@ -1776,23 +1779,28 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 sameRoute = next != null;
               } catch (error) {
                 if (!active()) return false;
-                if (!isBackendRetryable(error)) rethrow;
-                // Only a classified transient refresh failure can proceed to
-                // the existing, separately bounded alternate-backend policy.
+                if (!isPlaybackMetadataRetryable(error)) rethrow;
+                if (!isBackendRetryable(error)) metadataFailure = error;
               }
             }
             if (!active() || finishOutgoingSource()) return false;
             if (next == null && source.backendPlayback != null) {
-              next = await service.retryVideoBackend(source, isCurrent: active,
-                  onRetry: (request) {
-                if (active() &&
-                    player.setRequestedBackend(source.videoId, request)) {
-                  player.setEvent(MediaEvent(
-                      state: MediaState.loading,
-                      type: MediaEventType.backendRetry,
-                      value: request.label));
-                }
-              });
+              try {
+                next = await service.retryVideoBackend(source,
+                    isCurrent: active, onRetry: (request) {
+                  if (active() &&
+                      player.setRequestedBackend(source.videoId, request)) {
+                    player.setEvent(MediaEvent(
+                        state: MediaState.loading,
+                        type: MediaEventType.backendRetry,
+                        value: request.label));
+                  }
+                });
+              } catch (error) {
+                if (!active()) return false;
+                if (!isPlaybackMetadataRetryable(error)) rethrow;
+                metadataFailure = error;
+              }
             }
             final route = source.backendPlayback ?? source.playbackConnection;
             if (next == null &&
@@ -1804,7 +1812,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 route?.manualSelection != true &&
                 (route?.isInstanceFallback != true ||
                     route?.activityRoute?.hasBackups == true) &&
-                (failure is _AudioPlaybackStall ||
+                (missingBackupRendition ||
+                    failure is _AudioPlaybackStall ||
                     _transientAudioOpenFailure(failure))) {
               eligibleBackupFailure = true;
               instanceFallback = await player
@@ -1826,7 +1835,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 loading: true,
                 error: null));
           } else if (instanceFallback == null) {
-            throw failure;
+            throw metadataFailure ?? failure;
           }
           failure = null;
         }
@@ -2334,6 +2343,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           // the remaining backups without committing a replacement.
           failedBackup = instanceFallback;
           if (instanceFallback != null &&
+              !canTryNextBackupForMissingRendition(instanceFallback, error) &&
               (instanceFallback.playbackConnection?.activityRoute?.hasBackups !=
                       true ||
                   !_transientAudioOpenFailure(error))) {

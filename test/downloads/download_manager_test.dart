@@ -4951,6 +4951,7 @@ void main() {
 
   for (final outcome in [
     'third succeeds',
+    'third succeeds after HTTP 500 metadata',
     'video succeeds with backup chapters',
     'budget exhausted',
     'format differs'
@@ -4976,7 +4977,10 @@ void main() {
       await db.upsertServer(third);
       final needsChoice = outcome == 'format differs';
       final withVideo = outcome == 'video succeeds with backup chapters';
-      final succeeds = outcome == 'third succeeds' || withVideo;
+      final backupReturns500 =
+          outcome == 'third succeeds after HTTP 500 metadata';
+      final succeeds =
+          outcome == 'third succeeds' || backupReturns500 || withVideo;
       await InstanceActivityPreferences.save(
           db,
           InstanceActivity.downloads,
@@ -5067,7 +5071,8 @@ void main() {
                 'audio/mp4', '8', '1', '', 'mp4', 'aac', null, null),
           ]);
         }
-        throw InvidiousServiceError('Temporary outage', statusCode: 503);
+        throw InvidiousServiceError('Temporary outage',
+            statusCode: backupReturns500 ? 500 : 503);
       }, onServer: (account) => metadataAccounts.add(account!));
 
       if (withVideo) {

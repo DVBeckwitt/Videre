@@ -14,10 +14,11 @@ final class ActivityInstanceRoute {
   final IDbClient owner;
   final InstanceActivity activity;
   final Server primary;
-  final List<Server> _configuredBackups;
+  List<Server> _configuredBackups;
   final bool requiresScopedPlayback;
   final InstanceActivityPreference _preference;
   final bool _allowSharedBackups;
+  final bool _allowRankedBackup;
   int _usedAttempts = 0;
   int _backupIndex = 0;
   final _namedBackupIndexes = <int>{};
@@ -37,9 +38,11 @@ final class ActivityInstanceRoute {
     List<Server> backups,
     this._preference,
     this._allowSharedBackups, {
+    required bool allowRankedBackup,
     required this.requiresScopedPlayback,
     required bool awaitingPublicMetadata,
   })  : _configuredBackups = List.unmodifiable(backups),
+        _allowRankedBackup = allowRankedBackup,
         _awaitingPublicMetadata = awaitingPublicMetadata;
 
   bool get hasExplicitPrimary => _preference.primaryChoice != null;
@@ -49,9 +52,7 @@ final class ActivityInstanceRoute {
 
   /// Unlock a direct Watch link's captured backups after listed metadata.
   void confirmPublicWatch() {
-    if (_awaitingPublicMetadata &&
-        _hasCurrentPreference &&
-        isCurrentPrimary()) {
+    if (_awaitingPublicMetadata && hasCurrentPreference && isCurrentPrimary()) {
       _awaitingPublicMetadata = false;
     }
   }
@@ -103,24 +104,25 @@ final class ActivityInstanceRoute {
       throw StateError('The activity instance is unavailable.');
     }
     final awaitingPublicMetadata = !publicContent && unboundWatch;
+    final allowBackups = publicContent || awaitingPublicMetadata;
+    final allowRankedBackup = allowBackups &&
+        activity != InstanceActivity.downloads &&
+        preference.backups.singleOrNull ==
+            InstanceActivityPreferences.bestSaved;
     final shared = allowSharedBackups && activity != InstanceActivity.downloads;
-    final backups = (publicContent || awaitingPublicMetadata) &&
-            preference.backups.isNotEmpty
+    final backups = allowBackups && preference.backups.isNotEmpty
         ? InstanceActivityPreferences.resolveBackups(
             owner, activity, primary, await owner.getServers(),
             preference: preference,
             allowSharedPlayback: shared,
-            recentlyFailed: preference.backups.length == 1 &&
-                    preference.backups.single ==
-                        InstanceActivityPreferences.bestSaved
-                ? recentlyFailed
-                : null)
+            recentlyFailed: allowRankedBackup ? recentlyFailed : null)
         : const <Server>[];
     if (source.profileId != profile) {
       throw StateError('The active profile changed.');
     }
     return ActivityInstanceRoute._(
         source, owner, activity, primary, backups, preference, shared,
+        allowRankedBackup: allowRankedBackup,
         awaitingPublicMetadata: awaitingPublicMetadata,
         requiresScopedPlayback: publicContent || unboundWatch
             ? preference.primaryChoice != null ||
@@ -143,7 +145,7 @@ final class ActivityInstanceRoute {
     final index =
         backups.indexWhere((candidate) => _sameAccount(candidate, admitted));
     if (index < 0 ||
-        (_namedBackupIndexes.contains(index) && !_hasCurrentPreference)) {
+        (_namedBackupIndexes.contains(index) && !hasCurrentPreference)) {
       return null;
     }
     return InstanceActivityPreferences.revalidateBackup(
@@ -167,8 +169,15 @@ final class ActivityInstanceRoute {
 
   bool get hasAttempt => _usedAttempts < _maximumAttempts;
 
+  bool get _canSelectRankedBackup =>
+      _allowRankedBackup &&
+      !_awaitingPublicMetadata &&
+      _backupIndex == 0 &&
+      _source.profileId == owner.profileId;
+
   bool get canRetrySameInstance {
-    final remainingBackups = backups.length - _backupIndex;
+    final remainingBackups =
+        _canSelectRankedBackup ? 1 : backups.length - _backupIndex;
     final reserved = remainingBackups.clamp(0, 2);
     return _maximumAttempts - _usedAttempts > reserved;
   }
@@ -177,6 +186,7 @@ final class ActivityInstanceRoute {
 
   ActivityInstanceRoute restart() => ActivityInstanceRoute._(_source, owner,
       activity, primary, _configuredBackups, _preference, _allowSharedBackups,
+      allowRankedBackup: _allowRankedBackup,
       awaitingPublicMetadata: _awaitingPublicMetadata,
       requiresScopedPlayback: requiresScopedPlayback);
 
@@ -186,7 +196,29 @@ final class ActivityInstanceRoute {
     return true;
   }
 
-  bool get hasBackups => hasAttempt && _backupIndex < backups.length;
+  bool get hasBackups =>
+      hasAttempt && (_canSelectRankedBackup || _backupIndex < backups.length);
+
+  /// Keep one Best saved choice, replacing it only if it is unavailable
+  /// before the first backup attempt.
+  Future<void> refreshUnavailableRankedBackup(
+      bool Function(Server) eligible) async {
+    bool needsSelection() {
+      if (!_canSelectRankedBackup || !hasAttempt) return false;
+      final backup = _configuredBackups.singleOrNull;
+      final live = backup == null ? null : liveAccount(backup);
+      return live == null || !eligible(live);
+    }
+
+    if (!needsSelection()) return;
+    final accounts = await owner.getServers();
+    if (!needsSelection()) return;
+    _configuredBackups = List.unmodifiable(
+        InstanceActivityPreferences.resolveBackups(
+            owner, activity, primary, accounts,
+            preference: _preference,
+            recentlyFailed: (account) => !eligible(account)));
+  }
 
   bool acquireInstanceRecovery() {
     if (_recoveringInstances || !hasBackups) return false;
@@ -196,7 +228,8 @@ final class ActivityInstanceRoute {
 
   void releaseInstanceRecovery() => _recoveringInstances = false;
 
-  bool get _hasCurrentPreference {
+  /// A prepared route can start a new operation only with its saved order.
+  bool get hasCurrentPreference {
     final current = InstanceActivityPreferences.preference(owner, activity);
     return current.primaryChoice == _preference.primaryChoice &&
         listEquals(current.backups, _preference.backups);
@@ -205,7 +238,7 @@ final class ActivityInstanceRoute {
   ({int index, Server account})? _nextEligibleBackup(
       bool Function(Server)? eligible) {
     if (!hasAttempt || _source.profileId != owner.profileId) return null;
-    if (!_hasCurrentPreference) return null;
+    if (!hasCurrentPreference) return null;
     for (var index = _backupIndex; index < backups.length; index++) {
       final account = liveAccount(backups[index]);
       if (account != null && (eligible == null || eligible(account))) {
@@ -235,12 +268,24 @@ final class ActivityInstanceRoute {
     return next.account;
   }
 
-  Server? takeNextBackup() {
-    while (hasBackups) {
+  Server? takeNextBackup({bool Function(Server)? eligible}) {
+    while (hasAttempt && _backupIndex < backups.length) {
       final candidate = liveAccount(backups[_backupIndex++]);
-      if (candidate != null && reserveAttempt()) return candidate;
+      if (candidate != null &&
+          eligible?.call(candidate) != false &&
+          reserveAttempt()) {
+        return candidate;
+      }
     }
     return null;
+  }
+
+  /// An automatic backup rejected before its request leaves the attempt
+  /// available. Best saved can select a different account in that same slot.
+  void releaseUndispatchedBackup() {
+    assert(_recoveringInstances && _backupIndex > 0 && _usedAttempts > 0);
+    _usedAttempts--;
+    if (_allowRankedBackup) _backupIndex = 0;
   }
 
   static bool _sameAccount(Server a, Server b) =>

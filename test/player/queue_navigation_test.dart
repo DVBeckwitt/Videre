@@ -2472,6 +2472,45 @@ void main() {
       expect(catalog.requests, ['b', 'b', 'b']);
     });
 
+    for (final duringMetadata in [true, false]) {
+      test(
+          'the media session stays active while buffering past a missing song '
+          '(${duringMetadata ? 'metadata' : 'decoder'})', () async {
+        await player.close();
+        player = _SessionPlayer(PlayerState.init(null), settings);
+        player.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = handler = MediaHandler(player);
+        if (duringMetadata) catalog.failures['b'] = unavailable;
+        await open(['a', 'b', 'c'], needsMetadata: {if (duringMetadata) 'b'});
+        final playing = <bool>[];
+        final updates =
+            handler.playbackState.listen((state) => playing.add(state.playing));
+        addTearDown(updates.cancel);
+
+        player.setEvent(const MediaEvent(state: MediaState.completed));
+        expect(handler.playbackState.value.playing, isTrue);
+        if (!duringMetadata) {
+          await waitFor((state) => state.currentQueueId == 'b');
+          expect(failCurrent(), isTrue);
+        }
+        await waitFor((state) => state.currentQueueId == 'c');
+        expect(player.isMusicQueueOccurrenceUnavailable('b'), isTrue);
+
+        // The incoming decoder has not yet reported audible playback. Android
+        // needs to keep its foreground service through this buffering event.
+        player.setEvent(const MediaEvent(state: MediaState.buffering));
+        expect(handler.playbackState.value.processingState,
+            AudioProcessingState.buffering);
+        expect(handler.playbackState.value.playing, isTrue);
+
+        player.setEvent(const MediaEvent(
+            state: MediaState.playing, type: MediaEventType.play));
+        await Future<void>.delayed(Duration.zero);
+        expect(playing, isNotEmpty);
+        expect(playing, everyElement(isTrue));
+      });
+    }
+
     for (final reason in ['cooldown', 'instance outage']) {
       test('$reason leaves the failed occurrence selected with Retry',
           () async {
@@ -3817,6 +3856,115 @@ void main() {
         }
       });
 
+      for (final (status, expectBackup, missingRendition) in [
+        (500, true, false),
+        (429, false, false),
+        (500, true, true),
+      ]) {
+        test(
+            'staged Music handles backend metadata $status after a stream error '
+            '(backup missing audio=$missingRendition)', () async {
+          final selector = BackendSelector('ROUTE', const [
+            BackendOption('initial', 'Initial'),
+            BackendOption('second', 'Second'),
+          ]);
+          final primary = selector.withSelection(
+              const Server(
+                  id: 'staged-primary', url: 'https://primary.example'),
+              'initial');
+          const backup =
+              Server(id: 'staged-backup', url: 'https://backup.example');
+          const next = Server(id: 'staged-next', url: 'https://next.example');
+          await db.upsertServer(primary);
+          await db.upsertServer(backup);
+          await db.upsertServer(next);
+          await InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.music,
+              InstanceActivityPreference(
+                  primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                  backups: [
+                    InstanceActivityPreferences.choiceId(backup),
+                    InstanceActivityPreferences.choiceId(next),
+                  ]));
+
+          const id = 'stagedsong1';
+          final destinations = <String>[];
+          final client = MockClient((request) async {
+            const headers = {'content-type': 'application/json'};
+            if (request.url.path != '/api/v1/videos/$id') {
+              return http.Response('[]', 200,
+                  headers: headers, request: request);
+            }
+            final origin = request.url.origin;
+            destinations.add(origin);
+            if (origin == primary.url &&
+                request.headers['cookie']?.contains('ROUTE=second') == true) {
+              return http.Response(
+                  '{"error":"Metadata request failed"}', status,
+                  headers: headers, request: request);
+            }
+            return http.Response(
+                jsonEncode(Video(
+                  videoId: id,
+                  isListed: true,
+                  formatStreams: const [],
+                  adaptiveFormats: const [],
+                ).toJson()),
+                200,
+                headers: headers,
+                request: request);
+          });
+          addTearDown(client.close);
+          service = Service(httpClient: client, wait: (_) async {});
+
+          final original = player.state.currentlyPlaying;
+          var finished = false;
+          final selecting = player.playVideo(
+              [song(id).copyWith(isListed: true)],
+              audio: true,
+              fromMusic: true,
+              songTap: true).whenComplete(() => finished = true);
+          await until(() => preparer.requests.containsKey(id));
+          final first = preparer.requests[id]!;
+          first.completeError(const ManualMusicSourceFailure(
+              'stream open failed',
+              canTryInstanceFallback: true));
+          await until(
+              () => finished || !identical(preparer.requests[id], first));
+          expect(player.state.currentlyPlaying, same(original));
+          if (preparer.requests[id] case final retry? when retry != first) {
+            if (missingRendition) {
+              retry.completeError(
+                  const ManualMusicSourceFailure(NoPlayableMusicRendition()));
+              await until(
+                  () => finished || !identical(preparer.requests[id], retry));
+              expect(player.state.currentlyPlaying, same(original));
+              if (preparer.requests[id] case final last? when last != retry) {
+                last.complete(true);
+              }
+            } else {
+              retry.complete(true);
+            }
+          }
+          await selecting;
+
+          expect(destinations.first, primary.url);
+          expect(destinations.where((origin) => origin == primary.url),
+              hasLength(greaterThan(1)));
+          expect(destinations.where((origin) => origin == backup.url),
+              expectBackup ? [backup.url] : isEmpty);
+          expect(destinations.where((origin) => origin == next.url),
+              missingRendition ? [next.url] : isEmpty);
+          if (expectBackup) {
+            expect(player.state.currentlyPlaying?.playbackConnection?.server,
+                missingRendition ? next : backup);
+          } else {
+            expect(player.state.currentlyPlaying, same(original));
+          }
+        });
+      }
+
       test('a song tap resets shuffle only after its selection commits',
           () async {
         await settings.setShuffle(true);
@@ -4359,6 +4507,90 @@ void main() {
           'https://instance.example');
     });
 
+    for (final (primaryStatus, backupStatus) in [(500, 200), (503, 408)]) {
+      test(
+          'Music follows saved backup order after metadata '
+          '$primaryStatus then $backupStatus', () async {
+        const primary =
+            Server(id: 'music-primary', url: 'https://music.example');
+        const first =
+            Server(id: 'music-first', url: 'https://music-first.example');
+        const second =
+            Server(id: 'music-second', url: 'https://music-second.example');
+        for (final account in [primary, first, second]) {
+          await db.upsertServer(account);
+        }
+        await InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                backups: [
+                  InstanceActivityPreferences.choiceId(first),
+                  InstanceActivityPreferences.choiceId(second),
+                ]));
+        final selected = await db.getCurrentlySelectedServer();
+        const id = 'musicsong01';
+        final requests = <String>[];
+        final client = MockClient((request) async {
+          expect(request.url.path, '/api/v1/videos/$id');
+          final origin = request.url.origin;
+          requests.add(origin);
+          final status = {
+            primary.url: primaryStatus,
+            first.url: backupStatus,
+            second.url: 200,
+          }[origin]!;
+          return http.Response(
+              jsonEncode(status == 200
+                  ? {
+                      'videoId': id,
+                      'title': 'Song',
+                      'isListed': true,
+                      'adaptiveFormats': [
+                        {
+                          'url': '$origin/stream/$id',
+                          'itag': '140',
+                          'type': 'audio/mp4',
+                          'bitrate': '128000',
+                          'clen': '1000',
+                          'lmt': '1',
+                          'projectionType': 'RECTANGULAR',
+                        },
+                      ],
+                    }
+                  : {'error': 'Metadata request failed'}),
+              status,
+              request: request,
+              headers: {'content-type': 'application/json'});
+        });
+        addTearDown(client.close);
+        service = Service(httpClient: client, wait: (_) async {});
+
+        await player.playVideo(const [
+          Video(
+              videoId: id,
+              isListed: true,
+              musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist')),
+        ], audio: true, fromMusic: true);
+
+        final expected = backupStatus == 200 ? first : second;
+        expect(requests, [
+          primary.url,
+          primary.url,
+          first.url,
+          if (backupStatus != 200) second.url
+        ]);
+        final playing = player.state.currentlyPlaying;
+        expect(playing?.videoId, id);
+        expect(
+            playing?.playbackConnection?.server.accountId, expected.accountId);
+        expect(
+            playing?.adaptiveFormats?.single.url, '${expected.url}/stream/$id');
+        expect(await db.getCurrentlySelectedServer(), selected);
+      });
+    }
+
     test('resolves both neighbors by occurrence without warming distant songs',
         () async {
       await open(['a', 'b', 'c', 'b', 'e'], index: 2);
@@ -4832,6 +5064,65 @@ void main() {
         expect(handler.playbackState.value.playing, isTrue);
         expect(handler.playbackState.value.processingState,
             AudioProcessingState.ready);
+      });
+
+      test('Next during an EOF gap keeps Android active until the next song',
+          () async {
+        await settings.setSongTransitionMode(SongTransitionMode.pause);
+        await settings.setSongTransitionSeconds(10);
+        await openRunning();
+        player.setEvent(const MediaEvent(state: MediaState.completed));
+        expect(player.state.currentQueueId, 'a');
+        expect(handler.playbackState.value.playing, isTrue);
+
+        await handler.skipToNext();
+        await until(() => player.state.currentQueueId == 'b');
+        expect(player.isAutomaticMusicHandoffTo('b'), isFalse);
+        player.setEvent(const MediaEvent(state: MediaState.buffering));
+        expect(handler.playbackState.value.playing, isTrue);
+        expect(handler.playbackState.value.processingState,
+            AudioProcessingState.buffering);
+
+        await handler.pause();
+        player.setEvent(const MediaEvent(state: MediaState.buffering));
+        expect(handler.playbackState.value.playing, isFalse);
+      });
+
+      test('Previous during an EOF gap keeps Android active for the prior song',
+          () async {
+        await settings.setSongTransitionMode(SongTransitionMode.pause);
+        await settings.setSongTransitionSeconds(10);
+        await open(['a', 'b', 'c'], index: 1);
+        player.setEvent(const MediaEvent(
+            state: MediaState.playing, type: MediaEventType.play));
+        player.setEvent(const MediaEvent(state: MediaState.completed));
+        expect(player.state.currentQueueId, 'b');
+        expect(handler.playbackState.value.playing, isTrue);
+
+        await handler.skipToPrevious();
+        await until(() => player.state.currentQueueId == 'a');
+        expect(player.isAutomaticMusicHandoffTo('a'), isFalse);
+        player.setEvent(const MediaEvent(state: MediaState.buffering));
+        expect(handler.playbackState.value.playing, isTrue);
+        expect(handler.playbackState.value.processingState,
+            AudioProcessingState.buffering);
+
+        await handler.pause();
+        player.setEvent(const MediaEvent(state: MediaState.buffering));
+        expect(handler.playbackState.value.playing, isFalse);
+      });
+
+      test('Previous without an earlier song ends the EOF handoff', () async {
+        await settings.setSongTransitionMode(SongTransitionMode.pause);
+        await settings.setSongTransitionSeconds(10);
+        await openRunning();
+        player.setEvent(const MediaEvent(state: MediaState.completed));
+        expect(handler.playbackState.value.playing, isTrue);
+
+        await handler.skipToPrevious();
+        player.setEvent(const MediaEvent(state: MediaState.buffering));
+        expect(player.state.currentQueueId, 'a');
+        expect(handler.playbackState.value.playing, isFalse);
       });
 
       test('album preservation bypasses the pause only for a matching release',

@@ -93,6 +93,7 @@ class _PlayableRadioTrack extends MusicTrack {
 
 class _TransportPlatform extends JustAudioPlatform {
   final players = <String, _TransportPlayer>{};
+  final loadGates = <String, Future<void>>{};
   _TransportPlayer? get player => players.values.lastOrNull;
 
   Iterable<_TransportPlayer> loaded(String trackId) =>
@@ -103,7 +104,7 @@ class _TransportPlatform extends JustAudioPlatform {
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async =>
-      players[request.id] = _TransportPlayer(request.id);
+      players[request.id] = _TransportPlayer(request.id, loadGates);
 
   @override
   Future<DisposeAllPlayersResponse> disposeAllPlayers(
@@ -120,7 +121,9 @@ class _TransportPlatform extends JustAudioPlatform {
 
 class _TransportPlayer extends AudioPlayerPlatform {
   final events = StreamController<PlaybackEventMessage>.broadcast();
+  final Map<String, Future<void>> loadGates;
   final loads = <LoadRequest>[];
+  final startedTracks = <String>{};
   final seeks = <Duration?>[];
   final skipSilenceAtPlay = <bool>[];
   bool skipSilenceEnabled = false;
@@ -131,8 +134,9 @@ class _TransportPlayer extends AudioPlayerPlatform {
   Completer<void> nextPlay = Completer<void>();
   final firstPause = Completer<void>();
   Completer<void>? nextSeek;
+  String? _loadedTrack;
 
-  _TransportPlayer(super.id);
+  _TransportPlayer(super.id, this.loadGates);
 
   @override
   Stream<PlaybackEventMessage> get playbackEventMessageStream => events.stream;
@@ -152,6 +156,7 @@ class _TransportPlayer extends AudioPlayerPlatform {
 
   @override
   Future<PlayResponse> play(PlayRequest request) async {
+    if (_loadedTrack case final id?) startedTracks.add(id);
     skipSilenceAtPlay.add(skipSilenceEnabled);
     plays++;
     if (!nextPlay.isCompleted) nextPlay.complete();
@@ -183,6 +188,12 @@ class _TransportPlayer extends AudioPlayerPlatform {
   @override
   Future<LoadResponse> load(LoadRequest request) async {
     loads.add(request);
+    final source = _uriSources(request.audioSourceMessage.toMap()).firstOrNull;
+    final id =
+        Uri.tryParse(source?['uri'] as String? ?? '')?.queryParameters['id'];
+    _loadedTrack = id;
+    final gate = loadGates[id];
+    if (gate != null) await gate;
     events.add(PlaybackEventMessage(
       processingState: ProcessingStateMessage.ready,
       updateTime: DateTime.now(),
@@ -1316,6 +1327,72 @@ void main() {
         messenger.setMockMethodCallHandler(channel, null);
         JustAudioPlatform.instance = originalPlatform;
         debugDefaultTargetPlatformOverride = originalTarget;
+      }
+    });
+  });
+
+  testWidgets('Listen advances through several tracks after locking at EOF',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final tracks = [
+        for (var index = 1; index <= 5; index++)
+          _playableVideo('viewListen$index', server),
+      ];
+      final first = tracks.first;
+      final next = tracks[1];
+      final releaseLoad = Completer<void>();
+      platform.loadGates[next.videoId] = releaseLoad.future;
+      await player.settings.setSongTransitionMode(SongTransitionMode.pause);
+      await player.settings.setSongTransitionSeconds(10);
+      await player.playVideo(tracks, audio: true);
+      await _waitForRadio(
+          () =>
+              platform
+                  .loaded(first.videoId)
+                  .any((decoder) => decoder.plays > 0) &&
+              handler.playbackState.value.playing,
+          'The first Watch video must be playing in Listen mode.');
+      expect(player.isMusicAudio, isFalse);
+      final states = <PlaybackState>[];
+      final subscription = handler.playbackState.listen(states.add);
+      tester.binding.addObserver(player);
+      try {
+        expect(tester.binding.framesEnabled, isTrue);
+        platform.loaded(first.videoId).single.report(
+            ProcessingStateMessage.completed, const Duration(seconds: 30));
+        await _waitForRadio(() => platform.loaded(next.videoId).isNotEmpty,
+            'The second source must be opening before the screen locks.');
+        expect(platform.loaded(next.videoId).last.startedTracks,
+            isNot(contains(next.videoId)));
+        tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.paused);
+        expect(tester.binding.framesEnabled, isFalse);
+        releaseLoad.complete();
+
+        for (var index = 1; index < tracks.length; index++) {
+          final track = tracks[index];
+          await _waitForRadio(
+              () =>
+                  player.state.currentQueueId == track.videoId &&
+                  platform.loaded(track.videoId).any(
+                      (native) => native.startedTracks.contains(track.videoId)),
+              '${track.videoId} must start while frame delivery is paused.');
+          expect(tester.binding.framesEnabled, isFalse);
+          if (index < tracks.length - 1) {
+            platform.loaded(track.videoId).last.report(
+                ProcessingStateMessage.completed, const Duration(seconds: 30));
+          }
+        }
+        expect(states, isNotEmpty);
+        expect(states.map((state) => state.playing), everyElement(isTrue),
+            reason:
+                'A paused media session drops Android foreground status and '
+                'its CPU wake lock before the next source can play.');
+      } finally {
+        if (!releaseLoad.isCompleted) releaseLoad.complete();
+        await subscription.cancel();
+        tester.binding.removeObserver(player);
+        tester.binding
+            .handleAppLifecycleStateChanged(AppLifecycleState.resumed);
       }
     });
   });

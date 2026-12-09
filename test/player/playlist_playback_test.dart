@@ -1254,6 +1254,42 @@ void main() {
       });
     }
 
+    test('media stays active when the successor arrives after a missing row',
+        () async {
+      await player.close();
+      player = _MediaSessionPlayer(PlayerState.init(null), settings);
+      player.audioSession = await AudioSession.instance;
+      final handler = app_main.mediaHandler = MediaHandler(player);
+      final rows = songs(['first', 'missing', 'good']);
+      final pages = _Pages(
+          Playlist(
+              title: 'Paged songs',
+              playlistId: reference.playlistId,
+              author: '',
+              videoCount: rows.length,
+              videos: rows.take(2).toList()),
+          reference);
+      addTearDown(pages.controller.close);
+      metadata.unavailableAttempts['missing'] = 1;
+      await player.playPlaylist(pages.videos,
+          reference: reference,
+          playlistLoader: pages,
+          fromMusic: true,
+          audio: true);
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      player.setEvent(const MediaEvent(state: MediaState.completed));
+      await until((state) => state.currentlyPlaying?.videoId == 'missing');
+      expect(handler.playbackState.value.playing, isTrue);
+
+      pages.publish(rows, complete: true);
+      await until((state) => state.currentlyPlaying?.videoId == 'good');
+      player.setEvent(const MediaEvent(state: MediaState.buffering));
+      expect(handler.playbackState.value.playing, isTrue);
+      expect(handler.playbackState.value.processingState,
+          AudioProcessingState.buffering);
+    });
+
     test('a final page without a successor leaves the missing song retryable',
         () async {
       final rows = songs(['missing']);
@@ -1724,6 +1760,87 @@ void main() {
       expect(player.state.playedVideos, [playbackQueueId(songs.first)]);
     });
   });
+
+  for (final (manualNext, interruption) in [
+    (false, null),
+    (false, 'autoplay off'),
+    (false, 'pause'),
+    (false, 'page failure'),
+    (true, null),
+    (true, 'pause'),
+    (true, 'page failure'),
+    (true, 'final empty page'),
+  ]) {
+    test(
+        'Listen retains foreground while waiting for a page '
+        '(manual Next=$manualNext, $interruption)', () async {
+      await player.close();
+      player = _MediaSessionPlayer(PlayerState.init(null), settings);
+      player.audioSession = await AudioSession.instance;
+      final handler = app_main.mediaHandler = MediaHandler(player);
+      final ordered = assignPlaylistEntryIds(entries.take(2));
+      final pages = _Pages(
+          Playlist(
+              title: 'Waiting',
+              playlistId: reference.playlistId,
+              author: '',
+              videoCount: ordered.length,
+              videos: [ordered.first]),
+          reference);
+      addTearDown(pages.controller.close);
+      await player.playPlaylist(pages.videos,
+          reference: reference, playlistLoader: pages, audio: true);
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      final waiting = Completer<void>();
+      void changed() {
+        if (!waiting.isCompleted) waiting.complete();
+      }
+
+      player.playlistLoadingRevision.addListener(changed);
+      player.setEvent(const MediaEvent(state: MediaState.completed));
+      await waiting.future.timeout(const Duration(seconds: 2));
+      player.playlistLoadingRevision.removeListener(changed);
+      expect(handler.playbackState.value.playing, isTrue);
+      expect(handler.playbackState.value.processingState,
+          AudioProcessingState.buffering);
+      if (manualNext) {
+        await handler.skipToNext();
+        player.setEvent(const MediaEvent(state: MediaState.buffering));
+        expect(handler.playbackState.value.playing, isTrue);
+        player.setEvent(const MediaEvent(state: MediaState.completed));
+        expect(handler.playbackState.value.playing, isTrue);
+      }
+      if (interruption == null) {
+        final next = player.stream
+            .firstWhere((state) => state.currentlyPlaying?.videoId == 'b');
+        pages.publish(ordered, complete: true);
+        await next.timeout(const Duration(seconds: 2));
+        player.setEvent(const MediaEvent(state: MediaState.buffering));
+        expect(handler.playbackState.value.playing, isTrue);
+      } else {
+        final stopped =
+            handler.playbackState.firstWhere((state) => !state.playing);
+        switch (interruption) {
+          case 'autoplay off':
+            await settings.setAutoplayQueue(false);
+          case 'pause':
+            player.pause();
+          case 'page failure':
+            pages.publish([ordered.first],
+                error: StateError('Page unavailable'));
+          case 'final empty page':
+            pages.publish([ordered.first], complete: true);
+        }
+        await stopped.timeout(const Duration(seconds: 2));
+        if (interruption == 'pause' || interruption == 'autoplay off') {
+          pages.publish(ordered, complete: true);
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 20));
+        expect(player.state.currentlyPlaying?.videoId, 'a');
+      }
+    });
+  }
 
   test('a page boundary waits for metadata then continues with the next entry',
       () async {
