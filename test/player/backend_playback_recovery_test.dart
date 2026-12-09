@@ -81,6 +81,12 @@ class _VideoWithoutAutostart extends VideoPlayerCubit {
   void onInit() {}
 }
 
+class _RecoveryApp extends TestAppCubit {
+  _RecoveryApp(super.initialState);
+
+  void updateSession(AppState session) => emit(session);
+}
+
 class _RecoveryPlayer extends TestPlayerCubit {
   _RecoveryPlayer(super.initialState, super.settings);
 
@@ -233,7 +239,7 @@ void main() {
   const events = MethodChannel('better_player_channel/videoEvents1');
   const wakelock =
       'dev.flutter.pigeon.wakelock_plus_platform_interface.WakelockPlusApi.toggle';
-  late TestAppCubit app;
+  late _RecoveryApp app;
   late TestSettingsCubit settings;
   late _RecoveryPlayer player;
   late _RetryService retryService;
@@ -288,7 +294,7 @@ void main() {
         'a');
     await db.upsertServer(preferred);
     await db.useServer(preferred);
-    app = TestAppCubit(AppState(0, null, HomeLayout()));
+    app = _RecoveryApp(AppState(0, null, HomeLayout()));
     await app.initState();
     app.intentDataStreamSubscription =
         const Stream<void>.empty().listen((_) {});
@@ -1786,6 +1792,25 @@ void main() {
       video.switchVideo(original);
       await _flush();
       expect(controller.subtitleOffset.value, Duration.zero);
+
+      final preSwitchTarget = video.subtitleTimingTarget!;
+      app.updateSession(
+          app.state.copyWith(sessionRevision: app.state.sessionRevision + 1));
+      final reopenedTarget = video.subtitleTimingTarget!;
+      expect(reopenedTarget.sessionRevision, app.state.sessionRevision);
+      expect(reopenedTarget.generation, preSwitchTarget.generation);
+      await video.adjustSubtitleTiming(preSwitchTarget, shift: -step);
+      expect(controller.subtitleOffset.value, Duration.zero);
+      await video.adjustSubtitleTiming(reopenedTarget, shift: step);
+      expect(controller.subtitleOffset.value, step);
+      expect(video.videoController, same(controller));
+
+      app.updateSession(app.state.copyWith(
+          sessionRevision: app.state.sessionRevision + 1,
+          routeRevision: app.state.routeRevision + 1));
+      expect(video.subtitleTimingTarget, isNull);
+      await video.adjustSubtitleTiming(reopenedTarget, shift: -step);
+      expect(controller.subtitleOffset.value, step);
     } finally {
       await video.close();
     }
@@ -2342,6 +2367,113 @@ void main() {
       expect(retryService.metadataCalls, 0);
       expect(nativePlaying, isTrue);
     } finally {
+      await video.close();
+    }
+  });
+
+  test('changing the saved instance keeps the decoder and fences old metadata',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    const localSubtitles = MethodChannel('videre/watch_local_subtitles');
+    final subtitleCalls = <String>[];
+    messenger.setMockMethodCallHandler(localSubtitles, (call) async {
+      subtitleCalls.add(call.method);
+      return null;
+    });
+    addTearDown(() {
+      debugDefaultTargetPlatformOverride = null;
+      messenger.setMockMethodCallHandler(localSubtitles, null);
+    });
+    player.audioSession = await AudioSession.instance;
+    app_main.mediaHandler = MediaHandler(player);
+    final old = await db.getCurrentlySelectedServer();
+    const next = Server(id: 'next', url: 'https://next.example');
+    await db.upsertServer(next);
+    final video = cubit();
+    final mounted = video.state.video!;
+    final candidate = _video('replacement', null);
+    final oldStarted = Completer<void>();
+    final oldResponse = Completer<http.Response>();
+    final requested = <String>[];
+    final nextStream = '${next.url}/replacement.mp4';
+    final metadata = candidate.copyWith(title: 'New source', formatStreams: [
+      FormatStream(nextStream, '18', 'video/mp4', 'medium', 'mp4', 'h264',
+          '360p', '360p', '640x360')
+    ]).toJson();
+    final client = MockClient((request) async {
+      if (!request.url.path.endsWith('/videos/${candidate.videoId}')) {
+        return http.Response('[]', 200, request: request);
+      }
+      requested.add(request.url.origin);
+      if (request.url.origin == old.url) {
+        if (!oldStarted.isCompleted) oldStarted.complete();
+        return oldResponse.future;
+      }
+      return http.Response(jsonEncode(metadata), 200,
+          request: request, headers: {'content-type': 'application/json'});
+    });
+    service = Service(httpClient: client);
+    addTearDown(client.close);
+    player.emit(player.state.copyWith(videos: [mounted], isHidden: false));
+    Future<void>? pending;
+    try {
+      await video.playVideo(false, startAt: const Duration(seconds: 12));
+      await _flush();
+      final controller = video.videoController;
+      final generation = player.backendPlaybackGeneration;
+      final positionGeneration = player.playbackPositionGeneration;
+      final occurrence = player.state.currentQueueId!;
+      player.reportVideoDecoderDuration(
+          occurrence, positionGeneration, Duration.zero);
+      expect(nativePlaying, isTrue);
+      expect(video.canManageLocalSubtitles, isTrue);
+      expect(player.canSeekCurrentMedia, isFalse);
+      pending = player.switchToVideo(candidate);
+      await oldStarted.future.timeout(const Duration(seconds: 5));
+      expect(player.backendPlaybackGeneration, isNot(generation));
+      final abandonedPositionGeneration = player.playbackPositionGeneration;
+      expect(abandonedPositionGeneration, isNot(positionGeneration));
+      expect(player.state.currentlyPlaying, same(mounted));
+
+      await db.useServer(next);
+      PlayerCubit.prepareRuntimePlayersForInstanceSwitch(db.profileId);
+      expect(player.backendPlaybackGeneration, generation);
+      expect(player.playbackPositionGeneration, positionGeneration);
+      expect(video.videoController, same(controller));
+      expect(nativePlaying, isTrue);
+      expect(sources, hasLength(1));
+      expect(video.canManageLocalSubtitles, isTrue);
+      await video.pickLocalSubtitle();
+      expect(subtitleCalls, ['attachment', 'pick']);
+
+      player.reportVideoDecoderDuration(
+          occurrence, abandonedPositionGeneration, const Duration(seconds: 60));
+      expect(player.canSeekCurrentMedia, isFalse);
+      player.reportVideoDecoderDuration(
+          occurrence, positionGeneration, const Duration(seconds: 60));
+      expect(player.canSeekCurrentMedia, isTrue);
+
+      oldResponse.complete(http.Response(
+          jsonEncode(candidate.copyWith(title: 'Stale source').toJson()), 200,
+          headers: {'content-type': 'application/json'}));
+      await pending;
+      expect(player.state.currentlyPlaying, same(mounted));
+      expect(player.state.mediaEvent.state, isNot(MediaState.loading));
+
+      await player.switchToVideo(candidate);
+      expect(requested, [old.url, next.url]);
+      expect(player.state.currentlyPlaying?.title, 'New source');
+      expect(player.state.currentlyPlaying?.playbackConnection?.server.url,
+          next.url);
+      video.handleCommand(player.state.mediaCommand!);
+      await _flush();
+      expect(sources.last['uri'], nextStream);
+      expect(nativePlaying, isTrue);
+    } finally {
+      if (!oldResponse.isCompleted) {
+        oldResponse.complete(http.Response('Unavailable', 503));
+      }
+      await pending;
       await video.close();
     }
   });

@@ -7,6 +7,7 @@ import 'package:logging/logging.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../playlists/models/playlist.dart';
 import '../../../playlists/views/components/add_to_playlist_list.dart';
+import '../../states/add_to_playlist.dart';
 
 final log = Logger('AddToPlaylistView');
 
@@ -15,19 +16,33 @@ class AddToPlaylistDialog extends StatefulWidget {
   final List<Playlist> playlists;
   final Function(String selectedPlaylistId) onAdd;
   final bool inPlayer;
+  final bool Function()? isCurrent;
 
   const AddToPlaylistDialog(
       {super.key,
       required this.videoId,
       required this.playlists,
       required this.onAdd,
-      this.inPlayer = false});
+      this.inPlayer = false,
+      this.isCurrent});
+
+  static Future<bool?> showForVideo(
+      BuildContext context, AddToPlaylistCubit cubit,
+      {required bool inPlayer, bool Function()? isCurrent}) {
+    return showAddToPlaylistDialog(context,
+        videoId: cubit.state.videoId,
+        playlists: cubit.state.playlists,
+        onAdd: cubit.saveVideoToPlaylist,
+        inPlayer: inPlayer,
+        isCurrent: isCurrent);
+  }
 
   static Future<bool?> showAddToPlaylistDialog(BuildContext context,
       {required String videoId,
       required List<Playlist> playlists,
       required Function(String selectedPlaylistId) onAdd,
-      bool inPlayer = false}) {
+      bool inPlayer = false,
+      bool Function()? isCurrent}) {
     return showSafeModalBottomSheet<bool>(
         showDragHandle: true,
         isScrollControlled: true,
@@ -38,6 +53,7 @@ class AddToPlaylistDialog extends StatefulWidget {
             playlists: playlists,
             onAdd: onAdd,
             inPlayer: inPlayer,
+            isCurrent: isCurrent,
           );
           return inPlayer ? PlayerModalBackHandler(child: sheet) : sheet;
         });
@@ -50,15 +66,22 @@ class AddToPlaylistDialog extends StatefulWidget {
 class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
   bool saving = false;
 
-  addToPlaylist(BuildContext context, String playlistId) async {
-    if (saving || !mounted) return;
+  bool _canSave(BuildContext context) {
+    if (!context.mounted) return false;
+    if (widget.isCurrent?.call() != false) return true;
+    if (ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop();
+    return false;
+  }
+
+  Future<void> addToPlaylist(BuildContext context, String playlistId) async {
+    if (saving || !_canSave(context)) return;
     setState(() => saving = true);
     var locals = AppLocalizations.of(context)!;
     final scaffoldMessenger = ScaffoldMessenger.of(context);
     final route = ModalRoute.of(context);
     try {
       await widget.onAdd(playlistId);
-      if (!context.mounted) return;
+      if (!context.mounted || !_canSave(context)) return;
       scaffoldMessenger.showSnackBar(SnackBar(
         content: Text(locals.videoAddedToPlaylist),
         duration: const Duration(seconds: 3),
@@ -68,7 +91,7 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
         Navigator.pop(context, true);
       }
     } catch (err) {
-      if (!context.mounted) return;
+      if (!context.mounted || !_canSave(context)) return;
       scaffoldMessenger.showSnackBar(SnackBar(
         content: Text(locals.errorAddingVideoToPlaylist),
         duration: const Duration(seconds: 3),
@@ -78,8 +101,8 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
     }
   }
 
-  newPlaylistAndAdd(BuildContext context) {
-    if (saving || !mounted) return;
+  void newPlaylistAndAdd(BuildContext context) {
+    if (saving || !_canSave(context)) return;
     showDialog<String>(
         animationStyle: AppMotion.dialogStyle(context),
         context: context,
@@ -87,6 +110,7 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
         builder: (BuildContext ctx) {
           final dialog = Dialog(
             child: AddPlayListForm(
+                isCurrent: widget.isCurrent,
                 afterAdd: (playlistId) => addToPlaylist(context, playlistId)),
           );
           return widget.inPlayer

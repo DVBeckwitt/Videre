@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:collection';
+import 'dart:io' show Directory, File;
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:cached_network_image/cached_network_image.dart';
@@ -241,6 +242,36 @@ class _TestService extends Service {
       VideosWithContinuation([], null);
 }
 
+class _WatchSaveService extends _TestService {
+  _WatchSaveService({required super.videos});
+
+  static const playlist = Playlist(
+    title: 'Watch save target',
+    playlistId: 'local:watch-save-test',
+    author: '',
+    videoCount: 0,
+  );
+
+  final additions = <(String, String)>[];
+  final creations = <String>[];
+
+  @override
+  Future<List<Playlist>> getUserPlaylists({bool postProcessing = true}) async =>
+      [playlist];
+
+  @override
+  Future<void> addVideoToPlaylist(String playListId, String videoId,
+      {Video? video}) async {
+    additions.add((playListId, videoId));
+  }
+
+  @override
+  Future<String?> createPlayList(String name, String type) async {
+    creations.add(name);
+    return 'local:watch-created';
+  }
+}
+
 class _PendingNavigationSettings extends TestSettingsCubit {
   _PendingNavigationSettings(super.initialState, super.appCubit);
   Completer<void>? pending;
@@ -255,8 +286,10 @@ class _PendingNavigationSettings extends TestSettingsCubit {
 class _SessionApp extends TestAppCubit {
   _SessionApp() : super(AppState(0, null, HomeLayout()));
 
-  void restartSession() =>
-      emit(state.copyWith(sessionRevision: state.sessionRevision + 1));
+  void restartSession({bool keepNavigation = false}) => emit(state.copyWith(
+      sessionRevision: state.sessionRevision + 1,
+      routeRevision:
+          keepNavigation ? state.routeRevision : state.routeRevision + 1));
 }
 
 class _TestMusicCatalog extends MusicCatalogService {
@@ -408,6 +441,13 @@ class _WatchSelectionPlayer extends TestPlayerCubit {
 
   final selection = <(String, bool?)>[];
 
+  void startRepeatOccurrence() {
+    emit(state.copyWith(
+        currentlyPlaying: state.currentlyPlaying!.copyWith(
+      queueEntryId: 'repeated-watch-video',
+    )));
+  }
+
   @override
   Future<void> playVideo(List<Video> videos,
       {bool? audio,
@@ -551,8 +591,10 @@ void _mockVideoWakelock() {
 }
 
 Future<void> _pumpVideo(WidgetTester tester, Size size,
-    {PlayerState? playerState, SettingsState? settingsState}) async {
-  tester.platformDispatcher.textScaleFactorTestValue = 0.9;
+    {PlayerState? playerState,
+    SettingsState? settingsState,
+    double textScale = 0.9}) async {
+  tester.platformDispatcher.textScaleFactorTestValue = textScale;
   addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
   await _pumpHomepage(tester, size,
       playerState: playerState, settingsState: settingsState);
@@ -2497,6 +2539,11 @@ void main() {
     final navigation = _phoneNavigation;
     await _selectPhoneTab(tester, PhoneNavigationItem.history);
     await _selectPhoneTab(tester, PhoneNavigationItem.music);
+    final musicIndex = tester.widget<NavigationBar>(navigation).selectedIndex;
+    app.restartSession(keepNavigation: true);
+    await tester.pumpAndSettle();
+    expect(tester.widget<NavigationBar>(navigation).selectedIndex, musicIndex);
+
     await _selectMusicSection(tester, MusicDestination.library);
     _expectMusicSection(tester, MusicDestination.library);
     app.restartSession();
@@ -2720,6 +2767,170 @@ void main() {
     await expectSelected('video-custom', true);
     expect(find.text('Family videos'), findsOneWidget);
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Clear downloads confirms before removing saved files and jobs',
+      (tester) async {
+    const stored = DownloadedVideo(
+      videoId: 'stored-video',
+      title: 'Stored test video',
+      lengthSeconds: 60,
+      quality: '720p',
+      downloadComplete: true,
+    );
+    const failed = DownloadedVideo(
+      videoId: 'failed-video',
+      title: 'Failed test video',
+      lengthSeconds: 60,
+      quality: '720p',
+      downloadFailed: true,
+    );
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final directory = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('videre-clear-downloads-')))!;
+    messenger.setMockMethodCallHandler(
+        pathProvider, (_) async => directory.path);
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(pathProvider, null);
+      await directory.delete(recursive: true);
+    });
+    final file = (await tester.runAsync(() async {
+      await globals.db.upsertDownload(stored);
+      await globals.db.upsertDownload(failed);
+      return File(await stored.downloadPath).writeAsBytes([1, 2, 3]);
+    }))!;
+
+    await _pumpHomepage(tester, const Size(390, 844));
+    await tester.tap(find.byIcon(Icons.download));
+    await tester.pumpAndSettle();
+    final clear = find.byKey(const ValueKey('downloads-clear'));
+    final dialog = find.byKey(const ValueKey('downloads-clear-dialog'));
+    final confirm = find.byKey(const ValueKey('downloads-clear-confirm'));
+    expect(clear.hitTestable(), findsOneWidget);
+    final manager = tester.element(clear).read<DownloadManagerCubit>();
+    final locals = AppLocalizations.of(tester.element(clear))!;
+    expect(find.text(stored.title), findsOneWidget);
+    expect(find.text(failed.title), findsOneWidget);
+
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    expect(dialog, findsOneWidget);
+    expect(find.text(locals.downloadsClearConfirm(2)), findsOneWidget);
+    await tester
+        .tap(find.descendant(of: dialog, matching: find.text(locals.cancel)));
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(find.text(stored.title), findsOneWidget);
+    expect(find.text(failed.title), findsOneWidget);
+    expect(file.existsSync(), isTrue);
+
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    await tester.tap(confirm);
+    // The deletion alternates real filesystem calls and widget microtasks.
+    for (var frame = 0;
+        frame < 200 && manager.state.videos.isNotEmpty;
+        frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)));
+    }
+    expect(manager.state.videos, isEmpty);
+    await tester.pumpAndSettle();
+    expect(dialog, findsNothing);
+    expect(clear, findsNothing);
+    expect(find.text(locals.noDownloadedVideos), findsOneWidget);
+    expect(find.text(locals.downloadsCleared(2)), findsOneWidget);
+    expect(find.text(stored.title), findsNothing);
+    expect(find.text(failed.title), findsNothing);
+    expect(globals.db.getDownloadByVideoId(stored.videoId), isNull);
+    expect(globals.db.getDownloadByVideoId(failed.videoId), isNull);
+    expect(file.existsSync(), isFalse);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Confirmed Clear downloads finishes after leaving Downloads',
+      (tester) async {
+    const folder = 'content://documents/tree/primary%3AVidere';
+    const first = DownloadedVideo(
+      videoId: 'clear-first',
+      title: 'First saved video',
+      lengthSeconds: 60,
+      quality: '720p',
+      downloadComplete: true,
+      folderUri: folder,
+      storageUri: '$folder/document/primary%3AVidere%2Ffirst.webm',
+    );
+    const second = DownloadedVideo(
+      videoId: 'clear-second',
+      title: 'Second saved video',
+      lengthSeconds: 60,
+      quality: '720p',
+      downloadComplete: true,
+      folderUri: folder,
+      storageUri: '$folder/document/primary%3AVidere%2Fsecond.webm',
+    );
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    const storage = MethodChannel('videre/download_storage');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final directory = (await tester.runAsync(
+        () => Directory.systemTemp.createTemp('videre-clear-route-')))!;
+    final removalCalls = <String>[];
+    final finishFirstRemoval = Completer<void>();
+    messenger.setMockMethodCallHandler(
+        pathProvider, (_) async => directory.path);
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      expect(call.method, 'deleteDocument');
+      removalCalls.add(call.arguments['uri'] as String);
+      if (removalCalls.length == 1) await finishFirstRemoval.future;
+      return null;
+    });
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(pathProvider, null);
+      messenger.setMockMethodCallHandler(storage, null);
+      await directory.delete(recursive: true);
+    });
+    await tester.runAsync(() async {
+      await globals.db.upsertDownload(first);
+      await globals.db.upsertDownload(second);
+    });
+
+    await _pumpHomepage(tester, const Size(390, 844));
+    await tester.tap(find.byIcon(Icons.download));
+    await tester.pumpAndSettle();
+    final clear = find.byKey(const ValueKey('downloads-clear'));
+    final manager = tester.element(clear).read<DownloadManagerCubit>();
+    await tester.tap(clear);
+    await tester.pumpAndSettle();
+    await tester.tap(find.byKey(const ValueKey('downloads-clear-confirm')));
+    try {
+      for (var frame = 0; frame < 200 && removalCalls.isEmpty; frame++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 5)));
+      }
+      expect(removalCalls, hasLength(1));
+      await tester.pageBack();
+      await tester.pumpAndSettle();
+      expect(clear, findsNothing);
+    } finally {
+      finishFirstRemoval.complete();
+    }
+
+    for (var frame = 0;
+        frame < 200 && manager.state.videos.isNotEmpty;
+        frame++) {
+      await tester.pump(const Duration(milliseconds: 16));
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 5)));
+    }
+    expect(
+        removalCalls, unorderedEquals([first.storageUri, second.storageUri]));
+    expect(manager.state.videos, isEmpty);
+    expect(globals.db.getAllDownloads(), isEmpty);
+    expect(find.byType(SnackBar), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
@@ -3469,6 +3680,84 @@ void main() {
     expect(tester.element(screen).read<PlayerCubit>().state.hasVideo, isFalse);
   });
 
+  for (final inPlayer in [false, true]) {
+    final surface = inPlayer ? 'embedded' : 'preview';
+    testWidgets('narrow $surface Watch fits title and actions at large text',
+        (tester) async {
+      final service = globals.service as _TestService;
+      service.videos[0] = service.videos[0].copyWith(
+        title: 'A longer video title with details on a narrow screen',
+        description: 'The video description is still available.',
+        viewCount: 25,
+        viewCountText: '25 views',
+      );
+      const size = Size(320, 640);
+      final settings = SettingsState.init().copyWith(settings: {
+        useReturnYoutubeDislikeSettingName:
+            SettingsValue(useReturnYoutubeDislikeSettingName, 'false'),
+      });
+      if (inPlayer) {
+        tester.platformDispatcher.textScaleFactorTestValue = 2;
+        addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
+        await _pumpExpandedPlayer(tester, size,
+            selectedIndex: 0, settingsState: settings);
+      } else {
+        await _pumpVideo(tester, size, textScale: 2, settingsState: settings);
+      }
+
+      Finder keyed(String key) => find.byKey(ValueKey(key));
+      final header = keyed('watch-details-header');
+      final description = keyed('watch-open-description');
+      final metadata = keyed('watch-metadata-line');
+      final ratings =
+          find.descendant(of: metadata, matching: keyed('watch-ratings'));
+      final channel = keyed('watch-channel-line');
+      final tools = inPlayer ? keyed('watch-playback-actions') : metadata;
+      expect(description.hitTestable(), findsOneWidget);
+      expect(tester.getSize(description).width,
+          closeTo(tester.getSize(header).width, 1));
+      expect(tester.getRect(description).bottom,
+          lessThanOrEqualTo(tester.getRect(metadata).top));
+      expect(
+          find.descendant(
+              of: metadata, matching: find.textContaining('25 views')),
+          findsOneWidget);
+      expect(find.descendant(of: channel, matching: find.text('Channel 0')),
+          findsOneWidget);
+
+      final locals = AppLocalizations.of(tester.element(header))!;
+      final horizontalStrip = find.byWidgetPredicate((widget) =>
+          widget is Scrollable &&
+          axisDirectionToAxis(widget.axisDirection) == Axis.horizontal);
+      for (final (group, key, label) in [
+        (ratings, 'watch-like', locals.watchLikeVideo),
+        (ratings, 'watch-dislike-count', locals.watchDislikes),
+        (channel, 'watch-save', locals.musicSaveToPlaylist),
+        (channel, 'watch-share', locals.share),
+        (tools, 'watch-notes-open', locals.watchNotes),
+        (tools, 'watch-download', locals.download),
+      ]) {
+        final action = find.descendant(of: group, matching: keyed(key));
+        expect(action, findsOneWidget);
+        expect(
+            find.ancestor(of: action, matching: horizontalStrip), findsNothing);
+        expect(find.descendant(of: group, matching: find.byTooltip(label)),
+            findsOneWidget);
+        if (key != 'watch-dislike-count') {
+          await tester.ensureVisible(action);
+          await tester.pump();
+          expect(action.hitTestable(), findsOneWidget);
+        }
+      }
+
+      await tester.ensureVisible(description);
+      await tester.tap(description);
+      await tester.pumpAndSettle();
+      expect(find.byType(TextLinkified), findsOneWidget);
+      expect(tester.takeException(), isNull);
+    });
+  }
+
   for (final (size, keyboardHeight) in [
     (const Size(390, 844), 400.0),
     (const Size(640, 360), 180.0),
@@ -3937,7 +4226,7 @@ void main() {
       expect(player.state.isMini, isFalse);
     }
 
-    final share = find.text('Share');
+    final share = find.byKey(const ValueKey('watch-share'));
     await tester.ensureVisible(share);
     await tester.tap(share);
     await tester.pumpAndSettle();
@@ -3945,7 +4234,7 @@ void main() {
     await back();
     expect(find.text('Share Invidious link'), findsNothing);
 
-    final save = find.text('Save');
+    final save = find.byKey(const ValueKey('watch-save'));
     await tester.ensureVisible(save);
     await tester.tap(save);
     await tester.pumpAndSettle();
@@ -3959,6 +4248,74 @@ void main() {
     expect(picker, findsOneWidget);
     await back();
     expect(picker, findsNothing);
+  });
+
+  testWidgets('Watch Save cannot confirm from a previous occurrence or session',
+      (tester) async {
+    final service =
+        _WatchSaveService(videos: (globals.service as _TestService).videos);
+    globals.service = service;
+    final video = service.videos.first;
+    final app = _SessionApp();
+    app.intentDataStreamSubscription =
+        const Stream<void>.empty().listen((_) {});
+    addTearDown(app.close);
+    late _WatchSelectionPlayer player;
+    await _pumpHomepage(
+      tester,
+      const Size(390, 844),
+      initialApp: app,
+      createPlayer: (settings) => player = _WatchSelectionPlayer(
+        PlayerState.init([video]).copyWith(
+          currentlyPlaying: video,
+          isMini: false,
+          isHidden: false,
+          top: 0,
+        ),
+        settings,
+      ),
+    );
+
+    final target = find.text(_WatchSaveService.playlist.title);
+    Future<void> openSave() async {
+      final save = find.byKey(const ValueKey('watch-save'));
+      await tester.ensureVisible(save);
+      await tester.tap(save);
+      await tester.pumpAndSettle();
+      expect(target, findsOneWidget);
+    }
+
+    await openSave();
+    player.startRepeatOccurrence();
+    await tester.pumpAndSettle();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(target, findsNothing);
+    expect(service.additions, isEmpty);
+
+    await openSave();
+    await tester.tap(find.text('Create new playlist'));
+    await tester.pumpAndSettle();
+    final form = find.byType(Dialog);
+    await tester.enterText(
+        find.descendant(of: form, matching: find.byType(TextField)),
+        'Stale playlist');
+    app.restartSession(keepNavigation: true);
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(of: form, matching: find.text('Add')));
+    await tester.pumpAndSettle();
+    expect(form, findsNothing);
+    expect(service.creations, isEmpty);
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(service.additions, isEmpty);
+
+    await openSave();
+    await tester.tap(target);
+    await tester.pumpAndSettle();
+    expect(service.additions,
+        [(_WatchSaveService.playlist.playlistId, video.videoId)]);
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   testWidgets('Flow related cards play immediately only in the active watch',

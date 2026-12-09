@@ -20,6 +20,13 @@ import '../../test_app_cubit.dart';
 import '../../test_player_cubit.dart';
 import '../../test_settings_cubit.dart';
 
+class _WatchApp extends TestAppCubit {
+  _WatchApp(super.initialState);
+
+  void reviseSession() =>
+      emit(state.copyWith(sessionRevision: state.sessionRevision + 1));
+}
+
 class _WatchService extends Service {
   @override
   Future<List<Playlist>> getUserPlaylists({bool postProcessing = true}) async =>
@@ -53,7 +60,7 @@ class _WatchPlayer extends TestPlayerCubit {
 }
 
 void main() {
-  late TestAppCubit app;
+  late _WatchApp app;
   late TestSettingsCubit settings;
   late _WatchPlayer player;
   late Service originalService;
@@ -66,10 +73,11 @@ void main() {
   );
   final launcher = find.byKey(const ValueKey('watch-open-chapters'));
   final chapterList = find.byKey(const ValueKey('watch-chapter-list'));
+  final currentChapter = find.byKey(const ValueKey('watch-current-chapter'));
 
   setUp(() async {
     db = await SembastSqfDb.createInMemory();
-    app = TestAppCubit(AppState(0, null, HomeLayout()));
+    app = _WatchApp(AppState(0, null, HomeLayout()));
     await app.initState();
     app.intentDataStreamSubscription = const Stream<void>.empty().listen(
       (_) {},
@@ -141,10 +149,15 @@ void main() {
     'choosing a chapter seeks while paused and scrub updates the row',
     (tester) async {
       await pumpWatch(tester, video);
+      expect(chapterList, findsNothing);
+      expect(tester.widget<Text>(currentChapter).data, '00:00 · Introduction');
       await openChapters(tester);
       expect(selected(tester, 'Introduction'), isTrue);
       expect(selected(tester, 'Demonstration'), isFalse);
+      expect(find.descendant(of: chapterList, matching: find.text('00:30')),
+          findsOneWidget);
 
+      await tester.ensureVisible(chapter('Demonstration'));
       await tester.tap(chapter('Demonstration'));
       await tester.pumpAndSettle();
       expect(player.state.mediaCommand?.type, MediaCommandType.seek);
@@ -166,21 +179,23 @@ void main() {
         await tester.pump();
         expect(selected(tester, 'Demonstration'), isFalse);
         expect(selected(tester, 'Conclusion'), isTrue);
-        expect(
-          tester
-              .widget<Text>(find.byKey(const ValueKey('watch-current-chapter')))
-              .data,
-          'Conclusion',
-        );
+        expect(tester.widget<Text>(currentChapter).data, '01:00 · Conclusion');
         expect(player.state.isPlaying, isFalse);
       } finally {
         await controls.close();
       }
+      final heading =
+          find.descendant(of: launcher, matching: find.text('Chapters'));
+      await tester.ensureVisible(heading);
+      await tester.tap(heading);
+      await tester.pumpAndSettle();
+      expect(chapterList, findsNothing);
+      expect(tester.widget<Text>(currentChapter).data, '01:00 · Conclusion');
       await tester.pumpWidget(const SizedBox.shrink());
     },
   );
 
-  testWidgets('malformed and out-of-range times do not open a chapter sheet', (
+  testWidgets('malformed and out-of-range times have no chapter section', (
     tester,
   ) async {
     await pumpWatch(
@@ -191,19 +206,52 @@ void main() {
     expect(chapterList, findsNothing);
   });
 
-  testWidgets('an already-open list cannot seek the next queue occurrence', (
+  testWidgets('open rows and queued seeks belong to their queue occurrence', (
     tester,
   ) async {
     await pumpWatch(tester, video);
     await openChapters(tester);
     final seekFromOldRow =
         tester.widget<ListTile>(chapter('Demonstration')).onTap!;
+    seekFromOldRow();
+    final oldCommand = player.state.mediaCommand!;
+    expect(oldCommand.canExecute?.call(), isTrue);
 
     player.advanceToRepeat();
+    expect(oldCommand.canExecute?.call(), isFalse);
     seekFromOldRow();
     expect(player.state.mediaCommand, isNull);
     expect(player.state.position, Duration.zero);
 
+    await tester.pumpAndSettle();
+    expect(chapterList, findsNothing);
+    await openChapters(tester);
+    expect(selected(tester, 'Introduction'), isTrue);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('chapters rebind when the mounted Watch changes app session', (
+    tester,
+  ) async {
+    await pumpWatch(tester, video);
+    await openChapters(tester);
+    final oldRow = tester.widget<ListTile>(chapter('Demonstration')).onTap!;
+
+    app.reviseSession();
+    oldRow();
+    expect(player.state.mediaCommand, isNull);
+    expect(player.state.position, const Duration(seconds: 15));
+
+    await tester.pumpAndSettle();
+    expect(launcher, findsOneWidget);
+    expect(chapterList, findsNothing);
+    await openChapters(tester);
+    await tester.ensureVisible(chapter('Demonstration'));
+    await tester.tap(chapter('Demonstration'));
+    await tester.pumpAndSettle();
+    expect(player.state.mediaCommand?.type, MediaCommandType.seek);
+    expect(player.state.position, const Duration(seconds: 30));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 }

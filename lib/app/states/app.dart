@@ -65,6 +65,8 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
   Future<void> Function(Uri, bool Function())? _playOpenedAudio;
   Future<void> Function()? beforeAccountSwitch;
   Future<void> Function()? afterAccountSwitch;
+  VoidCallback? beforeInstanceSwitch;
+  VoidCallback? onInstanceSwitched;
   Future<void> Function()? clearSessionNotifications;
   Future<void> Function(bool openHome)? resetNavigation;
 
@@ -713,6 +715,14 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
       if (isClosed) return null;
       final oldSelection =
           _SessionSelection(oldOwner.profileId, oldServer?.accountId);
+      if (saved != null &&
+          oldServer != null &&
+          profileId == oldOwner.profileId &&
+          state.profileId == profileId &&
+          state.server?.accountId == oldServer.accountId &&
+          saved.accountId != oldServer.accountId) {
+        return await _switchInstance(owner, saved, oldSelection);
+      }
       final before = beforeAccountSwitch;
       final after = afterAccountSwitch;
       final navigate = resetNavigation;
@@ -805,6 +815,82 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     }
   }
 
+  Future<Server?> _switchInstance(
+      IDbClient owner, Server target, _SessionSelection previous) async {
+    _pendingExternalContent = null;
+    final generation = ++_sessionGeneration;
+    setGlobalLoading(true);
+    Server? selected;
+    try {
+      final saved = owner.getAccount(target.accountId);
+      if (saved == null) return null;
+      beforeInstanceSwitch?.call();
+      // Retire old catalog requests while keeping the mounted source and its
+      // native cache readers alive.
+      service.clearSessionCaches();
+      await owner.useServer(saved);
+      _requireOpen();
+      selected = await _mirrorCurrentSession(owner, clearNotifications: false);
+      _requireOpen();
+      if (selected?.accountId != target.accountId) {
+        throw StateError('Selected account changed during instance switching');
+      }
+    } catch (error, stackTrace) {
+      _recoverySelection = previous;
+      try {
+        final saved = owner.getAccount(previous.accountId!);
+        if (saved == null)
+          throw StateError('Previous account no longer exists');
+        await owner.useServer(saved);
+        final restored =
+            await _mirrorCurrentSession(owner, clearNotifications: false);
+        service.clearSessionCaches();
+        if (!isClosed) {
+          _publishSession(owner, restored,
+              firstIndex: state.firstIndex, keepNavigation: true);
+        }
+        _recoverySelection = null;
+      } catch (recoveryError, recoveryStack) {
+        log.severe('Instance recovery failed (${recoveryError.runtimeType})',
+            null, recoveryStack);
+        if (!isClosed) emit(state.copyWith(sessionRecoveryRequired: true));
+        throw const SessionRecoveryRequired();
+      }
+      if (error is _SessionSwitchCancelled) return null;
+      Error.throwWithStackTrace(error, stackTrace);
+    }
+
+    RecommendationService.invalidateSession();
+    _publishSession(owner, selected,
+        firstIndex: state.firstIndex, keepNavigation: true);
+    onInstanceSwitched?.call();
+    if (selected != null) {
+      unawaited(_checkSwitchedInstance(owner, selected, generation));
+    }
+    return selected;
+  }
+
+  Future<void> _checkSwitchedInstance(
+      IDbClient owner, Server selected, int generation) async {
+    final api = service;
+    bool current() =>
+        !isClosed &&
+        _sessionGeneration == generation &&
+        identical(api, service) &&
+        state.server == selected &&
+        db.profileId == owner.profileId;
+    try {
+      await api.validateCurrentSessionSafely();
+      if (!current()) return;
+      final latest = await _selectedServer(owner);
+      if (!current() || latest?.accountId != selected.accountId) return;
+      if (selected != latest) emit(state.copyWith(server: latest));
+      await api.syncHistory();
+    } catch (error, stackTrace) {
+      log.warning('Unable to refresh the selected instance', error, stackTrace);
+    }
+  }
+
   Future<Server?> _selectedServer(IDbClient owner) async {
     try {
       return await owner.getCurrentlySelectedServer();
@@ -817,7 +903,8 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     if (isClosed) throw const _SessionSwitchCancelled();
   }
 
-  Future<void> _mirrorSession(String profileId, Server? selected) async {
+  Future<void> _mirrorSession(String profileId, Server? selected,
+      {bool clearNotifications = true}) async {
     try {
       await _backgroundDatabase.useProfile(profileId);
       if (selected != null) await _backgroundDatabase.useServer(selected);
@@ -828,16 +915,18 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
       // A worker can finish against the previous mirror after the early
       // dismissal. Retire those notifications after publication, including a
       // partially failed publication or rollback, before the UI is unblocked.
-      await clearSessionNotifications?.call();
+      if (clearNotifications) await clearSessionNotifications?.call();
     }
   }
 
-  Future<Server?> _mirrorCurrentSession(IDbClient owner) async {
+  Future<Server?> _mirrorCurrentSession(IDbClient owner,
+      {bool clearNotifications = true}) async {
     var selected = await _selectedServer(owner);
     // Login/logout may finish during an awaited reload or disk write. Only
     // publish a snapshot after the account and background mirror agree.
     for (var attempt = 0; attempt < 3; attempt++) {
-      await _mirrorSession(owner.profileId, selected);
+      await _mirrorSession(owner.profileId, selected,
+          clearNotifications: clearNotifications);
       final latest = await _selectedServer(owner);
       if (latest == selected) return latest;
       selected = latest;
@@ -850,7 +939,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
       owner.getSettings(restoredLibrarySettingName)?.value == 'true';
 
   void _publishSession(IDbClient owner, Server? selected,
-      {int firstIndex = 0}) {
+      {int firstIndex = 0, bool keepNavigation = false}) {
     if (isClosed) return;
     _initialSessionReady = true;
     final profileChanged = state.profileId != owner.profileId;
@@ -860,6 +949,8 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         profileId: owner.profileId,
         homeLayout: owner.getHomeLayout(),
         sessionRevision: state.sessionRevision + 1,
+        routeRevision:
+            keepNavigation ? state.routeRevision : state.routeRevision + 1,
         sessionRecoveryRequired: false));
     if (profileChanged) LocalMusicLibrary.instance.visibilityProfileChanged();
   }
@@ -959,6 +1050,7 @@ sealed class AppState with _$AppState {
       {@Default(false) bool globalLoading,
       @Default('default') String profileId,
       @Default(0) int sessionRevision,
+      @Default(0) int routeRevision,
       @Default(false) bool sessionRecoveryRequired}) = _AppState;
 }
 

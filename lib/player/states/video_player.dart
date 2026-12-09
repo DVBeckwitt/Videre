@@ -460,7 +460,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   bool _changingLocalSubtitle = false;
   bool _clearingLocalSubtitle = false;
   late final StreamSubscription<double> _subtitleSizeSubscription;
-  WatchSubtitleTimingTarget? _subtitleTimingTarget;
+  ({
+    String videoId,
+    int generation,
+    String profileId,
+    int routeRevision
+  })? _subtitleTimingPlayback;
   Future<void> _subtitleTimingUpdate = Future<void>.value();
 
   static const subtitleTimingStep = Duration(milliseconds: 100);
@@ -532,7 +537,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _localSubtitleSelected = false;
     dismissSubtitleFailure();
     _playbackGeneration++;
-    _subtitleTimingTarget = null;
+    _subtitleTimingPlayback = null;
     _clearQualityPreparation();
     _playbackSources = const [];
     _playbackOwner = null;
@@ -574,7 +579,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
     videoController?.dispose();
     videoController = null;
-    _subtitleTimingTarget = null;
+    _subtitleTimingPlayback = null;
     if (!isClosed) {
       emit(newState);
     }
@@ -1782,7 +1787,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _cancelSetup();
     _setupCancellation = Completer<void>();
     final generation = ++_playbackGeneration;
-    _subtitleTimingTarget = null;
+    _subtitleTimingPlayback = null;
     _clearQualityPreparation();
     _parentPlaybackGeneration = player.backendPlaybackGeneration;
     if (_controllerSetup != null) {
@@ -2653,7 +2658,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   void _restoreSubtitleTiming(int generation) {
     final videoId = state.offlineVideo?.videoId ?? state.video?.videoId;
     final controller = videoController;
-    if (_subtitleTimingTarget != null ||
+    if (_subtitleTimingPlayback != null ||
         videoId == null ||
         controller == null) {
       return;
@@ -2663,11 +2668,11 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         .forProfile(profileId)
         .getSettings(_subtitleTimingKey(videoId))
         ?.value;
-    _subtitleTimingTarget = (
+    _subtitleTimingPlayback = (
       videoId: videoId,
       generation: generation,
       profileId: profileId,
-      sessionRevision: settings.appCubit.state.sessionRevision,
+      routeRevision: settings.appCubit.state.routeRevision,
     );
     controller.setSubtitleOffset(
       _boundedSubtitleOffset(int.tryParse(saved ?? '') ?? 0),
@@ -2675,21 +2680,32 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   WatchSubtitleTimingTarget? get subtitleTimingTarget {
-    final target = _subtitleTimingTarget;
-    if (target == null ||
+    final playback = _subtitleTimingPlayback;
+    final session = settings.appCubit.state;
+    if (playback == null ||
         isClosed ||
         player.isClosed ||
         player.state.isAudio ||
         player.state.isClosing ||
         _parentPlaybackGeneration != player.backendPlaybackGeneration ||
         videoController == null ||
-        target.videoId !=
+        playback.videoId !=
             (state.offlineVideo?.videoId ?? state.video?.videoId) ||
-        target.profileId != db.profileId ||
-        target.sessionRevision != settings.appCubit.state.sessionRevision) {
+        playback.profileId != db.profileId ||
+        playback.profileId != session.profileId ||
+        playback.routeRevision != session.routeRevision ||
+        session.globalLoading ||
+        session.sessionRecoveryRequired) {
       return null;
     }
-    return target;
+    // The mounted recording survives an instance switch. Dialogs opened before
+    // the switch still carry the prior session revision.
+    return (
+      videoId: playback.videoId,
+      generation: playback.generation,
+      profileId: playback.profileId,
+      sessionRevision: session.sessionRevision,
+    );
   }
 
   static Duration _boundedSubtitleOffset(int milliseconds) => Duration(
@@ -2715,11 +2731,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             .saveSetting(SettingsValue(key, offset.inMilliseconds.toString()));
       }
 
-      final active = subtitleTimingTarget;
-      if (active != null &&
-          active.videoId == target.videoId &&
-          active.profileId == target.profileId &&
-          active.sessionRevision == target.sessionRevision) {
+      if (subtitleTimingTarget == target) {
         videoController!.setSubtitleOffset(offset);
       }
     });

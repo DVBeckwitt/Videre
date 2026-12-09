@@ -147,9 +147,10 @@ void main() {
     expect(app.state.sessionRecoveryRequired, isFalse);
   }
 
-  test('changing the current account sends fresh Watch requests to its server',
+  test('same-profile account handoff serves Watch before sign-in validation',
       () async {
-    const target = Server(url: 'https://new.example', id: 'new');
+    const target = Server(
+        url: 'https://new.example', id: 'new', authToken: 'target-token');
     const id = 'jNQXAC9IVRw';
     await db.upsertServer(target);
     final pending = Completer<http.Response>();
@@ -183,7 +184,19 @@ void main() {
           headers: {'content-type': 'application/json'});
     });
     addTearDown(client.close);
-    service = _SessionService(httpClient: client);
+    final validationStarted = Completer<void>();
+    final validationResponse = Completer<void>();
+    final api = _SessionService(httpClient: client)
+      ..validate = () async {
+        validationStarted.complete();
+        await validationResponse.future;
+      };
+    service = api;
+    final lifecycle = <String>[];
+    app.beforeAccountSwitch = () async => lifecycle.add('stop');
+    app.afterAccountSwitch = () async => lifecycle.add('reload');
+    app.resetNavigation = (_) async => lifecycle.add('navigate');
+    final revision = app.state.sessionRevision;
     final chooser = ServerListSettingsCubit(
         ServerListSettingsState(dbServers: await db.getServers()), app);
     addTearDown(chooser.close);
@@ -195,16 +208,61 @@ void main() {
         service.getVideo(id, onBackendRequest: (_) {}), throwsStateError);
     await started.future;
 
-    await chooser.switchServer(target);
-    final video = await service.getVideo(id, onBackendRequest: (_) {});
-    pending.complete(http.Response('{"videoId":"$id"}', 200,
-        headers: {'content-type': 'application/json'}));
-    await oldLoad;
+    final switching = chooser.switchServer(target);
+    try {
+      await switching.timeout(const Duration(seconds: 5));
+      await validationStarted.future.timeout(const Duration(seconds: 5));
+      expect(
+          api.validatedAccounts, ['${target.profileId}/${target.accountId}']);
+      expect(lifecycle, isEmpty);
+      expect(app.state.sessionRevision, greaterThan(revision));
+      expect(chooser.state.switching, isFalse);
+      await expectSelected(target);
 
-    await expectSelected(target);
-    expect(origins, [first.url, first.url, target.url]);
-    expect(video.playbackConnection!.server.accountId, target.accountId);
-    expect(video.formatStreams!.single.url, '${target.url}/video.mp4');
+      final video = await service.getVideo(id, onBackendRequest: (_) {});
+      expect(origins, [first.url, first.url, target.url]);
+      expect(video.playbackConnection!.server.accountId, target.accountId);
+      expect(video.formatStreams!.single.url, '${target.url}/video.mp4');
+    } finally {
+      validationResponse.complete();
+      pending.complete(http.Response('{"videoId":"$id"}', 200,
+          headers: {'content-type': 'application/json'}));
+      await Future.wait([switching, oldLoad]);
+    }
+  });
+
+  test('changing profiles waits for teardown before switching owners',
+      () async {
+    final stopping = Completer<void>();
+    final release = Completer<void>();
+    final lifecycle = <String>[];
+    app.beforeAccountSwitch = () async {
+      lifecycle.add('stop:${db.profileId}');
+      stopping.complete();
+      await release.future;
+    };
+    app.afterAccountSwitch =
+        () async => lifecycle.add('reload:${db.profileId}');
+    app.resetNavigation =
+        (_) async => lifecycle.add('navigate:${db.profileId}');
+
+    final switching = app.switchProfile(second.profileId);
+    try {
+      await stopping.future.timeout(const Duration(seconds: 5));
+      expect(app.state.globalLoading, isTrue);
+      expect(db.profileId, first.profileId);
+      expect(lifecycle, ['stop:${first.profileId}']);
+    } finally {
+      release.complete();
+      await switching;
+    }
+
+    expect(lifecycle, [
+      'stop:${first.profileId}',
+      'reload:${second.profileId}',
+      'navigate:${second.profileId}',
+    ]);
+    await expectSelected(second);
   });
 
   test('deleting an inactive profile preserves the active runtime and account',

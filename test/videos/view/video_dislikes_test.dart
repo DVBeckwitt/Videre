@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show SemanticsAction;
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
@@ -209,28 +210,78 @@ void main() {
     expect(channelOpens, 1);
   });
 
-  for (final (label, widget, dislikeIcon) in [
-    ('phone', const ExpandedPlayer(), Icons.thumb_down_outlined),
-    ('tablet', const TabletExpandedPlayer(), Icons.thumb_down),
-  ]) {
-    testWidgets('$label expanded player displays delayed reactions once',
-        (tester) async {
-      await show(tester, widget);
-      expect(dislikes.requests, ['first']);
-      expect(find.byIcon(dislikeIcon), findsNothing);
-      expect(_estimatedLikes(123), findsNothing);
+  testWidgets('phone expanded player displays delayed reactions once',
+      (tester) async {
+    const widget = ExpandedPlayer();
+    await show(tester, widget);
+    expect(dislikes.requests, ['first']);
+    final metadata = find.byKey(const ValueKey('watch-metadata-line'));
+    final ratings = find.descendant(
+        of: metadata, matching: find.byKey(const ValueKey('watch-ratings')));
+    final like = find.descendant(
+        of: ratings, matching: find.byKey(const ValueKey('watch-like')));
+    final dislike = find.descendant(
+        of: ratings,
+        matching: find.byKey(const ValueKey('watch-dislike-count')));
+    final locals = AppLocalizations.of(tester.element(like))!;
+    expect(
+        find.descendant(of: like, matching: find.byType(Text)), findsNothing);
+    expect(find.descendant(of: dislike, matching: find.byType(Text)),
+        findsNothing);
+    expect(
+        find.descendant(
+            of: dislike, matching: find.byIcon(Icons.thumb_down_outlined)),
+        findsOneWidget);
+    expect(find.descendant(of: dislike, matching: find.byType(IconButton)),
+        findsNothing);
+    expect(find.byTooltip(locals.watchDislikes), findsOneWidget);
 
-      dislikes.responses.single.complete(Dislike(71, likes: 123));
-      await tester.pumpAndSettle();
-      expect(find.byIcon(dislikeIcon), findsOneWidget);
-      expect(find.text('71'), findsOneWidget);
-      expect(_estimatedLikes(123), findsOneWidget);
+    dislikes.responses.single.complete(Dislike(71, likes: 123));
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: dislike, matching: find.text('71')),
+        findsOneWidget);
+    expect(
+        find.descendant(of: like, matching: find.text('123')), findsOneWidget);
+    expect(_estimatedLikes(123), findsNothing);
+    expect(find.byTooltip('${locals.watchDislikes}, 71'), findsOneWidget);
+    final likeDescription =
+        '${locals.watchLikeVideo}, ${locals.watchEstimatedLikeCount('123')}';
+    expect(find.byTooltip(likeDescription), findsOneWidget);
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      final likeNodes = find.semantics.byLabel(likeDescription).evaluate();
+      expect(likeNodes, hasLength(1));
+      final likeSemantics = likeNodes.single.getSemanticsData();
+      expect(likeSemantics.flagsCollection.isButton, isTrue);
+      expect(likeSemantics.hasAction(SemanticsAction.tap), isTrue);
+    } finally {
+      semantics.dispose();
+    }
 
-      await show(tester, widget);
-      expect(dislikes.requests, ['first']);
-      expect(tester.takeException(), isNull);
-    });
-  }
+    await show(tester, widget);
+    expect(dislikes.requests, ['first']);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('tablet expanded player displays delayed reactions once',
+      (tester) async {
+    const widget = TabletExpandedPlayer();
+    await show(tester, widget);
+    expect(dislikes.requests, ['first']);
+    expect(find.byIcon(Icons.thumb_down), findsNothing);
+    expect(_estimatedLikes(123), findsNothing);
+
+    dislikes.responses.single.complete(Dislike(71, likes: 123));
+    await tester.pumpAndSettle();
+    expect(find.byIcon(Icons.thumb_down), findsOneWidget);
+    expect(find.text('71'), findsOneWidget);
+    expect(_estimatedLikes(123), findsOneWidget);
+
+    await show(tester, widget);
+    expect(dislikes.requests, ['first']);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets(
       'Info tab observes delayed state without changing route arguments',

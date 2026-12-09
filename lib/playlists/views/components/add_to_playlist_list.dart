@@ -34,8 +34,9 @@ class AddPlayListButton extends StatelessWidget {
 
 class AddPlayListForm extends StatefulWidget {
   final Future<void> Function(String playlistId)? afterAdd;
+  final bool Function()? isCurrent;
 
-  const AddPlayListForm({super.key, this.afterAdd});
+  const AddPlayListForm({super.key, this.afterAdd, this.isCurrent});
 
   @override
   State<AddPlayListForm> createState() => _AddPlayListFormState();
@@ -61,19 +62,32 @@ class _AddPlayListFormState extends State<AddPlayListForm> {
     super.dispose();
   }
 
-  addPlaylist(BuildContext context) async {
-    if (saving || nameController.text.trim().isEmpty) return;
+  bool _canSave(BuildContext context) {
+    if (!context.mounted) return false;
+    if (widget.isCurrent?.call() != false) return true;
+    if (ModalRoute.of(context)?.isCurrent == true) Navigator.of(context).pop();
+    return false;
+  }
+
+  Future<void> addPlaylist(BuildContext context) async {
+    if (saving || nameController.text.trim().isEmpty || !_canSave(context)) {
+      return;
+    }
     setState(() => saving = true);
     var locals = AppLocalizations.of(context)!;
     try {
       var id =
           await service.createPlayList(nameController.value.text, privacyValue);
 
+      if (widget.isCurrent != null &&
+          (!context.mounted || !_canSave(context))) {
+        return;
+      }
       final afterAdd = widget.afterAdd;
       if (context.mounted) Navigator.pop(context);
       if (id != null) await afterAdd?.call(id);
     } catch (err) {
-      if (context.mounted) {
+      if (context.mounted && _canSave(context)) {
         showAlertDialog(context, locals.error, [Text(err.toString())]);
       }
     } finally {

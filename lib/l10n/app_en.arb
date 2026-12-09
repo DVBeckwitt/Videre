@@ -1091,6 +1091,16 @@
   "@downloadsPlayAll": {
     "description": "Button to play all downloaded videos"
   },
+  "downloadsClear": "Clear downloads",
+  "downloadsClearConfirm": "{count, plural, one{Remove 1 download from this profile?} other{Remove {count} downloads from this profile?}} This cancels unfinished jobs and deletes the local download files. Music kept offline by playlists or Offline discovery stays on this device, along with completed exports.",
+  "@downloadsClearConfirm": { "placeholders": { "count": { "type": "int" } } },
+  "downloadsClearNone": "No eligible downloads to clear.",
+  "downloadsClearing": "Clearing downloads…",
+  "downloadsCleared": "{count, plural, one{Cleared 1 download.} other{Cleared {count} downloads.}}",
+  "@downloadsCleared": { "placeholders": { "count": { "type": "int" } } },
+  "downloadsClearPartial": "Cleared {removed} of {total} downloads. Check the remaining downloads and try again.",
+  "@downloadsClearPartial": { "placeholders": { "removed": { "type": "int" }, "total": { "type": "int" } } },
+  "downloadsClearFailed": "Could not finish clearing downloads. Check the remaining downloads and try again.",
   "videoDownloadStarted": "Video download started",
   "@videoDownloadStarted": {
     "description": "Message when a video starts being downloaded"
@@ -3568,6 +3578,9 @@
   "subscriptionGroupUpdateFailed": "Could not update the group. Try again.",
   "subscriptionGroupUnavailableChannel": "Channel unavailable",
   "watchNotes": "Notes",
+  "watchLikeVideo": "Like video",
+  "watchUnlikeVideo": "Unlike video",
+  "watchDislikes": "Estimated dislikes",
   "watchNotesEmpty": "No notes for this video.",
   "watchNoteAdd": "Add note",
   "watchNoteEdit": "Edit note",

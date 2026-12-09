@@ -1131,6 +1131,36 @@ void main() {
             .map((file) => file.download.videoId)
             .toList();
 
+    test('bulk removal leaves playlist and Discover offline jobs intact',
+        () async {
+      await reopenDiscoveryManager();
+      final profile = db.profileId;
+      final pinned = song('offline0100');
+      final discovered = song('discovery10');
+      final playlist = (await service.createPlayList('Trip', 'local'))!;
+      await service.addVideoToPlaylist(playlist, pinned.videoId, video: pinned);
+      await manager.usePrivateFolder(audioOnly: true);
+      expect(await manager.setPlaylistKeptOffline(playlist, true), isTrue);
+      expect(await manager.setOfflineDiscovery(profile, [discovered]), isTrue);
+      final pinnedFile = await completeSong(pinned);
+      final discoveredFile = await completeSong(discovered);
+      expect(manager.state.videos.map((job) => job.videoId),
+          unorderedEquals([video.videoId, pinned.videoId, discovered.videoId]));
+
+      final approval = manager.captureDownloadDeletion(manager.state.videos);
+      expect(approval.count, 1);
+      expect(
+          await manager.deleteDownloadSelection(approval,
+              isCurrent: () => true),
+          1);
+      expect(db.getAllDownloads().map((job) => job.videoId),
+          unorderedEquals([pinned.videoId, discovered.videoId]));
+      expect(await pinnedFile.readAsString(), pinned.videoId);
+      expect(await discoveredFile.readAsString(), discovered.videoId);
+      expect(manager.isMusicDownloadRequiredByPlaylist(pinned.videoId), isTrue);
+      expect(manager.offlineDiscoveryIds(profile), [discovered.videoId]);
+    });
+
     test('opt-in waits for Wi-Fi and opt-out preserves other owners', () async {
       await db.deleteDownload(video);
       await reopenDiscoveryManager();
@@ -3410,6 +3440,80 @@ void main() {
 
     expect(db.getDownloadByVideoId(video.videoId), isNull);
     expect(manager.state.videos, isEmpty);
+  });
+
+  group('deleteDownloadSelection', () {
+    test('removes confirmed finished and paused downloads and keeps new jobs',
+        () async {
+      final completed = video.copyWith(downloadComplete: true);
+      final queued = video.copyWith(videoId: 'queued-audio', audioOnly: true);
+      final finishing =
+          video.copyWith(videoId: 'finishing-video', folderUri: folder);
+      await db.upsertDownload(completed);
+      await db.upsertDownload(queued);
+      await db.upsertDownload(finishing);
+      manager.setVideos();
+      await manager.pauseDownload(queued);
+      expect(manager.state.pausedVideoIds, contains(queued.videoId));
+
+      final media = File(await completed.downloadPath);
+      final partial = File('${await queued.stagingPath}.audio.part');
+      await media.writeAsBytes([1, 2, 3]);
+      await partial.writeAsBytes([4, 5]);
+      final approval = manager.captureDownloadDeletion([
+        completed,
+        queued,
+        queued,
+        queued.copyWith(profileId: 'other'),
+        finishing,
+      ]);
+      expect(approval.count, 3);
+
+      await db.upsertDownload(
+          finishing.copyWith(downloadComplete: true, storageUri: document));
+      final added = video.copyWith(videoId: 'added-after-prompt');
+      await db.upsertDownload(added);
+      manager.setVideos();
+      final removedDocuments = <String>[];
+      messenger.setMockMethodCallHandler(storageChannel, (call) async {
+        expect(call.method, 'deleteDocument');
+        removedDocuments.add(call.arguments['uri'] as String);
+        return null;
+      });
+      expect(
+          await manager.deleteDownloadSelection(approval,
+              isCurrent: () => true),
+          3);
+      expect(removedDocuments, [document]);
+      expect(db.getAllDownloads(), [added]);
+      expect(manager.state.videos, [added]);
+      expect(manager.state.pausedVideoIds, isEmpty);
+      expect(await media.exists(), isFalse);
+      expect(await partial.exists(), isFalse);
+    });
+
+    test('cannot remove an identical Watch job re-added after approval',
+        () async {
+      const catalog = Video(videoId: 'another-video', title: 'Another video');
+      Future<bool> enqueue() =>
+          manager.addDownload(catalog.videoId, video: catalog);
+      expect(await enqueue(), isTrue);
+      final first = db.getDownloadByVideoId(catalog.videoId)!;
+      final approval = manager.captureDownloadDeletion([first, video]);
+      expect(approval.count, 2);
+
+      expect(await manager.deleteVideo(first), isTrue);
+      expect(await enqueue(), isTrue);
+      final replacement = db.getDownloadByVideoId(catalog.videoId)!;
+      expect(replacement.toJson(), first.toJson());
+
+      expect(
+          await manager.deleteDownloadSelection(approval,
+              isCurrent: () => true),
+          1);
+      expect(db.getAllDownloads(), [replacement]);
+      expect(manager.state.videos, [replacement]);
+    });
   });
 
   group('deleteMusicSelection', () {

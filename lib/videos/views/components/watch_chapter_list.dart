@@ -16,6 +16,7 @@ class WatchChapterList extends StatelessWidget {
   final bool Function() isCurrent;
   final bool showHeading;
   final bool tv;
+  final bool inline;
 
   const WatchChapterList({
     super.key,
@@ -24,6 +25,7 @@ class WatchChapterList extends StatelessWidget {
     required this.isCurrent,
     required this.showHeading,
     this.tv = false,
+    this.inline = false,
   });
 
   static Future<void> showOffline(BuildContext context,
@@ -114,6 +116,40 @@ class WatchChapterList extends StatelessWidget {
         );
       },
       builder: (context, selection) {
+        final rows = ListView.builder(
+          key: const ValueKey('watch-chapter-list'),
+          shrinkWrap: inline,
+          primary: inline ? false : null,
+          physics: inline ? const NeverScrollableScrollPhysics() : null,
+          padding: inline ? EdgeInsets.zero : null,
+          itemCount: chapters.length,
+          itemBuilder: (context, index) {
+            final chapter = chapters[index];
+            return ListTile(
+              autofocus: tv && index == 0,
+              title: Text(chapter.title),
+              trailing: Text(prettyDurationCustom(chapter.start)),
+              selected: index == selection.active,
+              selectedColor: colors.onSecondaryContainer,
+              selectedTileColor: colors.secondaryContainer,
+              enabled: selection.enabled,
+              onTap: selection.enabled
+                  ? () {
+                      if (!isCurrent()) return;
+                      if (inline) {
+                        player.seekWatchChapter(chapter.start,
+                            isCurrent: isCurrent);
+                      } else {
+                        player.seek(chapter.start);
+                      }
+                      if (tv) Navigator.of(context).pop();
+                    }
+                  : null,
+            );
+          },
+        );
+        if (inline) return rows;
+
         final current = selection.active < 0
             ? null
             : Text(
@@ -137,31 +173,7 @@ class WatchChapterList extends StatelessWidget {
                       )
                     : null,
               ),
-            Expanded(
-              child: ListView.builder(
-                key: const ValueKey('watch-chapter-list'),
-                itemCount: chapters.length,
-                itemBuilder: (context, index) {
-                  final chapter = chapters[index];
-                  return ListTile(
-                    autofocus: tv && index == 0,
-                    title: Text(chapter.title),
-                    trailing: Text(prettyDurationCustom(chapter.start)),
-                    selected: index == selection.active,
-                    selectedColor: colors.onSecondaryContainer,
-                    selectedTileColor: colors.secondaryContainer,
-                    enabled: selection.enabled,
-                    onTap: selection.enabled
-                        ? () {
-                            if (!isCurrent()) return;
-                            player.seek(chapter.start);
-                            if (tv) Navigator.of(context).pop();
-                          }
-                        : null,
-                  );
-                },
-              ),
-            ),
+            Expanded(child: rows),
           ],
         );
       },

@@ -7,12 +7,10 @@ import 'package:clipious/videos/states/add_to_playlist.dart';
 import 'package:clipious/videos/models/video.dart';
 
 import 'add_to_playlist_dialog.dart';
-import 'video_metrics.dart';
 
 enum AddToPlayListButtonType {
   appBar,
   modalSheet,
-  watch;
 }
 
 const buttonScaleOffset = 0.8;
@@ -22,8 +20,6 @@ class AddToPlayListButton extends StatelessWidget {
   final Video? video;
   final AddToPlayListButtonType type;
   final Function? afterAdd;
-  final Widget? reactionMetric;
-  final int? estimatedLikes;
   final bool inPlayer;
 
   const AddToPlayListButton(
@@ -32,18 +28,12 @@ class AddToPlayListButton extends StatelessWidget {
       this.video,
       this.type = AddToPlayListButtonType.appBar,
       this.afterAdd,
-      this.reactionMetric,
-      this.estimatedLikes,
       this.inPlayer = false});
 
   showAddToPlaylistDialog(BuildContext context) async {
     var cubit = context.read<AddToPlaylistCubit>();
-    final added = await AddToPlaylistDialog.showAddToPlaylistDialog(context,
-        playlists: cubit.state.playlists,
-        videoId: videoId,
-        inPlayer: inPlayer, onAdd: (selectedPlaylistId) async {
-      await cubit.saveVideoToPlaylist(selectedPlaylistId);
-    });
+    final added = await AddToPlaylistDialog.showForVideo(context, cubit,
+        inPlayer: inPlayer);
     if (added == true && context.mounted) afterAdd?.call();
   }
 
@@ -60,44 +50,6 @@ class AddToPlayListButton extends StatelessWidget {
           builder: (context, state) {
         var cubit = context.read<AddToPlaylistCubit>();
         return switch (type) {
-          AddToPlayListButtonType.watch => Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: colors.surfaceContainerHighest,
-                    foregroundColor: colors.onSurface,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                  ),
-                  onPressed: state.loading ? null : cubit.toggleLike,
-                  icon: Icon(
-                      state.isVideoLiked
-                          ? Icons.thumb_up
-                          : Icons.thumb_up_outlined,
-                      size: 20),
-                  label: Text(watchLikeCountLabel(
-                          locals, video?.likeCount, estimatedLikes) ??
-                      '–'),
-                ),
-                if (reactionMetric case final metric?) ...[
-                  const SizedBox(width: 4),
-                  metric,
-                ],
-                const SizedBox(width: 8),
-                FilledButton.tonalIcon(
-                  style: FilledButton.styleFrom(
-                    backgroundColor: colors.surfaceContainerHighest,
-                    foregroundColor: colors.onSurface,
-                    padding: const EdgeInsets.symmetric(horizontal: 14),
-                  ),
-                  onPressed: state.loading
-                      ? null
-                      : () => showAddToPlaylistDialog(context),
-                  icon: const Icon(Icons.bookmark_border_rounded, size: 20),
-                  label: Text(locals.save),
-                ),
-              ],
-            ),
           (AddToPlayListButtonType.modalSheet) => Column(
               mainAxisSize: MainAxisSize.min,
               children: [

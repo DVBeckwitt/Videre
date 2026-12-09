@@ -4,11 +4,9 @@ import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
-import 'package:intl/intl.dart';
 
 import '../../../comments/views/components/comments_container.dart';
 import '../../../comments/states/comments.dart';
-import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/watch_playback_actions.dart';
@@ -22,14 +20,12 @@ import '../../../utils/views/components/channel_avatar.dart';
 import '../../../utils/views/components/conditional_wrap.dart';
 import '../../models/video.dart';
 import '../../models/video_chapter.dart';
-import 'add_to_playlist_button.dart';
 import 'community_browse.dart';
-import 'download_modal_sheet.dart';
 import 'info.dart';
 import 'recommended_videos.dart';
 import 'video_dislike_metrics.dart';
-import 'watch_notes_button.dart';
-import 'watch_chapter_list.dart';
+import 'watch_chapters_section.dart';
+import 'watch_video_actions.dart';
 
 typedef FlowWatchPanelPresenter = void Function(
     String title, Widget child, bool scrollable);
@@ -169,38 +165,6 @@ class FlowWatchBody extends StatelessWidget {
     );
   }
 
-  void _openChapters(BuildContext context, List<VideoChapter> chapters) {
-    final player = context.read<PlayerCubit>();
-    final generation = player.playbackOccurrenceRevision;
-    final queueId = player.state.currentQueueId;
-    final profile = db.profileId;
-
-    bool isCurrent() {
-      final state = player.state;
-      return !player.isClosed &&
-          db.profileId == profile &&
-          player.playbackOccurrenceRevision == generation &&
-          state.currentQueueId == queueId &&
-          state.currentlyPlaying?.videoId == video.videoId &&
-          !state.isAudio &&
-          !state.isHidden &&
-          !state.isClosing;
-    }
-
-    if (!isCurrent()) return;
-    _openPanel(
-      context,
-      AppLocalizations.of(context)!.videoChapters,
-      WatchChapterList(
-        player: player,
-        chapters: chapters,
-        isCurrent: isCurrent,
-        showHeading: onOpenPanel == null,
-      ),
-      scrollable: false,
-    );
-  }
-
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
@@ -210,6 +174,7 @@ class FlowWatchBody extends StatelessWidget {
     final showDislikes = context
         .select((SettingsCubit cubit) => cubit.state.useReturnYoutubeDislike);
     final channelId = video.authorId;
+    final hasChannel = channelId != null && channelId.isNotEmpty;
     final channel = video.author ?? '';
     final title = video.title ?? '';
     final viewCount = video.viewCount;
@@ -234,180 +199,213 @@ class FlowWatchBody extends StatelessWidget {
           ]),
         );
 
-    Widget reactionButtons(int? count, int? likeEstimate) =>
-        AddToPlayListButton(
-          videoId: video.videoId,
-          video: video,
-          type: AddToPlayListButtonType.watch,
-          inPlayer: inPlayer,
-          estimatedLikes: likeEstimate,
-          reactionMetric: count == null
-              ? null
-              : DecoratedBox(
-                  decoration: BoxDecoration(
-                    color: theme.colorScheme.surfaceContainerHighest,
-                    borderRadius: BorderRadius.circular(24),
-                  ),
-                  child: Padding(
-                    padding: const EdgeInsets.symmetric(
-                        horizontal: 12, vertical: 10),
-                    child: Row(mainAxisSize: MainAxisSize.min, children: [
-                      const Icon(Icons.thumb_down_outlined, size: 18),
-                      const SizedBox(width: 7),
-                      Text(NumberFormat.compact(
-                              locale:
-                                  Localizations.localeOf(context).toString())
-                          .format(count)),
-                    ]),
-                  ),
-                ),
-        );
+    final subscribe = !hasChannel
+        ? null
+        : FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: AlignmentDirectional.centerStart,
+            child: SubscribeButton(
+              key: ValueKey(channelId),
+              channelId: channelId,
+              subCount: '',
+              watchStyle: true,
+            ),
+          );
 
-    final avatar = InkWell(
-      borderRadius: BorderRadius.circular(24),
-      onTap: channelId == null || channelId.isEmpty
+    final titleLink = InkWell(
+      key: const ValueKey('watch-open-description'),
+      onTap: openDescription,
+      onLongPress: title.isEmpty
           ? null
-          : () {
+          : () async {
+              await Clipboard.setData(ClipboardData(text: title));
+              await HapticFeedback.selectionClick();
+            },
+      child: Text(title,
+          maxLines: 3,
+          overflow: TextOverflow.ellipsis,
+          style: theme.textTheme.titleLarge?.copyWith(
+              fontSize: 20, fontWeight: FontWeight.w600, height: 1.25)),
+    );
+
+    final metadataLink = InkWell(
+      onTap: openDescription,
+      child: Padding(
+        padding: const EdgeInsets.symmetric(vertical: 8),
+        child: Text(metadata,
+            style: theme.textTheme.bodySmall
+                ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
+      ),
+    );
+
+    final channelLink = InkWell(
+      borderRadius: BorderRadius.circular(24),
+      onTap: hasChannel
+          ? () {
               if (inPlayer) context.read<PlayerCubit>().showMiniPlayer();
               AutoRouter.of(context).push(ChannelRoute(channelId: channelId));
-            },
-      child: Row(children: [
-        ChannelAvatar(name: channel, images: video.authorThumbnails, size: 44),
-        const SizedBox(width: 10),
-        Expanded(
-          child:
-              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(channel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: theme.textTheme.titleSmall?.copyWith(fontSize: 16)),
-            if (video.subCountText?.isNotEmpty == true)
-              Text(video.subCountText!,
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: theme.textTheme.bodySmall
-                      ?.copyWith(color: theme.colorScheme.onSurfaceVariant)),
-          ]),
-        ),
-      ]),
+            }
+          : null,
+      child: LayoutBuilder(builder: (_, constraints) {
+        return Row(children: [
+          if (constraints.maxWidth >= 72) ...[
+            ChannelAvatar(
+              name: channel,
+              images: video.authorThumbnails,
+              size: 40,
+            ),
+            const SizedBox(width: 8),
+          ],
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Text(channel,
+                    maxLines: 2,
+                    overflow: TextOverflow.ellipsis,
+                    style: theme.textTheme.titleSmall?.copyWith(fontSize: 16)),
+                if (video.subCountText?.isNotEmpty == true)
+                  Text(video.subCountText!,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                      style: theme.textTheme.bodySmall?.copyWith(
+                          color: theme.colorScheme.onSurfaceVariant)),
+              ],
+            ),
+          ),
+        ]);
+      }),
     );
+
+    final queueAction = inPlayer && !queueDockVisible
+        ? IconButton(
+            key: const ValueKey('watch-open-queue'),
+            tooltip: locals.videoQueue,
+            icon: const Icon(Icons.playlist_play_rounded),
+            onPressed: () => _openQueue(context, locals.videoQueue),
+          )
+        : null;
+
+    Widget videoDetails(int? dislikes, int? likes) => WatchVideoActions(
+          key: ValueKey(('watch-header-actions', video.videoId)),
+          video: video,
+          inPlayer: inPlayer,
+          likes: likes,
+          dislikes: dislikes,
+          downloadIcon: downloadIcon,
+          onDownload: onDownload,
+          onStartAt: onStartAt,
+          onOpenNotes: onOpenNotes,
+          onCloseNotes: onCloseNotes,
+          layout: (actions) => Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              if (inPlayer) ...[
+                WatchPlaybackActions(
+                    video: video,
+                    trailingActions: [actions.notes, actions.download]),
+                const SizedBox(height: 12),
+              ],
+              Column(
+                key: const ValueKey('watch-details-header'),
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  VideoChannelCommunityLabels(
+                      authorId: channelId, authorUrl: video.authorUrl),
+                  titleLink,
+                  LayoutBuilder(builder: (_, constraints) {
+                    final trailing = [
+                      if (constraints.maxWidth < WatchVideoActions.ratingsWidth)
+                        FittedBox(fit: BoxFit.scaleDown, child: actions.ratings)
+                      else
+                        actions.ratings,
+                      if (!inPlayer) ...[actions.notes, actions.download],
+                      if (queueAction != null) queueAction,
+                    ];
+                    final iconsWidth =
+                        (trailing.length - 1) * kMinInteractiveDimension;
+                    const key = ValueKey('watch-metadata-line');
+                    if (constraints.maxWidth <
+                        WatchVideoActions.ratingsWidth + iconsWidth + 64) {
+                      return Column(
+                        key: key,
+                        crossAxisAlignment: CrossAxisAlignment.stretch,
+                        children: [
+                          metadataLink,
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            crossAxisAlignment: WrapCrossAlignment.center,
+                            children: trailing,
+                          ),
+                        ],
+                      );
+                    }
+                    return Row(key: key, children: [
+                      Expanded(child: metadataLink),
+                      const SizedBox(width: 8),
+                      ...trailing,
+                    ]);
+                  }),
+                  LayoutBuilder(builder: (_, constraints) {
+                    final subscribeInline = subscribe != null &&
+                        constraints.maxWidth >= 396 &&
+                        MediaQuery.textScalerOf(context).scale(14) <= 17;
+                    final trailing = [actions.save, actions.share];
+                    final actionsFit = constraints.maxWidth >= 160;
+                    return Column(
+                      key: const ValueKey('watch-channel-line'),
+                      crossAxisAlignment: CrossAxisAlignment.stretch,
+                      children: [
+                        Row(children: [
+                          Expanded(child: channelLink),
+                          if (subscribeInline)
+                            Padding(
+                              padding:
+                                  const EdgeInsets.symmetric(horizontal: 8),
+                              child: SizedBox(width: 160, child: subscribe),
+                            ),
+                          if (actionsFit) ...trailing,
+                        ]),
+                        if (!actionsFit)
+                          Wrap(
+                            alignment: WrapAlignment.end,
+                            children: trailing,
+                          ),
+                        if (subscribe != null && !subscribeInline)
+                          Align(
+                            alignment: AlignmentDirectional.centerStart,
+                            child: subscribe,
+                          ),
+                      ],
+                    );
+                  }),
+                ],
+              ),
+            ],
+          ),
+        );
 
     return Padding(
       padding: const EdgeInsets.fromLTRB(12, 12, 12, 16),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.stretch,
         children: [
-          if (inPlayer) ...[
-            WatchPlaybackActions(video: video),
+          if (inPlayer)
+            VideoDislikeMetrics(
+              key: ValueKey(('watch-header-metrics', video.videoId)),
+              video: video,
+              builder: (context, votes) =>
+                  videoDetails(votes?.dislikes, votes?.likes),
+            )
+          else
+            videoDetails(showDislikes ? dislikes : null,
+                showDislikes ? estimatedLikes : null),
+          if (extraAction case final action?)
+            Align(alignment: AlignmentDirectional.centerStart, child: action),
+          if (chapters.isNotEmpty) ...[
             const SizedBox(height: 12),
+            WatchChaptersSection(videoId: video.videoId, chapters: chapters),
           ],
-          VideoChannelCommunityLabels(
-              authorId: channelId, authorUrl: video.authorUrl),
-          Row(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Expanded(
-                child: InkWell(
-              key: const ValueKey('watch-open-description'),
-              onTap: openDescription,
-              // Flow's VideoInfoSection also copies the title on a long press.
-              onLongPress: title.isEmpty
-                  ? null
-                  : () async {
-                      await Clipboard.setData(ClipboardData(text: title));
-                      await HapticFeedback.selectionClick();
-                    },
-              child: Padding(
-                padding: const EdgeInsets.only(bottom: 7),
-                child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(title,
-                          maxLines: 2,
-                          overflow: TextOverflow.ellipsis,
-                          style: theme.textTheme.titleLarge?.copyWith(
-                              fontSize: 20,
-                              fontWeight: FontWeight.w600,
-                              height: 1.25)),
-                      const SizedBox(height: 4),
-                      Text(metadata,
-                          style: theme.textTheme.bodySmall?.copyWith(
-                              color: theme.colorScheme.onSurfaceVariant)),
-                    ]),
-              ),
-            )),
-            if (inPlayer) ...[
-              if (chapters.isNotEmpty)
-                IconButton(
-                  key: const ValueKey('watch-open-chapters'),
-                  tooltip: locals.videoChapters,
-                  icon: const Icon(Icons.segment_rounded),
-                  onPressed: () => _openChapters(context, chapters),
-                ),
-              if (!queueDockVisible)
-                IconButton(
-                  key: const ValueKey('watch-open-queue'),
-                  tooltip: locals.videoQueue,
-                  icon: const Icon(Icons.playlist_play_rounded),
-                  onPressed: () => _openQueue(context, locals.videoQueue),
-                ),
-            ],
-          ]),
-          const SizedBox(height: 12),
-          Row(children: [
-            Expanded(child: avatar),
-            if (channelId != null && channelId.isNotEmpty) ...[
-              const SizedBox(width: 8),
-              Flexible(
-                child: SingleChildScrollView(
-                  scrollDirection: Axis.horizontal,
-                  child: SubscribeButton(
-                      key: ValueKey(channelId),
-                      channelId: channelId,
-                      subCount: '',
-                      watchStyle: true),
-                ),
-              ),
-            ],
-          ]),
-          const SizedBox(height: 12),
-          SingleChildScrollView(
-            scrollDirection: Axis.horizontal,
-            child: Row(children: [
-              if (inPlayer)
-                VideoDislikeMetrics(
-                  key: ValueKey(video.videoId),
-                  video: video,
-                  builder: (context, votes) =>
-                      reactionButtons(votes?.dislikes, votes?.likes),
-                )
-              else
-                reactionButtons(showDislikes ? dislikes : null,
-                    showDislikes ? estimatedLikes : null),
-              const SizedBox(width: 8),
-              WatchNotesButton(
-                videoId: video.videoId,
-                labeled: true,
-                onStartAt: onStartAt,
-                onOpenPanel: onOpenNotes,
-                onClosePanel: onCloseNotes,
-              ),
-              const SizedBox(width: 8),
-              _WatchAction(
-                icon: downloadIcon,
-                label: locals.download,
-                onPressed: onDownload ??
-                    () => DownloadModalSheet.showVideoModalSheet(context, video,
-                        inPlayer: inPlayer),
-              ),
-              const SizedBox(width: 8),
-              _WatchAction(
-                icon: Icons.share_outlined,
-                label: locals.share,
-                onPressed: () => showSharingSheet(context, video,
-                    showTimestampOption: inPlayer, inPlayer: inPlayer),
-              ),
-              if (extraAction case final action?) action,
-            ]),
-          ),
           if (!distractionFree) ...[
             const SizedBox(height: 16),
             _FlowCommentsPreview(
@@ -524,30 +522,6 @@ class _FlowCommentsPreview extends StatelessWidget {
           );
         },
       ),
-    );
-  }
-}
-
-class _WatchAction extends StatelessWidget {
-  final IconData icon;
-  final String label;
-  final VoidCallback onPressed;
-
-  const _WatchAction(
-      {required this.icon, required this.label, required this.onPressed});
-
-  @override
-  Widget build(BuildContext context) {
-    final colors = Theme.of(context).colorScheme;
-    return FilledButton.tonalIcon(
-      style: FilledButton.styleFrom(
-        backgroundColor: colors.surfaceContainerHighest,
-        foregroundColor: colors.onSurface,
-        padding: const EdgeInsets.symmetric(horizontal: 14),
-      ),
-      onPressed: onPressed,
-      icon: Icon(icon, size: 20),
-      label: Text(label),
     );
   }
 }

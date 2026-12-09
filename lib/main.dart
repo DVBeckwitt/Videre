@@ -12,6 +12,7 @@ import 'package:videre_recommendations/videre_recommendations.dart';
 import 'package:clipious/utils/upstream_licenses.dart';
 
 import 'package:dynamic_color/dynamic_color.dart';
+import 'package:auto_route/auto_route.dart' show StackRouter;
 import 'package:awesome_notifications/awesome_notifications.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -303,6 +304,22 @@ class _MyAppState extends State<MyApp> {
       await player.reloadForProfile();
       await downloads.reloadForProfile();
     };
+    app.beforeInstanceSwitch =
+        () => PlayerCubit.prepareRuntimePlayersForInstanceSwitch(db.profileId);
+    app.onInstanceSwitched = () {
+      // Discard account-specific pages while leaving the player mounted.
+      if (isTv) {
+        appRouter.popUntil((route) =>
+            route.isFirst ||
+            identical(route, _openedAudioPage) ||
+            route.settings.name == TvPlayerRoute.name ||
+            route.settings.name == MusicRoute.name);
+      } else {
+        appRouter
+            .innerRouterOf<StackRouter>(MainRoute.name)
+            ?.popUntil((route) => route.isFirst);
+      }
+    };
     app.resetNavigation = (openHome) async {
       await appRouter.replaceAll(
           isTv
@@ -400,7 +417,7 @@ class _MyAppState extends State<MyApp> {
                             child: MusicScreenPrivacyScope(
                                 enabled: musicScreenPrivacy,
                                 child: KeyedSubtree(
-                                    key: ValueKey(state.sessionRevision),
+                                    key: ValueKey(state.routeRevision),
                                     child: child!)))),
                     if (state.sessionRecoveryRequired)
                       Positioned.fill(

@@ -20,6 +20,7 @@ mixin _$AppState implements DiagnosticableTreeMixin {
   bool get globalLoading;
   String get profileId;
   int get sessionRevision;
+  int get routeRevision;
   bool get sessionRecoveryRequired;
 
   /// Create a copy of AppState
@@ -39,6 +40,7 @@ mixin _$AppState implements DiagnosticableTreeMixin {
       ..add(DiagnosticsProperty('globalLoading', globalLoading))
       ..add(DiagnosticsProperty('profileId', profileId))
       ..add(DiagnosticsProperty('sessionRevision', sessionRevision))
+      ..add(DiagnosticsProperty('routeRevision', routeRevision))
       ..add(DiagnosticsProperty(
           'sessionRecoveryRequired', sessionRecoveryRequired));
   }
@@ -59,18 +61,28 @@ mixin _$AppState implements DiagnosticableTreeMixin {
                 other.profileId == profileId) &&
             (identical(other.sessionRevision, sessionRevision) ||
                 other.sessionRevision == sessionRevision) &&
+            (identical(other.routeRevision, routeRevision) ||
+                other.routeRevision == routeRevision) &&
             (identical(
                     other.sessionRecoveryRequired, sessionRecoveryRequired) ||
                 other.sessionRecoveryRequired == sessionRecoveryRequired));
   }
 
   @override
-  int get hashCode => Object.hash(runtimeType, firstIndex, server, homeLayout,
-      globalLoading, profileId, sessionRevision, sessionRecoveryRequired);
+  int get hashCode => Object.hash(
+      runtimeType,
+      firstIndex,
+      server,
+      homeLayout,
+      globalLoading,
+      profileId,
+      sessionRevision,
+      routeRevision,
+      sessionRecoveryRequired);
 
   @override
   String toString({DiagnosticLevel minLevel = DiagnosticLevel.info}) {
-    return 'AppState(firstIndex: $firstIndex, server: $server, homeLayout: $homeLayout, globalLoading: $globalLoading, profileId: $profileId, sessionRevision: $sessionRevision, sessionRecoveryRequired: $sessionRecoveryRequired)';
+    return 'AppState(firstIndex: $firstIndex, server: $server, homeLayout: $homeLayout, globalLoading: $globalLoading, profileId: $profileId, sessionRevision: $sessionRevision, routeRevision: $routeRevision, sessionRecoveryRequired: $sessionRecoveryRequired)';
   }
 }
 
@@ -86,6 +98,7 @@ abstract mixin class $AppStateCopyWith<$Res> {
       bool globalLoading,
       String profileId,
       int sessionRevision,
+      int routeRevision,
       bool sessionRecoveryRequired});
 
   $ServerCopyWith<$Res>? get server;
@@ -109,6 +122,7 @@ class _$AppStateCopyWithImpl<$Res> implements $AppStateCopyWith<$Res> {
     Object? globalLoading = null,
     Object? profileId = null,
     Object? sessionRevision = null,
+    Object? routeRevision = null,
     Object? sessionRecoveryRequired = null,
   }) {
     return _then(_self.copyWith(
@@ -135,6 +149,10 @@ class _$AppStateCopyWithImpl<$Res> implements $AppStateCopyWith<$Res> {
       sessionRevision: null == sessionRevision
           ? _self.sessionRevision
           : sessionRevision // ignore: cast_nullable_to_non_nullable
+              as int,
+      routeRevision: null == routeRevision
+          ? _self.routeRevision
+          : routeRevision // ignore: cast_nullable_to_non_nullable
               as int,
       sessionRecoveryRequired: null == sessionRecoveryRequired
           ? _self.sessionRecoveryRequired
@@ -165,6 +183,7 @@ class _AppState with DiagnosticableTreeMixin implements AppState {
       {this.globalLoading = false,
       this.profileId = 'default',
       this.sessionRevision = 0,
+      this.routeRevision = 0,
       this.sessionRecoveryRequired = false});
 
   @override
@@ -182,6 +201,9 @@ class _AppState with DiagnosticableTreeMixin implements AppState {
   @override
   @JsonKey()
   final int sessionRevision;
+  @override
+  @JsonKey()
+  final int routeRevision;
   @override
   @JsonKey()
   final bool sessionRecoveryRequired;
@@ -204,6 +226,7 @@ class _AppState with DiagnosticableTreeMixin implements AppState {
       ..add(DiagnosticsProperty('globalLoading', globalLoading))
       ..add(DiagnosticsProperty('profileId', profileId))
       ..add(DiagnosticsProperty('sessionRevision', sessionRevision))
+      ..add(DiagnosticsProperty('routeRevision', routeRevision))
       ..add(DiagnosticsProperty(
           'sessionRecoveryRequired', sessionRecoveryRequired));
   }
@@ -224,18 +247,28 @@ class _AppState with DiagnosticableTreeMixin implements AppState {
                 other.profileId == profileId) &&
             (identical(other.sessionRevision, sessionRevision) ||
                 other.sessionRevision == sessionRevision) &&
+            (identical(other.routeRevision, routeRevision) ||
+                other.routeRevision == routeRevision) &&
             (identical(
                     other.sessionRecoveryRequired, sessionRecoveryRequired) ||
                 other.sessionRecoveryRequired == sessionRecoveryRequired));
   }
 
   @override
-  int get hashCode => Object.hash(runtimeType, firstIndex, server, homeLayout,
-      globalLoading, profileId, sessionRevision, sessionRecoveryRequired);
+  int get hashCode => Object.hash(
+      runtimeType,
+      firstIndex,
+      server,
+      homeLayout,
+      globalLoading,
+      profileId,
+      sessionRevision,
+      routeRevision,
+      sessionRecoveryRequired);
 
   @override
   String toString({DiagnosticLevel minLevel = DiagnosticLevel.info}) {
-    return 'AppState(firstIndex: $firstIndex, server: $server, homeLayout: $homeLayout, globalLoading: $globalLoading, profileId: $profileId, sessionRevision: $sessionRevision, sessionRecoveryRequired: $sessionRecoveryRequired)';
+    return 'AppState(firstIndex: $firstIndex, server: $server, homeLayout: $homeLayout, globalLoading: $globalLoading, profileId: $profileId, sessionRevision: $sessionRevision, routeRevision: $routeRevision, sessionRecoveryRequired: $sessionRecoveryRequired)';
   }
 }
 
@@ -253,6 +286,7 @@ abstract mixin class _$AppStateCopyWith<$Res>
       bool globalLoading,
       String profileId,
       int sessionRevision,
+      int routeRevision,
       bool sessionRecoveryRequired});
 
   @override
@@ -277,6 +311,7 @@ class __$AppStateCopyWithImpl<$Res> implements _$AppStateCopyWith<$Res> {
     Object? globalLoading = null,
     Object? profileId = null,
     Object? sessionRevision = null,
+    Object? routeRevision = null,
     Object? sessionRecoveryRequired = null,
   }) {
     return _then(_AppState(
@@ -303,6 +338,10 @@ class __$AppStateCopyWithImpl<$Res> implements _$AppStateCopyWith<$Res> {
       sessionRevision: null == sessionRevision
           ? _self.sessionRevision
           : sessionRevision // ignore: cast_nullable_to_non_nullable
+              as int,
+      routeRevision: null == routeRevision
+          ? _self.routeRevision
+          : routeRevision // ignore: cast_nullable_to_non_nullable
               as int,
       sessionRecoveryRequired: null == sessionRecoveryRequired
           ? _self.sessionRecoveryRequired

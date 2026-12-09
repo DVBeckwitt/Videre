@@ -8,6 +8,7 @@ import 'package:clipious/music/views/components/music_download_removal.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
@@ -58,6 +59,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
   final _selection = MusicSongSelection<String>();
   final _selectFocus = FocusNode();
   final _closeFocus = FocusNode();
+  bool _clearing = false;
 
   @override
   void didUpdateWidget(_DownloadManagerView oldWidget) {
@@ -96,6 +98,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
   }
 
   void _start([String? fileId]) {
+    if (_clearing) return;
     setState(() {
       if (fileId == null) {
         _selection.begin();
@@ -109,6 +112,81 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
   void _close() {
     setState(_selection.clear);
     _focus(_selectFocus);
+  }
+
+  Future<void> _clearDownloads() async {
+    if (_clearing) return;
+    final manager = widget.manager;
+    final database = db;
+    final profileId = widget.profileId;
+    final session = MusicLibrarySession(context.read<AppCubit>());
+    final route = ModalRoute.of(context);
+    final locals = AppLocalizations.of(context)!;
+    final messenger = ScaffoldMessenger.of(context);
+
+    bool isSessionCurrent() =>
+        session.isCurrent &&
+        identical(db, database) &&
+        database.profileId == profileId &&
+        !manager.isClosed;
+
+    bool isCurrentView() =>
+        mounted &&
+        isSessionCurrent() &&
+        identical(context.read<DownloadManagerCubit?>(), manager) &&
+        route?.isCurrent != false;
+
+    void showResult(String text) {
+      if (messenger.mounted && isCurrentView()) {
+        messenger.showSnackBar(SnackBar(content: Text(text)));
+      }
+    }
+
+    if (!isCurrentView()) return;
+    var started = false;
+    try {
+      final approval = manager.captureDownloadDeletion(manager.state.videos);
+      if (approval.count == 0) {
+        showResult(locals.downloadsClearNone);
+        return;
+      }
+
+      final confirmed = await session.showDialog<bool>(context, (dialog) {
+        return AlertDialog(
+          key: const ValueKey('downloads-clear-dialog'),
+          scrollable: true,
+          title: Text(locals.downloadsClear),
+          content: Text(locals.downloadsClearConfirm(approval.count)),
+          actions: [
+            TextButton(
+              autofocus: true,
+              onPressed: () => Navigator.of(dialog).pop(false),
+              child: Text(locals.cancel),
+            ),
+            TextButton(
+              key: const ValueKey('downloads-clear-confirm'),
+              style: TextButton.styleFrom(
+                  foregroundColor: Theme.of(dialog).colorScheme.error),
+              onPressed: () => Navigator.of(dialog).pop(true),
+              child: Text(locals.delete),
+            ),
+          ],
+        );
+      });
+      if (_clearing || confirmed != true || !isCurrentView()) return;
+
+      started = true;
+      setState(() => _clearing = true);
+      final removed = await manager.deleteDownloadSelection(approval,
+          isCurrent: isSessionCurrent);
+      showResult(removed == approval.count
+          ? locals.downloadsCleared(removed)
+          : locals.downloadsClearPartial(removed, approval.count));
+    } catch (_) {
+      showResult(locals.downloadsClearFailed);
+    } finally {
+      if (mounted && started) setState(() => _clearing = false);
+    }
   }
 
   Widget _selectionBar(Map<DownloadedVideo, String> songIds) {
@@ -218,7 +296,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
                   focusNode: _selectFocus,
                   tooltip: locals.musicQueueSelect,
                   icon: const Icon(Icons.checklist_rounded),
-                  onPressed: _start,
+                  onPressed: _clearing ? null : _start,
                 ),
               IconButton(
                 tooltip: locals.downloadFolder,
@@ -244,7 +322,7 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
               children: [
                 if (selecting)
                   _selectionBar(songIds)
-                else if (state.videos.isNotEmpty) ...[
+                else if (state.videos.isNotEmpty || _clearing) ...[
                   if (state.wifiOnly)
                     Padding(
                       padding: const EdgeInsets.symmetric(vertical: 8),
@@ -252,10 +330,39 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
                           ? locals.downloadsWaitingForWifi
                           : locals.downloadsWifiOnly),
                     ),
-                  FilledButton.tonalIcon(
-                    onPressed: manager.canPlayAll() ? manager.playAll : null,
-                    icon: const Icon(Icons.playlist_play),
-                    label: Text(locals.downloadsPlayAll),
+                  Wrap(
+                    alignment: WrapAlignment.center,
+                    crossAxisAlignment: WrapCrossAlignment.center,
+                    spacing: 8,
+                    runSpacing: 4,
+                    children: [
+                      FilledButton.tonalIcon(
+                        onPressed: !_clearing && manager.canPlayAll()
+                            ? manager.playAll
+                            : null,
+                        icon: const Icon(Icons.playlist_play),
+                        label: Text(locals.downloadsPlayAll),
+                      ),
+                      OutlinedButton.icon(
+                        key: const ValueKey('downloads-clear'),
+                        style: OutlinedButton.styleFrom(
+                            foregroundColor:
+                                Theme.of(context).colorScheme.error),
+                        onPressed: _clearing ? null : _clearDownloads,
+                        icon: _clearing
+                            ? const SizedBox.square(
+                                dimension: 18,
+                                child: MotionLoadingIndicator(
+                                  child:
+                                      CircularProgressIndicator(strokeWidth: 2),
+                                ),
+                              )
+                            : const Icon(Icons.delete_sweep_outlined),
+                        label: Text(_clearing
+                            ? locals.downloadsClearing
+                            : locals.downloadsClear),
+                      ),
+                    ],
                   ),
                 ],
                 Expanded(

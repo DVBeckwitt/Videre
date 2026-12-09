@@ -126,14 +126,20 @@ enum KeepCachedMusicResult {
   failed,
 }
 
-/// The jobs present when a Music removal confirmation was opened.
-class MusicDownloadDeletionApproval {
+/// The jobs present when a download removal confirmation was opened.
+class DownloadDeletionApproval {
   final DownloadManagerCubit _manager;
   final int _generation;
+  final bool _musicSelection;
   final List<({DownloadedVideo video, Object incarnation})> _jobs;
 
-  MusicDownloadDeletionApproval._(this._manager, this._generation, this._jobs);
+  DownloadDeletionApproval._(
+      this._manager, this._generation, this._musicSelection, this._jobs);
+
+  int get count => _jobs.length;
 }
+
+typedef MusicDownloadDeletionApproval = DownloadDeletionApproval;
 
 class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   final PlayerCubit player;
@@ -165,7 +171,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   final Set<String> _enqueuing = {};
   // Only in-memory, user-initiated jobs may prompt or carry a one-time grant.
   final _downloadHostApprovals = <String, Set<(String, String, String)>>{};
-  final Map<String, Object> _musicDeletionIncarnations = {};
+  final Map<String, Object> _deletionIncarnations = {};
   final Map<String, ({CancelToken token, Future<bool> result, bool edited})>
       _exports = {};
   DownloadFolderPreferences _folders = const DownloadFolderPreferences();
@@ -189,6 +195,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   bool _networkReady = false;
   bool _processing = false, _closing = false;
   bool _activeNeedsNetwork = false;
+  bool _clearingDownloads = false;
   CancelToken? _activeArtworkToken;
   bool _switchingProfile = false;
   int _generation = 0;
@@ -329,7 +336,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     _library = db.forProfile(db.profileId);
     _deleting.clear();
     _enqueuing.clear();
-    _musicDeletionIncarnations.clear();
+    _deletionIncarnations.clear();
     _loadLibrary();
     _switchingProfile = false;
     _discoveryOfflineChanges.value++;
@@ -1148,7 +1155,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       await library.upsertDownload(
           download.copyWith(completedAt: DateTime.now().toUtc()));
       committed = true;
-      _musicDeletionIncarnations.remove(song.videoId);
+      _deletionIncarnations.remove(song.videoId);
       setVideos();
       _playlistOfflineChanges.value++;
       return KeepCachedMusicResult.saved;
@@ -1308,7 +1315,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           _playlistSongsInUse()?.containsKey(videoId) != true) {
         return false;
       }
-      _musicDeletionIncarnations.remove(videoId);
+      _deletionIncarnations.remove(videoId);
       final music =
           isMusic ? _musicDownloadLabels(videoId, video) : video?.musicMetadata;
       final download = DownloadedVideo(
@@ -1403,6 +1410,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   bool get _canDrain =>
       _current &&
       !_switchingProfile &&
+      !_clearingDownloads &&
       !NetworkProxy.instance.isChanging &&
       _networkReady &&
       _connectivity.online &&
@@ -2533,6 +2541,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           await library.upsertDownload(saved.extension == replacement.extension
               ? replacement
               : replacement.copyWith(storageUri: null));
+          _deletionIncarnations.remove(id);
         } finally {
           _deleting.remove(id);
         }
@@ -2650,10 +2659,42 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   bool _sameMusicDownload(DownloadedVideo requested, DownloadedVideo saved) =>
       requested.hasSameMusicSource(saved);
 
+  // A queued job can finish and receive a storage URI while a bulk confirmation
+  // is open. The in-memory incarnation fences re-enqueues, including identical
+  // jobs, and a row already complete must still refer to the same output.
+  bool _sameDownloadJob(DownloadedVideo requested, DownloadedVideo saved) =>
+      requested.videoId == saved.videoId &&
+      requested.profileId == saved.profileId &&
+      requested.audioOnly == saved.audioOnly &&
+      requested.notificationTicket == saved.notificationTicket &&
+      (!requested.downloadComplete ||
+          (saved.downloadComplete &&
+              requested.storageUri == saved.storageUri &&
+              requested.completedAt == saved.completedAt));
+
+  bool _canClearDownload(DownloadedVideo video) {
+    if (!video.audioOnly) return true;
+    final playlistSongs = _playlistSongsInUse();
+    return playlistSongs != null &&
+        _offlineDiscovery != null &&
+        !playlistSongs.containsKey(video.videoId) &&
+        !(_discoveryWants(video.videoId) &&
+            _library.isPlaylistOwnedMusicDownload(video.videoId));
+  }
+
   MusicDownloadDeletionApproval captureMusicDeletion(
-      List<DownloadedVideo> selection) {
+          List<DownloadedVideo> selection) =>
+      _captureDeletion(selection, musicSelection: true);
+
+  DownloadDeletionApproval captureDownloadDeletion(
+          List<DownloadedVideo> selection) =>
+      _captureDeletion(selection, musicSelection: false);
+
+  DownloadDeletionApproval _captureDeletion(List<DownloadedVideo> selection,
+      {required bool musicSelection}) {
     final jobs = <({DownloadedVideo video, Object incarnation})>[];
     final seen = <String>{};
+    final matches = musicSelection ? _sameMusicDownload : _sameDownloadJob;
     if (_current && !_switchingProfile) {
       for (final video in selection) {
         if (video.profileId != _library.profileId ||
@@ -2663,39 +2704,74 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         }
         final saved = _library.getDownloadByVideoId(video.videoId);
         if (saved == null ||
-            !_sameMusicDownload(video, saved) ||
+            !matches(video, saved) ||
+            (!musicSelection && !_canClearDownload(saved)) ||
             !seen.add(video.videoId)) {
           continue;
         }
         jobs.add((
           video: saved,
           incarnation:
-              _musicDeletionIncarnations.putIfAbsent(video.videoId, Object.new)
+              _deletionIncarnations.putIfAbsent(video.videoId, Object.new)
         ));
       }
     }
-    return MusicDownloadDeletionApproval._(this, _generation, jobs);
+    return DownloadDeletionApproval._(this, _generation, musicSelection, jobs);
   }
 
   /// Removes matching jobs one at a time. Missing, replaced or inaccessible
   /// files do not prevent the other confirmed jobs from being removed.
   Future<int> deleteMusicSelection(MusicDownloadDeletionApproval approval,
-      {required bool Function() isCurrent}) async {
+          {required bool Function() isCurrent}) =>
+      deleteDownloadSelection(approval, isCurrent: isCurrent);
+
+  Future<int> deleteDownloadSelection(DownloadDeletionApproval approval,
+      {required bool Function() isCurrent}) {
     bool current() =>
         _current &&
         !_switchingProfile &&
         identical(approval._manager, this) &&
         approval._generation == _generation &&
         isCurrent();
+    if (approval._jobs.isEmpty || !current()) return Future.value(0);
+    if (approval._musicSelection)
+      return _deleteApprovedDownloads(approval, current);
+
+    return _queueOfflineMusicWork(() async {
+      await _ready;
+      if (!current()) return 0;
+
+      // Cancelling the active job should not start the next queued item while
+      // we are still deleting the approved jobs.
+      _clearingDownloads = true;
+      try {
+        return await _deleteApprovedDownloads(approval, current);
+      } finally {
+        _clearingDownloads = false;
+        unawaited(_drain());
+      }
+    });
+  }
+
+  Future<int> _deleteApprovedDownloads(
+      DownloadDeletionApproval approval, bool Function() current) async {
+    final matches =
+        approval._musicSelection ? _sameMusicDownload : _sameDownloadJob;
     var removed = 0;
     for (final job in approval._jobs) {
       if (!current()) break;
       try {
-        if (await _queueOfflineMusicWork(() => _deleteVideo(job.video,
+        Future<bool> remove() => _deleteVideo(job.video,
+            sourceMatches: (saved) => matches(job.video, saved),
+            protectAutomaticDownloads: !approval._musicSelection,
             selectionIsCurrent: () =>
                 current() &&
-                identical(_musicDeletionIncarnations[job.video.videoId],
-                    job.incarnation)))) {
+                identical(
+                    _deletionIncarnations[job.video.videoId], job.incarnation));
+        final deleted = approval._musicSelection
+            ? await _queueOfflineMusicWork(remove)
+            : await remove();
+        if (deleted) {
           removed++;
         }
       } on Exception catch (error) {
@@ -2703,7 +2779,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           rethrow;
         }
         log.warning(
-            'Could not remove a selected Music download (${error.runtimeType})');
+            'Could not remove a selected download (${error.runtimeType})');
       }
     }
     return removed;
@@ -2714,6 +2790,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
   Future<bool> _deleteVideo(DownloadedVideo requested,
           {bool Function()? selectionIsCurrent,
+          bool Function(DownloadedVideo)? sourceMatches,
+          bool protectAutomaticDownloads = false,
           bool managedOnly = false,
           bool trimDiscovery = false}) =>
       _mutate(() async {
@@ -2730,6 +2808,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         }
         final saved = _library.getDownloadByVideoId(requested.videoId);
         bool canRemove(DownloadedVideo video) {
+          if (protectAutomaticDownloads) return _canClearDownload(video);
           if (!video.audioOnly) return !managedOnly;
           final required = _playlistSongsInUse();
           if (managedOnly) {
@@ -2744,8 +2823,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
         if (saved == null ||
             !canRemove(saved) ||
-            (selectionIsCurrent != null &&
-                !_sameMusicDownload(requested, saved)) ||
+            sourceMatches?.call(saved) == false ||
             !_deleting.add(requested.videoId)) {
           return false;
         }
@@ -2772,7 +2850,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           if (selectionIsCurrent != null &&
               (!selectionIsCurrent() ||
                   latest == null ||
-                  !_sameMusicDownload(requested, latest))) {
+                  sourceMatches?.call(latest) == false)) {
             return false;
           }
           video = latest ?? video;
@@ -2802,15 +2880,14 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           }
           final covers = await video.songCoverDirectory;
           if (await covers.exists()) await covers.delete(recursive: true);
-          if (selectionIsCurrent != null) {
+          if (sourceMatches != null) {
             final remaining = _library.getDownloadByVideoId(video.videoId);
-            if (remaining == null ||
-                !_sameMusicDownload(requested, remaining)) {
+            if (remaining == null || !sourceMatches(remaining)) {
               return false;
             }
           }
           await _library.deleteDownload(video);
-          _musicDeletionIncarnations.remove(video.videoId);
+          _deletionIncarnations.remove(video.videoId);
           resumeIfAbandoned = false;
           final paused = {...state.pausedVideoIds}..remove(video.videoId);
           await _library.saveSetting(

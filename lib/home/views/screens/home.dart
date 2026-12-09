@@ -286,8 +286,7 @@ class _MainScreenState extends State<MainContentScreen> {
       final deviceType = getDeviceType();
       final phone = deviceType == DeviceType.phone;
       final tablet = deviceType == DeviceType.tablet;
-      final sessionKey =
-          (appState.profileId, appState.sessionRevision, appState.server?.url);
+      final sessionKey = (appState.profileId, appState.routeRevision);
       if (_sessionKey != sessionKey) {
         _sessionKey = sessionKey;
         _activePage = null;
@@ -441,6 +440,8 @@ class _MainScreenState extends State<MainContentScreen> {
                   animatePageTransition: AppMotion.allowsMovement(context),
                   key: ValueKey((
                     sessionKey,
+                    appState.sessionRevision,
+                    appState.server?.url,
                     deviceType,
                     tabItems.map((item) => item.name).join(',')
                   )),
