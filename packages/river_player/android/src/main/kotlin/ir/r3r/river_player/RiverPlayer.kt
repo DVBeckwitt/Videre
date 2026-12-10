@@ -164,6 +164,8 @@ internal class RiverPlayer(
     private val trackSelector: DefaultTrackSelector = DefaultTrackSelector(context)
     private val loadControl: RewindResumeLoadControl
     private var isInitialized = false
+    private var podcastAudioPolicy = false
+    private var mixWithOthers = true
     var videoOnly = false
         set(value) {
             if (field == value) return
@@ -245,7 +247,8 @@ internal class RiverPlayer(
         retryDashTrackFromLoadId: Long? = null,
         playbackCache: Map<*, *>? = null,
         mediaCompanions: Map<*, *>? = null,
-        liveStream: Boolean = false
+        liveStream: Boolean = false,
+        podcast: Boolean = false
     ) {
         endReversePlayback(resume = false, settle = false)
         loadControl.cancelRewindResume()
@@ -254,6 +257,14 @@ internal class RiverPlayer(
         val uri = Uri.parse(dataSource)
         var dataSourceFactory: DataSource.Factory?
         val userAgent = getUserAgent(headers)
+        val localPodcast = uri.scheme == "file" && uri.authority.isNullOrEmpty() &&
+                uri.path?.startsWith('/') == true
+        if (podcast && ((!isHTTP(uri) && !localPodcast) || formatHint != FORMAT_OTHER || inlineDashManifest != null ||
+                !licenseUrl.isNullOrEmpty() || !clearKey.isNullOrEmpty() || useCache ||
+                playbackCache != null || mediaCompanions != null)) {
+            result.error("InvalidPodcastSource", "Invalid publisher media source.", null)
+            return
+        }
         if (licenseUrl != null && licenseUrl.isNotEmpty()) {
             val httpMediaDrmCallback =
                 HttpMediaDrmCallback(licenseUrl,
@@ -301,7 +312,14 @@ internal class RiverPlayer(
             drmSessionManager = null
         }
         val companions = mediaCompanions?.takeIf { isHTTP(uri) }
-        if (isHTTP(uri)) {
+        if (podcast && isHTTP(uri)) {
+            try {
+                dataSourceFactory = ProxyDataSource.podcastFactory("Videre-Podcasts", dataSource)
+            } catch (error: Exception) {
+                result.error("InvalidPodcastSource", "Invalid publisher media URL.", null)
+                return
+            }
+        } else if (isHTTP(uri)) {
             dataSourceFactory = ProxyDataSource.factory(userAgent, headers, dataSource, companions)
             if (companions == null && playbackCache == null && useCache && maxCacheSize > 0 && maxCacheFileSize > 0) {
                 dataSourceFactory = CacheDataSourceFactory(
@@ -343,6 +361,12 @@ internal class RiverPlayer(
             retryDashTrackFromLoadId != null && this.key == "load:$retryDashTrackFromLoadId"
         this.key = key
         isInitialized = false
+        if (podcastAudioPolicy != podcast) {
+            // Only the dedicated podcast decoder owns native audio focus.
+            podcastAudioPolicy = podcast
+            exoPlayer?.setHandleAudioBecomingNoisy(podcast)
+            setAudioAttributes(exoPlayer, mixWithOthers && !podcast)
+        }
         dashStartupRetry = startupRetry
         reportInitialPosition = initialPositionMs != null
         if (!preserveDashTrack) {
@@ -653,6 +677,20 @@ internal class RiverPlayer(
         setVideoOutputEnabled(videoOutputEnabled)
         setAudioAttributes(exoPlayer, true)
         exoPlayer?.addListener(object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                val player = exoPlayer ?: return
+                val activeKey = key ?: return
+                if (disposed || !isInitialized || !podcastAudioPolicy || playWhenReady ||
+                    player.playWhenReady) return
+                if (reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_FOCUS_LOSS &&
+                    reason != Player.PLAY_WHEN_READY_CHANGE_REASON_AUDIO_BECOMING_NOISY) return
+                eventSink.success(mapOf(
+                    "event" to "nativePause",
+                    "key" to activeKey,
+                    "position" to player.currentPosition
+                ))
+            }
+
             override fun onPlaybackStateChanged(playbackState: Int) {
                 if (playbackState != Player.STATE_BUFFERING) loadControl.cancelRewindResume()
                 when (playbackState) {
@@ -1302,7 +1340,8 @@ internal class RiverPlayer(
     }
 
     fun setMixWithOthers(mixWithOthers: Boolean) {
-        setAudioAttributes(exoPlayer, mixWithOthers)
+        this.mixWithOthers = mixWithOthers
+        setAudioAttributes(exoPlayer, mixWithOthers && !podcastAudioPolicy)
     }
 
     fun dispose() {

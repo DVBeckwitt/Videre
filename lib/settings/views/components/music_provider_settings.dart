@@ -685,6 +685,16 @@ class MusicProviderSettings extends StatelessWidget {
       if (group == null || group == MusicSettingsGroup.libraryAndPrivacy) ...[
         MusicHistoryPrivacy(
             focusNode: _focusFor('music-history-privacy-setting')),
+        SwitchListTile(
+          key: const ValueKey('route-rss-by-media-type'),
+          focusNode: _focusFor('route-rss-by-media-type'),
+          secondary: const Icon(Icons.rss_feed),
+          title: Text(locals.rssFeedRouting),
+          subtitle: Text(locals.rssFeedRoutingHelp),
+          value: context.select(
+              (SettingsCubit settings) => settings.state.routeRssByMediaType),
+          onChanged: onPreferenceChanged(settings.setRouteRssByMediaType),
+        ),
         MusicStarterArtistsSection.settings(
             focusNode: _focusFor('music-starter-artists-setting')),
         if (supportsMusicScreenPrivacy)

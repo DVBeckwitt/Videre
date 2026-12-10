@@ -143,6 +143,40 @@ void main() {
     expect(service(), same(downloads));
   });
 
+  test(
+      'refresh to a video rendition preserves downloaded audio until replacement succeeds',
+      () async {
+    await downloads.download(feed, episode);
+    final audioFile = File((await downloads.localEpisodePath(episode))!);
+    final video = PodcastEpisode(
+        id: episode.id,
+        title: episode.title,
+        mediaUrl: episode.mediaUrl.replaceFirst('audio.mp3', 'video.mp4'),
+        mimeType: 'video/mp4');
+    expect(downloads.hasEpisode(episode), isTrue);
+    expect(downloads.hasEpisode(video), isFalse);
+    expect(await downloads.localEpisodePath(video), isNull);
+    // The fixture still serves audio, so a video download must fail.
+    await expectLater(downloads.download(feed, video), throwsStateError);
+    expect(await downloads.localEpisodePath(episode), audioFile.path);
+    expect(await audioFile.readAsBytes(), audio);
+    respond = (request) async {
+      request.response.headers.contentType = ContentType('video', 'mp4');
+      request.response.add(audio);
+      await request.response.close();
+    };
+    await downloads.download(feed, video);
+    expect(downloads.entries.single.episode.isVideo, isTrue);
+    expect(downloads.hasEpisode(video), isTrue);
+    final videoFile = File((await downloads.localEpisodePath(video))!);
+    expect(videoFile.path, isNot(audioFile.path));
+    expect(await videoFile.readAsBytes(), audio);
+    expect(await audioFile.exists(), isFalse);
+    expect(await downloads.localEpisodePath(episode), isNull);
+    await downloads.remove(episode.id);
+    expect(await videoFile.exists(), isFalse);
+  });
+
   test('missing or truncated completed files are never offline playable',
       () async {
     await downloads.download(feed, episode);

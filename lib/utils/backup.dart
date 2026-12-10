@@ -470,6 +470,7 @@ class UserBackup {
     }
     if (value.length > 2048) return false;
     const booleans = {
+      routeRssByMediaTypeSettingName,
       deviceMusicArtworkLoadingSettingName,
       musicArtworkSwipeSettingName,
       musicArtworkDoubleTapSeekSettingName,

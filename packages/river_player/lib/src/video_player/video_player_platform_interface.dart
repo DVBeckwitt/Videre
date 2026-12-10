@@ -232,6 +232,7 @@ class DataSource {
     this.initialDashHeight,
     this.retryDashTrackFromLoadId,
     this.fastDashStartupFallback = false,
+    this.podcast = false,
     this.videoOnly = false,
     this.liveStream = false,
     this.loadId,
@@ -296,6 +297,9 @@ class DataSource {
 
   /// Shorten eligible Android DASH startup retries when a fallback is available.
   final bool fastDashStartupFallback;
+
+  /// Use the podcast audio policy and isolate publisher requests from accounts.
+  final bool podcast;
 
   /// Identifies the load that produced a platform playback event.
   final int? loadId;
@@ -516,6 +520,9 @@ enum VideoEventType {
 
   /// The video is set to pause
   pause,
+
+  /// The platform already paused playback after an audio interruption.
+  nativePause,
 
   /// The video is set to given to position
   seek,

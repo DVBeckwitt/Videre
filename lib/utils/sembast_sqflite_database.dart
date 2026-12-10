@@ -46,6 +46,7 @@ import '../videos/models/watch_video_selection.dart';
 import '../videos/services/watch_history.dart' show WatchStatus;
 import 'backup.dart';
 import 'full_backup.dart';
+import 'journal_sqlite_factory.dart';
 
 const maxLogs = 1000;
 const singleId = 1;
@@ -62,6 +63,7 @@ class SembastSqfDb extends IDbClient {
 
   final log = Logger('SembastSqfLDB');
   final Database _database;
+  sqflite.Database? _workerConnection;
   final String? _fixedProfileId;
   final Set<PlaybackHistoryWrite> _pendingHistory;
   final _profilesStore = stringMapStoreFactory.store('personProfiles');
@@ -252,10 +254,13 @@ class SembastSqfDb extends IDbClient {
   @override
   Future<List<PersonProfile>> getProfiles() async {
     await _initializeProfiles();
-    return (await _profilesStore.find(db))
-        .map((record) => PersonProfile.fromJson(record.value))
-        .toList();
+    return readExistingProfiles();
   }
+
+  Future<List<PersonProfile>> readExistingProfiles() async =>
+      (await _profilesStore.find(db))
+          .map((record) => PersonProfile.fromJson(record.value))
+          .toList();
 
   String _profileName(String name) {
     final trimmed = name.trim();
@@ -379,18 +384,27 @@ class SembastSqfDb extends IDbClient {
         await setNativeMediaCompanionAccounts(revocations);
       });
 
-  static Future<SembastSqfDb> create() async {
+  static Future<SembastSqfDb> _open({bool independent = false}) async {
     final docsDir = await getApplicationDocumentsDirectory();
-    var dbPath = p.join(docsDir.path, "clipious.db");
+    final path = p.join(docsDir.path, 'clipious.db');
+    final sqlite =
+        JournalSqliteFactory(sqflite.databaseFactory, independent: independent);
+    try {
+      final factory = getDatabaseFactorySqflite(sqlite);
+      final client = SembastSqfDb(await factory.openDatabase(path, version: 1));
+      if (independent) client._workerConnection = sqlite.connection;
+      return client;
+    } catch (_) {
+      await sqlite.connection?.close();
+      rethrow;
+    }
+  }
 
-    final databaseFactorySqflite =
-        getDatabaseFactorySqflite(sqflite.databaseFactory);
-    var db = await databaseFactorySqflite.openDatabase(
-      dbPath.toString(),
-      version: 1,
-    );
+  static Future<SembastSqfDb> openForPodcastWorker() =>
+      _open(independent: true);
 
-    final client = SembastSqfDb(db);
+  static Future<SembastSqfDb> create() async {
+    final client = await _open();
     await client._initializeProfiles();
     return client;
   }
@@ -464,7 +478,14 @@ class SembastSqfDb extends IDbClient {
     for (final pending in _pendingHistory.toList()) {
       pending.cancel();
     }
-    await db.close();
+    try {
+      await db.close();
+    } finally {
+      // The Sembast SQLite journal starts this close without awaiting it.
+      // Sqflite serializes repeated closes on the handle, so this waits for
+      // native completion before WorkManager tears down its engine.
+      await _workerConnection?.close();
+    }
   }
 
   @override
@@ -755,6 +776,28 @@ class SembastSqfDb extends IDbClient {
   SettingsValue? getSettings(String name) {
     var v = _settingsFor(name).record(name).getSync(db);
     return v != null ? SettingsValue.fromJson(v) : null;
+  }
+
+  @override
+  Future<void> reloadExternalChanges() => _database.checkForChanges();
+
+  @override
+  Future<T> updateSettingAtomically<T>(
+      String name, (String?, T) Function(String? current) update) async {
+    await reloadExternalChanges();
+    return _writeProfile((owner, txn) async {
+      final record = owner._settingsFor(name).record(name);
+      final previous = (await record.get(txn))?['value'] as String?;
+      final (value, result) = update(previous);
+      if (value != previous) {
+        if (value == null) {
+          await record.delete(txn);
+        } else {
+          await record.put(txn, SettingsValue(name, value).toJson());
+        }
+      }
+      return result;
+    });
   }
 
   @override

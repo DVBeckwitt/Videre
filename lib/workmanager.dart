@@ -17,6 +17,7 @@ import 'package:logging/logging.dart';
 import 'package:workmanager/workmanager.dart';
 
 import 'notifications/notifications.dart';
+import 'podcasts/services/podcast_background_refresh.dart';
 import 'videos/models/user_feed.dart';
 import 'videos/models/video.dart';
 import 'videos/services/watch_history.dart' show hasHistoryAccount;
@@ -50,7 +51,7 @@ Future<void> setupTasks(SettingsCubit settings) async {
 }
 
 Future<void> stopTasks() async {
-  await Workmanager().cancelAll();
+  await Workmanager().cancelByUniqueName(taskName);
 }
 
 @pragma(
@@ -61,6 +62,8 @@ void callbackDispatcher() {
         "Native called background task: $task"); //simpleTask will be emitted here.
     if (task == taskName) {
       await _backgroundCheck();
+    } else if (task == podcastRefreshTaskName) {
+      return runPodcastBackgroundTask();
     }
     return Future.value(true);
   });

@@ -80,6 +80,7 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
           'key': dataSource.key,
           'uri': dataSource.uri,
           'formatHint': dataSource.rawFormalHint,
+          if (dataSource.podcast) 'podcast': true,
           if (dataSource.inlineDashManifest != null)
             'inlineDashManifest': dataSource.inlineDashManifest,
           if (dataSource.initialPosition != null)
@@ -119,6 +120,7 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
         dataSourceDescription = <String, dynamic>{
           'key': dataSource.key,
           'uri': dataSource.uri,
+          if (dataSource.podcast) 'podcast': true,
           if (dataSource.formatHint != null)
             'formatHint': dataSource.rawFormalHint,
           if (dataSource.initialPosition != null)
@@ -457,6 +459,14 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
           return VideoEvent(
             eventType: VideoEventType.pause,
             key: key,
+          );
+        case 'nativePause':
+          return VideoEvent(
+            eventType: VideoEventType.nativePause,
+            key: key,
+            position: map['position'] is int
+                ? Duration(milliseconds: map['position'] as int)
+                : null,
           );
 
         case 'seek':

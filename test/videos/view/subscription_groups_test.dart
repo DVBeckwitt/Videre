@@ -11,8 +11,11 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/podcasts/models/podcast.dart';
+import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/subscription_management/models/subscription.dart';
 import 'package:clipious/subscription_management/models/subscription_group.dart';
@@ -22,6 +25,7 @@ import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/user_feed.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/views/components/video_feed_browse.dart';
 import 'package:clipious/videos/views/tv/screens/video_grid_view.dart';
 import 'package:file/local.dart';
 import 'package:flutter/material.dart';
@@ -88,6 +92,8 @@ class _PinnedSubscriptionFeed extends Service {
 
 class _SubscriptionService extends Service {
   final pages = <int>[];
+  List<Video>? fixtureUploads;
+  bool failUploads = false;
   bool noMatchingUploads = false;
   final subscriptions = [
     Subscription('Shared channel', _sharedId),
@@ -109,6 +115,8 @@ class _SubscriptionService extends Service {
       Future<void> Function(Server)? beforeRequest}) async {
     final requested = page ?? 1;
     pages.add(requested);
+    if (failUploads) throw StateError('Account feed unavailable');
+    if (fixtureUploads case final uploads?) return UserFeed([], uploads);
     return UserFeed([], [
       if (!noMatchingUploads && requested == 2)
         const Video(
@@ -207,6 +215,181 @@ void main() {
     }
     return settings;
   }
+
+  Future<PodcastFeed> saveMixedFeed(WidgetTester tester) async {
+    final feed = PodcastFeed(
+      id: 'a' * 64,
+      title: 'RSS channel',
+      feedUrl: 'https://publisher.example/rss',
+      episodes: [
+        PodcastEpisode(
+          id: 'b' * 64,
+          title: 'RSS video',
+          mediaUrl: 'https://publisher.example/episode.mp4',
+          mimeType: 'video/mp4',
+          publishedAt: DateTime.fromMillisecondsSinceEpoch(200000, isUtc: true),
+        ),
+        PodcastEpisode(
+          id: 'c' * 64,
+          title: 'RSS audio',
+          mediaUrl: 'https://publisher.example/episode.mp3',
+          mimeType: 'audio/mpeg',
+        ),
+      ],
+    );
+    await tester.runAsync(() => database.saveSetting(SettingsValue(
+        podcastLibrarySettingName,
+        jsonEncode({
+          'version': 1,
+          'feeds': [feed.toJson()]
+        }))));
+    return feed;
+  }
+
+  testWidgets(
+      'cached RSS videos interleave with uploads and follow routing and group changes',
+      (tester) async {
+    await saveMixedFeed(tester);
+    fake.fixtureUploads = const [
+      Video(
+          videoId: 'new-upload',
+          title: 'New upload',
+          authorId: _sharedId,
+          published: 300),
+      Video(
+          videoId: 'old-upload',
+          title: 'Old upload',
+          authorId: _sharedId,
+          published: 100),
+    ];
+    await tester.runAsync(() => database.saveSubscriptionGroup(
+        SubscriptionGroup(id: 'news', name: 'News', channelIds: {_sharedId})));
+    final settings = await pumpSubscriptions(tester);
+    final titles = ['New upload', 'RSS video', 'Old upload'];
+    expect(
+        tester
+            .widgetList<Text>(find.byWidgetPredicate(
+                (widget) => widget is Text && titles.contains(widget.data)))
+            .map((widget) => widget.data),
+        titles);
+    expect(find.text('RSS audio'), findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'News'));
+    await tester.pumpAndSettle();
+    expect(find.text('RSS video'), findsNothing);
+    await tester.tap(find.widgetWithText(ChoiceChip, 'Ungrouped'));
+    await tester.pumpAndSettle();
+    expect(find.text('RSS video'), findsOneWidget);
+    expect(find.text('New upload'), findsNothing);
+    await tester.runAsync(() => settings.setRouteRssByMediaType(false));
+    await tester.pumpAndSettle();
+    expect(find.text('RSS video'), findsNothing);
+    await tester.runAsync(() => settings.setRouteRssByMediaType(true));
+    await tester.pumpAndSettle();
+    expect(find.text('RSS video'), findsOneWidget);
+    expect(fake.pages, [1]);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  for (final tvLayout in ['phone', 'TV strip', 'TV grid']) {
+    testWidgets(
+        'RSS video remains available with an unavailable account feed on $tvLayout',
+        (tester) async {
+      final feed = await saveMixedFeed(tester);
+      fake.failUploads = true;
+      final previousTv = app_main.isTv;
+      app_main.isTv = tvLayout != 'phone';
+      addTearDown(() => app_main.isTv = previousTv);
+      await pumpSubscriptions(tester, televisionGrid: tvLayout == 'TV grid');
+      expect(find.text('RSS video'), findsOneWidget);
+      expect(find.text('RSS audio'), findsNothing);
+      await tester.runAsync(() =>
+          PodcastLibraryService.forProfile(db, db.profileId).remove(feed.id));
+      await tester.pumpAndSettle();
+      expect(find.text('RSS video'), findsNothing);
+      expect(fake.pages, [1]);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets(
+      'an RSS archive waits for older YouTube pages and pages independently on failure',
+      (tester) async {
+    final archive = PodcastFeed(
+      id: 'd' * 64,
+      feedUrl: 'https://publisher.example/archive',
+      title: 'Archive',
+      episodes: [
+        for (var i = 0; i < 1000; i++)
+          PodcastEpisode(
+            id: i.toRadixString(16).padLeft(64, '0'),
+            title: 'Episode $i',
+            mimeType: 'video/mp4',
+            mediaUrl: 'https://publisher.example/$i.mp4',
+            publishedAt: DateTime.fromMillisecondsSinceEpoch((1000 - i) * 1000,
+                isUtc: true),
+          ),
+      ],
+    );
+    await tester.runAsync(() => database.saveSetting(SettingsValue(
+        podcastLibrarySettingName,
+        jsonEncode({
+          'version': 1,
+          'feeds': [archive.toJson()]
+        }))));
+    final feed = SubscriptionVideoList();
+    final remote = [
+      const Video(videoId: 'week-one', title: 'First page', published: 1200),
+    ];
+    Future<void> show({bool failed = false}) async {
+      await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+            body: VideoFeedBrowse<Video>(
+          source: feed,
+          items: remote,
+          remoteFailed: failed,
+          match: null,
+          builder: (context, rows, _) => Column(children: [
+            Text('Loaded ${rows.length}'),
+            if (!rows.isEmpty)
+              rows.build(rows.length - 1, (video) => Text(video.title ?? '')),
+            if (rows.showMoreEpisodes != null)
+              TextButton(
+                  onPressed: rows.showMoreEpisodes,
+                  child: const Text('More episodes')),
+          ]),
+        )),
+      ));
+      await tester.pumpAndSettle();
+    }
+
+    await show();
+    expect(find.text('Loaded 1'), findsOneWidget);
+    expect(find.text('First page'), findsOneWidget);
+    expect(find.text('More episodes'), findsNothing);
+
+    // The second remote page reaches only the first 21 RSS episodes.
+    remote.add(
+        const Video(videoId: 'week-two', title: 'Second page', published: 980));
+    await show();
+    expect(find.text('Loaded 23'), findsOneWidget);
+    expect(find.text('Episode 20'), findsOneWidget);
+    expect(find.text('More episodes'), findsNothing);
+
+    remote.clear();
+    await show(failed: true);
+    for (var count = 50; count <= 1000; count += 50) {
+      expect(find.text('Loaded $count'), findsOneWidget);
+      expect(find.text('Episode ${count - 1}'), findsOneWidget);
+      if (count < 1000) {
+        await tester.tap(find.text('More episodes'));
+        await tester.pump();
+      }
+    }
+    expect(find.text('More episodes'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   for (final tv in [false, true]) {
     testWidgets(

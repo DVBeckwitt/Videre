@@ -54,6 +54,7 @@ const tvAppLayoutSettingName = 'tv-app-layout';
 const phoneNavigationSettingName = 'phone-navigation';
 const homeTabsLayoutSettingName = 'home-tabs-layout';
 const musicLayoutSettingName = 'music-layout';
+const routeRssByMediaTypeSettingName = 'route-rss-by-media-type';
 const musicLibraryGridViewSettingName = 'music-library-grid-view';
 const restoredLibrarySettingName = 'restored-library';
 const musicMiniPlayerLayoutSettingName = 'music-mini-player-layout';

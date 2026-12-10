@@ -3,14 +3,19 @@ import 'dart:io';
 
 import 'package:clipious/globals.dart';
 import 'package:clipious/http_overrides.dart';
+import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_video_match.dart';
+import 'package:clipious/network/media_companion.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
+import 'package:clipious/playlists/models/playlist.dart' show invidiousPlaylist;
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -52,23 +57,125 @@ Uri _instanceUri(String value) {
   return uri.replace(path: uri.path.replaceFirst(RegExp(r'/+$'), ''));
 }
 
+class _DiscoveryEvidence {
+  static final _recording = RegExp(r'/api/v1/videos/([^/]+)$');
+  static final _songsChart =
+      '/api/v1/playlists/${musicCharts.first.playlistId}';
+  final _details = <String, ({Video video, bool verified})>{};
+  final _publishers = <String, String>{};
+  final _chartRecordings = <String>{};
+
+  bool _isDiscoverySearch(Uri uri) =>
+      uri.path.endsWith('/api/v1/search') &&
+      uri.queryParameters['q'] == 'official music video' &&
+      uri.queryParameters['type'] == 'video';
+
+  bool observes(Uri uri) =>
+      _isDiscoverySearch(uri) ||
+      uri.path.endsWith(_songsChart) ||
+      _recording.hasMatch(uri.path);
+
+  Video? _video(Map<String, dynamic> row) {
+    try {
+      return Video.fromJson(row);
+    } on TypeError {
+      return null;
+    } on FormatException {
+      return null;
+    }
+  }
+
+  void record(Uri uri, Object? response) {
+    if (_isDiscoverySearch(uri) && response is List) {
+      for (final row in response.whereType<Map<String, dynamic>>()) {
+        if (row['type'] != 'video' || row['authorVerified'] != true) continue;
+        final video = _video(row);
+        final publisher = video?.authorId;
+        if (video != null && publisher != null && hasMusicVideoLabel(video)) {
+          _publishers[video.videoId] = publisher;
+        }
+      }
+    } else if (response is Map<String, dynamic>) {
+      final id = _recording.firstMatch(uri.path)?.group(1);
+      if (id != null && response['videoId'] == id) {
+        final video = _video(response);
+        if (video != null) {
+          _details[id] =
+              (video: video, verified: response['authorVerified'] == true);
+        }
+      } else if (uri.path.endsWith(_songsChart) &&
+          response['playlistId'] == musicCharts.first.playlistId &&
+          response['isListed'] != false &&
+          response['type'] != invidiousPlaylist &&
+          response['videos'] is List) {
+        for (final row
+            in (response['videos'] as List).whereType<Map<String, dynamic>>()) {
+          final video = _video(row);
+          if (video != null &&
+              musicVideoAvailable(video) &&
+              !video.hasRestrictedDownloadVisibility &&
+              video.title?.trim().isNotEmpty == true &&
+              (video.lengthSeconds ?? 0) > 0) {
+            _chartRecordings.add(video.videoId);
+          }
+        }
+      }
+    }
+  }
+
+  bool supports(String id, {required bool chocolateMoo}) {
+    if (chocolateMoo && _chartRecordings.contains(id)) return true;
+    final details = _details[id];
+    if (details == null || !musicVideoAvailable(details.video)) return false;
+    final video = details.video;
+    final genre = video.genre?.trim().toLowerCase() ?? '';
+    if (genre == 'music') return true;
+    return chocolateMoo &&
+        genre.isEmpty &&
+        video.authorId?.isNotEmpty == true &&
+        hasMusicVideoLabel(video) &&
+        (details.verified || _publishers[id] == video.authorId);
+  }
+}
+
 /// Service's redirect wrapper sends each hop through this guard. A server
 /// redirect cannot silently turn this live check into a Google catalog request.
 class _OriginOnlyClient extends http.BaseClient {
   final Uri instance;
   final http.Client _inner;
   int requests = 0;
+  _DiscoveryEvidence? discoveryEvidence;
 
   _OriginOnlyClient(this.instance, this._inner);
 
   @override
-  Future<http.StreamedResponse> send(http.BaseRequest request) {
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
     if (request.url.origin != instance.origin ||
         request.url.userInfo.isNotEmpty) {
       throw StateError('Music request escaped the selected Invidious origin.');
     }
     requests++;
-    return _inner.send(request).timeout(const Duration(seconds: 60));
+    const deadline = Duration(seconds: 60);
+    final response = await _inner.send(request).timeout(deadline);
+    final evidence = discoveryEvidence;
+    if (response.statusCode != 200 ||
+        evidence == null ||
+        !evidence.observes(request.url)) {
+      return response;
+    }
+    final bytes = await response.stream.toBytes().timeout(deadline);
+    try {
+      evidence.record(request.url, jsonDecode(utf8.decode(bytes)));
+    } on FormatException {
+      // Return the original response so the service reports malformed JSON.
+    }
+    return http.StreamedResponse(Stream.value(bytes), response.statusCode,
+        contentLength: response.contentLength,
+        request: response.request,
+        headers: response.headers,
+        isRedirect: response.isRedirect,
+        persistentConnection: response.persistentConnection,
+        reasonPhrase: response.reasonPhrase);
   }
 
   @override
@@ -198,6 +305,83 @@ void main() {
     expect(sent, 1);
   });
 
+  test('discovery evidence distinguishes verified music from lookalike rows',
+      () {
+    const id = 'abcdefghijk';
+    final recording = Uri.parse('https://invidious.example/api/v1/videos/$id');
+    final search = Uri.parse(
+        'https://invidious.example/api/v1/search?q=official+music+video&type=video');
+    final musicVideo = <String, Object?>{
+      'type': 'video',
+      'videoId': id,
+      'title': 'An Artist - New song (Official Music Video)',
+      'authorId': 'publisher',
+      'authorVerified': true,
+    };
+    final evidence = _DiscoveryEvidence();
+    bool supported() => evidence.supports(id, chocolateMoo: true);
+    evidence.record(recording, {...musicVideo, 'videoId': 'another0001'});
+    expect(supported(), isFalse);
+    evidence.record(recording, musicVideo);
+    expect(supported(), isTrue);
+    expect(evidence.supports(id, chocolateMoo: false), isFalse);
+    evidence.record(recording, {...musicVideo, 'authorVerified': false});
+    expect(supported(), isFalse);
+    evidence.record(search, [
+      {...musicVideo, 'authorId': 'different-publisher'},
+    ]);
+    expect(supported(), isFalse);
+    evidence.record(search, [musicVideo]);
+    expect(supported(), isTrue);
+    for (final invalid in [
+      {'genre': 'Sports'},
+      {'title': 'Fan edit (Official Music Video)'},
+      {'title': '[Private video]'},
+      {'liveNow': true},
+      {'isUpcoming': true},
+    ]) {
+      evidence.record(recording, {...musicVideo, ...invalid});
+      expect(supported(), isFalse, reason: invalid.toString());
+    }
+    evidence.record(recording, {...musicVideo, 'genre': '  MuSiC  '});
+    expect(evidence.supports(id, chocolateMoo: false), isTrue);
+  });
+
+  test('discovery chart evidence requires the expected public songs chart', () {
+    const id = 'abcdefghijk';
+    final chartId = musicCharts.first.playlistId;
+    final chart =
+        Uri.parse('https://invidious.example/api/v1/playlists/$chartId');
+    final playlist = <String, Object?>{
+      'playlistId': chartId,
+      'videos': [
+        {'videoId': id, 'title': 'Song', 'lengthSeconds': 120}
+      ],
+    };
+    final evidence = _DiscoveryEvidence();
+    for (final invalid in [
+      {'playlistId': 'another-chart'},
+      {'isListed': false},
+      {'type': invidiousPlaylist},
+      {
+        'videos': [
+          {
+            'videoId': id,
+            'title': 'Hidden',
+            'lengthSeconds': 120,
+            'isListed': false
+          }
+        ],
+      }
+    ]) {
+      evidence.record(chart, {...playlist, ...invalid});
+      expect(evidence.supports(id, chocolateMoo: true), isFalse);
+    }
+    evidence.record(chart, playlist);
+    expect(evidence.supports(id, chocolateMoo: true), isTrue);
+    expect(evidence.supports(id, chocolateMoo: false), isFalse);
+  });
+
   for (final useMediaProxy in [false, true]) {
     group('Invidious music with legacy proxy preference=$useMediaProxy', () {
       setUp(() async {
@@ -217,21 +401,25 @@ void main() {
         expect(transport!.requests, before);
       }, skip: !enabled, timeout: const Timeout(Duration(minutes: 2)));
 
-      test('discovery returns songs verified by full instance metadata',
+      test('discovery returns songs with evidence from the selected instance',
           () async {
+        final evidence = _DiscoveryEvidence();
+        transport!.discoveryEvidence = evidence;
+        addTearDown(() => transport!.discoveryEvidence = null);
         final songs = await catalog.getDiscoverySongs();
         expect(songs, isNotEmpty);
         expect(songs.length, lessThanOrEqualTo(6));
         expect(
             songs.map((song) => song.videoId).toSet(), hasLength(songs.length));
+        final chocolateMoo =
+            isChocolateMooInstance(await db.getCurrentlySelectedServer());
         for (final song in songs) {
           expect(song.playbackVideo, isNull);
-          final video = await service.getVideo(song.videoId,
-              serverOverride: await db.getCurrentlySelectedServer());
-          expect(video.videoId, song.videoId);
-          expect(video.genre?.trim().toLowerCase(), 'music');
-          expect(video.liveNow, isNot(true));
-          expect(video.isUpcoming, isNot(true));
+          expect(evidence.supports(song.videoId, chocolateMoo: chocolateMoo),
+              isTrue,
+              reason: '${song.videoId} lacked matching Music category, '
+                  'verified music-video publisher, or public Global Songs '
+                  'chart evidence.');
         }
       }, skip: !enabled, timeout: const Timeout(Duration(minutes: 3)));
 

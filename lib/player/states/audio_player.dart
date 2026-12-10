@@ -71,6 +71,11 @@ bool _remoteAudioSource(AudioSource? source) =>
         source.playbackCache?['download'] == null &&
             source.playbackCache?['cachedMusic'] == null);
 
+typedef _AudioFormatRoute = ({Uri uri, bool allowsCompanions});
+
+_AudioFormatRoute _audioFormatRoute(UriAudioSource source) =>
+    (uri: source.uri, allowsCompanions: source.mediaCompanions != null);
+
 bool _transientAudioOpenFailure(Object error) =>
     error is PlayerException &&
     error.backendRetryable &&
@@ -168,7 +173,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   int? _manualRetryGeneration;
   bool _sourceAdmitted = false;
   ({BackendPlayback route, Duration? startAt})? _crossProfileSource;
-  Set<Uri> _remainingFormats = {};
+  Set<_AudioFormatRoute> _remainingFormats = {};
   BackendPlayback? _remainingFormatRoute;
   bool _downloadReuseFailed = false;
   bool _usingDownloadedSource = false;
@@ -1687,14 +1692,15 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         captureCurrentPosition &&
             _sourceAdmitted &&
             current.processingState != ProcessingState.completed;
-    // A rendition can disappear or fail to decode after native ready. Re-admit
-    // only still-untried renditions before considering a different upload.
-    Set<Uri>? remainingAfterError = firstError is PlayerException &&
-            (firstError.mediaOriginBlocked ||
-                firstError.uploadUnavailable ||
-                firstError.renditionUnplayable)
-        ? _remainingFormats
-        : null;
+    // A prepared Music source and its companion-enabled fallback can share
+    // a URI. Re-admit only the source variants that have not been tried.
+    Set<_AudioFormatRoute>? remainingAfterError =
+        firstError is PlayerException &&
+                (firstError.mediaOriginBlocked ||
+                    firstError.uploadUnavailable ||
+                    firstError.renditionUnplayable)
+            ? _remainingFormats
+            : null;
     final queueId = player.state.currentQueueId;
     final database = db;
     Video? instanceFallback;
@@ -1934,7 +1940,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   ? admitted
                   : admitted
                       .whereType<UriAudioSource>()
-                      .where((source) => remaining.contains(source.uri))
+                      .where((source) =>
+                          remaining.contains(_audioFormatRoute(source)))
                       .toList();
           MusicAudioQuality? effective;
           String? watchTrackId;
@@ -2065,7 +2072,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               _remainingFormats = sources
                   .skip(index + 1)
                   .whereType<UriAudioSource>()
-                  .map((source) => source.uri)
+                  .map(_audioFormatRoute)
                   .toSet();
               _remainingFormatRoute = playbackRoute;
               break;

@@ -1,7 +1,10 @@
 import 'dart:convert';
 
+import 'package:flutter/foundation.dart';
+
 import '../../settings/models/db/settings.dart';
 import '../../utils/interfaces/db.dart';
+import '../../videos/models/db/progress.dart' show watchedProgressThreshold;
 
 const podcastProgressSettingName = 'podcast-progress-v1';
 const podcastProgressMaximumEntries = 2000;
@@ -19,6 +22,12 @@ class PodcastProgress {
     required this.duration,
     required this.completed,
   });
+
+  bool get _watched =>
+      completed ||
+      (duration.inMilliseconds > 0 &&
+          position.inMilliseconds / duration.inMilliseconds >=
+              watchedProgressThreshold);
 
   Map<String, Object> _toJson() => {
         'positionMs': completed ? 0 : position.inMilliseconds,
@@ -47,8 +56,23 @@ class PodcastProgress {
   }
 }
 
-class _ProgressWrites {
+class _ProgressWrites extends ChangeNotifier {
   Future<void> pending = Future.value();
+  String? watchedSource;
+  Set<String> watched = const {};
+
+  void updateWatched(String? stored, Map<String, PodcastProgress> entries,
+      {bool afterWrite = false}) {
+    if (afterWrite && !hasListeners) return;
+    watchedSource = stored;
+    final next = {
+      for (final entry in entries.entries)
+        if (entry.value._watched) entry.key
+    };
+    if (setEquals(watched, next)) return;
+    watched = Set.unmodifiable(next);
+    if (afterWrite) notifyListeners();
+  }
 }
 
 /// Local listening positions captured against one fixed profile. Share the
@@ -63,12 +87,23 @@ class PodcastProgressStore {
         _writes = (_owners[database] ??= {})
             .putIfAbsent(profileId, _ProgressWrites.new);
 
+  Listenable get watchedChanges => _writes;
+
+  Set<String> get watchedEpisodeIds {
+    final stored = _database.getSettings(podcastProgressSettingName)?.value;
+    if (_writes.watchedSource != stored) {
+      _writes.updateWatched(stored, _decode(stored));
+    }
+    return _writes.watched;
+  }
+
   Future<PodcastProgress?> read(String episodeId) async {
     if (!_validId(episodeId)) return null;
     // A replacement controller must see the stop checkpoint queued by its
     // predecessor, including when the underlying database write is delayed.
     await _writes.pending.catchError((Object _) {});
-    return _read()[episodeId];
+    return _decode(
+        _database.getSettings(podcastProgressSettingName)?.value)[episodeId];
   }
 
   Future<void> save(String episodeId, PodcastProgress progress) {
@@ -81,7 +116,8 @@ class PodcastProgressStore {
     }
     return _writes.pending =
         _writes.pending.catchError((Object _) {}).then((_) async {
-      final entries = _read();
+      final entries =
+          _decode(_database.getSettings(podcastProgressSettingName)?.value);
       entries.remove(episodeId);
       entries[episodeId] = progress;
       while (entries.length > podcastProgressMaximumEntries) {
@@ -95,11 +131,11 @@ class PodcastProgressStore {
       });
       await _database
           .saveSetting(SettingsValue(podcastProgressSettingName, value));
+      _writes.updateWatched(value, entries, afterWrite: true);
     });
   }
 
-  Map<String, PodcastProgress> _read() {
-    final stored = _database.getSettings(podcastProgressSettingName)?.value;
+  static Map<String, PodcastProgress> _decode(String? stored) {
     if (stored == null ||
         stored.length > podcastProgressMaximumBytes ||
         utf8.encode(stored).length > podcastProgressMaximumBytes) {

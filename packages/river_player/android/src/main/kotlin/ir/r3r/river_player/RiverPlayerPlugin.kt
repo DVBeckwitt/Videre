@@ -355,7 +355,8 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
                 (dataSource["retryDashTrackFromLoadId"] as? Number)?.toLong(),
                 dataSource["playbackCache"] as? Map<*, *>,
                 dataSource["mediaCompanions"] as? Map<*, *>,
-                liveStream = dataSource["liveStream"] == true
+                liveStream = dataSource["liveStream"] == true,
+                podcast = dataSource["podcast"] == true
             )
         }
     }

@@ -33,6 +33,7 @@ import 'package:clipious/notifications/notifications.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/podcasts/services/podcast_downloads.dart';
+import 'package:clipious/podcasts/services/podcast_background_refresh.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils.dart';
@@ -109,7 +110,10 @@ Future<void> main() async {
   // session to play while there is no Activity to build the provider tree.
   final app = AppCubit(
       AppState(0, selectedServer, db.getHomeLayout(), profileId: db.profileId),
-      onResume: () => unawaited(communityFilters.refreshIfStale()));
+      onResume: () {
+    unawaited(communityFilters.refreshIfStale());
+    unawaited(reloadPodcastSubscriptions());
+  });
   final settings = SettingsCubit(SettingsState.init(), app);
   AppLocalizations notificationLocale() =>
       lookupAppLocalizations(parseSavedLocale(settings.state.locale) ??
@@ -157,6 +161,7 @@ Future<void> main() async {
 
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(configureBackgroundService(settings));
+    unawaited(startPodcastBackgroundRefresh());
     if (!hasActivity && hasServer) {
       unawaited(service.validateCurrentSessionSafely());
     }

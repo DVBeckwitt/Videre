@@ -126,8 +126,13 @@ class _RecordingPlayer extends TestPlayerCubit {
   int requestedSwitches = 0;
   final recoveryProgress = <Duration>[];
   final backendProgress = <Duration>[];
+  Uri? preparedOpening;
 
   _RecordingPlayer(super.initialState, super.settings);
+
+  @override
+  Uri? preparedMusicOpening(Video? video) =>
+      preparedOpening ?? super.preparedMusicOpening(video);
 
   @override
   bool get playbackInterrupted => interrupted || super.playbackInterrupted;
@@ -2947,6 +2952,70 @@ void main() {
       expect(failure.reason, PlaybackFailureReason.separateMediaHost);
       expect(failure.instance?.url, preferred.url);
       expect(failure.stage, RecordingFailureStage.audio);
+      expect(player.refreshCalls, 0);
+      expect(retryService.retryCalls, 0);
+    });
+  }
+
+  for (final rewound in [false, true]) {
+    test(
+        'late Music origin block skips the failed same-URL prepared source, rewound=$rewound',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      const origin = 'https://eu.yt.chocolatemoo53.com';
+      const companion = 'https://eu.yt-comp1.chocolatemoo53.com';
+      const media = '$origin/videoplayback';
+      const account = Server(url: origin);
+      const proxy = MethodChannel('videre/proxy');
+      messenger.setMockMethodCallHandler(proxy, (_) async => null);
+      addTearDown(() => messenger.setMockMethodCallHandler(proxy, null));
+      await db.upsertServer(account);
+      await db.setMediaCompanionOrigin(account, companion, enabled: true);
+      await db.useServer(account);
+      final selected = await db.getCurrentlySelectedServer();
+      final video = _video('song', selected).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+        adaptiveFormats: [_adaptive(media)],
+        formatStreams: [],
+      );
+      player.preparedOpening = Uri.parse(media);
+      final native = _NativeAudio();
+      final audio = create(native, video: video);
+      await audio.playVideo(false, startAt: Duration.zero);
+      final prepared = native.sources.single as UriAudioSource;
+      expect(prepared.uri, player.preparedOpening);
+      expect(prepared.mediaCompanions, isNull);
+
+      const beforeSeek = Duration(seconds: 37);
+      if (rewound) {
+        native.nativePosition = beforeSeek;
+        audio.seek(Duration.zero);
+        expect(native.seeks, [Duration.zero]);
+        expect(native.nativePosition, Duration.zero);
+      }
+      final position = Duration(seconds: rewound ? 1 : 10);
+      // A late decoder event can still expose the position before the seek.
+      native.nativePosition =
+          rewound ? beforeSeek : const Duration(seconds: 11);
+      native.progressSamples.add(_progress(12, position.inSeconds));
+      final blocked =
+          PlayerException(0, 'Source error', 0, mediaOriginBlocked: true);
+      audio.onPlaybackError(blocked);
+      await _flush();
+
+      expect(native.sources, hasLength(2));
+      final fallback = native.sources.last as UriAudioSource;
+      expect(fallback.uri, prepared.uri);
+      expect(fallback.mediaCompanions?['origins'], [companion]);
+      expect(native.sourcePositions, [Duration.zero, position]);
+      expect(audio.state.error, isNull);
+      expect(native.playing, isTrue);
+
+      audio.onPlaybackError(blocked);
+      await _flush();
+      expect(native.sources, hasLength(2));
+      expect(player.events.last.value, isA<RecordingPlaybackFailure>());
       expect(player.refreshCalls, 0);
       expect(retryService.retryCalls, 0);
     });

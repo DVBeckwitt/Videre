@@ -7,7 +7,8 @@ import 'package:flutter_test/flutter_test.dart';
 
 String _feed(String items) => '''<?xml version="1.0" encoding="UTF-8"?>
 <rss version="2.0" xmlns:itunes="http://www.itunes.com/dtds/podcast-1.0.dtd"
- xmlns:details="http://purl.org/rss/1.0/modules/content/" xmlns:other="urn:other">
+ xmlns:details="http://purl.org/rss/1.0/modules/content/" xmlns:other="urn:other"
+ xmlns:mr="http://search.yahoo.com/mrss/" xmlns:pod="https://podcastindex.org/namespace/1.0">
 <channel><title>Local podcast</title><description>Publisher &amp; friends</description>
 <itunes:author>Host</itunes:author>$items</channel></rss>''';
 
@@ -111,12 +112,91 @@ void main() {
     expect(first.episodes.single.id, isNot(different.episodes.single.id));
   });
 
+  test('prefixed enclosures keep the previously supported audio identity', () {
+    final original = parse(_feed(_episode(guid: ''))).episodes.single;
+    final prefixed = _episode(guid: '').replaceFirst(
+        '<enclosure ', '<rss:enclosure xmlns:rss="urn:publisher:rss" ');
+    final audio = parse(_feed(prefixed)).episodes;
+    final mixed = parse(_feed(prefixed.replaceFirst('</item>',
+            '<enclosure url="/video.mp4" type="video/mp4"/></item>')))
+        .episodes
+        .single;
+    expect(audio, hasLength(1));
+    expect(audio.single.mediaUrl, original.mediaUrl);
+    expect(audio.single.id, original.id);
+    expect(mixed.isVideo, isTrue);
+    expect(mixed.id, original.id);
+  });
+
   test('duplicate GUIDs keep first source occurrence', () {
     final feed = parse(_feed(_episode() +
         _episode(title: 'Duplicate') +
         _episode(guid: 'second', title: 'Second')));
     expect(
         feed.episodes.map((entry) => entry.title), ['Episode one', 'Second']);
+  });
+
+  test('mixed enclosures route once to video and keep the old audio identity',
+      () {
+    final legacy = parse(_feed(_episode(guid: ''))).episodes.single;
+    final mixed = parse(_feed(_episode(
+            guid: '',
+            extra:
+                '<enclosure type="video/MP4; codecs=avc1" url="movie.mp4" length="700"/>'
+                '<enclosure type="video/webm" url="other.webm"/>')))
+        .episodes
+        .single;
+    expect(legacy.isVideo, isFalse);
+    expect(mixed.isVideo, isTrue);
+    expect(mixed.id, legacy.id);
+    expect(mixed.mediaUrl, 'https://publisher.example/movie.mp4');
+    expect(mixed.mimeType, 'video/mp4');
+    expect(mixed.lengthBytes, 700);
+    expect(PodcastEpisode.tryParse(mixed.toJson())?.isVideo, isTrue);
+  });
+
+  test('explicit media types win; generic types use recognizable extensions',
+      () {
+    final episodes = parse(_feed(
+            _episode(guid: 'mp4-audio', type: 'audio/mp4', url: '/song.mp4') +
+                _episode(
+                    guid: 'mp4-video',
+                    type: 'application/octet-stream',
+                    url: '/video.MP4?file=one.mp3') +
+                _episode(guid: 'audio-only', type: '', url: '/ep.m4a') +
+                _episode(guid: 'unknown', type: '', url: '/ep?id=movie.mp4') +
+                _episode(guid: 'html', type: 'text/html', url: '/ep.mp4')))
+        .episodes;
+    expect(episodes.map((e) => e.mimeType),
+        ['audio/mp4', 'video/mp4', 'audio/mp4']);
+  });
+
+  test('Media RSS full episodes and podcast alternate sources honor URL policy',
+      () {
+    final episodes = parse(_feed(_episode(
+                guid: 'group',
+                extra:
+                    '<mr:group><mr:content medium="video" url="http://youtube.com/movie.mp4"/>'
+                    '<mr:content medium="video" url="teaser.mp4" expression="sample"/>'
+                    '<mr:content medium="video" fileSize="300" url="/clip?id=1"/></mr:group>') +
+            _episode(
+                guid: 'alternate',
+                extra:
+                    '<pod:alternateEnclosure type="video/mp4" rel="commentary"><pod:source uri="/bonus.mp4"/></pod:alternateEnclosure>'
+                    '<pod:alternateEnclosure type="video/mp4" length="500">'
+                    '<pod:source uri="/other.torrent" contentType="application/x-bittorrent"/>'
+                    '<pod:source uri="file:///movie.mp4"/><pod:source uri="/full.mp4"/></pod:alternateEnclosure>') +
+            _episode(
+                guid: 'audio',
+                extra: '<other:content type="video/mp4" url="/wrong.mp4"/>'
+                    '<mr:content medium="image" url="/art.mp4"/>'
+                    '<enclosure type="video/mp4" url="https://youtu.be/blocked"/>')))
+        .episodes;
+    expect(episodes.map((e) => e.isVideo), [true, true, false]);
+    expect(episodes.map((e) => e.lengthBytes), [300, 500, 12345]);
+    expect(episodes[0].mediaUrl, endsWith('/clip?id=1'));
+    expect(episodes[1].mediaUrl, endsWith('/full.mp4'));
+    expect(PodcastEpisode.tryParse(episodes[0].toJson())?.isVideo, isTrue);
   });
 
   test('redirect base resolves relative audio while source owns feed identity',
@@ -129,10 +209,9 @@ void main() {
     expect(feed.id, parse(_feed(_episode())).id);
   });
 
-  test(
-      'video, invalid and blocked enclosures are skipped without losing good audio',
+  test('invalid and blocked enclosures are skipped without losing good audio',
       () {
-    final feed = parse(_feed(_episode(guid: 'video', type: 'video/mp4') +
+    final feed = parse(_feed(_episode(guid: 'image', type: 'image/png') +
         _episode(guid: 'youtube', url: 'https://youtube.com/audio.mp3') +
         _episode(guid: 'google', url: 'https://storage.googleapis.com/a.mp3') +
         _episode(

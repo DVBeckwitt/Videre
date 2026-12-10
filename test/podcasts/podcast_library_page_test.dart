@@ -65,6 +65,13 @@ class _Downloads extends ChangeNotifier implements PodcastDownloads {
   Future<String?> Function(String)? resolvePath;
   int started = 0;
   @override
+  bool hasEpisode(PodcastEpisode episode) => entries.any((entry) =>
+      entry.episode.id == episode.id &&
+      entry.episode.isVideo == episode.isVideo);
+  @override
+  Future<String?> localEpisodePath(PodcastEpisode episode) =>
+      localPath(episode.id);
+  @override
   Future<String?> localPath(String episodeId) async =>
       resolvePath == null ? path : await resolvePath!(episodeId);
   @override
@@ -107,6 +114,19 @@ class _Podcasts extends ChangeNotifier implements PodcastPlayer {
 class _Player extends Cubit<PlayerState> implements PlayerCubit {
   @override
   final _Podcasts podcasts = _Podcasts();
+  final videoHandoff = Completer<void>();
+  VoidCallback? closeVideo;
+  @override
+  Future<void> prepareForPodcastVideo(VoidCallback close) {
+    closeVideo = close;
+    return videoHandoff.future;
+  }
+
+  @override
+  void releasePodcastVideo(VoidCallback close) {
+    if (closeVideo == close) closeVideo = null;
+  }
+
   _Player() : super(PlayerState.init(null));
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
@@ -183,6 +203,52 @@ void main() {
     await submit(tester);
     expect(library.feeds, hasLength(1));
     expect(feeds.calls, hasLength(1));
+  });
+
+  testWidgets('feed settings show and change the automatic update interval',
+      (tester) async {
+    await show(tester);
+    await addDialog(tester);
+    await submit(tester);
+    final setting = find.text('Automatic updates');
+    expect(find.text('Every hour'), findsOneWidget);
+
+    Focus.of(tester.element(setting)).requestFocus();
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(SimpleDialog);
+    Finder choice(String value) =>
+        find.descendant(of: dialog, matching: find.text(value));
+    for (final label in [
+      'Manual',
+      'Every 15 minutes',
+      'Every 30 minutes',
+      'Every hour',
+      'Every 3 hours',
+      'Every 6 hours',
+      'Every 12 hours',
+      'Every 24 hours',
+    ]) {
+      expect(choice(label), findsOneWidget);
+    }
+    expect(
+        Focus.of(tester.element(choice('Every hour'))).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text('Every 30 minutes'), findsOneWidget);
+    expect(library.feeds.single.refreshIntervalMinutes, 30);
+
+    await tester.tap(setting);
+    await tester.pumpAndSettle();
+    await tester.tap(choice('Manual'));
+    await tester.pumpAndSettle();
+    expect(find.text('Manual'), findsOneWidget);
+    expect(library.feeds.single.refreshIntervalMinutes, 0);
+    expect(feeds.calls, [_feed.feedUrl]);
   });
 
   testWidgets('cancel during fetch leaves the local library unchanged',
@@ -290,6 +356,42 @@ void main() {
     expect(find.text('Local episode'), findsOneWidget);
     expect(find.textContaining('Could not refresh this feed'), findsOneWidget);
     expect(library.feeds, hasLength(1));
+  });
+
+  testWidgets('switching profile cancels a pending publisher video route',
+      (tester) async {
+    const title = 'Publisher video';
+    feeds.result = () async => PodcastFeed(
+            id: _feed.id,
+            feedUrl: _feed.feedUrl,
+            title: _feed.title,
+            episodes: [
+              PodcastEpisode(
+                  id: _episode.id,
+                  title: title,
+                  mediaUrl: 'https://publisher.example/episode.mp4',
+                  mimeType: 'video/mp4')
+            ]);
+    await tester.runAsync(() => library.subscribe(_feed.feedUrl));
+    await show(tester);
+    await tester.tap(find.text(_feed.title));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(title));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.descendant(of: find.byType(AppBar), matching: find.text(title)),
+        findsOneWidget);
+    expect(player.closeVideo, isNotNull);
+    expect(player.podcasts.calls, isEmpty);
+    app.changeSession();
+    await tester.pump();
+    await tester.pumpAndSettle();
+    expect(player.closeVideo, isNull);
+    player.videoHandoff.complete();
+    await tester.pumpAndSettle();
+    expect(find.descendant(of: find.byType(AppBar), matching: find.text(title)),
+        findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -449,7 +551,8 @@ void main() {
     await tester.tap(find.text('Local episode'));
     await tester.pumpAndSettle();
     expect(player.podcasts.calls, isEmpty);
-    expect(find.textContaining('downloaded audio is missing'), findsOneWidget);
+    expect(
+        find.textContaining('downloaded episode is missing'), findsOneWidget);
   });
 
   testWidgets('episode download action and removal update the offline view',

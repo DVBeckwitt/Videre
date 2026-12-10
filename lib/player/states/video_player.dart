@@ -108,7 +108,8 @@ PlaybackCacheCompanionPolicy _watchCompanionCachePolicy(
         : PlaybackCacheCompanionPolicy.scoped;
 
 String? _buildWatchDashManifest(Video video, Server server, Uri manifestUri,
-        {bool allowCompanionTracks = false}) =>
+        {bool allowCompanionTracks = false,
+        VoidCallback? onBlockedMediaOrigin}) =>
     buildAdaptiveDashManifest(
       formats: video.adaptiveFormats ?? const [],
       duration: Duration(seconds: video.lengthSeconds ?? 0),
@@ -120,7 +121,8 @@ String? _buildWatchDashManifest(Video video, Server server, Uri manifestUri,
         if (allowCompanionTracks && allowsMediaCompanion(server, track)) {
           return url;
         }
-        final target = validatedMediaUrl(proxyMediaUrl(url, server), server);
+        final target = proxiedPlaybackMediaUrl(url, server,
+            onBlockedMediaOrigin: onBlockedMediaOrigin);
         return target != null && sameMediaOrigin(Uri.parse(target), manifestUri)
             ? target
             : null;
@@ -136,6 +138,7 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   String? preferredAudioTrack,
   String? lastSubtitle,
   void Function()? onBlockedMediaOrigin,
+  VoidCallback? onBlockedIndexedMediaOrigin,
   bool Function()? crossProfileIsCurrent,
 }) {
   final sources = <BetterPlayerDataSource>[];
@@ -203,68 +206,41 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
           adaptive: adaptive, onBlockedMediaOrigin: onBlockedMediaOrigin);
   final dash = admit(video.dashUrl, adaptive: true);
   final hls = admit(video.hlsUrl, adaptive: true);
-  String? buildSelectedCompanionManifest() {
-    if (dash == null ||
-        kIsWeb ||
-        defaultTargetPlatform != TargetPlatform.android ||
-        route?.server != server ||
-        selectedChocolateMooCompanion(server) == null ||
-        video.liveNow == true ||
-        video.isUpcoming == true ||
-        preferredAudioTrack != null ||
-        validatedMediaUrl(dash, server) == null) {
-      return null;
-    }
-    final manifestUri = Uri.parse(dash);
-    if (manifestUri.path != '/api/manifest/dash/id/${video.videoId}') {
-      return null;
-    }
-    final audioTracks = video.adaptiveFormats
-        ?.where((format) => format.type.toLowerCase().startsWith('audio/'))
-        .map((format) => watchAudioTrackId(format.audioTrack))
-        .toSet();
-    // Generated manifests omit audio language labels. Keep the instance
-    // manifest for videos where those labels distinguish the audio tracks.
-    if ((audioTracks?.length ?? 0) > 1) return null;
-    return _buildWatchDashManifest(video, server, manifestUri,
-        allowCompanionTracks: mediaCompanions != null);
-  }
-
-  late final selectedCompanionManifest = buildSelectedCompanionManifest();
-  // Prefer DASH over HLS for ordinary public on-demand playback. Explicit
-  // companion attempts retain HLS priority when the exact tracks are missing.
-  final preferDashBeforeHls = preferDash &&
-      dash != null &&
+  final manifestUri = dash == null ? null : Uri.parse(dash);
+  // The indexed manifest currently represents one audio track. Preserve
+  // instance-provided audio labels when the metadata lists several languages.
+  final audioTrackIds = video.adaptiveFormats
+          ?.where((format) => format.type.toLowerCase().startsWith('audio/'))
+          .map((format) => watchAudioTrackId(format.audioTrack))
+          .toSet() ??
+      const <String?>{};
+  final singleAudioTrack = audioTrackIds.length <= 1;
+  final canUseChocolateMooIndexes = manifestUri != null &&
       !kIsWeb &&
       defaultTargetPlatform == TargetPlatform.android &&
-      video.canRoutePublicly &&
+      isChocolateMooInstance(server) &&
       video.liveNow != true &&
       video.isUpcoming != true &&
-      preferredAudioTrack == null &&
-      !server.gatewayEnabled &&
-      !NerdVpnAccess.supports(server) &&
-      !TorBrowser.isOnionAddress(Uri.parse(server.url)) &&
-      crossProfileIsCurrent == null &&
-      (route?.refreshesCompanionMedia != true ||
-          selectedCompanionManifest != null);
-  if (hls != null && !preferDashBeforeHls) {
-    add(hls, BetterPlayerVideoFormat.hls);
-  }
-
-  void addDash() {
-    if (dash == null) return;
-    final index = sources.length;
-    add(dash, BetterPlayerVideoFormat.dash);
-    if (sources.length == index || sources.length >= _maxPlaybackSources) {
-      return;
-    }
-    final inline = selectedCompanionManifest;
-    if (inline == null) return;
-    final remote = sources[index];
-    // The generic MPD can use a different companion even with the saved
-    // preference cookie. Only the metadata tracks carry the exact choice.
-    sources.insert(index,
-        remote.copyWith(inlineDashManifest: inline, useAsmsAudioTracks: false));
+      singleAudioTrack &&
+      validatedMediaUrl(dash, server) != null &&
+      manifestUri.path == '/api/manifest/dash/id/${video.videoId}';
+  final avoidPublishedChocolateMooDash =
+      canUseChocolateMooIndexes && video.canRoutePublicly;
+  var indexedOriginBlocked = false;
+  final indexedManifest = canUseChocolateMooIndexes &&
+          (preferredAudioTrack == null ||
+              audioTrackIds.contains(preferredAudioTrack)) &&
+          route?.server == server &&
+          (avoidPublishedChocolateMooDash ||
+              selectedChocolateMooCompanion(server) != null)
+      ? _buildWatchDashManifest(video, server, manifestUri,
+          allowCompanionTracks: mediaCompanions != null,
+          onBlockedMediaOrigin: () => indexedOriginBlocked = true)
+      : null;
+  if (avoidPublishedChocolateMooDash &&
+      indexedManifest == null &&
+      indexedOriginBlocked) {
+    onBlockedIndexedMediaOrigin?.call();
   }
 
   final ordinaryStreams = <({String resolution, String url, bool isVideo})>[];
@@ -302,6 +278,43 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
     }
   }
   final streams = [...matchingStreams, ...ordinaryStreams];
+  // ChocolateMoo's published VOD slots can return overlapping segments.
+  // Without usable indexes, try a combined stream, HLS or an admitted backup.
+  final preferDashBeforeHls = preferDash &&
+      dash != null &&
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      video.canRoutePublicly &&
+      video.liveNow != true &&
+      video.isUpcoming != true &&
+      (preferredAudioTrack == null || indexedManifest != null) &&
+      !server.gatewayEnabled &&
+      !NerdVpnAccess.supports(server) &&
+      !TorBrowser.isOnionAddress(Uri.parse(server.url)) &&
+      crossProfileIsCurrent == null &&
+      (indexedManifest != null ||
+          (!avoidPublishedChocolateMooDash &&
+              route?.refreshesCompanionMedia != true));
+  if (hls != null && !preferDashBeforeHls) {
+    add(hls, BetterPlayerVideoFormat.hls);
+  }
+
+  void addDash() {
+    if (dash == null ||
+        (indexedManifest == null && avoidPublishedChocolateMooDash)) {
+      return;
+    }
+    final index = sources.length;
+    add(dash, BetterPlayerVideoFormat.dash);
+    if (sources.length == index || indexedManifest == null) return;
+    final indexed = sources[index].copyWith(
+        inlineDashManifest: indexedManifest, useAsmsAudioTracks: false);
+    if (avoidPublishedChocolateMooDash) {
+      sources[index] = indexed;
+    } else if (sources.length < _maxPlaybackSources) {
+      sources.insert(index, indexed);
+    }
+  }
 
   // NerdVPN's signed DASH route adds a watch request and separate audio/video
   // buffering. Try one suitable combined stream, then keep DASH next in line.
@@ -441,6 +454,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   bool _instanceFallbackDisqualified = false;
   bool _decoderOutcomeRecorded = false;
   bool _sourceMediaOriginBlocked = false;
+  bool _indexedMediaOriginBlocked = false;
   bool _backendRecoveryPending = false;
   bool _recoveringInitializedPlayback = false;
   bool _playbackOffline = false;
@@ -827,6 +841,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       _sourceFailurePending = false;
       _sourceBackendRetryable = false;
       _sourceMediaOriginBlocked = false;
+      _indexedMediaOriginBlocked = false;
       // Loading a source resets river_player's Dart value to 1 without resetting
       // the native rate. Apply our rate for every source, including resolution
       // changes, while keeping it unchanged for the current video.
@@ -1155,6 +1170,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           ? await _recoverPlayback(generation, sourceIndex)
           : await _recoverBackend(generation, sourceIndex);
       if (!recovered && _isCurrentAttempt(generation, sourceIndex)) {
+        _sourceMediaOriginBlocked |= _indexedMediaOriginBlocked;
         _emitTerminalPlaybackError();
       }
       return;
@@ -1479,7 +1495,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
     final format = source.inlineDashManifest == null
         ? source.videoFormat.toString()
-        : 'DASH supplied in memory';
+        : source.useAsmsAudioTracks == false
+            ? 'DASH from metadata byte indexes'
+            : 'DASH supplied in memory';
     log.info('Playing $format source from ${Uri.parse(source.url).host}');
     final startPosition = _pendingSeek ?? _playbackStartAt;
     final startSeekRevision = _seekRevision;
@@ -1810,6 +1828,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _sourceBackendRetryable = false;
     _sourceInstanceRetryable = false;
     _sourceMediaOriginBlocked = false;
+    _indexedMediaOriginBlocked = false;
     _sourceFailurePending = false;
     _failedSubtitle = null;
     var newState = state.copyWith(
@@ -1954,6 +1973,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           preferredQuality: _videoQuality,
           preferredAudioTrack: preferredAudioTrack,
           onBlockedMediaOrigin: () => blockedMediaOrigin = true,
+          onBlockedIndexedMediaOrigin: () => _indexedMediaOriginBlocked = true,
           crossProfileIsCurrent: _isCrossProfileFallback(connection)
               ? () =>
                   !isClosed &&
@@ -2048,6 +2068,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             _sourceInstanceRetryable = true;
             if (await _recoverBackend(generation, 0)) return;
           }
+          _sourceMediaOriginBlocked |= _indexedMediaOriginBlocked;
           _emitTerminalPlaybackError();
           return;
         }

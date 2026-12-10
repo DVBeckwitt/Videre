@@ -43,6 +43,7 @@ import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart' show PlayerCubit;
+import 'package:clipious/podcasts/views/routed_podcast_episodes.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/recommendations/views/recommendation_settings.dart';
 import 'package:clipious/router.dart';
@@ -154,6 +155,7 @@ class MusicHomePageState extends State<MusicHomePage> {
             storageKey: 'music-home',
             controller: _scroll,
             children: [
+              if (!hasListenNow) const _MusicHomePodcasts(),
               for (final section in layout.homeSections)
                 if (section.playlistRef case final reference?)
                   MusicHomePlaylistSection(
@@ -175,6 +177,7 @@ class MusicHomePageState extends State<MusicHomePage> {
                             ? () => _showDiscovery(_DiscoverFilter.charts)
                             : null,
                       ),
+                      const _MusicHomePodcasts(),
                       familiar,
                     ],
                   )
@@ -1766,6 +1769,45 @@ class _DiscoveryScroll extends StatelessWidget {
       ),
     );
   }
+}
+
+class _MusicHomePodcasts extends StatefulWidget {
+  const _MusicHomePodcasts();
+
+  @override
+  State<_MusicHomePodcasts> createState() => _MusicHomePodcastsState();
+}
+
+class _MusicHomePodcastsState extends State<_MusicHomePodcasts> {
+  static const _pageSize = 5;
+  int _visibleCount = _pageSize;
+
+  @override
+  Widget build(BuildContext context) => RoutedPodcastEpisodes(
+        video: false,
+        builder: (context, entries) {
+          if (entries.isEmpty) return const SizedBox.shrink();
+          final locals = AppLocalizations.of(context)!;
+          return Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              _SectionHeading(title: locals.podcasts),
+              for (final entry in entries.take(_visibleCount))
+                PodcastFeedEpisodeTile(
+                    key: ValueKey((entry.feed.id, entry.episode.id)),
+                    entry: entry),
+              if (entries.length > _visibleCount)
+                Align(
+                  alignment: AlignmentDirectional.centerStart,
+                  child: TextButton(
+                    onPressed: () => setState(() => _visibleCount += _pageSize),
+                    child: Text(locals.loadMore),
+                  ),
+                ),
+            ],
+          );
+        },
+      );
 }
 
 class _SectionHeading extends StatelessWidget {

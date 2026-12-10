@@ -3,7 +3,7 @@ import 'package:auto_route/annotations.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/subscription_management/view/components/subscription_feed_groups.dart';
 import 'package:clipious/videos/models/community_video_filter.dart';
-import 'package:clipious/videos/views/components/community_browse.dart';
+import 'package:clipious/videos/views/components/video_feed_browse.dart';
 import 'package:clipious/videos/views/components/public_feed_status.dart';
 import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:flutter/material.dart';
@@ -58,8 +58,10 @@ class TvGridScreen extends StatelessWidget {
             final showPageAction = state.itemList is SubscriptionVideoList &&
                 (state.itemList.getHasMore() || hasError);
             final locals = AppLocalizations.of(context)!;
-            return CommunityBrowse<Video>(
+            return VideoFeedBrowse<Video>(
+              source: feed,
               items: items,
+              remoteFailed: hasError,
               match: videoCommunityMatches,
               builder: (context, items, hiddenNotice) => Column(children: [
                 Row(
@@ -102,31 +104,54 @@ class TvGridScreen extends StatelessWidget {
                   controller: cubit.scrollController,
                   gridDelegate: TvVideoGridDelegate(context),
                   children: [
-                    ...items.map((e) => subscriptionVideoArtwork(
-                        feed,
-                        e,
-                        TvVideoItem(
-                            key: ValueKey(e.videoId),
-                            video: e,
-                            autoFocus: focusFirstVideo && e == items.first,
-                            showCommunityLabels: true))),
-                    if (showPageAction)
+                    for (var i = 0; i < items.length; i++)
+                      items.build(
+                          i,
+                          (e) => subscriptionVideoArtwork(
+                              feed,
+                              e,
+                              TvVideoItem(
+                                  key: ValueKey(e.videoId),
+                                  video: e,
+                                  autoFocus: focusFirstVideo && i == 0,
+                                  showCommunityLabels: true)),
+                          compact: true,
+                          autofocus: focusFirstVideo && i == 0),
+                    if (items.showMoreEpisodes != null || showPageAction)
                       Center(
+                        // Keep remote focus on this action as Load more
+                        // changes to Retry following a failed page request.
                         key: const ValueKey('subscription-page-action'),
                         child: TvButton(
                           autofocus: filters == null && items.isEmpty,
                           onPressed: state.loading
                               ? null
-                              : (_) => hasError
-                                  ? cubit.retryItems()
-                                  : cubit.getMoreItems(),
+                              : (_) => (items.showMoreEpisodes ??
+                                  (hasError
+                                      ? cubit.retryItems
+                                      : cubit.getMoreItems))(),
                           child: Padding(
                             padding: const EdgeInsets.all(16),
-                            child:
-                                Text(hasError ? locals.retry : locals.loadMore),
+                            child: Text(
+                                items.showMoreEpisodes == null && hasError
+                                    ? locals.retry
+                                    : locals.loadMore),
                           ),
                         ),
                       ),
+                    if (items.showMoreEpisodes != null &&
+                        showPageAction &&
+                        hasError)
+                      Center(
+                          key: const ValueKey('subscription-retry-action'),
+                          child: TvButton(
+                              autofocus: filters == null && items.isEmpty,
+                              onPressed: state.loading
+                                  ? null
+                                  : (_) => cubit.retryItems(),
+                              child: Padding(
+                                  padding: const EdgeInsets.all(16),
+                                  child: Text(locals.retry)))),
                     if (state.loading)
                       ...repeatWidget(() => const TvVideoItemPlaceHolder(),
                           count: 10)

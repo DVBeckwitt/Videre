@@ -13,6 +13,7 @@ import android.view.Surface
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
+import androidx.media3.datasource.DataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
@@ -28,6 +29,8 @@ import java.net.ServerSocket
 import java.net.Socket
 import java.net.URI
 import java.net.UnknownHostException
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.KeyStore
 import java.util.Collections
 import java.util.Locale
@@ -269,6 +272,107 @@ class SocksPlaybackDeviceTest {
     @Test(timeout = 30000)
     fun unapprovedHttpsCompanionReceivesNoConnection() = companionRedirect(approved = false)
 
+    @Test(timeout = 30000)
+    fun preparedProgressiveAudioCanReachAnApprovedCompanionAtTheCachedBoundary() {
+        check(context.packageName != "com.github.dvbeckwitt.videre")
+        val instance = "https://videre-playback.invalid:8123"
+        val companion = "https://videre-segments.invalid:8123"
+        val preparedUri = "$instance/prepared.wav"
+        val seedUri = "$instance/seed.wav"
+        val profile = "fixture-progressive-companion"
+        val gateway = "v1.11111111-1111-5111-8111-111111111112." + instance.encodeUtf8().base64Url()
+        val grant = mapOf("origin" to instance, "gatewayContext" to gateway, "origins" to listOf(companion))
+        val headers = mapOf("X-Instance-Key" to "fixture")
+        val bytes = preparedAudioWav()
+        val tenSeconds = 44L + 10L * 8000 * 2
+        val checkLength = 4096L
+        val resources = mapOf(
+            "/seed.wav" to FixtureResource(bytes, "audio/wav"),
+            "/prepared.wav" to FixtureResource(byteArrayOf(), "audio/wav", redirect = "$companion/recording.wav"),
+            "/recording.wav" to FixtureResource(bytes, "audio/wav"),
+        )
+        fun source(uri: String, companions: Map<String, Any>? = null): DataSource.Factory {
+            val identity = mapOf(
+                "version" to 1, "profileId" to profile, "accountId" to "prepared-music", "origin" to instance,
+                "contentId" to "fixture-song", "sessionId" to "fixture-prepare", "gatewayContext" to gateway,
+                "resources" to listOf(mapOf("url" to uri, "key" to "fixture-song-bytes", "persistent" to true)),
+            )
+            val upstream = ProxyDataSource.factory("Videre device acceptance", headers, uri, companions)
+            return PlaybackMediaCache.factory(context, upstream, uri, identity, PlaybackCacheRequest.PROGRESSIVE, companions)
+        }
+        fun readRange(factory: DataSource.Factory, uri: String, position: Long, length: Long): ByteArray {
+            val reader = factory.createDataSource()
+            try {
+                reader.open(DataSpec.Builder().setUri(uri).setPosition(position).setLength(length).build())
+                return readAll(reader)
+            } finally {
+                reader.close()
+            }
+        }
+
+        PlaybackMediaCache.initialize(context)
+        val savedCache = PlaybackMediaCache.status()
+        try {
+            PlaybackMediaCache.configure(savedCache + ("enabled" to true))
+            PlaybackMediaCache.removeProfile(profile)
+            FixtureSocks(resources, serverTls = companionFixtureTls()).use { proxy ->
+                ProxyDataSource.configure(ProxyPolicy(true, "127.0.0.1", proxy.port).toMap())
+                assertArrayEquals(bytes.copyOf(tenSeconds.toInt()), readRange(source(seedUri), seedUri, 0, tenSeconds))
+
+                val prepared = source(preparedUri)
+                assertArrayEquals(bytes.copyOf(tenSeconds.toInt()), readRange(prepared, preparedUri, 0, tenSeconds))
+                assertEquals(listOf("/seed.wav"), proxy.requests.map { it.path })
+                // The previous recovery could choose this same failed variant again.
+                repeat(2) {
+                    val failure = assertThrows(IOException::class.java) {
+                        readRange(prepared, preparedUri, tenSeconds, checkLength)
+                    }
+                    assertTrue(MediaOriginFailure.isBlocked(failure))
+                }
+                assertTrue(proxy.destinations.none { it.first == "videre-segments.invalid" })
+
+                val granted = source(preparedUri, grant)
+                assertArrayEquals(bytes.copyOfRange(tenSeconds.toInt(), (tenSeconds + checkLength).toInt()),
+                    readRange(granted, preparedUri, tenSeconds, checkLength))
+                val fallbackRequest = proxy.requests.single { it.path == "/recording.wav" }
+                assertEquals("bytes=$tenSeconds-${tenSeconds + checkLength - 1}", fallbackRequest.headers["range"])
+                assertFalse("x-instance-key" in fallbackRequest.headers)
+                PlayerProbe(preparedUri, dataSource = granted, startAtMs = 10000).use { probe ->
+                    probe.await("resumed progressive audio") { probe.position() >= 11000 && probe.audioBuffers() > 0 }
+                }
+                proxy.failure.get()?.let { throw AssertionError("Progressive companion TLS fixture failed", it) }
+            }
+        } finally {
+            PlaybackMediaCache.removeProfile(profile)
+            PlaybackMediaCache.configure(savedCache)
+        }
+    }
+
+    private fun preparedAudioWav(): ByteArray {
+        val rate = 8000
+        val frames = 14 * rate
+        val length = frames * 2
+        return ByteBuffer.allocate(44 + length).order(ByteOrder.LITTLE_ENDIAN).apply {
+            put("RIFF".toByteArray()).putInt(36 + length).put("WAVEfmt ".toByteArray())
+            putInt(16).putShort(1).putShort(1).putInt(rate).putInt(rate * 2)
+            putShort(2).putShort(16).put("data".toByteArray()).putInt(length)
+            repeat(frames) { frame ->
+                val period = if (frame < 10 * rate) 40 else 8
+                putShort(if (frame % period < period / 2) 4096 else -4096)
+            }
+        }.array()
+    }
+
+    private fun companionFixtureTls(): SSLSocketFactory {
+        val store = KeyStore.getInstance("PKCS12").apply {
+            instrumentation.context.assets.open("companion_fixture.p12").use { load(it, "fixture".toCharArray()) }
+        }
+        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
+            init(store, "fixture".toCharArray())
+        }
+        return SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) }.socketFactory
+    }
+
     private fun companionRedirect(approved: Boolean) {
         val instance = "https://videre-playback.invalid:8123"
         val companion = "https://videre-segments.invalid:8123"
@@ -277,20 +381,13 @@ class SocksPlaybackDeviceTest {
             "/start.mp4" to FixtureResource(byteArrayOf(), "video/mp4", redirect = "$companion/fixture.mp4"),
             "/fixture.mp4" to FixtureResource(media, "video/mp4"),
         )
-        val store = KeyStore.getInstance("PKCS12").apply {
-            instrumentation.context.assets.open("companion_fixture.p12").use { load(it, "fixture".toCharArray()) }
-        }
-        val keys = KeyManagerFactory.getInstance(KeyManagerFactory.getDefaultAlgorithm()).apply {
-            init(store, "fixture".toCharArray())
-        }
-        val tls = SSLContext.getInstance("TLS").apply { init(keys.keyManagers, null, null) }
         val gatewayContext = "v1.11111111-1111-5111-8111-111111111111." + instance.encodeUtf8().base64Url()
         val policy = mapOf("origin" to instance, "gatewayContext" to gatewayContext, "origins" to listOf(
             if (approved) companion else "https://other-companion.invalid:8123"
         ))
         val credentials = mapOf("Authorization" to "Bearer fixture", "Cookie" to "sid=fixture",
             "X-Instance-Key" to "fixture", "User-Agent" to "Private fixture header")
-        FixtureSocks(resources, serverTls = tls.socketFactory).use { proxy ->
+        FixtureSocks(resources, serverTls = companionFixtureTls()).use { proxy ->
             ProxyDataSource.configure(ProxyPolicy(true, "127.0.0.1", proxy.port).toMap())
             PlayerProbe("$instance/start.mp4", credentials, policy).use { probe ->
                 if (approved) {
@@ -530,7 +627,8 @@ class SocksPlaybackDeviceTest {
     private fun main(action: () -> Unit) = instrumentation.runOnMainSync(action)
 
     private inner class PlayerProbe(source: String, headers: Map<String, String>? = null,
-        companions: Map<String, Any>? = null) : AutoCloseable {
+        companions: Map<String, Any>? = null, dataSource: DataSource.Factory? = null,
+        startAtMs: Long = 0) : AutoCloseable {
         val videoFrames = AtomicInteger()
         val videoPresentationUs = AtomicLong(-1)
         val seekPosition = AtomicLong(-1)
@@ -541,7 +639,7 @@ class SocksPlaybackDeviceTest {
         init {
             main {
                 val media = DefaultMediaSourceFactory(context).setDataSourceFactory(
-                    ProxyDataSource.factory("Videre device acceptance", headers, source, companions),
+                    dataSource ?: ProxyDataSource.factory("Videre device acceptance", headers, source, companions),
                 )
                 player = ExoPlayer.Builder(context).setMediaSourceFactory(media).build()
                 player.volume = 0f
@@ -564,7 +662,7 @@ class SocksPlaybackDeviceTest {
                         }
                     }
                 })
-                player.setMediaItem(MediaItem.fromUri(source))
+                player.setMediaItem(MediaItem.fromUri(source), startAtMs)
                 player.prepare()
                 player.play()
             }

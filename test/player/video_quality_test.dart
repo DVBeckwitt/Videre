@@ -1590,9 +1590,11 @@ void main() {
           bool progressive = false,
           bool advertiseProgressive = false,
           bool normalStart = false,
+          bool serverDefault = false,
           bool retry = false,
           bool refreshed = false,
           bool grantOther = false,
+          String? watchAudioTrack,
           String manifestTarget = signedManifest}) async {
         mockMediaCompanionTransport();
         final selector = BackendSelector('PREFS',
@@ -1601,7 +1603,7 @@ void main() {
         final preferred = selector.withSelection(
             const Server(
                 url: origin, customHeaders: {'X-Test-Instance': 'frontend'}),
-            '0');
+            serverDefault ? null : '0');
         await db.upsertServer(preferred);
         await db.useServer(preferred);
         if (grant) {
@@ -1616,7 +1618,9 @@ void main() {
         service.httpClient.close();
         service = Service(httpClient: MockClient((request) async {
           manifestRequests.add(request.url);
-          if (requested != null) {
+          if (serverDefault) {
+            expect(request.headers['cookie'], isNull);
+          } else if (requested != null) {
             expect(Uri.decodeComponent(request.headers['cookie']!),
                 contains('"current_companion":${normalStart ? 0 : 1}'));
           }
@@ -1626,7 +1630,7 @@ void main() {
 
         final route = retry
             ? BackendPlayback(saved, backendRetries: 1).next()!
-            : normalStart
+            : normalStart || serverDefault
                 ? BackendPlayback(saved)
                 : BackendPlayback.manual(saved, requested);
         final entry = Video(
@@ -1643,10 +1647,58 @@ void main() {
             adaptiveFormats: formats,
             backendPlayback: refreshed ? route.withFreshMedia() : route);
         final video = await createWatch(entry);
+        if (watchAudioTrack != null) {
+          player.switchAudio(true);
+          player.rememberWatchAudioTrack(entry, watchAudioTrack,
+              explicit: false);
+          player.switchAudio(false);
+          expect(
+              player.watchAudioPreferenceFor(entry)?.trackId, watchAudioTrack);
+        }
         await video.playVideo(false);
         await _flush();
         return video;
       }
+
+      test('uses byte-indexed metadata on ordinary server-default Watch',
+          () async {
+        await settings.setLastVideoQuality(360);
+        final video = await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140'),
+        ],
+            serverDefault: true,
+            advertiseHls: true,
+            grantOther: true,
+            manifestTarget: '$otherApproved/manifest.mpd');
+
+        expect(manifestRequests, isEmpty);
+        expect(sources, ['$origin$dashQuery']);
+        expect(initialDashHeights, [360]);
+        expect(nativeSources.single['mediaCompanions']['origins'],
+            [approved, otherApproved]);
+        final manifest =
+            video.videoController!.betterPlayerDataSource!.inlineDashManifest;
+        expect(manifest, contains(audio.replaceAll('&', '&amp;')));
+        expect(manifest, contains(picture.replaceAll('&', '&amp;')));
+        expect(manifest, contains('indexRange="500-999"'));
+        expect(manifest, isNot(contains(otherApproved)));
+      });
+
+      test('keeps indexed DASH after listening to the sole labeled Watch track',
+          () async {
+        const track = AudioTrack(id: 'en.1', displayName: 'English');
+        final video = await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140')..audioTrack = track,
+        ], serverDefault: true, advertiseHls: true, watchAudioTrack: track.id);
+
+        expect(manifestRequests, isEmpty);
+        expect(sources, ['$origin$dashQuery']);
+        expect(
+            video.videoController!.betterPlayerDataSource!.inlineDashManifest,
+            contains(audio.replaceAll('&', '&amp;')));
+      });
 
       test('starts with the saved companion even if the generic MPD can play',
           () async {
@@ -1704,15 +1756,15 @@ void main() {
         });
       }
 
-      test('a denied published fallback does not replay the failed track pair',
+      test('reports exhaustion if the only indexed DASH source fails',
           () async {
         failedSources.add('$origin$dashQuery');
         await open([
           adaptive(picture, '134', height: 360),
           adaptive(audio, '140'),
-        ], normalStart: true, manifestTarget: '$unapproved/manifest.mpd');
+        ], normalStart: true);
 
-        expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
+        expect(manifestRequests, isEmpty);
         expect(sources, ['$origin$dashQuery']);
         expect(player.state.mediaEvent.state, MediaState.error);
       });
@@ -1781,24 +1833,79 @@ void main() {
         expect(sources, ['$origin$dashQuery', '$origin/startup-360.mp4']);
       });
 
-      for (final caseName in [
-        'incomplete',
-        'unapproved',
-        'automatic',
-        'live'
-      ]) {
+      for (final alternative in ['HLS', 'combined progressive']) {
+        test('uses $alternative when server-default track indexes are invalid',
+            () async {
+          final hasHls = alternative == 'HLS';
+          await open([
+            adaptive(picture, '134', height: 360),
+            adaptive(audio, '140')..index = '0-0',
+          ],
+              serverDefault: true,
+              advertiseHls: hasHls,
+              advertiseProgressive: !hasHls);
+
+          final hls = '$origin$hlsPath?local=true';
+          expect(sources, [hasHls ? hls : '$origin/startup-360.mp4']);
+          expect(manifestRequests, [if (hasHls) Uri.parse(hls)]);
+          expect(nativeSources.single['inlineDashManifest'], isNull);
+        });
+      }
+
+      for (final caseName in ['incomplete', 'unapproved']) {
+        test('skips the only published DASH when the indexes are $caseName',
+            () async {
+          await open([
+            adaptive(picture, '134', height: 360),
+            if (caseName == 'unapproved')
+              adaptive('$unapproved/videoplayback?itag=140', '140'),
+          ], serverDefault: true);
+
+          expect(manifestRequests, isEmpty);
+          expect(sources, isEmpty);
+          expect(player.state.mediaEvent.state, MediaState.error);
+          expect(
+              player.state.mediaEvent.value,
+              isA<RecordingPlaybackFailure>().having(
+                  (failure) => failure.reason,
+                  'reason',
+                  caseName == 'unapproved'
+                      ? PlaybackFailureReason.separateMediaHost
+                      : null));
+        });
+      }
+
+      test('reports the omitted companion after an admitted fallback fails',
+          () async {
+        final hls = '$origin$hlsPath?local=true';
+        failedSources.add(hls);
+        await open([
+          adaptive(picture, '134', height: 360),
+          adaptive('$unapproved/videoplayback?itag=140', '140'),
+        ], serverDefault: true, advertiseHls: true);
+
+        expect(sources, [hls]);
+        expect(manifestRequests, [Uri.parse(hls)]);
+        expect(
+            player.state.mediaEvent.value,
+            isA<RecordingPlaybackFailure>().having((failure) => failure.reason,
+                'reason', PlaybackFailureReason.separateMediaHost));
+      });
+
+      for (final caseName in ['multiple audio languages', 'live']) {
         test('uses generic DASH when the attempt is $caseName', () async {
+          final multipleLanguages = caseName == 'multiple audio languages';
           final video = await open([
             adaptive(picture, '134', height: 360),
-            if (caseName != 'incomplete')
-              adaptive(
-                  caseName == 'unapproved'
-                      ? '$unapproved/videoplayback?itag=140'
-                      : audio,
-                  '140'),
-          ],
-              requested: caseName == 'automatic' ? null : '1',
-              live: caseName == 'live');
+            adaptive(audio, '140')
+              ..audioTrack = multipleLanguages
+                  ? const AudioTrack(id: 'en.1', displayName: 'English')
+                  : null,
+            if (multipleLanguages)
+              adaptive('$approved/videoplayback?itag=141', '141')
+                ..audioTrack =
+                    const AudioTrack(id: 'fr.1', displayName: 'French'),
+          ], live: caseName == 'live');
 
           expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
           expect(sources, [signedManifest]);
@@ -1809,21 +1916,138 @@ void main() {
         });
       }
 
-      test('tries the generic manifest once after inline decoder rejection',
+      test('skips the generic DASH after indexed and combined sources fail',
           () async {
-        failedSources.add('$origin$dashQuery');
+        failedSources.addAll(['$origin$dashQuery', '$origin/startup-360.mp4']);
         await open([
           adaptive(picture, '134', height: 360),
           adaptive(audio, '140'),
-        ]);
+        ], advertiseProgressive: true, advertiseHls: true);
 
-        expect(sources, ['$origin$dashQuery', signedManifest]);
-        expect(manifestRequests, [Uri.parse('$origin$dashQuery')]);
-        expect(
-            nativeSources
-                .map((source) => source['playbackCache']['networkOnly']),
-            everyElement(isTrue));
+        final hls = '$origin$hlsPath?local=true';
+        expect(sources, [
+          '$origin$dashQuery',
+          '$origin/startup-360.mp4',
+          hls,
+        ]);
+        expect(manifestRequests, [Uri.parse(hls)]);
         expect(player.state.mediaEvent.state, isNot(MediaState.error));
+      });
+
+      test('uses indexed tracks from the ChocolateMoo backup instance',
+          () async {
+        mockMediaCompanionTransport();
+        await settings.setUseDash(true);
+        final primary = await db.getCurrentlySelectedServer();
+        final backup = Server(url: origin, profileId: db.profileId);
+        await db.upsertServer(backup);
+        await db.setMediaCompanionOrigin(backup, approved, enabled: true);
+        await PlaybackInstanceFallback.save(db, backup.accountId);
+
+        const id = 'watch_video';
+        const backupDash = '$origin/api/manifest/dash/id/$id';
+        final original = _video(id, heights: [360]).copyWith(
+            isListed: true,
+            queueEntryId: 'entry-1',
+            playbackConnection: BackendPlayback(primary));
+        final fallback = Video(
+          videoId: original.videoId,
+          lengthSeconds: 60,
+          isListed: true,
+          dashUrl: backupDash,
+          adaptiveFormats: [
+            adaptive(picture, '134', height: 360),
+            adaptive(audio, '140'),
+          ],
+        );
+
+        final requests = <Uri>[];
+        service.httpClient.close();
+        service = Service(httpClient: MockClient((request) async {
+          requests.add(request.url);
+          if (request.url.path == '/api/v1/videos/$id') {
+            return http.Response(jsonEncode(fallback.toJson()), 200,
+                request: request,
+                headers: {'content-type': 'application/json'});
+          }
+          return http.Response('', 302,
+              request: request, headers: {'location': signedManifest});
+        }));
+
+        final primarySource = original.formatStreams!.single.url;
+        transientSources.add(primarySource);
+        final video = await createWatch(original);
+        await video.playVideo(false, startAt: const Duration(seconds: 12));
+        await _flush();
+
+        expect(requests.map((uri) => '${uri.origin}${uri.path}'),
+            ['$origin/api/v1/videos/$id']);
+        expect(sources, [primarySource, '$backupDash?local=true']);
+        expect(nativeSources.last['mediaCompanions']['origins'], [approved]);
+        expect(nativeSources.last['playbackCache']['origin'], origin);
+        expect(nativeSources.last['initialPositionMs'], 12000);
+        expect((await db.getCurrentlySelectedServer()).accountId,
+            primary.accountId);
+        final manifest =
+            video.videoController!.betterPlayerDataSource!.inlineDashManifest;
+        expect(manifest, contains(audio.replaceAll('&', '&amp;')));
+        expect(manifest, contains(picture.replaceAll('&', '&amp;')));
+      });
+
+      test('tries an admitted backup when a ChocolateMoo track is unapproved',
+          () async {
+        mockMediaCompanionTransport();
+        await settings.setUseDash(true);
+        final backup = await db.getCurrentlySelectedServer();
+        const primary = Server(url: origin);
+        await db.upsertServer(primary);
+        await db.useServer(primary);
+        final selected = await db.getCurrentlySelectedServer();
+        await db.setMediaCompanionOrigin(selected, approved, enabled: true);
+        await PlaybackInstanceFallback.save(db, backup.accountId);
+
+        const id = 'aqz-KE-bpKQ';
+        final entry = Video(
+          videoId: id,
+          lengthSeconds: 60,
+          isListed: true,
+          queueEntryId: 'entry-1',
+          dashUrl: '$origin/api/manifest/dash/id/$id',
+          adaptiveFormats: [
+            adaptive(picture, '134', height: 360),
+            adaptive('$unapproved/videoplayback?itag=140', '140'),
+          ],
+          playbackConnection:
+              BackendPlayback(await db.getCurrentlySelectedServer()),
+        );
+        final fallback =
+            _video(id, heights: [360], serverUrl: backup.url).copyWith(
+          isListed: true,
+        );
+        final backupDetails = Uri.parse('${backup.url}/api/v1/videos/$id');
+        service.httpClient.close();
+        service = Service(httpClient: MockClient((request) async {
+          manifestRequests.add(request.url);
+          if (request.url.origin == backupDetails.origin &&
+              request.url.path == backupDetails.path) {
+            return http.Response(jsonEncode(fallback.toJson()), 200,
+                request: request,
+                headers: {'content-type': 'application/json'});
+          }
+          return http.Response('', 302,
+              request: request, headers: {'location': signedManifest});
+        }));
+
+        final video = await createWatch(entry);
+        await video.playVideo(false, startAt: const Duration(seconds: 12));
+        await _flush();
+
+        expect(manifestRequests.map((uri) => '${uri.origin}${uri.path}'),
+            [backupDetails.toString()]);
+        expect(sources, [fallback.formatStreams!.single.url]);
+        expect(nativeSources.single['initialPositionMs'], 12000);
+        expect((await db.getCurrentlySelectedServer()).accountId,
+            selected.accountId);
       });
 
       test('keeps a preferred progressive rendition ahead of inline DASH',

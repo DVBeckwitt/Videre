@@ -756,6 +756,9 @@ class SettingsCubit extends Cubit<SettingsState> {
       musicLibraryGridViewSettingName,
       () => (!state.musicLibraryGridView).toString());
 
+  Future<void> setRouteRssByMediaType(bool enabled) =>
+      _saveSettingInOrder(routeRssByMediaTypeSettingName, enabled.toString);
+
   Future<void> setMusicCollectionPreference(String name, String value) =>
       _saveSettingInOrder(name, () => value);
 
@@ -1186,6 +1189,9 @@ sealed class SettingsState with _$SettingsState {
 
   bool get musicLibraryGridView =>
       _get(musicLibraryGridViewSettingName)?.value == 'true';
+
+  bool get routeRssByMediaType =>
+      _get(routeRssByMediaTypeSettingName)?.value != 'false';
 
   MusicDownloadOrder get musicDownloadOrder =>
       MusicDownloadOrder.fromStorage(

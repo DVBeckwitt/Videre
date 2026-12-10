@@ -2,6 +2,7 @@ import 'dart:typed_data';
 
 import 'package:flutter/services.dart';
 import 'package:http/http.dart' as http;
+import '../podcasts/services/podcast_url.dart';
 import 'gateway_session_bridge.dart';
 import 'nerdvpn_access.dart';
 import 'youtube_privacy.dart';
@@ -11,11 +12,20 @@ import 'youtube_privacy.dart';
 class NativeProxyHttpClient extends http.BaseClient {
   static const maxBodyBytes = 4 * 1024 * 1024;
   final MethodChannel _channel;
+  final bool _publisherFeed;
   bool _closed = false;
 
   NativeProxyHttpClient(
       {MethodChannel channel = const MethodChannel('videre/proxy')})
-      : _channel = channel;
+      : _channel = channel,
+        _publisherFeed = false;
+
+  /// Reads one RSS document or redirect at a time using the current Android
+  /// proxy policy. The publisher bridge accepts only a URL.
+  NativeProxyHttpClient.podcast(
+      {MethodChannel channel = const MethodChannel('videre/proxy')})
+      : _channel = channel,
+        _publisherFeed = true;
 
   void _checkOpen(Uri url) {
     if (_closed) throw http.ClientException('HTTP client is closed.', url);
@@ -32,6 +42,12 @@ class NativeProxyHttpClient extends http.BaseClient {
       {bool sameOriginOnly = false}) async {
     final url = request.url;
     _checkOpen(url);
+    if (_publisherFeed) {
+      PodcastUrlPolicy.validate(url);
+      if (request.method != 'GET') {
+        throw http.ClientException('Publisher feeds require GET.');
+      }
+    }
     if (isOfficialYoutubeUrl(url)) {
       throw http.ClientException(
           'Direct YouTube connections are disabled.', url);
@@ -53,15 +69,18 @@ class NativeProxyHttpClient extends http.BaseClient {
 
     Object? value;
     try {
-      value = await _channel.invokeMethod<Object?>('request', {
-        'method': request.method,
-        'url': url.toString(),
-        'headers': Map<String, String>.from(request.headers),
-        'body': builder.takeBytes(),
-        'followRedirects': request.followRedirects,
-        'maxRedirects': request.maxRedirects,
-        'sameOriginOnly': sameOriginOnly,
-      });
+      value = _publisherFeed
+          ? await _channel.invokeMethod<Object?>(
+              'requestPodcastFeed', {'url': url.toString()})
+          : await _channel.invokeMethod<Object?>('request', {
+              'method': request.method,
+              'url': url.toString(),
+              'headers': Map<String, String>.from(request.headers),
+              'body': builder.takeBytes(),
+              'followRedirects': request.followRedirects,
+              'maxRedirects': request.maxRedirects,
+              'sameOriginOnly': sameOriginOnly,
+            });
     } on PlatformException catch (error) {
       if (error.code == 'GATEWAY_AUTH_REQUIRED') {
         throw const GatewayAuthenticationRequired();

@@ -14,7 +14,7 @@ import 'package:clipious/videos/views/components/video_in_list.dart';
 import '../../../downloads/models/downloaded_video.dart';
 import '../../../home/views/components/active_tab_refresh.dart';
 import '../../../utils/models/paginated_list.dart';
-import 'community_browse.dart';
+import 'video_feed_browse.dart';
 import 'compact_video.dart';
 import 'public_feed_status.dart';
 import 'video_thumbnail.dart';
@@ -106,8 +106,10 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
           final gap = small ? 8.0 : 5.0;
           final refresh =
               state.itemList.hasRefresh() ? cubit.refreshItems : null;
-          final browse = CommunityBrowse<T>(
+          final browse = VideoFeedBrowse<T>(
+            source: state.itemList,
             items: items,
+            remoteFailed: state.error != ItemListErrors.none,
             match: communityBrowse
                 ? (item) =>
                     item is Video ? videoCommunityMatches(item) : const []
@@ -122,10 +124,13 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                     error: state.error,
                     onRetry: cubit.refreshItems);
               }
-              final canLoadMore = (subscriptionFeed ||
-                      hasLocallyHiddenVideos ||
-                      hiddenNotice != null) &&
-                  state.itemList.getHasMore();
+              final moreEpisodes = items.showMoreEpisodes;
+              final failed = state.error != ItemListErrors.none;
+              final canLoadMore = moreEpisodes != null ||
+                  ((subscriptionFeed ||
+                          hasLocallyHiddenVideos ||
+                          hiddenNotice != null) &&
+                      state.itemList.getHasMore());
               return NotificationListener<ScrollNotification>(
                 onNotification: (notice) {
                   if (nestedScroll &&
@@ -223,59 +228,66 @@ class VideoList<T extends IdedVideo> extends StatelessWidget {
                                       children: [
                                         if (hiddenNotice != null)
                                           Center(child: hiddenNotice),
-                                        ...items.map((v) {
-                                          Video? onlineVideo;
-                                          DownloadedVideo? offlineVideo;
+                                        for (var i = 0; i < items.length; i++)
+                                          items.build(i, (v) {
+                                            Video? onlineVideo;
+                                            DownloadedVideo? offlineVideo;
 
-                                          if (v is Video) {
-                                            onlineVideo = v;
-                                          }
+                                            if (v is Video) {
+                                              onlineVideo = v;
+                                            }
 
-                                          if (v is DownloadedVideo) {
-                                            offlineVideo = v;
-                                          }
+                                            if (v is DownloadedVideo) {
+                                              offlineVideo = v;
+                                            }
 
-                                          final item = VideoListItem(
-                                            small: small,
-                                            showMetrics: showMetrics,
-                                            key: ValueKey(
-                                                '${v.videoId}-${small.toString()}'),
-                                            video: onlineVideo,
-                                            publicRecordingSource:
-                                                publicRecordingSource ||
-                                                    state.itemList
-                                                        is PublicVideoFeedList,
-                                            offlineVideo: offlineVideo,
-                                            animateDownload: animateDownload,
-                                            showVideoModalSheet:
-                                                showVideoModalSheet,
-                                            allowModalSheet: allowModalSheet,
-                                            openVideoOverride:
-                                                openVideoOverride,
-                                            showCommunityLabels:
-                                                communityBrowse,
-                                            layout: layout,
-                                            showChannel: showChannel,
-                                          );
-                                          return subscriptionVideoArtwork(
-                                              state.itemList,
-                                              onlineVideo,
-                                              item);
-                                        }),
-                                        if (canLoadMore && !state.loading)
+                                            final item = VideoListItem(
+                                              small: small,
+                                              showMetrics: showMetrics,
+                                              key: ValueKey(
+                                                  '${v.videoId}-${small.toString()}'),
+                                              video: onlineVideo,
+                                              publicRecordingSource:
+                                                  publicRecordingSource ||
+                                                      state.itemList
+                                                          is PublicVideoFeedList,
+                                              offlineVideo: offlineVideo,
+                                              animateDownload: animateDownload,
+                                              showVideoModalSheet:
+                                                  showVideoModalSheet,
+                                              allowModalSheet: allowModalSheet,
+                                              openVideoOverride:
+                                                  openVideoOverride,
+                                              showCommunityLabels:
+                                                  communityBrowse,
+                                              layout: layout,
+                                              showChannel: showChannel,
+                                            );
+                                            return subscriptionVideoArtwork(
+                                                state.itemList,
+                                                onlineVideo,
+                                                item);
+                                          }, compact: small),
+                                        if ((moreEpisodes != null ||
+                                                canLoadMore && !failed) &&
+                                            !state.loading)
                                           Center(
                                             child: TextButton.icon(
-                                                onPressed: state.error ==
-                                                        ItemListErrors.none
-                                                    ? cubit.getMoreItems
-                                                    : cubit.retryItems,
+                                                onPressed: moreEpisodes ??
+                                                    cubit.getMoreItems,
                                                 icon: const Icon(
                                                     Icons.expand_more),
-                                                label: Text(state.error ==
-                                                        ItemListErrors.none
-                                                    ? locals.loadMore
-                                                    : locals.retry)),
+                                                label: Text(locals.loadMore)),
                                           ),
+                                        if ((canLoadMore || subscriptionFeed) &&
+                                            failed &&
+                                            !state.loading)
+                                          Center(
+                                              child: TextButton.icon(
+                                                  onPressed: cubit.retryItems,
+                                                  icon:
+                                                      const Icon(Icons.refresh),
+                                                  label: Text(locals.retry))),
                                         if (state.loading)
                                           ...repeatWidget(
                                               () => VideoListItemPlaceHolder(

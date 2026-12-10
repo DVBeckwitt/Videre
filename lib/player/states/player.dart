@@ -555,6 +555,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   })? _musicMediaTarget;
   static final _runtimePlayers = <PlayerCubit>{};
   static PodcastPlayer? _podcastOwner;
+  static VoidCallback? _closePodcastVideo;
   static Future<MediaHandler>? _sharedMediaInitialization;
   ({String id, bool music, bool live})? _tuningSource;
   int _nextLocalOccurrence = 1;
@@ -1615,6 +1616,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   Future<void> _proxyChanging() async {
     if (isClosed) return;
+    _closePodcastVideo?.call();
     _activeHistoryWrite?.cancel();
     _cancelMusicSelection();
     _adjacentMusic.reset(clearCooldown: true);
@@ -5136,8 +5138,20 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   double get getBottom => state.isHidden ? -targetHeight : 0;
 
+  Future<void> prepareForPodcastVideo(VoidCallback closeVideo) async {
+    _closePodcastVideo?.call();
+    _closePodcastVideo = closeVideo;
+    await activePodcast?.stop();
+    if (_closePodcastVideo == closeVideo) await _stopPlayersForPodcast();
+  }
+
+  void releasePodcastVideo(VoidCallback closeVideo) {
+    if (_closePodcastVideo == closeVideo) _closePodcastVideo = null;
+  }
+
   Future<void> _prepareForPodcastPlayback() async {
     if (isClosed || _isDisposing || _switchingProfile) return;
+    _closePodcastVideo?.call();
     final previous = _podcastOwner;
     _podcastOwner = _podcasts;
     if (previous != null && !identical(previous, _podcasts)) {
@@ -5148,11 +5162,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     // TV routes have their own PlayerCubit. Retire pending setup and decoders
     // across those routes before allowing one publisher source to take over.
-    await Future.wait([
-      for (final player in List.of(_runtimePlayers))
-        if (!player.isClosed && !player._isDisposing)
-          player._stopForPodcastPlayback(),
-    ]);
+    await _stopPlayersForPodcast();
     if (isTv &&
         _mediaSessionHandler == null &&
         identical(_podcastOwner, _podcasts) &&
@@ -5161,6 +5171,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       if (!isClosed && !_isDisposing) mediaHandler = handler;
     }
   }
+
+  static Future<void> _stopPlayersForPodcast() => Future.wait([
+        for (final player in List.of(_runtimePlayers))
+          if (!player.isClosed && !player._isDisposing)
+            player._stopForPodcastPlayback(),
+      ]);
 
   Future<void> _stopForPodcastPlayback() async {
     _mediaSessionHandler?.clearCarQueue();
@@ -5323,6 +5339,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   /// Save under the current person and retire decoders without a UI animation.
   Future<void> _retirePlaybackSession({required bool changingProfile}) async {
     if (isClosed) return;
+    _closePodcastVideo?.call();
     musicMediaSave.clear();
     final revoked = revokeAndroidMusicResumption();
     _pendingOpenedAudio = null;
@@ -8133,6 +8150,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         preparedSponsorSegments = segments;
       }
     }));
+    _closePodcastVideo?.call();
     final podcast = activePodcast;
     if (podcast != null) await podcast.stop();
     if (!active()) return;

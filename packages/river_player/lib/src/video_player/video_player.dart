@@ -270,6 +270,9 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
       if (_isDisposed || (event.key != null && event.key != _activeSourceKey)) {
         return;
       }
+      if (event.eventType == VideoEventType.nativePause && event.key == null) {
+        return;
+      }
       final initializing = _initializingCompleter;
       if (event.eventType == VideoEventType.initialized &&
           (initializing == null || initializing.isCompleted)) {
@@ -310,6 +313,13 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
           break;
         case VideoEventType.pause:
           pause();
+          break;
+        case VideoEventType.nativePause:
+          // The system already paused this source. Do not send a second
+          // transport command or let a pending seek restart playback.
+          _playPauseGeneration++;
+          _timer?.cancel();
+          value = value.copyWith(isPlaying: false, position: event.position);
           break;
         case VideoEventType.seek:
           seekTo(event.position);
@@ -487,6 +497,18 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     );
   }
 
+  /// A progressive publisher enclosure, streamed or downloaded, with its
+  /// own Android audio focus.
+  Future<void> setPodcastDataSource(String url) => _setDataSource(DataSource(
+        sourceType: Uri.parse(url).scheme == 'file'
+            ? DataSourceType.file
+            : DataSourceType.network,
+        uri: url,
+        formatHint: VideoFormat.other,
+        podcast: true,
+        loadId: _sourceGeneration + 1,
+      ));
+
   /// Set data source for playing a video from a file.
   ///
   /// This will load the file from the file-URI given by:
@@ -658,6 +680,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
           // A sample started before a source change or seek belongs to the
           // previous position and must not update or release the new target.
           if (_isDisposed ||
+              !timer.isActive ||
               value.hasError ||
               sourceGeneration != _sourceGeneration ||
               seekRevision != _seekRevision) {

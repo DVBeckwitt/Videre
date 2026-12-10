@@ -9,6 +9,8 @@ import 'package:clipious/music/models/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_catalog_artwork_cache.dart';
 import 'package:clipious/music/services/music_community_cover_cache.dart';
+import 'package:clipious/podcasts/services/podcast_feed_service.dart';
+import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -263,6 +265,51 @@ void main() {
       'navigate:${second.profileId}',
     ]);
     await expectSelected(second);
+  });
+
+  test('full backup restore schedules imported RSS even if scheduling fails',
+      () async {
+    final target = db as SembastSqfDb;
+    final source = await SembastSqfDb.createInMemory();
+    addTearDown(source.close);
+    const importedServer = Server(url: 'https://restored.example', id: 'rss');
+    await source.upsertServer(importedServer);
+    final feed = PodcastFeedParser.parse(
+      '<rss><channel><title>Imported RSS</title></channel></rss>',
+      feedUrl: Uri.parse('https://publisher.example/rss'),
+    );
+    await source.saveSetting(SettingsValue(
+        podcastLibrarySettingName,
+        jsonEncode({
+          'version': 1,
+          'feeds': [feed.toJson()],
+        })));
+    final archive = await source.exportFullBackup();
+
+    final previousScheduler = PodcastLibraryService.scheduleChanged;
+    addTearDown(
+        () => PodcastLibraryService.scheduleChanged = previousScheduler);
+    final scheduled = <String>[];
+    PodcastLibraryService.scheduleChanged = () async {
+      for (final profile in await target.readExistingProfiles()) {
+        final library = PodcastLibraryService.forProfile(target, profile.id);
+        if (library.feeds.any((feed) => feed.refreshIntervalMinutes > 0)) {
+          scheduled.add(profile.id);
+        }
+      }
+      throw StateError('Scheduler unavailable');
+    };
+
+    final restored = await app.restoreProfiles(
+      profileId: app.state.profileId,
+      sessionRevision: app.state.sessionRevision,
+      importProfiles: () async =>
+          (await target.restoreFullBackup(archive)).activeProfileId,
+    );
+
+    expect(restored, isTrue);
+    expect(app.state.server?.url, importedServer.url);
+    expect(scheduled, [app.state.profileId]);
   });
 
   test('deleting an inactive profile preserves the active runtime and account',

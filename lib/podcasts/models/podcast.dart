@@ -1,5 +1,8 @@
 import '../services/podcast_url.dart';
 
+const podcastRefreshIntervals = [0, 15, 30, 60, 180, 360, 720, 1440];
+const defaultPodcastRefreshMinutes = 60;
+
 class PodcastEpisode {
   final String id;
   final String title;
@@ -21,6 +24,8 @@ class PodcastEpisode {
     this.publishedAt,
   });
 
+  bool get isVideo => isVideoMime(mimeType);
+
   Map<String, dynamic> toJson() => {
         'id': id,
         'title': title,
@@ -36,22 +41,28 @@ class PodcastEpisode {
     if (value is! Map || !_validId(value['id'])) return null;
     final title = podcastText(value['title'], limit: 512);
     final url = _url(value['mediaUrl']);
-    final mime = value['mimeType'];
-    if (title.isEmpty || url == null || mime is! String || !isAudioMime(mime)) {
+    final rawMime = value['mimeType'];
+    if (title.isEmpty || url == null || rawMime is! String) return null;
+    final mime = _baseMime(rawMime);
+    if (!isAudioMime(mime) && !isVideoMime(mime)) {
       return null;
     }
     return PodcastEpisode(
         id: value['id'] as String,
         title: title,
         mediaUrl: url,
-        mimeType: mime.toLowerCase(),
+        mimeType: mime,
         description: podcastText(value['description'], limit: 4096),
         durationSeconds: _positive(value['durationSeconds'], 7 * 86400),
         lengthBytes: _positive(value['lengthBytes'], 2 * 1024 * 1024 * 1024),
         publishedAt: _date(value['publishedAt']));
   }
 
+  static String _baseMime(String value) =>
+      value.split(';').first.trim().toLowerCase();
+
   static bool isAudioMime(String value) => const {
+        'audio/*',
         'audio/mpeg',
         'audio/mp3',
         'audio/mp4',
@@ -66,7 +77,21 @@ class PodcastEpisode {
         'audio/x-wav',
         'audio/flac',
         'audio/x-flac',
-      }.contains(value.toLowerCase().split(';').first.trim());
+      }.contains(_baseMime(value));
+
+  static bool isVideoMime(String value) => const {
+        'video/*',
+        'video/mp4',
+        'video/x-m4v',
+        'video/webm',
+        'video/quicktime',
+        'video/ogg',
+        'video/mpeg',
+        'video/mp2t',
+        'video/x-matroska',
+        'video/3gpp',
+        'video/3gpp2',
+      }.contains(_baseMime(value));
 }
 
 class PodcastFeed {
@@ -77,6 +102,10 @@ class PodcastFeed {
   final String author;
   final List<PodcastEpisode> episodes;
   final DateTime? updatedAt;
+  final int refreshIntervalMinutes;
+  final DateTime? retryAfter;
+  final int refreshFailures;
+  final String? refreshToken;
 
   const PodcastFeed({
     required this.id,
@@ -86,7 +115,39 @@ class PodcastFeed {
     this.description = '',
     this.author = '',
     this.updatedAt,
+    this.refreshIntervalMinutes = defaultPodcastRefreshMinutes,
+    this.retryAfter,
+    this.refreshFailures = 0,
+    this.refreshToken,
   });
+
+  DateTime? get nextRefreshAt {
+    if (refreshIntervalMinutes == 0) return null;
+    return retryAfter ??
+        updatedAt?.add(Duration(minutes: refreshIntervalMinutes)) ??
+        DateTime.fromMillisecondsSinceEpoch(0, isUtc: true);
+  }
+
+  PodcastFeed withRefreshSchedule({
+    required int minutes,
+    DateTime? successfulAt,
+    DateTime? retryAfter,
+    int failures = 0,
+    String? token,
+  }) =>
+      PodcastFeed(
+        id: id,
+        feedUrl: feedUrl,
+        title: title,
+        description: description,
+        author: author,
+        episodes: episodes,
+        updatedAt: successfulAt ?? updatedAt,
+        refreshIntervalMinutes: minutes,
+        retryAfter: retryAfter,
+        refreshFailures: failures,
+        refreshToken: token,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -96,6 +157,10 @@ class PodcastFeed {
         'author': author,
         'episodes': episodes.map((episode) => episode.toJson()).toList(),
         if (updatedAt != null) 'updatedAt': updatedAt!.toIso8601String(),
+        'refreshIntervalMinutes': refreshIntervalMinutes,
+        if (retryAfter != null) 'retryAfter': retryAfter!.toIso8601String(),
+        if (refreshFailures != 0) 'refreshFailures': refreshFailures,
+        if (refreshToken != null) 'refreshToken': refreshToken,
       };
 
   static PodcastFeed? tryParse(Object? value) {
@@ -118,7 +183,17 @@ class PodcastFeed {
         description: podcastText(value['description'], limit: 4096),
         author: podcastText(value['author'], limit: 512),
         episodes: List.unmodifiable(episodes.values),
-        updatedAt: _date(value['updatedAt']));
+        updatedAt: _date(value['updatedAt']),
+        refreshIntervalMinutes:
+            podcastRefreshIntervals.contains(value['refreshIntervalMinutes']) &&
+                    value['refreshIntervalMinutes'] is int
+                ? value['refreshIntervalMinutes'] as int
+                : defaultPodcastRefreshMinutes,
+        retryAfter: _date(value['retryAfter']),
+        refreshFailures: _positive(value['refreshFailures'], 8) ?? 0,
+        refreshToken: value['refreshToken'] is String
+            ? value['refreshToken'] as String
+            : null);
   }
 }
 

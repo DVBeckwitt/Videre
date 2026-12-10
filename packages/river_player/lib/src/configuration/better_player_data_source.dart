@@ -120,6 +120,7 @@ class BetterPlayerDataSource {
     this.bufferingConfiguration = const BetterPlayerBufferingConfiguration(),
   })  : assert(
             (type == BetterPlayerDataSourceType.network ||
+                    type == BetterPlayerDataSourceType.podcast ||
                     type == BetterPlayerDataSourceType.file) ||
                 (type == BetterPlayerDataSourceType.memory &&
                     bytes?.isNotEmpty == true),

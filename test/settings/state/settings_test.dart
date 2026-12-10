@@ -731,7 +731,8 @@ Future<void> main() async {
     await settingsCubit.setBackgroundNotifications(false);
     await Future<void>.delayed(const Duration(milliseconds: 2100));
 
-    expect(workmanager.cancelAllCalls, 1);
+    expect(workmanager.cancelledNames, [taskName]);
+    expect(workmanager.cancelAllCalls, 0);
     expect(workmanager.registrations, 0);
     expect(settingsCubit.state.backgroundNotifications, isFalse);
   });
@@ -960,6 +961,26 @@ Future<void> main() async {
     await settingsCubit.setMusicArtworkSwipe(true);
     expect(db.getSettings(musicArtworkSwipeSettingName)?.value, 'true');
     expect(original.getSettings(musicArtworkSwipeSettingName)?.value, 'false');
+  });
+
+  test('RSS feed routing follows the active profile and its backup', () async {
+    final original = db.forProfile(db.profileId);
+    expect(settingsCubit.state.routeRssByMediaType, isTrue);
+    await settingsCubit.setRouteRssByMediaType(false);
+    final backup = UserBackup.parse((await db.exportBackup()).encode());
+
+    final other = await db.createProfile('Other');
+    await db.useProfile(other.id);
+    appCubit.advanceSession();
+    await settingsCubit.reloadForProfile();
+    expect(settingsCubit.state.routeRssByMediaType, isTrue);
+    await db.restoreBackup(backup, replace: false);
+    await settingsCubit.reloadForProfile();
+    expect(settingsCubit.state.routeRssByMediaType, isFalse);
+    await settingsCubit.setRouteRssByMediaType(true);
+    expect(SettingsState.init().routeRssByMediaType, isTrue);
+    expect(
+        original.getSettings(routeRssByMediaTypeSettingName)?.value, 'false');
   });
 
   test('artwork double-tap seeking is opt-in and follows its profile',
@@ -1789,7 +1810,8 @@ Future<void> main() async {
     cancelled.complete();
     await restarting;
 
-    expect(workmanager.cancelAllCalls, 1);
+    expect(workmanager.cancelledNames, [taskName, taskName]);
+    expect(workmanager.cancelAllCalls, 0);
     expect(workmanager.registrations, 0);
   });
 
@@ -2547,6 +2569,7 @@ class _DelayedSettingsDb implements IDbClient {
 class _Workmanager extends WorkmanagerPlatform {
   int cancelAllCalls = 0;
   int cancelUniqueCalls = 0;
+  final cancelledNames = <String>[];
   int initializeCalls = 0;
   int registrations = 0;
   Completer<void>? cancelPending;
@@ -2566,8 +2589,11 @@ class _Workmanager extends WorkmanagerPlatform {
   @override
   Future<void> cancelByUniqueName(String uniqueName) async {
     cancelUniqueCalls++;
-    if (!cancellationStarted.isCompleted) cancellationStarted.complete();
-    await cancelPending?.future;
+    cancelledNames.add(uniqueName);
+    if (!cancellationStarted.isCompleted) {
+      cancellationStarted.complete();
+      await cancelPending?.future;
+    }
   }
 
   @override

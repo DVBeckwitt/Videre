@@ -150,3 +150,58 @@ The stock Android profile build of `1.22.62-beta.4+60990` ran on the existing AP
 The same stock build and first-tap test also passed on the main/US profile, with no backup instance and its existing companion approvals. Artemis advanced from 1.132 to 11.445 seconds with 496,128 additional audio frames. Big Buck Bunny advanced from 1.247 to 11.269 seconds with 484,160 additional audio frames. The US frontend's HLS source produced a parser error during both runs. The Big Buck Bunny log identified the succeeding DASH source on `yt-comp2.chocolatemoo53.com`.
 
 During US search and navigation, the client recorded a video-details 500 at 20:22:24 UTC, followed by a 200 at 20:22:26 without a manual retry. The log redacts the recording ID. Independent guest requests for Artemis and Big Buck Bunny at 20:24:26 and 20:24:28 returned 200 with the matching IDs. Attribution of the earlier US 500 remains open.
+
+## Distinguishing Watch and Music audio replay
+
+On December 10, 2026, the published DASH stream for Big Buck Bunny
+(`aqz-KE-bpKQ`) on EU Companion 1 replayed earlier audio at the 10- and
+20-second boundaries in Watch. The same recording's adaptive audio file
+contained the expected passage at those offsets. Videre uses the audio and
+video files' byte indexes when both are available for this Watch route.
+
+Music opens an adaptive audio file from the selected instance's
+`local=true` recording metadata. It preserves permitted signed media URLs
+and honors the selected companion. Materialious 1.18.35's Android playback
+also preserves the instance's delivery URLs, by rewriting its local manifest
+for Shaka. The earlier Materialious comparison exercised Watch.
+[Materialious Android playback](https://github.com/Materialious/Materialious/blob/1.18.35/materialious/src/lib/components/player/Player.svelte#L689-L759) · [Videre Music sources](../../lib/player/audio_playback_sources.dart)
+
+A separate Music regression opens a prepared source and simulates Android
+reporting a blocked redirect ten seconds into playback. Recovery previously
+identified sources by URL alone. The prepared source and the source allowed
+to follow the redirect shared that URL, so recovery selected the failed
+source again. The regression checks that the next attempt uses the existing
+approval, resumes at the native player's last position, and stops retrying
+when those choices have been exhausted. A second case rewinds from 37
+seconds and verifies that recovery resumes at the measured one-second
+position after the seek.
+[Music recovery tests](../../test/player/audio_backend_playback_recovery_test.dart)
+
+An Android API 36 instrumentation test loads a ten-second audio prefix
+from Media3's disk cache, then requests the next bytes. The restricted
+source hits the redirect denial on both attempts. The companion-enabled
+source reads the exact requested bytes, and the decoder renders audio
+past 11 seconds after opening at 10 seconds.
+[Android transport fixture](../../packages/videre_proxy/android/src/androidTest/kotlin/com/github/dvbeckwitt/videre/proxy/SocksPlaybackDeviceTest.kt)
+
+Companion 1 also handled a seek differently on the public Rick Astley
+control (`dQw4w9WgXcQ`, Opus 251). It returned its entire 3,433,755-byte
+file for a request beginning at byte 329,635. Skipping that prefix produced
+the expected bytes. The first 26 seconds of decoded audio matched Companion
+2 exactly. This response increases transfer cost when seeking.
+
+On the saved Android API 36 emulator, the exact Big Buck Bunny Music link
+opened the full Music player with Repeat off, automatic quality and EU
+Companion 1 selected. The Beta 3 and patched APKs both played the expected
+passage through source seconds 10 and 20, first from zero and then after a
+deliberate seek back to zero. Two matchers independently located the
+passages in the recorded Android audio. On the patched APK, the ordinary
+matcher bracketed the post-seek boundaries at 9.92–10.09 and 19.95–20.12
+seconds. Neither matcher found an uncommanded return to earlier audio.
+
+Opening the official Rick Astley song from Music Search also passed all
+four crossings on both APKs. On the patched build, Android decoded Opus
+for Rick Astley and AAC for Big Buck Bunny. Each recording retained more
+than 41 seconds of audible output after its seek. The original Music loop
+report supplied no recording ID or audio sample, so these public controls
+and the controlled recovery failure bound the result.

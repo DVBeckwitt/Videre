@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:ui' show AppLifecycleState;
 
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
@@ -48,6 +49,8 @@ class _DelayedSeekPlatform extends VideoPlayerPlatform {
   @override
   Stream<VideoEvent> videoEventsFor(int? textureId) =>
       streams[textureId]!.stream;
+
+  void emit(int textureId, VideoEvent event) => streams[textureId]!.add(event);
   @override
   Future<void> setDataSource(int? textureId, DataSource source) async {
     sources.add((textureId: textureId!, source: source));
@@ -55,17 +58,24 @@ class _DelayedSeekPlatform extends VideoPlayerPlatform {
   }
 
   void initialize(({int textureId, DataSource source}) load) {
-    streams[load.textureId]!.add(VideoEvent(
-      key: load.source.key,
-      eventType: VideoEventType.initialized,
-      duration: duration,
-      position: reportedInitialPosition ?? load.source.initialPosition,
-    ));
+    emit(
+        load.textureId,
+        VideoEvent(
+          key: load.source.key,
+          eventType: VideoEventType.initialized,
+          duration: duration,
+          position: reportedInitialPosition ?? load.source.initialPosition,
+        ));
   }
 
   @override
   Future<void> dispose(int? textureId) async =>
       streams.remove(textureId)?.close();
+
+  Future<void> disposeRemainingTextures() async {
+    await Future.wait(streams.keys.toList().map(dispose));
+  }
+
   @override
   Future<void> setLooping(int? textureId, bool looping) async {}
   @override
@@ -109,6 +119,203 @@ void main() {
   final platform = _DelayedSeekPlatform();
   VideoPlayerPlatform.instance = platform;
   setUp(platform.reset);
+  tearDown(platform.disposeRemainingTextures);
+
+  test('publisher video opens only as a progressive podcast source', () async {
+    final controller =
+        BetterPlayerController(const BetterPlayerConfiguration());
+    const url = 'https://publisher.example/episode.mp4';
+    try {
+      await controller.setupDataSource(BetterPlayerDataSource(
+        BetterPlayerDataSourceType.podcast,
+        url,
+        headers: const {'Authorization': 'private-test-header'},
+        mediaCompanions: const {'origin': 'https://instance.example'},
+      ));
+      final source = platform.sources.single.source;
+      const channel = MethodChannel('better_player_channel');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      Map<Object?, Object?>? sent;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        sent = (call.arguments as Map)['dataSource'] as Map<Object?, Object?>;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await MethodChannelVideoPlayer().setDataSource(12, source);
+      expect(sent!['podcast'], true);
+      expect(sent!['uri'], url);
+      expect(sent!['formatHint'], 'other');
+      expect(sent!['headers'], isNull);
+      expect(sent!.containsKey('mediaCompanions'), isFalse);
+      expect(sent!.containsKey('playbackCache'), isFalse);
+      expect(sent!['useCache'], false);
+    } finally {
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
+
+  test('downloaded podcast video carries the podcast marker on its file source',
+      () async {
+    final controller =
+        BetterPlayerController(const BetterPlayerConfiguration());
+    const url = 'file:///private/video%20episode.mp4';
+    try {
+      await controller.setupDataSource(
+          BetterPlayerDataSource(BetterPlayerDataSourceType.podcast, url));
+      final source = platform.sources.single.source;
+      expect(source.sourceType, DataSourceType.file);
+      expect(source.uri, url);
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const channel = MethodChannel('better_player_channel');
+      Map<Object?, Object?>? sent;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        sent = (call.arguments as Map)['dataSource'] as Map<Object?, Object?>;
+        return null;
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      await MethodChannelVideoPlayer().setDataSource(12, source);
+      expect(sent!['podcast'], true);
+      expect(sent!['formatHint'], 'other');
+      expect(sent!['uri'], url);
+    } finally {
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
+
+  test('audio interruption event carries the native pause position and key',
+      () async {
+    const channel = EventChannel('better_player_channel/videoEvents42');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockStreamHandler(
+      channel,
+      MockStreamHandler.inline(onListen: (_, events) {
+        events.success(<String, Object>{
+          'event': 'nativePause',
+          'key': 'load:1',
+          'position': 17500,
+        });
+      }),
+    );
+    addTearDown(() => messenger.setMockStreamHandler(channel, null));
+    final pause = await MethodChannelVideoPlayer().videoEventsFor(42).first;
+    expect(pause.eventType.name, 'nativePause');
+    expect(pause.key, 'load:1');
+    expect(pause.position, const Duration(milliseconds: 17500));
+  });
+
+  test('a native audio pause updates only the matching active source',
+      () async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay: false, handleLifecycle: false, allowedScreenSleep: true));
+    final events = <BetterPlayerEventType>[];
+    controller
+        .addEventsListener((event) => events.add(event.betterPlayerEventType));
+    const pauseAt = Duration(seconds: 17);
+    try {
+      for (final name in ['first', 'replacement']) {
+        await controller.setupDataSource(BetterPlayerDataSource(
+            BetterPlayerDataSourceType.podcast,
+            'https://publisher.example/$name.mp4'));
+      }
+      final native = controller.videoPlayerController!;
+      await native.play();
+      final first = platform.sources.first;
+      final current = platform.sources.last;
+      platform.commands.clear();
+      events.clear();
+
+      for (final key in [first.source.key, null]) {
+        platform.emit(
+            current.textureId,
+            VideoEvent(
+                eventType: VideoEventType.nativePause,
+                key: key,
+                position: pauseAt));
+      }
+      await Future<void>.delayed(Duration.zero);
+      expect(native.value.isPlaying, isTrue);
+      expect(events, isNot(contains(BetterPlayerEventType.pause)));
+
+      platform.emit(
+          current.textureId,
+          VideoEvent(
+              eventType: VideoEventType.nativePause,
+              key: current.source.key,
+              position: pauseAt));
+      await Future<void>.delayed(Duration.zero);
+      expect(native.value.isPlaying, isFalse);
+      expect(native.value.position, pauseAt);
+      expect(events, contains(BetterPlayerEventType.pause));
+      expect(platform.commands, isEmpty);
+    } finally {
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
+
+  test('a native audio pause wins over an in-flight replay seek', () async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay: false, handleLifecycle: false, allowedScreenSleep: true));
+    try {
+      await controller.setupDataSource(BetterPlayerDataSource(
+          BetterPlayerDataSourceType.podcast,
+          'https://publisher.example/episode.mp4'));
+      final native = controller.videoPlayerController!;
+      final load = platform.sources.single;
+      platform.emit(
+          load.textureId,
+          VideoEvent(
+              eventType: VideoEventType.completed, key: load.source.key));
+      await Future<void>.delayed(Duration.zero);
+      final seek = native.seekTo(Duration.zero);
+      await platform.seekStarted.future;
+      platform.emit(
+          load.textureId,
+          VideoEvent(
+              eventType: VideoEventType.nativePause, key: load.source.key));
+      await Future<void>.delayed(Duration.zero);
+      platform.seekReleased.complete();
+      await seek;
+      expect(native.value.isPlaying, isFalse);
+      expect(platform.commands, isNot(contains('play')));
+    } finally {
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
+
+  test('a native audio pause cancels a pending foreground resume', () async {
+    final controller = BetterPlayerController(const BetterPlayerConfiguration(
+        autoPlay: false, allowedScreenSleep: true));
+    try {
+      await controller.setupDataSource(BetterPlayerDataSource(
+          BetterPlayerDataSourceType.podcast,
+          'https://publisher.example/episode.mp4'));
+      final load = platform.sources.single;
+      await controller.play();
+      controller.setAppLifecycleState(AppLifecycleState.paused);
+      await Future<void>.delayed(Duration.zero);
+
+      platform.emit(
+          load.textureId,
+          VideoEvent(
+              eventType: VideoEventType.nativePause, key: load.source.key));
+      await Future<void>.delayed(Duration.zero);
+      platform.commands.clear();
+      controller.setAppLifecycleState(AppLifecycleState.resumed);
+      await Future<void>.delayed(Duration.zero);
+      expect(controller.isPlaying(), isFalse);
+      expect(platform.commands, isNot(contains('play')));
+    } finally {
+      controller.dispose();
+      await Future<void>.delayed(Duration.zero);
+    }
+  });
 
   test('unknown duration from Media3 stays unknown on the Dart timeline',
       () async {

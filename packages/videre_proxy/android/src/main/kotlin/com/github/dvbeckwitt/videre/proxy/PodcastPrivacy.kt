@@ -7,7 +7,7 @@ import okhttp3.Interceptor
 import okhttp3.Request
 import okhttp3.Response
 
-/** Only an explicit podcast audio source installs this transport policy. */
+/** Publisher enclosures and RSS metadata share the same destination policy. */
 internal object PodcastSourceScope
 
 internal class PodcastConnectionBlocked : IOException(
@@ -35,6 +35,15 @@ internal fun preparePodcastRequest(request: Request): Request {
                 NERDVPN_KEY_HEADER, GATEWAY_CONTEXT_HEADER, INSTANCE_ORIGIN_HEADER).forEach { removeHeader(it) }
         }.build()
 }
+
+/** RSS follows each validated redirect in Dart so relative enclosure URLs use
+ * the final document location. The bridge accepts no account or custom headers. */
+internal fun PolicyCallFactory.newPodcastFeedCall(url: String) = newApiCall(
+    preparePodcastRequest(Request.Builder().url(url)
+        .header("Accept", "application/rss+xml, application/xml, text/xml")
+        .header("User-Agent", "Videre-Podcasts").build()),
+    ApiRedirectOptions(followRedirects = false, maxRedirects = 0),
+)
 
 internal class PodcastRequestGuard : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {

@@ -319,7 +319,9 @@ class BetterPlayerController {
           .addAll(betterPlayerDataSource.subtitles!);
     }
 
-    final isAdaptive = _isDataSourceAsms(betterPlayerDataSource);
+    final isAdaptive =
+        betterPlayerDataSource.type != BetterPlayerDataSourceType.podcast &&
+            _isDataSourceAsms(betterPlayerDataSource);
     final waitForEmbeddedSubtitles = isAdaptive &&
         betterPlayerDataSource.useAsmsSubtitles == true &&
         betterPlayerDataSource.mediaCompanions == null;
@@ -571,6 +573,10 @@ class BetterPlayerController {
     final androidNetworkVod = _isAndroidNetworkVod(betterPlayerDataSource);
     final nativeInitialPosition = androidNetworkVod ? initialPosition : null;
     switch (betterPlayerDataSource.type) {
+      case BetterPlayerDataSourceType.podcast:
+        await videoPlayerController
+            ?.setPodcastDataSource(betterPlayerDataSource.url);
+        break;
       case BetterPlayerDataSourceType.network:
         await videoPlayerController?.setNetworkDataSource(
           betterPlayerDataSource.url,
@@ -1332,6 +1338,10 @@ class BetterPlayerController {
         _postEvent(BetterPlayerEvent(BetterPlayerEventType.play));
         break;
       case VideoEventType.pause:
+      case VideoEventType.nativePause:
+        if (event.eventType == VideoEventType.nativePause) {
+          _wasPlayingBeforePause = false;
+        }
         _postEvent(BetterPlayerEvent(BetterPlayerEventType.pause));
         break;
       case VideoEventType.seek:

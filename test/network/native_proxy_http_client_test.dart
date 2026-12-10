@@ -81,6 +81,29 @@ void main() {
     expect(result.headers['location'], '/next');
   });
 
+  test('publisher feed reads use only the URL and return each redirect',
+      () async {
+    final publisher = NativeProxyHttpClient.podcast();
+    addTearDown(publisher.close);
+    final uri = Uri.parse('https://feeds.example/start');
+    var calls = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      calls++;
+      expect(call.method, 'requestPodcastFeed');
+      expect(call.arguments, {'url': uri.toString()});
+      return response(status: 302, headers: {'Location': '/rss'});
+    });
+    final result = await publisher.get(uri, headers: {'X-Private': 'test'});
+    expect(result.statusCode, 302);
+    expect(result.headers['location'], '/rss');
+    await expectLater(
+        publisher.get(Uri.parse('https://feeds.feedburner.com/rss')),
+        throwsFormatException);
+    await expectLater(
+        publisher.post(uri), throwsA(isA<http.ClientException>()));
+    expect(calls, 1);
+  });
+
   test('official destinations are rejected before invoking native transport',
       () async {
     var requests = 0;

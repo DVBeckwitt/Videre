@@ -51,7 +51,7 @@ To run your own instance, follow the [Invidious installation guide](https://docs
 
 Sharing offers your selected instance link or a YouTube link, with an optional playback timestamp. Choosing a YouTube share link only constructs the address; Videre does not connect to YouTube.
 
-SponsorBlock, Return YouTube Dislike, and DeArrow contact their own services. Podcast feeds and audio come from publishers through your configured proxy. Local and server libraries remain separate. [Privacy policy](privacy.html)
+SponsorBlock, Return YouTube Dislike, and DeArrow contact their own services. Videre checks subscribed RSS feeds about once an hour by default and loads episodes from their publishers through your configured proxy. You can change the update interval for each feed. Local and server libraries remain separate. [Privacy policy](privacy.html)
 
 For Orbot, open **Settings → Network proxy → Use Orbot preset** and start Orbot’s SOCKS listener. The editable preset is `127.0.0.1:9050`. Applying a connection change stops playback and pauses downloads. An enabled proxy must be available for internet requests to work. [SOCKS5 setup](socks-proxy.md)
 

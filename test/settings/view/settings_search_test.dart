@@ -239,6 +239,31 @@ void main() {
     expect(SettingsState.init().showSubscriptionGroups, isTrue);
   });
 
+  testWidgets(
+      'RSS routing can be restored to Podcasts only from settings search',
+      (tester) async {
+    await mountSettings(tester);
+    await tester.tap(entry);
+    await tester.pumpAndSettle();
+    await tester.enterText(input, 'RSS');
+    await tester.pumpAndSettle();
+    const id = 'route-rss-by-media-type';
+    await tester.tap(searchResult(id));
+    await tester.pumpAndSettle();
+
+    final toggle = find.byKey(const ValueKey(id));
+    expect(hasPrimaryFocus(tester, toggle), isTrue);
+    expect(tester.widget<SwitchListTile>(toggle).value, isTrue);
+    await tester.runAsync(() async {
+      final changed = settings.stream.firstWhere((s) => !s.routeRssByMediaType);
+      await tester.tap(toggle);
+      await changed.timeout(const Duration(seconds: 2));
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<SwitchListTile>(toggle).value, isFalse);
+    expect(SettingsState.init().routeRssByMediaType, isFalse);
+  });
+
   testWidgets('rewind search opens the left-side hold options', (tester) async {
     await mountSettings(tester);
     await tester.tap(entry);

@@ -18,6 +18,12 @@ const podcastFeedMaximumBytes = 4 * 1024 * 1024;
 const podcastFeedMaximumEpisodes = 1000;
 const _contentNamespace = 'http://purl.org/rss/1.0/modules/content/';
 const _itunesNamespace = 'http://www.itunes.com/dtds/podcast-1.0.dtd';
+const _mediaNamespace = 'http://search.yahoo.com/mrss/';
+const _podcastNamespaces = {
+  'https://podcastindex.org/namespace/1.0',
+  'https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md',
+};
+typedef _Enclosure = ({Uri url, String mime, int? length});
 const _descriptionSourceLimit = 65536;
 const _hiddenDescriptionTags = {
   'embed',
@@ -178,45 +184,39 @@ class PodcastFeedParser {
     for (final item
         in channel.childElements.where((node) => node.name.local == 'item')) {
       if (episodes.length >= podcastFeedMaximumEpisodes) break;
-      PodcastEpisode? episode;
-      for (final enclosure in item.childElements
-          .where((node) => node.name.local == 'enclosure')) {
-        final rawUrl = enclosure.getAttribute('url')?.trim();
-        final mime = (enclosure.getAttribute('type') ?? '')
-            .toLowerCase()
-            .split(';')
-            .first
-            .trim();
-        if (rawUrl == null ||
-            rawUrl.isEmpty ||
-            !PodcastEpisode.isAudioMime(mime)) {
-          continue;
+      _Enclosure? selected;
+      Uri? legacyAudioUrl;
+      for (final (element, url) in _mediaSources(item)) {
+        final enclosure = _enclosure(element, url, base);
+        if (enclosure == null) continue;
+        if (element.name.local == 'enclosure' &&
+            PodcastEpisode.isAudioMime(element.getAttribute('type') ?? '')) {
+          // Preserve keys used by older downloads and progress for GUID-less items.
+          legacyAudioUrl ??= enclosure.url;
         }
-        Uri media;
-        try {
-          media = PodcastUrlPolicy.validate(base.resolve(rawUrl));
-        } catch (_) {
-          continue;
+        if (selected == null ||
+            (!PodcastEpisode.isVideoMime(selected.mime) &&
+                PodcastEpisode.isVideoMime(enclosure.mime))) {
+          selected = enclosure;
         }
-        final guid = podcastText(_child(item, 'guid')?.innerText, limit: 4096);
-        final id = _hash('$feedId\n${guid.isEmpty ? media : guid}');
-        final name = _text(_child(item, 'title'), 512);
-        final length = int.tryParse(enclosure.getAttribute('length') ?? '');
-        episode = PodcastEpisode(
-            id: id,
-            title: name.isEmpty ? 'Untitled episode' : name,
-            mediaUrl: media.toString(),
-            mimeType: mime,
-            description: _episodeDescription(item),
-            durationSeconds: _duration(_child(item, 'duration')?.innerText),
-            lengthBytes:
-                length != null && length > 0 && length <= 2 * 1024 * 1024 * 1024
-                    ? length
-                    : null,
-            publishedAt: _published(_child(item, 'pubDate')?.innerText));
-        break;
       }
-      if (episode != null) episodes.putIfAbsent(episode.id, () => episode!);
+      if (selected == null) continue;
+      final guid = podcastText(_child(item, 'guid')?.innerText, limit: 4096);
+      final id = _hash(
+          '$feedId\n${guid.isEmpty ? legacyAudioUrl ?? selected.url : guid}');
+      final name = _text(_child(item, 'title'), 512);
+      final media = selected;
+      episodes.putIfAbsent(
+          id,
+          () => PodcastEpisode(
+              id: id,
+              title: name.isEmpty ? 'Untitled episode' : name,
+              mediaUrl: media.url.toString(),
+              mimeType: media.mime,
+              description: _episodeDescription(item),
+              durationSeconds: _duration(_child(item, 'duration')?.innerText),
+              lengthBytes: media.length,
+              publishedAt: _published(_child(item, 'pubDate')?.innerText)));
     }
     return PodcastFeed(
         id: feedId,
@@ -228,6 +228,97 @@ class PodcastFeedParser {
             512),
         episodes: List.unmodifiable(episodes.values),
         updatedAt: fetchedAt ?? DateTime.now().toUtc());
+  }
+
+  static Iterable<(XmlElement, String?)> _mediaSources(XmlElement item) sync* {
+    for (final node in item.findElements('enclosure', namespace: '*')) {
+      yield (node, node.getAttribute('url'));
+    }
+    final groups = item.findElements('group', namespace: _mediaNamespace);
+    for (final group in [item, ...groups]) {
+      for (final node
+          in group.findElements('content', namespace: _mediaNamespace)) {
+        if ((node.getAttribute('expression') ?? 'full') == 'full') {
+          yield (node, node.getAttribute('url'));
+        }
+      }
+    }
+    for (final namespace in _podcastNamespaces) {
+      for (final node
+          in item.findElements('alternateEnclosure', namespace: namespace)) {
+        if ((node.getAttribute('rel') ?? 'default') != 'default') continue;
+        for (final source
+            in node.findElements('source', namespace: namespace)) {
+          final transport = source.getAttribute('contentType')?.toLowerCase();
+          if (transport == null ||
+              transport == node.getAttribute('type')?.toLowerCase()) {
+            yield (node, source.getAttribute('uri'));
+          }
+        }
+      }
+    }
+  }
+
+  static _Enclosure? _enclosure(XmlElement element, String? rawUrl, Uri base) {
+    if (rawUrl == null || rawUrl.trim().isEmpty) return null;
+    final Uri url;
+    try {
+      url = PodcastUrlPolicy.validate(base.resolve(rawUrl.trim()));
+    } catch (_) {
+      return null;
+    }
+    var mime = (element.getAttribute('type') ?? '')
+        .split(';')
+        .first
+        .trim()
+        .toLowerCase();
+    final medium = element.getAttribute('medium')?.trim().toLowerCase();
+    if (medium != null && medium != 'video' && medium != 'audio') return null;
+    if (const {
+      '',
+      'application/octet-stream',
+      'binary/octet-stream',
+      'application/mp4',
+      'application/ogg'
+    }.contains(mime)) {
+      final fileName = url.path.split('/').last;
+      final extension =
+          fileName.contains('.') ? fileName.split('.').last.toLowerCase() : '';
+      mime = switch (extension) {
+        'mp3' => 'audio/mpeg',
+        'm4a' || 'm4b' => 'audio/mp4',
+        'aac' => 'audio/aac',
+        'wav' => 'audio/wav',
+        'flac' => 'audio/flac',
+        'oga' => 'audio/ogg',
+        'opus' => 'audio/opus',
+        'mp4' => medium == 'audio' ? 'audio/mp4' : 'video/mp4',
+        'm4v' => 'video/mp4',
+        'webm' => medium == 'audio' ? 'audio/webm' : 'video/webm',
+        'ogg' => medium == 'video' ? 'video/ogg' : 'audio/ogg',
+        'ogv' => 'video/ogg',
+        'mov' => 'video/quicktime',
+        'mkv' => 'video/x-matroska',
+        'mpeg' || 'mpg' => 'video/mpeg',
+        '3gp' => 'video/3gpp',
+        '3g2' => 'video/3gpp2',
+        _ => medium == null ? '' : '$medium/*',
+      };
+    }
+    if (!PodcastEpisode.isVideoMime(mime) &&
+        !PodcastEpisode.isAudioMime(mime)) {
+      return null;
+    }
+    final length = int.tryParse(element.getAttribute('length') ??
+        element.getAttribute('fileSize') ??
+        '');
+    return (
+      url: url,
+      mime: mime,
+      length: length != null && length > 0 && length <= 2 * 1024 * 1024 * 1024
+          ? length
+          : null
+    );
   }
 
   static XmlElement? _child(XmlElement node, String name) =>

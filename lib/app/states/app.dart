@@ -23,6 +23,7 @@ import '../../network/network_proxy.dart';
 import '../../playlists/models/playlist.dart';
 import '../../playlists/models/playlist_reference.dart';
 import '../../player/services/watch_local_subtitles.dart';
+import '../../podcasts/services/podcast_library_service.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/db/settings.dart';
 import '../../settings/models/errors/no_server_selected.dart';
@@ -603,6 +604,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     setGlobalLoading(true);
     try {
       final importedId = await importProfiles();
+      await PodcastLibraryService.reconcileRefreshSchedule();
       if (isClosed) return false;
       await _switchAccount(profileId: importedId, withinSessionOperation: true);
       return !isClosed && state.profileId == importedId;
@@ -680,6 +682,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
       _requireOpen();
       RecommendationService.forgetProfile(db, profileId);
       await db.deleteProfile(profileId);
+      await PodcastLibraryService.reconcileRefreshSchedule();
     } finally {
       if (!isClosed) setGlobalLoading(false);
       if (identical(_pendingServerSwitch, done.future)) {

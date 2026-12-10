@@ -64,6 +64,41 @@ class PodcastPrivacyTest {
     }
 
     @Test
+    fun `feed metadata returns redirects for the parser and uses a publisher-only request`() {
+        val worker = Executors.newSingleThreadExecutor()
+        val factory = PolicyCallFactory()
+        try {
+            factory.configure(ProxyPolicy())
+            assertThrows(PodcastConnectionBlocked::class.java) {
+                factory.newPodcastFeedCall("https://feeds.feedburner.com/episodes")
+            }
+            localServer().use { server ->
+                val received = worker.submit<Map<String, String>> {
+                    server.accept().use { socket ->
+                        val headers = readHeaders(socket)
+                        respond(socket, 302, "Location: /actual/feed.xml\r\n")
+                        headers
+                    }
+                }
+                val call = factory.newPodcastFeedCall("http://127.0.0.1:${server.localPort}/rss")
+                assertNotNull(call.request().tag(PodcastSourceScope::class.java))
+                call.execute().use { response ->
+                    assertEquals(302, response.code)
+                    assertEquals("/actual/feed.xml", response.header("Location"))
+                }
+                val headers = received.get(10, TimeUnit.SECONDS)
+                assertEquals("Videre-Podcasts", headers["user-agent"])
+                assertTrue(headers["accept"]!!.contains("application/rss+xml"))
+                assertNull(headers["authorization"])
+                assertNull(headers["cookie"])
+            }
+        } finally {
+            factory.block()
+            worker.shutdownNow()
+        }
+    }
+
+    @Test
     fun `publisher redirects can change origin while preserving media range`() {
         val worker = Executors.newFixedThreadPool(2)
         val factory = PolicyCallFactory()

@@ -128,6 +128,14 @@ abstract class IDbClient {
 
   SettingsValue? getSettings(String name);
 
+  /// Apply a local transformation to the latest committed value. The callback
+  /// may be replayed if another engine commits first.
+  Future<T> updateSettingAtomically<T>(
+          String name, (String?, T) Function(String? current) update) async =>
+      throw UnsupportedError('Atomic settings require the app database');
+
+  Future<void> reloadExternalChanges() async {}
+
   /// Observe the initial setting and subsequent committed changes.
   Stream<SettingsValue?> watchSetting(String name) => const Stream.empty();
 

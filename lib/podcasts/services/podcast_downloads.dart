@@ -179,19 +179,33 @@ class PodcastDownloads extends ChangeNotifier {
     return _entries;
   }
 
-  Future<File> _file(String episodeId, {bool createDirectory = false}) async {
+  Future<File> _file(String episodeId,
+      {required bool isVideo, bool createDirectory = false}) async {
     final root = await _documents();
     String digest(String text) => sha256.convert(utf8.encode(text)).toString();
     final folder = Directory(p.join(root.path, 'podcasts', digest(profileId)));
     if (createDirectory) await folder.create(recursive: true);
-    return File(p.join(folder.path, '${digest(episodeId)}.audio'));
+    return File(p.join(
+        folder.path, '${digest(episodeId)}.${isVideo ? 'video' : 'audio'}'));
   }
 
-  Future<String?> localPath(String episodeId) async {
+  bool hasEpisode(PodcastEpisode episode) => entries.any((entry) =>
+      entry.episode.id == episode.id &&
+      entry.episode.isVideo == episode.isVideo);
+
+  Future<String?> localEpisodePath(PodcastEpisode episode) =>
+      _localPath(episode.id, isVideo: episode.isVideo);
+
+  Future<String?> localPath(String episodeId) => _localPath(episodeId);
+
+  Future<String?> _localPath(String episodeId, {bool? isVideo}) async {
     final download =
         entries.where((entry) => entry.episode.id == episodeId).firstOrNull;
-    if (download == null) return null;
-    final file = await _file(episodeId);
+    if (download == null ||
+        (isVideo != null && download.episode.isVideo != isVideo)) {
+      return null;
+    }
+    final file = await _file(episodeId, isVideo: download.episode.isVideo);
     Future<bool> matches(PodcastDownload candidate) async {
       try {
         return await file.exists() && await file.length() == candidate.bytes;
@@ -208,7 +222,8 @@ class PodcastDownloads extends ChangeNotifier {
           items.where((entry) => entry.episode.id == episodeId).firstOrNull;
       // Recheck inside the write queue: a completed retry may have repaired the
       // file while this caller was awaiting the first disk read.
-      if (latest != null) {
+      if (latest != null &&
+          latest.episode.isVideo == download.episode.isVideo) {
         repaired = await matches(latest);
         if (!repaired) {
           items.removeWhere((entry) => entry.episode.id == episodeId);
@@ -267,11 +282,12 @@ class PodcastDownloads extends ChangeNotifier {
     notifyListeners();
     File? partial;
     File? finalFile;
+    File? previousFormat;
     var committed = false;
     Dio? client;
     StreamSubscription<bool>? connectivity;
     try {
-      if (await localPath(episode.id) != null) return;
+      if (await localEpisodePath(episode) != null) return;
       if (token.isCancelled) return;
       final network = _networkChanges ??
           (Platform.isAndroid ? wifiConnectivityChanges : null);
@@ -293,7 +309,15 @@ class PodcastDownloads extends ChangeNotifier {
           !entries.any((entry) => entry.episode.id == episode.id)) {
         throw StateError('The podcast download library is full.');
       }
-      finalFile = await _file(episode.id, createDirectory: true);
+      // Stage the new rendition separately so its predecessor remains playable
+      // until both the replacement file and its metadata are saved.
+      if (entries.any((entry) =>
+          entry.episode.id == episode.id &&
+          entry.episode.isVideo != clean.isVideo)) {
+        previousFormat = await _file(episode.id, isVideo: !clean.isVideo);
+      }
+      finalFile = await _file(episode.id,
+          isVideo: clean.isVideo, createDirectory: true);
       partial = File('${finalFile.path}.part');
       // Podcast URLs can serve changed media without changing the URL. Start
       // retries afresh rather than join unvalidated bytes from an older file.
@@ -314,7 +338,7 @@ class PodcastDownloads extends ChangeNotifier {
         final mime = value?.split(';').first.trim().toLowerCase();
         return mime == null ||
             mime.isEmpty ||
-            mime.startsWith('audio/') ||
+            mime.startsWith(clean.isVideo ? 'video/' : 'audio/') ||
             const {
               'application/octet-stream',
               'binary/octet-stream',
@@ -336,7 +360,7 @@ class PodcastDownloads extends ChangeNotifier {
       if (token.isCancelled) return;
       final bytes = await partial.length();
       if (bytes <= 0 || bytes > maximumDownloadBytes) {
-        throw const FormatException('Invalid podcast audio size.');
+        throw const FormatException('Invalid podcast media size.');
       }
       if (await finalFile.exists()) await finalFile.delete();
       await partial.rename(finalFile.path);
@@ -369,6 +393,7 @@ class PodcastDownloads extends ChangeNotifier {
         if (partial != null) partial,
         if (partial != null) File('${partial.path}.identity'),
         if (!committed && finalFile != null) finalFile,
+        if (committed && previousFormat != null) previousFormat,
       ]) {
         try {
           if (await file.exists()) await file.delete();
@@ -404,13 +429,15 @@ class PodcastDownloads extends ChangeNotifier {
       // advertised as a completed download.
       await _save(
           (items) => items.removeWhere((item) => item.episode.id == episodeId));
-      final file = await _file(episodeId);
-      for (final owned in [
-        file,
-        File('${file.path}.part'),
-        File('${file.path}.part.identity')
-      ]) {
-        if (await owned.exists()) await owned.delete();
+      for (final isVideo in [false, true]) {
+        final file = await _file(episodeId, isVideo: isVideo);
+        for (final owned in [
+          file,
+          File('${file.path}.part'),
+          File('${file.path}.part.identity')
+        ]) {
+          if (await owned.exists()) await owned.delete();
+        }
       }
       _errors.remove(episodeId);
     } finally {

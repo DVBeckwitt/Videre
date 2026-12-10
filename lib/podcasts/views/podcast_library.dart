@@ -5,13 +5,15 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
 import 'package:clipious/podcasts/services/podcast_downloads.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
+import 'package:clipious/utils.dart' show selectKeys;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
-/// Local subscriptions and cached episodes. Opening this page never refreshes
-/// a feed; only Add and Refresh contact a publisher.
+import 'play_podcast_episode.dart';
+
+/// Local subscriptions, cached episodes, and each feed's update interval.
 class PodcastLibraryPage extends StatefulWidget {
   final PodcastLibraryService? library;
   final PodcastDownloads? downloads;
@@ -23,6 +25,9 @@ class PodcastLibraryPage extends StatefulWidget {
 }
 
 class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
+  static final _selectShortcuts = <ShortcutActivator, Intent>{
+    for (final key in selectKeys) SingleActivator(key): const ActivateIntent(),
+  };
   late final AppCubit _app = context.read<AppCubit>();
   late final AppState _session = _app.state;
   late final String _profileId = db.profileId;
@@ -32,7 +37,6 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
       widget.downloads ?? PodcastDownloads.forProfile(db, _profileId);
   late final _changes = Listenable.merge([_library.changes, _downloads]);
   final _refreshing = <String>{};
-  int _playRequest = 0;
   String? _feedId;
   bool _downloaded = false;
 
@@ -80,6 +84,57 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
     }
   }
 
+  String _intervalLabel(AppLocalizations locals, int minutes) {
+    if (minutes == 0) return locals.podcastRefreshManual;
+    return minutes < 60
+        ? locals.podcastRefreshMinutes(minutes)
+        : locals.podcastRefreshHours(minutes ~/ 60);
+  }
+
+  Future<void> _chooseInterval(PodcastFeed feed) async {
+    if (!_current) return;
+    final locals = AppLocalizations.of(context)!;
+    final selected = await showDialog<int>(
+      context: context,
+      builder: (context) => Shortcuts(
+        shortcuts: _selectShortcuts,
+        child: SimpleDialog(
+          title: Text(locals.podcastAutomaticUpdates),
+          children: [
+            for (final minutes in podcastRefreshIntervals)
+              ListTile(
+                selected: minutes == feed.refreshIntervalMinutes,
+                autofocus: minutes == feed.refreshIntervalMinutes,
+                title: Text(_intervalLabel(locals, minutes)),
+                trailing: minutes == feed.refreshIntervalMinutes
+                    ? const Icon(Icons.check)
+                    : null,
+                onTap: () => Navigator.pop(context, minutes),
+              ),
+            Align(
+              alignment: AlignmentDirectional.centerEnd,
+              child: TextButton(
+                onPressed: () => Navigator.pop(context),
+                child: Text(locals.cancel),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
+    if (selected == null ||
+        selected == feed.refreshIntervalMinutes ||
+        !_current) {
+      return;
+    }
+    try {
+      await _library.setRefreshInterval(feed.id, selected,
+          isCurrent: () => _current);
+    } catch (_) {
+      if (_current) _message(locals.podcastActionFailed);
+    }
+  }
+
   Future<void> _unsubscribe(PodcastFeed feed) async {
     if (!_current) return;
     final locals = AppLocalizations.of(context)!;
@@ -94,25 +149,12 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
   Future<void> _play(PodcastEpisode episode, String feedTitle,
       {bool requireOffline = false}) async {
     if (!_current) return;
-    final request = ++_playRequest;
-    bool isCurrent() => _current && request == _playRequest;
-    final locals = AppLocalizations.of(context)!;
-    final player = context.read<PlayerCubit>();
-    try {
-      final path = await _downloads.localPath(episode.id);
-      if (!isCurrent()) return;
-      if (requireOffline && path == null) {
-        _message(locals.podcastDownloadMissing);
-        return;
-      }
-      await player.podcasts.playEpisode(
-          episode: episode,
-          feedTitle: feedTitle,
-          profileId: _profileId,
-          localPath: path);
-    } catch (_) {
-      if (isCurrent()) _message(locals.podcastPlaybackError);
-    }
+    await playPodcastEpisode(context,
+        episode: episode,
+        feedTitle: feedTitle,
+        profileId: _profileId,
+        downloads: _downloads,
+        requireOffline: requireOffline);
   }
 
   Future<void> _download(PodcastFeed feed, PodcastEpisode episode) async {
@@ -177,8 +219,7 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
       bool requireOffline = false,
       String? fallbackDescription}) {
     final locals = AppLocalizations.of(context)!;
-    final saved =
-        _downloads.entries.any((item) => item.episode.id == episode.id);
+    final saved = _downloads.hasEpisode(episode);
     final busy = _downloads.activeId == episode.id;
     final progress = _downloads.progress[episode.id];
     final description = episode.description.isEmpty
@@ -216,7 +257,8 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
     return Column(children: [
       ListTile(
         key: ValueKey('podcast-episode-${episode.id}'),
-        leading: const Icon(Icons.play_circle_outline),
+        leading: Icon(
+            episode.isVideo ? Icons.ondemand_video : Icons.play_circle_outline),
         title:
             Text(episode.title, maxLines: 2, overflow: TextOverflow.ellipsis),
         subtitle: _descriptionPreview(details.join(' · '), description),
@@ -324,13 +366,32 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
                 const LinearProgressIndicator(),
               Expanded(
                   child: feed != null
-                      ? feed.episodes.isEmpty
-                          ? _empty(locals.podcastNoEpisodes)
-                          : ListView.builder(
-                              itemCount: feed.episodes.length,
-                              itemBuilder: (_, index) => _episode(
-                                  feed.episodes[index], feed.title,
-                                  feed: feed))
+                      ? CustomScrollView(slivers: [
+                          SliverToBoxAdapter(
+                            child: Shortcuts(
+                              shortcuts: _selectShortcuts,
+                              child: ListTile(
+                                leading: const Icon(Icons.update),
+                                title: Text(locals.podcastAutomaticUpdates),
+                                subtitle: Text(_intervalLabel(
+                                    locals, feed.refreshIntervalMinutes)),
+                                trailing: const Icon(Icons.chevron_right),
+                                onTap: () => _chooseInterval(feed),
+                              ),
+                            ),
+                          ),
+                          if (feed.episodes.isEmpty)
+                            SliverFillRemaining(
+                              hasScrollBody: false,
+                              child: _empty(locals.podcastNoEpisodes),
+                            )
+                          else
+                            SliverList.builder(
+                                itemCount: feed.episodes.length,
+                                itemBuilder: (_, index) => _episode(
+                                    feed.episodes[index], feed.title,
+                                    feed: feed)),
+                        ])
                       : _downloaded
                           ? downloads.isEmpty
                               ? _empty(locals.podcastNoDownloads)

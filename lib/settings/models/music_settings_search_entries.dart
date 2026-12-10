@@ -261,6 +261,8 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
           locals.musicHistoryPauseRecording,
           locals.musicHistoryRecommendationLearning,
         ]),
+    setting(library, 'route-rss-by-media-type', locals.rssFeedRouting,
+        description: locals.rssFeedRoutingHelp, keywords: [locals.podcasts]),
     setting(
         library, 'music-starter-artists-setting', locals.musicStarterArtists,
         description: locals.musicStarterArtistsHint),

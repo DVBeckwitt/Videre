@@ -2,7 +2,7 @@ import 'package:clipious/content_filter/community_filter.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/community_video_filter.dart';
 import 'package:clipious/videos/models/video.dart';
-import 'package:clipious/videos/views/components/community_browse.dart';
+import 'package:clipious/videos/views/components/video_feed_browse.dart';
 import 'package:clipious/videos/views/components/public_feed_status.dart';
 import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:flutter/material.dart';
@@ -22,11 +22,13 @@ class TvHorizontalItemList<T> extends StatelessWidget {
   final String? tags;
   final List<CommunityMatch> Function(T item)? communityMatch;
   final Widget Function(BuildContext context, int index, T item) buildItem;
+  final int? autoFocusedIndex;
 
   const TvHorizontalItemList(
       {super.key,
       this.tags,
       this.communityMatch,
+      this.autoFocusedIndex,
       required this.paginatedList,
       required this.buildItem,
       required this.getPlaceholder});
@@ -47,8 +49,10 @@ class TvHorizontalItemList<T> extends StatelessWidget {
           }
 
           final hasLocallyHiddenVideos = items.length < state.items.length;
-          return CommunityBrowse<T>(
+          return VideoFeedBrowse<T>(
+            source: state.itemList,
             items: items,
+            remoteFailed: state.error != ItemListErrors.none,
             match: communityMatch,
             builder: (context, items, hiddenNotice) {
               if (state.itemList case PublicVideoFeedList(:final feed)
@@ -61,8 +65,15 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                     onRetry: cubit.refreshItems);
               }
               final hasError = state.error != ItemListErrors.none;
-              final hasPaginationAction =
-                  hasError || state.itemList.getHasMore();
+              final moreEpisodes = items.showMoreEpisodes;
+              final hasPaginationAction = hasError ||
+                  moreEpisodes != null ||
+                  state.itemList.getHasMore();
+              final actions = <(String, VoidCallback)>[
+                if (moreEpisodes != null || (!hasError && hasPaginationAction))
+                  (locals.loadMore, moreEpisodes ?? cubit.getMoreItems),
+                if (hasError) (locals.retry, cubit.retryItems),
+              ];
               final noticeCount = hiddenNotice == null ? 0 : 1;
               return Stack(
                 children: [
@@ -90,11 +101,7 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                                 controller: cubit.scrollController,
                                 itemCount: noticeCount +
                                     items.length +
-                                    (state.loading
-                                        ? 10
-                                        : hasPaginationAction
-                                            ? 1
-                                            : 0),
+                                    (state.loading ? 10 : actions.length),
                                 itemBuilder: (context, index) {
                                   if (noticeCount != 0 && index == 0) {
                                     return SizedBox(
@@ -102,7 +109,9 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                                         child: Center(child: hiddenNotice));
                                   }
                                   index -= noticeCount;
-                                  if (!state.loading && index == items.length) {
+                                  if (!state.loading && index >= items.length) {
+                                    final (label, run) =
+                                        actions[index - items.length];
                                     return SizedBox(
                                         width: 200,
                                         child: Center(
@@ -112,22 +121,21 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                                                             is SubscriptionVideoList ||
                                                         hasLocallyHiddenVideos ||
                                                         hiddenNotice != null),
-                                                onPressed: (_) => hasError
-                                                    ? cubit.retryItems()
-                                                    : cubit.getMoreItems(),
+                                                onPressed: (_) => run(),
                                                 child: Padding(
                                                     padding:
                                                         const EdgeInsets.all(
                                                             16),
-                                                    child: Text(hasError
-                                                        ? locals.retry
-                                                        : locals.loadMore)))));
+                                                    child: Text(label)))));
                                   }
                                   if (index >= items.length) {
                                     return getPlaceholder();
                                   }
-                                  T e = items[index];
-                                  return buildItem(context, index, e);
+                                  return items.build(index,
+                                      (e) => buildItem(context, index, e),
+                                      compact: true,
+                                      autofocus: index == autoFocusedIndex,
+                                      episodeWidth: 240);
                                 },
                               ),
                             ),
@@ -163,6 +171,7 @@ class TvHorizontalVideoList extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return TvHorizontalItemList<Video>(
+      autoFocusedIndex: autoFocusedIndex,
       getPlaceholder: () => const TvVideoItemPlaceHolder(),
       paginatedList: paginatedVideoList,
       communityMatch: communityBrowse ? videoCommunityMatches : null,

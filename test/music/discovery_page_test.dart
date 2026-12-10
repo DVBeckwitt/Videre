@@ -1,5 +1,6 @@
 import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:ui' as ui;
 
@@ -39,6 +40,8 @@ import 'package:clipious/music/views/screens/music_discovery.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/podcasts/models/podcast.dart';
+import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -65,6 +68,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
 
 import '../test_settings_cubit.dart';
+import '../podcasts/fake_podcast_player.dart';
 import 'support/community_filter_fixture.dart';
 
 const _saved = MusicLibraryEntry(
@@ -240,10 +244,25 @@ class _StarterArtistArtworkCache extends Fake
   }
 }
 
+class _HomePodcastPlayer extends FakePodcastPlayer {
+  @override
+  Future<void> playEpisode(
+      {required PodcastEpisode episode,
+      required String feedTitle,
+      required String profileId,
+      String? localPath}) async {
+    this.episode = episode;
+    this.feedTitle = feedTitle;
+  }
+}
+
 class _Player extends Cubit<PlayerState>
     with TestMusicRowSelection
     implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
+
+  @override
+  final podcasts = _HomePodcastPlayer();
 
   @override
   int get playlistGeneration => 0;
@@ -353,6 +372,7 @@ class _Player extends Cubit<PlayerState>
 
   @override
   Future<void> close() async {
+    podcasts.dispose();
     musicSelectionFailureRevision.dispose();
     await super.close();
   }
@@ -2152,6 +2172,77 @@ void main() {
     catalog.relatedResponses.last.complete(mixTracks);
     await tester.pumpAndSettle();
     expect(mix, findsOneWidget);
+  });
+
+  testWidgets('Music Home routes local audio episodes and honors RSS-only mode',
+      (tester) async {
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    addTearDown(settings.close);
+    final feed = PodcastFeed(
+        id: 'a' * 64,
+        feedUrl: 'https://publisher.example/feed.xml',
+        title: 'Mixed feed',
+        episodes: [
+          for (var i = 1; i <= 6; i++)
+            PodcastEpisode(
+                id: i.toString().padLeft(64, '0'),
+                title: 'Audio episode $i',
+                mediaUrl: 'https://publisher.example/$i.mp3',
+                mimeType: 'audio/mpeg',
+                publishedAt: DateTime.utc(2026, 1, i)),
+          PodcastEpisode(
+              id: 'b' * 64,
+              title: 'Video episode',
+              mediaUrl: 'https://publisher.example/video.mp4',
+              mimeType: 'video/mp4',
+              publishedAt: DateTime.utc(2026, 1, 7)),
+        ]);
+    await tester.runAsync(() => db.saveSetting(SettingsValue(
+        podcastLibrarySettingName,
+        jsonEncode({
+          'version': 1,
+          'feeds': [feed.toJson()],
+        }))));
+    await app.change(tester, app.state.copyWith(server: null));
+    await show(tester, settings: settings);
+
+    expect(find.text('Video episode'), findsNothing);
+    final latest = find.text('Audio episode 6');
+    expect(latest, findsOneWidget);
+    expect(tester.getTopLeft(latest).dy,
+        lessThan(tester.getTopLeft(find.text('Audio episode 5')).dy));
+    await tester.ensureVisible(latest);
+    await tester.tap(latest);
+    await tester.pumpAndSettle();
+    expect(
+        player.podcasts.episode?.mediaUrl, 'https://publisher.example/6.mp3');
+    expect(player.podcasts.feedTitle, 'Mixed feed');
+    expect(find.text('Audio episode 1'), findsNothing);
+    final more = find.widgetWithText(TextButton, 'Load more');
+    await tester.ensureVisible(more);
+    await tester.tap(more);
+    await tester.pumpAndSettle();
+    expect(find.text('Audio episode 1'), findsOneWidget);
+
+    await tester.runAsync(() => settings.setMusicLayout(settings
+        .state.musicLayout
+        .copyWith(homeSections: const [MusicHomeSection.discover()])));
+    await tester.pumpAndSettle();
+    expect(latest, findsOneWidget);
+
+    await tester.runAsync(() => settings.setRouteRssByMediaType(false));
+    await tester.pumpAndSettle();
+    expect(latest, findsNothing);
+    final podcasts = PodcastLibraryService.forProfile(db, db.profileId);
+    expect(podcasts.feeds.single.episodes, hasLength(7));
+
+    await tester.runAsync(() => settings.setRouteRssByMediaType(true));
+    await tester.pumpAndSettle();
+    expect(latest, findsOneWidget);
+    await tester.runAsync(() => podcasts.remove(feed.id));
+    await tester.pumpAndSettle();
+    expect(latest, findsNothing);
+    expect(find.text('Podcasts'), findsNothing);
   });
 
   testWidgets('retained Keep Listening updates while learning is paused',

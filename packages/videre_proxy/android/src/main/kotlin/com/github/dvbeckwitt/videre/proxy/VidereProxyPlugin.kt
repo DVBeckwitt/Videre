@@ -75,6 +75,8 @@ object ProxyDataSource {
 
     internal fun newApiCall(request: Request, options: ApiRedirectOptions): Call = calls.newApiCall(request, options)
 
+    internal fun newPodcastFeedCall(url: String): Call = calls.newPodcastFeedCall(url)
+
     internal fun cancelMediaCalls(accountKey: String? = null) = calls.cancelMediaCalls(accountKey)
 
     internal fun setMediaCompanionOrigins(values: Map<*, *>) {
@@ -313,6 +315,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     result.success(null)
                 }
                 "request" -> request(call.arguments, result)
+                "requestPodcastFeed" -> request(call.arguments, result, publisherFeed = true)
                 else -> result.notImplemented()
             }
         } catch (error: Exception) {
@@ -320,12 +323,16 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         }
     }
 
-    private fun request(arguments: Any?, result: MethodChannel.Result) {
+    private fun request(arguments: Any?, result: MethodChannel.Result, publisherFeed: Boolean = false) {
         val httpCall: Call
         try {
             val values = arguments as? Map<*, *>
                 ?: throw IllegalArgumentException("HTTP request arguments are required.")
-            httpCall = ProxyDataSource.newApiCall(buildApiRequest(values), ApiRedirectOptions.fromMap(values))
+            httpCall = if (publisherFeed) {
+                ProxyDataSource.newPodcastFeedCall(values["url"] as? String ?: throw IllegalArgumentException())
+            } else {
+                ProxyDataSource.newApiCall(buildApiRequest(values), ApiRedirectOptions.fromMap(values))
+            }
             httpCall.timeout().timeout(30, TimeUnit.SECONDS)
         } catch (_: IllegalArgumentException) {
             result.error("INVALID_HTTP_REQUEST", "Invalid HTTP request arguments.", null)

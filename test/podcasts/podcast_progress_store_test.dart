@@ -58,6 +58,35 @@ void main() {
   });
   tearDown(() async => database.close());
 
+  test(
+      'profile watched indexes load saved completions and notify only on threshold changes',
+      () async {
+    await progress.save('finished', _position(0, duration: 0, completed: true));
+    final observer =
+        PodcastProgressStore.forProfile(database, database.profileId);
+    expect(observer.watchedEpisodeIds, {'finished'});
+    var changes = 0;
+    void changed() => changes++;
+    observer.watchedChanges.addListener(changed);
+    addTearDown(() => observer.watchedChanges.removeListener(changed));
+    final initiallyWatched = observer.watchedEpisodeIds;
+    await progress.save('reading', _position(89, duration: 100));
+    expect(changes, 0);
+    expect(identical(observer.watchedEpisodeIds, initiallyWatched), isTrue);
+    await progress.save('reading', _position(90, duration: 100));
+    expect(changes, 1);
+    expect(observer.watchedEpisodeIds, {'finished', 'reading'});
+    final next = await database.createProfile('Another listener');
+    await database.useProfile(next.id);
+    final other = PodcastProgressStore.forProfile(database, next.id);
+    expect(other.watchedEpisodeIds, isEmpty);
+    await other.save('reading', _position(95, duration: 100));
+    expect(changes, 1);
+    await progress.save('reading', _position(0, duration: 100));
+    expect(changes, 2);
+    expect(observer.watchedEpisodeIds, {'finished'});
+  });
+
   test('positions survive closing and reopening the database', () async {
     final factory = newDatabaseFactoryMemory();
     var connection = await factory.openDatabase('podcast-progress');
