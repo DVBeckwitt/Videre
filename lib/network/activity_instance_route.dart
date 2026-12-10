@@ -16,6 +16,7 @@ final class ActivityInstanceRoute {
   final Server primary;
   List<Server> _configuredBackups;
   final bool requiresScopedPlayback;
+  final bool isPlaybackChoice;
   final InstanceActivityPreference _preference;
   final bool _allowSharedBackups;
   final bool _allowRankedBackup;
@@ -41,6 +42,7 @@ final class ActivityInstanceRoute {
     required bool allowRankedBackup,
     required this.requiresScopedPlayback,
     required bool awaitingPublicMetadata,
+    this.isPlaybackChoice = false,
   })  : _configuredBackups = List.unmodifiable(backups),
         _allowRankedBackup = allowRankedBackup,
         _awaitingPublicMetadata = awaitingPublicMetadata;
@@ -60,6 +62,25 @@ final class ActivityInstanceRoute {
   static Server? primaryFor(
           IDbClient owner, InstanceActivity activity, Server? current) =>
       InstanceActivityPreferences.resolvePrimary(owner, activity, current);
+
+  /// Limit an explicit player choice to one saved account for this recording.
+  static ActivityInstanceRoute forPlaybackChoice(
+      IDbClient source, InstanceActivity activity, Server choice) {
+    final owner = source.forProfile(source.profileId);
+    final live = owner.getAccount(choice.accountId);
+    if (activity == InstanceActivity.downloads ||
+        live == null ||
+        live.profileId != owner.profileId ||
+        live.copyWith(inUse: choice.inUse, name: choice.name) != choice) {
+      throw StateError('The chosen playback connection changed.');
+    }
+    return ActivityInstanceRoute._(source, owner, activity, live, const [],
+        InstanceActivityPreferences.preference(owner, activity), false,
+        allowRankedBackup: false,
+        awaitingPublicMetadata: false,
+        requiresScopedPlayback: true,
+        isPlaybackChoice: true);
+  }
 
   static Future<ActivityInstanceRoute> resolve(
     IDbClient source,
@@ -157,6 +178,7 @@ final class ActivityInstanceRoute {
 
   bool sameDestinations(ActivityInstanceRoute other) =>
       activity == other.activity &&
+      isPlaybackChoice == other.isPlaybackChoice &&
       _sameAccount(primary, other.primary) &&
       backups.length == other.backups.length &&
       backups.indexed
@@ -188,7 +210,8 @@ final class ActivityInstanceRoute {
       activity, primary, _configuredBackups, _preference, _allowSharedBackups,
       allowRankedBackup: _allowRankedBackup,
       awaitingPublicMetadata: _awaitingPublicMetadata,
-      requiresScopedPlayback: requiresScopedPlayback);
+      requiresScopedPlayback: requiresScopedPlayback,
+      isPlaybackChoice: isPlaybackChoice);
 
   bool reserveAttempt() {
     if (!hasAttempt) return false;

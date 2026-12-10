@@ -301,7 +301,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         ? mediaCompanionContext(mediaServer)
         : null;
     if (video == null) return null;
-    final refreshCompanionMedia = playback?.refreshesCompanionMedia == true;
+    final refreshCompanionMedia = playback?.requiresFreshMedia == true;
     final music = watchAudio == null && video.musicMetadata != null;
     if (music) {
       menuRoute = playbackRoute;

@@ -38,6 +38,32 @@ class MediaRangePlaybackDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun media3DoesNotReplayEarlierBytesFromAnOpaqueHeaderlessResponse() {
+        for ((frontend, signed) in listOf(
+            "/videoplayback?clen=12" to "/signed-audio?ticket=fixture",
+            "/videoplayback" to "/signed-audio?ticket=fixture&clen=12",
+            "/audio" to "/videoplayback/mime/audio/mp4/clen/12",
+        )) {
+            val ranges = mutableListOf<String?>()
+            val retries = mutableListOf<Boolean>()
+            val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val retry = request.cacheControl.noCache
+                    ranges.add(request.header("Range"))
+                    retries.add(retry)
+                    val target = request.newBuilder().url("https://companion.example$signed").build()
+                    Response.Builder().request(target).protocol(Protocol.HTTP_1_1).message("fixture")
+                        .code(200).body((if (retry) "0123456789ab" else "89ab0123").toResponseBody()).build()
+                }.build()
+            val full = Uri.parse("https://instance.example$frontend")
+            assertEquals("4567", read(client, DataSpec.Builder().setUri(full).setPosition(4).setLength(4).build()))
+            assertEquals(listOf("bytes=4-7", "bytes=4-7"), ranges)
+            assertEquals(listOf(false, true), retries)
+        }
+    }
+
+    @Test(timeout = 15000)
     fun media3ResumesAtTheRightByteOfAUrlAddressedAudioSlice() {
         for (total in listOf("12", "*")) {
             val requests = mutableListOf<String?>()
@@ -54,6 +80,51 @@ class MediaRangePlaybackDeviceTest {
             assertEquals("56", read(client, DataSpec.Builder().setUri(slice).setPosition(1).setLength(2).build()))
             assertEquals(listOf("bytes=1-2", "bytes=1-2"), requests)
         }
+    }
+
+    @Test(timeout = 15000)
+    fun media3NeverReadsAnEarlierChunkThroughAnUnframedWholeResponse() {
+        val whole = Uri.parse("https://instance.example/videoplayback?clen=12")
+        val seek = DataSpec.Builder().setUri(whole).setPosition(4).setLength(4).build()
+        val full = "0123456789ab"
+        for (invalid in listOf("89ab0123", "89ab$full", "${full}0123")) {
+            val requests = mutableListOf<String?>()
+            val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    requests.add(request.header("Range"))
+                    val bytes = if (request.cacheControl.noCache) full else invalid
+                    val body = object : ResponseBody() {
+                        private val buffer = Buffer().writeUtf8(bytes)
+                        override fun contentType() = null
+                        override fun contentLength() = -1L
+                        override fun source() = buffer
+                    }
+                    Response.Builder().request(request).protocol(Protocol.HTTP_1_1).message("fixture")
+                        .code(200).body(body).build()
+                }.build()
+            assertEquals("4567", read(client, seek))
+            assertEquals(listOf("bytes=4-7", "bytes=4-7"), requests)
+        }
+    }
+
+    @Test(timeout = 15000)
+    fun media3UsesWholeOffsetsWhenAnOpaqueCompanionRedirectAnnouncesASlice() {
+        val requests = mutableListOf<String?>()
+        val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+            .addInterceptor { chain ->
+                val request = chain.request()
+                requests.add(request.header("Range"))
+                val retry = request.cacheControl.noCache
+                val target = request.newBuilder()
+                    .url("https://companion.example/signed-audio?range=4-11&clen=12").build()
+                Response.Builder().request(target).protocol(Protocol.HTTP_1_1).message("fixture")
+                    .code(206).header("Content-Range", if (retry) "bytes 4-7/12" else "bytes 4-7/8")
+                    .body((if (retry) "4567" else "89ab").toResponseBody()).build()
+            }.build()
+        val seek = DataSpec.Builder().setUri(uri).setPosition(4).setLength(4).build()
+        assertEquals("4567", read(client, seek))
+        assertEquals(listOf("bytes=4-7", "bytes=4-7"), requests)
     }
 
     @Test(timeout = 15000)
@@ -152,14 +223,17 @@ class MediaRangePlaybackDeviceTest {
         val full = Uri.parse("https://instance.example/videoplayback?clen=12")
         for (resume in listOf(false, true)) for (chunked in listOf(false, true)) {
             val requests = mutableListOf<String?>()
+            val revalidations = mutableListOf<Boolean>()
             val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
                 .addInterceptor { chain ->
                     val request = chain.request()
+                    val retry = request.cacheControl.noCache
                     requests.add(request.header("Range"))
+                    revalidations.add(retry)
                     val target = request.newBuilder()
                         .url("https://instance.example/videoplayback?range=0-11").build()
                     val body = if (chunked) object : ResponseBody() {
-                        private val buffer = Buffer().writeUtf8("0123456789ab0123")
+                        private val buffer = Buffer().writeUtf8(if (retry) "0123456789ab" else "0123456789ab0123")
                         override fun contentType() = null
                         override fun contentLength() = -1L
                         override fun source() = buffer
@@ -169,7 +243,9 @@ class MediaRangePlaybackDeviceTest {
                 }.build()
             val spec = DataSpec.Builder().setUri(full).apply { if (resume) setPosition(4).setLength(4) }
             assertEquals(if (resume) "4567" else "0123456789ab", read(client, spec.build()))
-            assertEquals(listOf(if (resume) "bytes=4-7" else null), requests)
+            val expectedRevalidations = if (resume && chunked) listOf(false, true) else listOf(false)
+            assertEquals(expectedRevalidations.map { if (resume) "bytes=4-7" else null }, requests)
+            assertEquals(expectedRevalidations, revalidations)
         }
     }
 

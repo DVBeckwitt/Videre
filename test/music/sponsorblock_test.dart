@@ -196,6 +196,26 @@ void main() {
     expect(player.state.mediaCommand?.value, const Duration(seconds: 20));
   });
 
+  test('dismissing a skip leaves transport and subsequent notices intact',
+      () async {
+    source.segments = [segment(10, 15), segment(20, 25)];
+    await player.setSponsorBlock();
+    await player.onProgress(const Duration(seconds: 10));
+    final firstNotice = player.sponsorSkipNotice.value!;
+    final seek = player.state.mediaCommand;
+
+    player.dismissSponsorSkipNotice(firstNotice);
+    expect(player.sponsorSkipNotice.value, isNull);
+    expect(player.playSponsorOnce(firstNotice), isFalse);
+    await player.onProgress(const Duration(seconds: 11));
+    expect(player.state.mediaCommand, same(seek));
+
+    await player.onProgress(const Duration(seconds: 20));
+    final secondNotice = player.sponsorSkipNotice.value!;
+    player.dismissSponsorSkipNotice(firstNotice);
+    expect(player.sponsorSkipNotice.value, same(secondNotice));
+  });
+
   test('late sponsor progress cannot rewind a completed Play once', () async {
     source.segments = [segment(10, 20)];
     await player.setSponsorBlock();

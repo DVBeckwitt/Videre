@@ -9,6 +9,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/services/android_music_output.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
@@ -24,6 +25,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
+import 'package:just_audio/just_audio.dart' show ProgressiveAudioSource;
 
 import '../test_app_cubit.dart';
 import '../test_settings_cubit.dart';
@@ -279,6 +281,69 @@ void main() {
         fields, containsAll(['videoId', 'title', 'formatStreams', 'captions']));
     expect(fields, isNot(contains('recommendedVideos')));
   });
+
+  for (final hasSelector in [false, true]) {
+    test(
+        'same-instance ChocolateMoo refresh bypasses old audio bytes, selector=$hasSelector',
+        () async {
+      const origin = 'https://eu.yt.chocolatemoo53.com';
+      const frontend = Server(url: origin, id: 'chocolate');
+      final selector = BackendSelector('PREFS',
+          const [BackendOption('0', 'First'), BackendOption('1', 'Second')],
+          preferenceField: 'current_companion');
+      final account =
+          hasSelector ? selector.withSelection(frontend, '0') : frontend;
+      await database.upsertServer(account);
+      await database.useServer(account);
+      var revision = 0;
+      respond = (request) async => _response(request, 200, metadata: {
+            'adaptiveFormats': [
+              {
+                'url':
+                    '$origin/videoplayback?itag=140&clen=12345&lmt=1700000000000&sig=${++revision}',
+                'itag': '140',
+                'type': 'audio/mp4',
+                'bitrate': '128000',
+                'clen': '12345',
+                'lmt': '1700000000000',
+                'projectionType': 'RECTANGULAR',
+                'container': 'm4a',
+                'encoding': 'aac',
+              }
+            ],
+          });
+
+      Future<ProgressiveAudioSource> sourceFor(Video video) async {
+        final plan = await resolveAudioPlaybackSources(
+            video: video,
+            offlineVideo: null,
+            sessionId: 'chocolate',
+            isCurrent: () => true);
+        return plan!.sources.single as ProgressiveAudioSource;
+      }
+
+      final song = (await api.getMusicVideo(_id)).copyWith(
+          queueEntryId: 'chocolate-recording',
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      player.seed(player.state
+          .copyWith(videos: [song], currentlyPlaying: song, isAudio: true));
+      final originalSource = await sourceFor(song);
+      expect(originalSource.playbackCache!['networkOnly'], isNull);
+
+      final refreshed = (await refresh(song))!;
+      final freshSource = await sourceFor(refreshed);
+      expect(freshSource.uri.queryParameters['sig'], '2');
+      expect(freshSource.playbackCache!['networkOnly'], isTrue);
+      expect(refreshed.playbackConnection!.server,
+          song.playbackConnection!.server);
+      expect(requests.map((request) => request.url.origin), [origin, origin]);
+      if (hasSelector) {
+        expect(refreshed.backendPlayback, same(refreshed.playbackConnection));
+        expect(refreshed.backendPlayback!.next()!.label, 'Second');
+        expect(song.backendPlayback!.next(), isNull);
+      }
+    });
+  }
 
   for (final restrictions in [
     {'isListed': false},

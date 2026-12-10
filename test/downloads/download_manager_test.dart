@@ -315,8 +315,10 @@ void main() {
     await manager.addDownloads([]);
   }
 
+  // Allow loopback HTTP, retry delays, and filesystem work to finish alongside
+  // other test files. Timing-sensitive cases supply their own deadlines.
   Future<void> waitFor(bool Function(DownloadManagerState) predicate,
-      {Duration timeout = const Duration(seconds: 5)}) async {
+      {Duration timeout = const Duration(seconds: 15)}) async {
     if (predicate(manager.state)) return;
     final caller = StackTrace.current;
     await manager.stream.firstWhere(predicate).timeout(timeout, onTimeout: () {

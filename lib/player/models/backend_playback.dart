@@ -170,6 +170,7 @@ class BackendPlayback {
   final _BackendRetryBudget _budget;
   final Object _proxyConfiguration;
   final int _healthAttempt;
+  final bool _freshMedia;
 
   /// True for a player-side choice, including its bounded fallback attempts.
   final bool manualSelection;
@@ -190,7 +191,9 @@ class BackendPlayback {
     if (selected != null) budget.attempted.add(selected);
     return BackendPlayback._(
         server, server, budget, NetworkProxy.instance.config,
-        activityRoute: activityRoute);
+        activityRoute: activityRoute,
+        freshMedia: activityRoute?.isPlaybackChoice == true &&
+            isChocolateMooInstance(server));
   }
 
   factory BackendPlayback.manual(Server preferredServer, String? value,
@@ -227,8 +230,11 @@ class BackendPlayback {
       this.preferredServer, this.server, this._budget, this._proxyConfiguration,
       {this.manualSelection = false,
       this.isInstanceFallback = false,
-      this.activityRoute})
-      : retryIndex = _budget.retries,
+      this.activityRoute,
+      bool freshMedia = false,
+      int? attemptIndex})
+      : _freshMedia = freshMedia,
+        retryIndex = attemptIndex ?? _budget.retries,
         _healthAttempt =
             _budget.health == null ? 0 : ++_budget.health!._attempt;
 
@@ -238,6 +244,20 @@ class BackendPlayback {
   bool get refreshesCompanionMedia =>
       (manualSelection || retryIndex > 0) &&
       hasChocolateMooCompanionSelector(server);
+
+  /// Bypass previously admitted media bytes while keeping the same route.
+  bool get requiresFreshMedia => _freshMedia || refreshesCompanionMedia;
+
+  BackendPlayback withFreshMedia() {
+    if (requiresFreshMedia || !isChocolateMooInstance(server)) return this;
+    return BackendPlayback._(
+        preferredServer, server, _budget, _proxyConfiguration,
+        manualSelection: manualSelection,
+        isInstanceFallback: isInstanceFallback,
+        activityRoute: activityRoute,
+        freshMedia: true,
+        attemptIndex: retryIndex);
+  }
 
   /// A Watch details route can forward its fresh alternate once when playback
   /// begins. Queue entries and saved state cannot renew this admission.

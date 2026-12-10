@@ -103,6 +103,111 @@ class MediaRangeResponseGuardTest {
         assertEquals(listOf("bytes=4-", "bytes=4-"), fixture.requests.map { it.header("Range") })
     }
 
+    @Test fun aTruncatedHeaderlessWholeResponseCannotSupplyEarlierAudioAfterASeek() {
+        for (suffix in listOf("?clen=12", "/mime/audio/mp4/clen/12")) {
+            val whole = request.newBuilder().url("https://media.example/videoplayback$suffix").build()
+            for (redirected in listOf(false, true)) {
+                val fixture = Fixture(200 to null, 200 to null).apply {
+                    if (redirected) finalUrl = { "https://media.example/signed-audio?ticket=fixture" }
+                    bodyFor = { i -> (if (i == 0) "89ab0123" else "0123456789ab")
+                        .toResponseBody("audio/mp4".toMediaType()) }
+                }
+                fixture.client.newCall(whole).execute().use { assertEquals("0123456789ab", it.body!!.string()) }
+                assertEquals(listOf("bytes=4-7", "bytes=4-7"), fixture.requests.map { it.header("Range") })
+                assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+            }
+        }
+    }
+
+    @Test fun companionRedirectCanDeclareTheWholeLengthOmittedByTheFrontend() {
+        for ((source, target) in listOf(
+            "/videoplayback" to "/signed-audio?clen=12",
+            "/audio" to "/videoplayback/mime/audio/mp4/clen/12",
+        )) {
+            val whole = request.newBuilder().url("https://frontend.example$source").build()
+            val fixture = Fixture(200 to null, 200 to null).apply {
+                finalUrl = { "https://companion.example$target" }
+                bodyFor = { i -> (if (i == 0) "89ab0123" else "0123456789ab")
+                    .toResponseBody("audio/mp4".toMediaType()) }
+            }
+            fixture.client.newCall(whole).execute().use { assertEquals("0123456789ab", it.body!!.string()) }
+            assertEquals(listOf("bytes=4-7", "bytes=4-7"), fixture.requests.map { it.header("Range") })
+            assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+        }
+    }
+
+    @Test fun twoWholeMediaUrlsMustAgreeOnTheRecordingLength() {
+        val whole = request.newBuilder().url("https://frontend.example/videoplayback?clen=12").build()
+        val fixture = Fixture(200 to null, 200 to null).apply {
+            finalUrl = { i -> "https://companion.example/signed-audio?clen=${if (i == 0) 8 else 12}" }
+            bodyFor = { "0123456789ab".toResponseBody("audio/mp4".toMediaType()) }
+        }
+        fixture.client.newCall(whole).execute().use { assertEquals("0123456789ab", it.body!!.string()) }
+        assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+    }
+
+    @Test fun aChunkedWholeResponseMustMatchTheRecordingLengthBeforeASeek() {
+        val whole = request.newBuilder().url("https://frontend.example/videoplayback?clen=12").build()
+        val full = "0123456789ab"
+        for (invalid in listOf("89ab0123", "89ab$full", "${full}0123")) {
+            val fixture = Fixture(200 to null, 200 to null).apply {
+                bodyFor = { i -> unknownLengthBody(if (i == 0) invalid else full, "audio/mp4") }
+            }
+            fixture.client.newCall(whole).execute().use {
+                // A finite Media3 read closes after its last requested byte.
+                val body = it.body!!.source()
+                body.skip(4)
+                assertEquals("4567", body.readUtf8(4))
+            }
+            assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+        }
+    }
+
+    @Test fun aLargeChunkedWholeSeekRevalidatesBeforeReadingAndChecksForExactLength() {
+        val length = 64 * 1024 + 1
+        val whole = request.newBuilder().url("https://frontend.example/videoplayback?clen=$length").build()
+        val full = "0123456789ab".padEnd(length, 'x')
+        for (payload in listOf(full, full.dropLast(1), "89ab$full")) {
+            var readBeforeRevalidation = false
+            val fixture = Fixture(200 to null, 200 to null).apply {
+                bodyFor = { i ->
+                    unknownLengthBody(payload, "audio/mp4") { if (i == 0) readBeforeRevalidation = true }
+                }
+            }
+            val call = fixture.client.newCall(whole)
+            if (payload.length == length) {
+                call.execute().use {
+                    val body = it.body!!.source()
+                    body.skip(4)
+                    assertEquals("4567", body.readUtf8(4))
+                }
+            } else {
+                assertThrows(InvalidMediaRangeResponse::class.java) { call.execute().close() }
+            }
+            assertFalse(readBeforeRevalidation)
+            assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+        }
+    }
+
+    @Test fun opaqueRedirectLengthAndSliceDoNotChangeTheWholeMediaByteZero() {
+        val whole = request.newBuilder().url("https://frontend.example/audio").build()
+        val fixture = Fixture(206 to "bytes 4-7/8", 206 to "bytes 4-7/12").apply {
+            finalUrl = { "https://companion.example/signed-audio?range=4-11&clen=12" }
+            bodyFor = { i -> (if (i == 0) "89ab" else "4567").toResponseBody("audio/mp4".toMediaType()) }
+        }
+        fixture.client.newCall(whole).execute().use { assertEquals("4567", it.body!!.string()) }
+        assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+    }
+
+    @Test fun theSignedWholeLengthAlsoAppliesToContentRangesAndChunkedBodies() {
+        val whole = request.newBuilder().url("https://media.example/videoplayback?clen=12").build()
+        val fixture = Fixture(206 to "bytes 4-7/8", 200 to null).apply {
+            bodyFor = { i -> if (i == 0) "0123".toResponseBody() else unknownLengthBody("0123456789ab") }
+        }
+        fixture.client.newCall(whole).execute().use { assertEquals("0123456789ab", it.body!!.string()) }
+        assertTrue(fixture.requests.last().cacheControl.noCache)
+    }
+
     @Test fun conflictingKnownBodyLengthRetriesBeforeAnyBytesAreReturned() {
         for (wrongBody in listOf("bbb", "bbbbb")) {
             val fixture = Fixture(206 to "bytes 4-7/8", 206 to "bytes 4-7/8").apply {

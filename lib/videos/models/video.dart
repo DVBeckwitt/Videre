@@ -423,6 +423,17 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
     );
   }
 
+  Video withFreshPlaybackMedia() {
+    final connection = playbackConnection?.withFreshMedia();
+    final backend = identical(backendPlayback, playbackConnection)
+        ? connection
+        : backendPlayback?.withFreshMedia();
+    return identical(connection, playbackConnection) &&
+            identical(backend, backendPlayback)
+        ? this
+        : copyWith(playbackConnection: connection, backendPlayback: backend);
+  }
+
   /// Playback responses describe the upload; retain its queue occurrence and
   /// the song's catalog identity and known visibility when fetching streams.
   Video preservingMusicMetadataFrom(Video source) {

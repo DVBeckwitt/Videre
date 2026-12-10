@@ -609,8 +609,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     return retired;
   }
 
-  Future<void> _pauseAndRetire(AudioPlayer old) {
-    final pause = old.playing ? old.pause() : Future<void>.value();
+  Future<void> _pauseAndRetire(AudioPlayer old,
+      {bool skipCompletedPause = false}) {
+    // just_audio keeps Play intent set after the decoder has reached EOF.
+    final shouldPause = old.playing &&
+        (!skipCompletedPause ||
+            old.processingState != ProcessingState.completed);
+    final pause = shouldPause ? old.pause() : Future<void>.value();
     // A route change must await the outgoing decoder even if its pause
     // acknowledgement is still in flight.
     final retired = _retire(pause.whenComplete(old.dispose));
@@ -1652,6 +1657,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       String? requestedWatchTrack,
       _StandbyAudio? standby,
       _ManualMusicDecoder? selection,
+      bool loadingDeferred = false,
       bool continueOverlap = false,
       bool resumePausedOverlap = false,
       bool preserveCrossfade = false,
@@ -1939,6 +1945,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               ? firstError
               : null;
           var usedManualPreparation = false;
+          var reusedPreparedSource = false;
           if (sources.isEmpty) {
             if (requestedWatchTrack != null) return false;
             if (remaining != null) throw firstError!;
@@ -2034,15 +2041,19 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   await current.seek(target);
                 }
               } else {
+                if (loadingDeferred) {
+                  loadingDeferred = false;
+                  player.setEvent(const MediaEvent(state: MediaState.loading));
+                }
                 openingSource = true;
                 await current.setAudioSource(sources[index],
                     initialPosition: start);
                 openingSource = false;
               }
               if (!active()) return false;
-              usedManualPreparation =
-                  manual != null && prepared && index == firstIndex;
-              mountedSource = prepared && index == firstIndex
+              reusedPreparedSource = prepared && index == firstIndex;
+              usedManualPreparation = manual != null && reusedPreparedSource;
+              mountedSource = reusedPreparedSource
                   ? warmPlan.sources[preparedIndex]
                   : sources[index];
               _usingDownloadedSource =
@@ -2110,11 +2121,15 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           if (!active()) return false;
           // A speed or pause selection made during recovery wins over the
           // values that were active when the request began.
-          await current.setSpeed(_playbackSpeed);
+          if (!reusedPreparedSource || current.speed != _playbackSpeed) {
+            await current.setSpeed(_playbackSpeed);
+          }
           if (!active()) return false;
           if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
-            await current
-                .setPitch(pitchFactorForSemitones(_playbackPitchSemitones));
+            final pitch = pitchFactorForSemitones(_playbackPitchSemitones);
+            if (!reusedPreparedSource || current.pitch != pitch) {
+              await current.setPitch(pitch);
+            }
           }
           if (!active()) return false;
           _silenceSource = (
@@ -2467,6 +2482,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       _manual = null;
       _downloadReuseFailed = selection.skipDownload;
     }
+    // A native-ready successor can carry its buffer through the automatic
+    // handoff. Show loading if fresh source admission requires opening it again.
+    final loadingDeferred = standby != null &&
+        player.isAutomaticMusicHandoffTo(id) &&
+        standby.decoder.processingState == ProcessingState.ready &&
+        standby.decoder.playbackEvent.errorCode == null;
     player.setMusicOpeningPlaybackReady(false);
     final handoff = _transition.switchTo(entry, standby);
     _promoted = standby;
@@ -2491,7 +2512,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       // user's volume settings and rebind the equalizer through the usual path.
       try {
         await Future.wait([
-          if (old != null) _pauseAndRetire(old),
+          if (old != null)
+            _pauseAndRetire(old, skipCompletedPause: loadingDeferred),
           if (standby.decoder.volume != volume)
             standby.decoder.setVolume(volume),
         ]);
@@ -2550,7 +2572,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         audioLength: audioLength,
         loading: true,
         error: null));
-    player.setEvent(const MediaEvent(state: MediaState.loading));
+    if (!loadingDeferred) {
+      player.setEvent(const MediaEvent(state: MediaState.loading));
+    }
     final overlap = await handoff;
     if (isClosed || generation != _playbackGeneration) return;
     // The parent may have selected an explicit intro skip even at automatic EOF.
@@ -2566,6 +2590,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         startAt: startAt,
         standby: standby,
         selection: selection,
+        loadingDeferred: loadingDeferred,
         continueOverlap: ordinaryStart && overlap.continuing,
         resumePausedOverlap: ordinaryStart && overlap.resumeAt != null);
   }

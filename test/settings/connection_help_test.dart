@@ -29,7 +29,10 @@ import 'package:url_launcher_platform_interface/url_launcher_platform_interface.
 
 import '../test_app_cubit.dart';
 
-class _FailedWatch extends Fake implements VideoCubit {}
+class _FailedWatch extends Fake implements VideoCubit {
+  @override
+  bool canChoosePlaybackInstance(WatchRecordingFailure failure) => false;
+}
 
 class _Launcher extends UrlLauncherPlatform {
   final calls = <({String url, LaunchOptions options})>[];

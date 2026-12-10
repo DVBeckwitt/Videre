@@ -327,6 +327,46 @@ void main() {
       }
     });
 
+    test('errors keep the active load and its last good position', () async {
+      final controller = controllerWithResume();
+      final source = video();
+      const lastGoodPosition = Duration(seconds: 5);
+      try {
+        await controller.setupDataSource(source,
+            initialPosition: const Duration(seconds: 20));
+        final replaced = platform.sources.single;
+        await controller.setupDataSource(source,
+            initialPosition: lastGoodPosition);
+        final active = platform.sources.last;
+
+        void fail(String key, int positionMs) {
+          platform.streams[active.textureId]!.addError(PlatformException(
+            code: 'VideoError',
+            message: 'Playback failed',
+            details: {
+              'key': key,
+              'positionMs': positionMs,
+              'backendRetryable': true,
+            },
+          ));
+        }
+
+        final decoder = controller.videoPlayerController!;
+        fail(replaced.source.key, 20000);
+        await Future<void>.delayed(Duration.zero);
+        expect(decoder.value.hasError, isFalse);
+        expect(decoder.value.position, lastGoodPosition);
+
+        fail(active.source.key, 0);
+        await Future<void>.delayed(Duration.zero);
+        expect(decoder.value.backendRetryable, isTrue);
+        expect(decoder.value.position, lastGoodPosition);
+      } finally {
+        controller.dispose();
+        await Future<void>.delayed(Duration.zero);
+      }
+    });
+
     test(
         'a DASH track picked during native creation survives readiness and retry',
         () async {

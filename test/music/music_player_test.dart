@@ -683,6 +683,87 @@ void main() {
     expect(find.text(locals.musicSelectionFailed('Next')), findsOneWidget);
   });
 
+  for (final standbyReady in [true, false]) {
+    testWidgets(
+        'automatic Music handoff presents loading only for a cold source (ready: $standbyReady)',
+        (tester) async {
+      final previousService = service;
+      service = _ReleasePlaybackService(lengthSeconds: 180);
+      final current = song.copyWith(formatStreams: [], adaptiveFormats: []);
+      final successor = next.copyWith(formatStreams: [], adaptiveFormats: []);
+      final successorId = playbackQueueId(successor);
+      final focus = _PendingAudioFocus();
+      final queue = TestPlayerCubit(
+          PlayerState.init([current, successor]).copyWith(
+            currentlyPlaying: current,
+            playQueue: ListQueue.of([successorId]),
+            isAudio: true,
+            isPlaying: true,
+            isMini: false,
+            isHidden: false,
+            mediaEvent: const MediaEvent(state: MediaState.ready),
+          ),
+          settings)
+        ..audioSession = focus
+        ..isMusicStandbyBuffered =
+            (entry) => standbyReady && playbackQueueId(entry) == successorId;
+      app_main.mediaHandler = MediaHandler(queue);
+      final ring = find.byKey(const ValueKey('music-player-loading-ring'));
+      final miniProgress = find.byKey(const ValueKey('music-mini-progress'));
+      void expectLoading(bool loading) {
+        expect(ring, loading ? findsOneWidget : findsNothing);
+        expect(tester.widget<LinearProgressIndicator>(miniProgress).value,
+            loading ? isNull : isNotNull);
+      }
+
+      try {
+        await tester.runAsync(() => db.upsertServer(
+            const Server(url: 'https://instance.example', inUse: true)));
+        await pump(tester,
+            queuePlayer: queue,
+            child: const Column(children: [
+              Expanded(child: MusicPlayer()),
+              MusicMiniPlayer(),
+            ]));
+        expectLoading(false);
+
+        await tester.runAsync(() async {
+          queue.setEvent(const MediaEvent(state: MediaState.completed));
+          await Future<void>.delayed(Duration.zero);
+        });
+        await tester.pump();
+        expect(queue.state.currentQueueId, playbackQueueId(current));
+        expect(queue.openingMusicEntry?.videoId, successor.videoId);
+        expectLoading(!standbyReady);
+
+        await tester.runAsync(() async {
+          final committed = queue.stream
+              .firstWhere((state) => state.currentQueueId == successorId)
+              .timeout(const Duration(seconds: 3));
+          focus.activation.complete(true);
+          await committed;
+        });
+        await tester.pump();
+        expect(queue.playbackStatus,
+            standbyReady ? MediaState.ready : MediaState.loading);
+        expectLoading(!standbyReady);
+
+        if (standbyReady) {
+          queue.setEvent(const MediaEvent(state: MediaState.buffering));
+          await tester.pump();
+          expectLoading(true);
+        }
+      } finally {
+        await tester.pumpWidget(const SizedBox.shrink());
+        await tester.runAsync(() async {
+          if (!focus.activation.isCompleted) focus.activation.complete(false);
+          await queue.close();
+        });
+        service = previousService;
+      }
+    });
+  }
+
   testWidgets('Wave follows the mounted song and retires old seeks and peaks',
       (tester) async {
     const channel =
@@ -5129,6 +5210,7 @@ void main() {
       'portrait Lyrics and transport are visible with a long song title',
       (tester) async {
     final longSong = song.copyWith(
+      isListed: true,
       musicMetadata: const MusicMetadata(
         title: 'James Brown - People Get Up And Drive That Funky Soul',
         artist: 'Uttkarsh Narayan',
@@ -5161,6 +5243,8 @@ void main() {
     final lyrics = find.byKey(const ValueKey('music-player-lyrics'));
     expect(lyrics.hitTestable(), findsOneWidget);
     expect(find.byTooltip('Lyrics'), findsOneWidget);
+    expect(find.byTooltip('Reload playback').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Choose instance').hitTestable(), findsOneWidget);
     await tester.tap(lyrics);
     await tester.pumpAndSettle();
     expect(find.text('Enable LRCLIB lyrics?'), findsOneWidget);

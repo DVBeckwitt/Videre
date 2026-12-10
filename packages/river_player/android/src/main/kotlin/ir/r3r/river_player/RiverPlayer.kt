@@ -694,6 +694,11 @@ internal class RiverPlayer(
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val player = exoPlayer
+                val failedPosition = if (isInitialized && reverseRun == null &&
+                    player != null && !player.isCurrentMediaItemLive) {
+                    player.currentPosition
+                } else null
                 loadControl.cancelRewindResume()
                 endReversePlayback(resume = false, settle = false)
                 val retry = BackendRetryability.classify(error)
@@ -701,6 +706,8 @@ internal class RiverPlayer(
                     "VideoError",
                     "Video player had error $error",
                     mapOf(
+                        "key" to key,
+                        "positionMs" to failedPosition,
                         "backendRetryable" to retry.backendRetryable,
                         "instanceRetryable" to retry.instanceRetryable,
                         "instanceRetryDisallowed" to retry.instanceRetryDisallowed,

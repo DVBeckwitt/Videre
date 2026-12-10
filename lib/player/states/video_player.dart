@@ -103,7 +103,7 @@ String _sourceKey(String url) {
 
 PlaybackCacheCompanionPolicy _watchCompanionCachePolicy(
         BackendPlayback? route) =>
-    route?.refreshesCompanionMedia == true
+    route?.requiresFreshMedia == true
         ? PlaybackCacheCompanionPolicy.refresh
         : PlaybackCacheCompanionPolicy.scoped;
 
@@ -374,6 +374,14 @@ List<BetterPlayerDataSource> _buildPlaybackDataSources(
   if (hls != null && preferDashBeforeHls) add(hls, BetterPlayerVideoFormat.hls);
   addProgressive();
   if (!preferDash) addDash();
+  if (sources.firstOrNull?.inlineDashManifest != null) {
+    // The generic DASH and HLS routes can pick another companion. Try a
+    // combined stream from the selected metadata before those fallbacks.
+    final index = sources.indexWhere((source) =>
+        source.videoFormat == BetterPlayerVideoFormat.other &&
+        streams.any((stream) => stream.isVideo && stream.url == source.url));
+    if (index > 1) sources.insert(1, sources.removeAt(index));
+  }
   return sources;
 }
 
@@ -1960,7 +1968,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
               : null,
         );
         final local = _downloadReuseFailed ||
-                connection?.refreshesCompanionMedia == true ||
+                connection?.requiresFreshMedia == true ||
                 connection?.isInstanceFallback == true
             ? null
             : await resolveDownloadPlaybackSource(

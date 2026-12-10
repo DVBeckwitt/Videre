@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -12,6 +13,7 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -209,6 +211,125 @@ void main() {
     expect(requests, hasLength(2));
     expect(requests.map((request) => request.url.origin), [nerd.url, nerd.url]);
     expect(retries, 1);
+  });
+
+  test('a one-off ChocolateMoo instance can recover from a primary HTTP 500',
+      () async {
+    const activity = InstanceActivity.video;
+    const primary = Server(
+        id: 'private-instance',
+        url: 'https://private.example',
+        customHeaders: {'X-Test-Account': 'private'});
+    const choice = Server(
+        id: 'one-off-instance',
+        url: 'https://yt.chocolatemoo53.com',
+        customHeaders: {'X-Test-Account': 'one-off'});
+    await database.upsertServer(primary);
+    await database.upsertServer(choice);
+    final firstChoice = InstanceActivityPreferences.choiceId(primary);
+    final backup = InstanceActivityPreferences.choiceId(_account);
+    await InstanceActivityPreferences.save(
+      database,
+      activity,
+      InstanceActivityPreference(primaryChoice: firstChoice, backups: [backup]),
+    );
+    Future<ActivityInstanceRoute> normalRoute() =>
+        ActivityInstanceRoute.resolve(database, activity, publicContent: true);
+    final observer = VideoLoadObserver(
+        isCurrent: () => true, onRetry: () => retries++, playbackOnly: true);
+    var primaryRecovered = false;
+    var playbackVersion = 0;
+    respond = (request) async {
+      if (request.url.origin == primary.url && !primaryRecovered) {
+        return _response(request, 500);
+      }
+      return http.Response(
+          jsonEncode({
+            'videoId': _videoId,
+            'title': 'Test video',
+            'isListed': true,
+            'hlsUrl': '${request.url.origin}/stream-${++playbackVersion}.m3u8',
+          }),
+          200,
+          request: request,
+          headers: {'content-type': 'application/json'});
+    };
+
+    await expectLater(
+        api.getActivityVideo(_videoId, await normalRoute(),
+            loadObserver: observer),
+        throwsA(isA<InvidiousServiceError>()
+            .having((error) => error.statusCode, 'HTTP status', 500)));
+    expect(retries, 1);
+
+    final temporary =
+        ActivityInstanceRoute.forPlaybackChoice(database, activity, choice);
+    final video =
+        await api.getActivityVideo(_videoId, temporary, loadObserver: observer);
+    expect(temporary.isPlaybackChoice, isTrue);
+    expect(temporary.backups, isEmpty);
+    expect(video.playbackConnection?.activityRoute, same(temporary));
+    expect(video.playbackConnection?.isAdmitted(database), isTrue);
+    expect(video.playbackConnection?.requiresFreshMedia, isTrue);
+    expect(video.hlsUrl, '${choice.url}/stream-1.m3u8');
+
+    final refreshed =
+        await api.refreshPlaybackVideo(video, isCurrent: () => true);
+    expect(refreshed.hlsUrl, '${choice.url}/stream-2.m3u8');
+    expect(refreshed.playbackSourceId, isNot(same(video.playbackSourceId)));
+
+    primaryRecovered = true;
+    final nextRoute = await normalRoute();
+    final next =
+        await api.getActivityVideo(_videoId, nextRoute, loadObserver: observer);
+    expect(nextRoute.isPlaybackChoice, isFalse);
+    expect(next.playbackConnection?.requiresFreshMedia, isFalse);
+    expect(next.hlsUrl, '${primary.url}/stream-3.m3u8');
+    final preference =
+        InstanceActivityPreferences.preference(database, activity);
+    expect(preference.primaryChoice, firstChoice);
+    expect(preference.backups, [backup]);
+    expect((await database.getCurrentlySelectedServer()).accountId,
+        _account.accountId);
+    expect(
+        requests.map((request) => (
+              request.url.origin,
+              request.headers['X-Test-Account'],
+            )),
+        [
+          (primary.url, 'private'),
+          (primary.url, 'private'),
+          (choice.url, 'one-off'),
+          (choice.url, 'one-off'),
+          (primary.url, 'private'),
+        ]);
+  });
+
+  test('removing a one-off instance while metadata loads invalidates it',
+      () async {
+    const choice = Server(
+        id: 'one-off-music-instance',
+        url: 'https://one-off.example',
+        customHeaders: {'X-Test-Account': 'one-off'});
+    await database.upsertServer(choice);
+    final temporary = ActivityInstanceRoute.forPlaybackChoice(
+        database, InstanceActivity.music, choice);
+    respond = (request) async {
+      await database.deleteServerById(choice);
+      return _response(request, 200);
+    };
+
+    await expectLater(
+        api.getActivityVideo(_videoId, temporary,
+            loadObserver: VideoLoadObserver(
+                isCurrent: () => true, onRetry: () => retries++)),
+        throwsA(isA<StateError>()));
+    expect(requests.map((request) => request.url.origin), [choice.url]);
+    expect(retries, 0);
+    expect(
+        () => ActivityInstanceRoute.forPlaybackChoice(
+            database, InstanceActivity.music, choice),
+        throwsStateError);
   });
 
   for (final header in ['2', 'date']) {

@@ -81,21 +81,61 @@ class VideoCubit extends Cubit<VideoState> {
 
   Future<void> tryRecordingBackup() async {
     final target = state.recordingFailure?.backup;
-    if (target != null && !_backupCoolingDown(target)) {
+    if (target != null && !_recordingCoolingDown(target)) {
       await _loadVideo(explicitBackup: target);
     }
+  }
+
+  bool canChoosePlaybackInstance(WatchRecordingFailure failure) =>
+      !isClosed &&
+      !state.loadingVideo &&
+      identical(state.recordingFailure, failure) &&
+      selection?.publicContent == true &&
+      _restrictedSource == null &&
+      (failure.instance?.profileId ?? db.profileId) == db.profileId;
+
+  Future<List<Server>> playbackInstanceChoices(
+      WatchRecordingFailure failure) async {
+    if (!canChoosePlaybackInstance(failure)) return const [];
+    final database = db;
+    final profileId = database.profileId;
+    final accounts = await database.getServers();
+    if (!identical(db, database) ||
+        database.profileId != profileId ||
+        !canChoosePlaybackInstance(failure)) {
+      return const [];
+    }
+    return accounts
+        .where((account) => !_recordingCoolingDown(account))
+        .toList();
+  }
+
+  Future<void> selectPlaybackInstance(
+      Server choice, WatchRecordingFailure failure) async {
+    if (!canChoosePlaybackInstance(failure) || _recordingCoolingDown(choice)) {
+      throw StateError('The recording or playback connection changed.');
+    }
+    final route = ActivityInstanceRoute.forPlaybackChoice(
+        db, InstanceActivity.video, choice);
+    await _loadVideo(explicitChoice: route);
   }
 
   (String, String, String) _accountKey(Server account) =>
       (account.profileId, account.accountId, account.url);
 
-  bool _backupCoolingDown(Server target) =>
+  bool _recordingCoolingDown(Server target) =>
+      service.recordingRetryCooldown(target) != null ||
       _backupRetryAfter[_accountKey(target)]?.isAfter(DateTime.now()) == true;
 
-  Future<void> _loadVideo({Server? explicitBackup}) async {
+  Future<void> _loadVideo(
+      {Server? explicitBackup, ActivityInstanceRoute? explicitChoice}) async {
     if (isClosed) return;
     final retryAt = state.recordingFailure?.retryAt;
-    if (retryAt != null && retryAt.isAfter(DateTime.now())) return;
+    if (explicitChoice == null &&
+        retryAt != null &&
+        retryAt.isAfter(DateTime.now())) {
+      return;
+    }
     _retryTimer?.cancel();
     final generation = ++_loadGeneration;
     final database = db;
@@ -120,13 +160,16 @@ class VideoCubit extends Cubit<VideoState> {
     final videoId = state.videoId;
     // A failed unbound Watch page follows the new first choice after an
     // instance settings edit. A named backup belongs to its original failure.
-    if ((publicContent ||
-            useFirstChoice ||
-            (source == null &&
-                _origin?.activityRoute?.hasExplicitPrimary == true)) &&
-        explicitBackup == null &&
-        state.recordingFailure != null &&
-        _origin?.preferredServer.profileId == profileId) {
+    if (explicitChoice != null ||
+        (explicitBackup == null &&
+            (_origin?.activityRoute?.isPlaybackChoice == true ||
+                ((publicContent ||
+                        useFirstChoice ||
+                        (source == null &&
+                            _origin?.activityRoute?.hasExplicitPrimary ==
+                                true)) &&
+                    state.recordingFailure != null &&
+                    _origin?.preferredServer.profileId == profileId)))) {
       _origin = null;
     }
     final pinnedOrigin = _origin;
@@ -168,7 +211,7 @@ class VideoCubit extends Cubit<VideoState> {
 
     emit(state.copyWith(
         loadingVideo: true,
-        retryingVideo: explicitBackup != null,
+        retryingVideo: explicitBackup != null || explicitChoice != null,
         error: '',
         recordingFailure: null,
         requestedBackend: null));
@@ -195,19 +238,20 @@ class VideoCubit extends Cubit<VideoState> {
       if (source != null && originatingAccount == null) {
         throw StateError('The original recording account is unavailable.');
       }
-      final activityRoute = explicitBackup != null
-          ? pinnedOrigin?.activityRoute
-          : publicContent ||
-                  useUnboundActivityRoute ||
-                  originatingAccount != null
-              ? await ActivityInstanceRoute.resolve(
-                  database, InstanceActivity.video,
-                  publicContent: publicContent,
-                  originatingAccount: originatingAccount,
-                  captureUnboundWatchRoute: useUnboundActivityRoute,
-                  recentlyFailed:
-                      api.backendHealth.hasRecentInstanceStartupFailure)
-              : null;
+      final activityRoute = explicitChoice ??
+          (explicitBackup != null
+              ? pinnedOrigin?.activityRoute
+              : publicContent ||
+                      useUnboundActivityRoute ||
+                      originatingAccount != null
+                  ? await ActivityInstanceRoute.resolve(
+                      database, InstanceActivity.video,
+                      publicContent: publicContent,
+                      originatingAccount: originatingAccount,
+                      captureUnboundWatchRoute: useUnboundActivityRoute,
+                      recentlyFailed:
+                          api.backendHealth.hasRecentInstanceStartupFailure)
+                  : null);
       final scoped =
           activityRoute?.requiresScopedPlayback == true ? activityRoute : null;
       if (!isCurrent()) return;
@@ -249,7 +293,9 @@ class VideoCubit extends Cubit<VideoState> {
       try {
         download = database.getDownloadByVideoId(videoId);
       } catch (_) {}
-      if (explicitBackup == null && download?.playbackProvenance != null) {
+      if (explicitBackup == null &&
+          explicitChoice == null &&
+          download?.playbackProvenance != null) {
         final saved = await prepareDownloadedPlaybackVideo(
             database: database,
             video: Video(videoId: videoId),
@@ -432,18 +478,19 @@ class VideoCubit extends Cubit<VideoState> {
       } else {
         error = coulnotLoadVideos;
       }
+      final alternative = explicitBackup ?? explicitChoice?.primary;
       final instance =
-          explicitBackup ?? primary?.server ?? _origin?.preferredServer;
+          alternative ?? primary?.server ?? _origin?.preferredServer;
       if (isCurrent() &&
           (publicContent || useUnboundActivityRoute) &&
-          explicitBackup == null &&
+          alternative == null &&
           instance != null &&
           isPrivateRecordingPlaceholder(err)) {
         _restrictedSource = WatchVideoAccount.fromServer(instance);
       }
       final failedRequest = primary;
       Server? backup;
-      if (explicitBackup == null &&
+      if (alternative == null &&
           publicContent &&
           failedRequest != null &&
           canOfferRecordingBackupFor(err) &&
@@ -456,7 +503,7 @@ class VideoCubit extends Cubit<VideoState> {
           // A removed or disabled backup does not replace the primary error.
         }
         if (!primaryCurrent() ||
-            (backup != null && _backupCoolingDown(backup))) {
+            (backup != null && _recordingCoolingDown(backup))) {
           backup = null;
         }
       }
@@ -468,10 +515,25 @@ class VideoCubit extends Cubit<VideoState> {
       final cooldown = wait != null && wait > Duration.zero
           ? DateTime.now().add(wait)
           : null;
-      if (explicitBackup != null && cooldown != null) {
-        _backupRetryAfter[_accountKey(explicitBackup)] = cooldown;
+      if (alternative != null && cooldown != null) {
+        _backupRetryAfter[_accountKey(alternative)] = cooldown;
       }
-      final retryAt = explicitBackup == null ? cooldown : null;
+      var retryAt = alternative == null ? cooldown : null;
+      if (explicitChoice != null) {
+        // Retry returns to the saved Video route. Its cooldown can outlive a
+        // separate failure from this temporary instance.
+        try {
+          final selected = await database.getCurrentlySelectedServer();
+          final target = ActivityInstanceRoute.primaryFor(
+              database, InstanceActivity.video, selected);
+          final delay =
+              target == null ? null : api.recordingRetryCooldown(target);
+          if (delay != null) retryAt = DateTime.now().add(delay);
+        } catch (_) {
+          // A missing saved route cannot replace the temporary choice's error.
+        }
+        if (!isCurrent()) return;
+      }
       final failure = WatchRecordingFailure(err, instance,
           backup: backup, retryAt: retryAt);
       emit(state.copyWith(
@@ -480,7 +542,7 @@ class VideoCubit extends Cubit<VideoState> {
           loadingVideo: false,
           retryingVideo: false));
       if (retryAt != null) {
-        _retryTimer = Timer(wait!, () {
+        _retryTimer = Timer(retryAt.difference(DateTime.now()), () {
           if (isCurrent() && identical(state.recordingFailure, failure)) {
             emit(state.copyWith(
                 recordingFailure:

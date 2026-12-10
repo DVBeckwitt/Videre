@@ -719,6 +719,123 @@ void main() {
             (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
       });
 
+      test('public Watch HTTP 500 can open a saved instance for one playback',
+          () async {
+        await saveVideoRoute(first: primary);
+        statuses['watch-a.example'] = 500;
+        final selection = WatchVideoSelection.fromVideo(
+            const Video(videoId: recording, isListed: true));
+        final failed = (await open(selection: selection)).recordingFailure!;
+        final screen = screens.single;
+        expect(failed.cause, isA<InvidiousServiceError>());
+        expect((failed.cause as InvidiousServiceError).statusCode, 500);
+        expect(getWatchRequests().map((uri) => uri.host),
+            ['watch-a.example', 'watch-a.example']);
+        final choices = await screen.playbackInstanceChoices(failed);
+        final alternate = choices.singleWhere(
+            (account) => account.accountId == secondBackup.accountId);
+
+        requests.clear();
+        await screen.selectPlaybackInstance(alternate, failed);
+
+        final connection = screen.state.video!.playbackConnection!;
+        expect(screen.state.error, isEmpty);
+        expect(connection.server.accountId, alternate.accountId);
+        expect(connection.activityRoute?.isPlaybackChoice, isTrue);
+        expect(connection.takeInitialPlaybackHandoff(), isTrue);
+        expect(connection.takeInitialPlaybackHandoff(), isFalse);
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-c.example']);
+        expect(
+            (await db.getCurrentlySelectedServer()).url, 'https://inv.example');
+        expect(
+            InstanceActivityPreferences.preference(db, InstanceActivity.video)
+                .primaryChoice,
+            InstanceActivityPreferences.choiceId(primary));
+        await expectLater(
+            screen.selectPlaybackInstance(alternate, failed), throwsStateError);
+
+        requests.clear();
+        await screen.onReady();
+        expect(getWatchRequests().map((uri) => uri.host),
+            ['watch-a.example', 'watch-a.example']);
+      });
+
+      test('public Watch can choose another host while its origin cools down',
+          () async {
+        await saveVideoRoute(first: primary);
+        statuses['watch-a.example'] = 503;
+        retryAfter['watch-a.example'] = '60';
+        final failed = (await open(
+                selection: WatchVideoSelection.fromVideo(
+                    const Video(videoId: recording, isListed: true))))
+            .recordingFailure!;
+        final screen = screens.single;
+        expect(failed.retryAt, isNotNull);
+        expect(screen.canChoosePlaybackInstance(failed), isTrue);
+        final choices = await screen.playbackInstanceChoices(failed);
+        expect(
+            choices.map((choice) => choice.url), isNot(contains(primary.url)));
+
+        requests.clear();
+        await expectLater(
+            screen.selectPlaybackInstance(primary, failed), throwsStateError);
+        await screen.selectPlaybackInstance(
+            choices.singleWhere(
+                (account) => account.accountId == firstBackup.accountId),
+            failed);
+        expect(screen.state.error, isEmpty);
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
+      });
+
+      test('a failed temporary choice keeps Watch cooldowns by origin',
+          () async {
+        await saveVideoRoute(first: primary);
+        final alias =
+            firstBackup.copyWith(id: 'watch-b-alias', name: 'B alias');
+        await db.upsertServer(alias);
+        statuses['watch-a.example'] = 503;
+        retryAfter['watch-a.example'] = '60';
+        statuses['watch-b.example'] = 503;
+        retryAfter['watch-b.example'] = '30';
+        final failed = (await open(
+                selection: WatchVideoSelection.fromVideo(
+                    const Video(videoId: recording, isListed: true))))
+            .recordingFailure!;
+        final screen = screens.single;
+        expect(failed.retryAt, isNotNull);
+        expect(await screen.playbackInstanceChoices(failed), contains(alias));
+
+        requests.clear();
+        await screen.selectPlaybackInstance(firstBackup, failed);
+
+        final nextFailure = screen.state.recordingFailure!;
+        expect(nextFailure.instance?.accountId, firstBackup.accountId);
+        expect(nextFailure.retryAt, isNotNull);
+        final hosts = (await screen.playbackInstanceChoices(nextFailure))
+            .map((choice) => Uri.parse(choice.url).host);
+        expect(hosts, isNot(contains('watch-a.example')));
+        expect(hosts, isNot(contains('watch-b.example')));
+        expect(hosts, contains('watch-c.example'));
+        await screen.onReady();
+        expect(screen.state.recordingFailure, same(nextFailure));
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
+      });
+
+      test('a failed bare Watch link cannot send its ID to another instance',
+          () async {
+        await saveVideoRoute(first: primary);
+        statuses['watch-a.example'] = 500;
+        final failed = (await open()).recordingFailure!;
+        final screen = screens.single;
+        expect(screen.canChoosePlaybackInstance(failed), isFalse);
+        expect(await screen.playbackInstanceChoices(failed), isEmpty);
+
+        requests.clear();
+        await expectLater(screen.selectPlaybackInstance(firstBackup, failed),
+            throwsStateError);
+        expect(getWatchRequests(), isEmpty);
+      });
+
       test('dynamic choices follow current on the next public Watch tap',
           () async {
         await saveVideoRoute();

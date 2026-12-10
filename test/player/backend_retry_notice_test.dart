@@ -19,6 +19,7 @@ import 'package:clipious/player/views/components/backend_request_indicator.dart'
 import 'package:clipious/player/views/components/video_retry_notice.dart';
 import 'package:clipious/player/views/components/video_player.dart';
 import 'package:clipious/player/views/components/player_controls.dart';
+import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/player/views/components/system_setting_slider.dart';
 import 'package:clipious/player/views/tv/components/player_controls.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -72,6 +73,13 @@ class _BackendPlayerCubit extends TestPlayerCubit {
     replayed = notice;
     sponsorSkipNotice.value = null;
     return true;
+  }
+
+  @override
+  void dismissSponsorSkipNotice(SponsorSkipNotice notice) {
+    if (identical(sponsorSkipNotice.value, notice)) {
+      sponsorSkipNotice.value = null;
+    }
   }
 
   @override
@@ -495,6 +503,87 @@ void main() {
     expect(find.text('Play once'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('accessible skip notice can be closed and stays dismissed',
+      (tester) async {
+    Widget accessibleControls() => host(Builder(builder: (context) {
+          return MediaQuery(
+            data: MediaQuery.of(context).copyWith(
+                accessibleNavigation: true, textScaler: TextScaler.linear(2)),
+            child: const SizedBox(
+                width: 360, height: 202.5, child: PlayerControls()),
+          );
+        }));
+
+    await tester.pumpWidget(accessibleControls());
+    player.showSkip();
+    await pumpRecoveryFrame(tester);
+    await tester.pump(const Duration(seconds: 30));
+    final action = find.text('Play once');
+    final close = find.descendant(
+        of: find.byType(SponsorSkipNoticeView),
+        matching: find.widgetWithIcon(IconButton, Icons.close));
+    expect(action, findsOneWidget);
+    expect(tester.widget<IconButton>(close).tooltip,
+        MaterialLocalizations.of(tester.element(close)).closeButtonTooltip);
+    expect(close.hitTestable(), findsOneWidget);
+    await tester.tap(close);
+    await pumpRecoveryFrame(tester);
+    expect(action, findsNothing);
+    expect(player.replayed, isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(accessibleControls());
+    await tester.pumpAndSettle();
+    expect(action, findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV remote closes the notice without replaying or seeking',
+      (tester) async {
+    await tester.pumpWidget(host(const TvPlayerControls()));
+    await tester.pump();
+    final initialFocus = FocusManager.instance.primaryFocus;
+    final position = player.state.position;
+    player.showSkip();
+    await pumpRecoveryFrame(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowRight);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await pumpRecoveryFrame(tester);
+    expect(find.text('Play once'), findsNothing);
+    expect(player.replayed, isNull);
+    expect(player.state.position, position);
+    expect(FocusManager.instance.primaryFocus, same(initialFocus));
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    player.showSkip();
+    await pumpRecoveryFrame(tester);
+    expect(find.text('Play once'), findsOneWidget);
+    expect(FocusManager.instance.primaryFocus, same(initialFocus));
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(const Duration(seconds: 5));
+  });
+
+  testWidgets('focused skip notice still expires', (tester) async {
+    await tester.pumpWidget(host(const TvPlayerControls()));
+    await tester.pump();
+    final initialFocus = FocusManager.instance.primaryFocus;
+    player.showSkip();
+    await pumpRecoveryFrame(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.pump(const Duration(seconds: 11));
+    expect(find.text('Play once'), findsOneWidget);
+    await tester.pump(const Duration(seconds: 20));
+    expect(find.text('Play once'), findsNothing);
+    expect(player.replayed, isNull);
+    expect(FocusManager.instance.primaryFocus, same(initialFocus));
+    await tester.pumpWidget(const SizedBox.shrink());
   });
 
   for (final mode in ['video', 'audio', 'TV']) {

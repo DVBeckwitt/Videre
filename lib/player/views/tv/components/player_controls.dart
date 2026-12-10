@@ -9,6 +9,7 @@ import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/backend_request_indicator.dart';
 import 'package:clipious/settings/views/screens/add_server.dart';
 import 'package:clipious/player/views/tv/components/player_settings.dart';
@@ -36,10 +37,13 @@ class TvPlayerControls extends StatefulWidget {
 
 class _TvPlayerControlsState extends State<TvPlayerControls> {
   final _replayFocus = FocusNode(debugLabel: 'SponsorBlock Play once');
+  final _dismissSponsorFocus =
+      FocusNode(debugLabel: 'Close SponsorBlock notice');
 
   @override
   void dispose() {
     _replayFocus.dispose();
+    _dismissSponsorFocus.dispose();
     super.dispose();
   }
 
@@ -79,6 +83,8 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
           final failedRecovery = recovery?.phase == BackendRecoveryPhase.failed;
           final canChooseBackend = context.select(
               (PlayerCubit cubit) => canChoosePlayerBackend(cubit.state));
+          final canChooseInstance = context
+              .select((PlayerCubit cubit) => cubit.canChangePlaybackInstance);
           final requestedBackend = context
               .select((PlayerCubit cubit) => cubit.state.requestedBackend);
           final backendIndicatorOpacity =
@@ -102,29 +108,37 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                   : (node, event) {
                       // The timeline normally handles the remote itself.
                       // Let Up reach the notice without opening transport.
+                      // A detached node would queue focus for the next notice.
                       if (!playerState.displayControls &&
                           !playerState.showQueue &&
                           !playerState.showSettings &&
                           event is KeyDownEvent &&
                           event.logicalKey == LogicalKeyboardKey.arrowUp &&
-                          _replayFocus.context != null) {
+                          _replayFocus.parent != null) {
                         _replayFocus.requestFocus();
                         return KeyEventResult.handled;
                       }
-                      if (_replayFocus.hasFocus &&
-                          event is KeyDownEvent &&
-                          event.logicalKey == LogicalKeyboardKey.arrowDown) {
-                        node.requestFocus();
-                        return KeyEventResult.handled;
-                      }
-                      if (_replayFocus.hasFocus &&
-                          !playerState.displayControls &&
-                          (event.logicalKey == LogicalKeyboardKey.arrowLeft ||
-                              event.logicalKey ==
-                                  LogicalKeyboardKey.arrowRight)) {
-                        // The replay action owns focus; these keys would
-                        // otherwise seek and invalidate the current notice.
-                        return KeyEventResult.handled;
+                      if (_replayFocus.hasFocus ||
+                          _dismissSponsorFocus.hasFocus) {
+                        final key = event.logicalKey;
+                        if (key == LogicalKeyboardKey.arrowDown) {
+                          if (event is KeyDownEvent) node.requestFocus();
+                          return KeyEventResult.handled;
+                        }
+                        if (key == LogicalKeyboardKey.arrowLeft ||
+                            key == LogicalKeyboardKey.arrowRight) {
+                          if (event is KeyDownEvent) {
+                            final towardDismiss =
+                                Directionality.of(context) == TextDirection.ltr
+                                    ? LogicalKeyboardKey.arrowRight
+                                    : LogicalKeyboardKey.arrowLeft;
+                            (key == towardDismiss
+                                    ? _dismissSponsorFocus
+                                    : _replayFocus)
+                                .requestFocus();
+                          }
+                          return KeyEventResult.handled;
+                        }
                       }
                       return cubit.handleRemoteEvents(node, event);
                     },
@@ -507,8 +521,10 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                       child: Align(
                         alignment: AlignmentDirectional.centerEnd,
                         child: TvOverscan(
-                          child:
-                              SponsorSkipNoticeView(actionFocus: _replayFocus),
+                          child: SponsorSkipNoticeView(
+                            actionFocus: _replayFocus,
+                            dismissFocus: _dismissSponsorFocus,
+                          ),
                         ),
                       ),
                     ),
@@ -547,6 +563,23 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                     icon: const Icon(Icons.refresh),
                                     label: Text(locals.retry),
                                   ),
+                                  if (canChooseInstance)
+                                    Shortcuts(
+                                      shortcuts: {
+                                        for (final key in selectKeys)
+                                          SingleActivator(key):
+                                              const ActivateIntent(),
+                                      },
+                                      child: TextButton.icon(
+                                        key: const ValueKey(
+                                            'player-instance-error-open'),
+                                        onPressed: () =>
+                                            showPlayerInstancePicker(context,
+                                                player: player),
+                                        icon: const Icon(Icons.language),
+                                        label: Text(locals.chooseInstance),
+                                      ),
+                                    ),
                                   if (recordingFailure != null) ...[
                                     if (recordingFailure.watchBackup
                                         case final backup?)

@@ -29,6 +29,7 @@ import 'package:clipious/player/views/components/seek_preview.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
 import 'package:clipious/player/views/tv/components/player_controls.dart';
 import 'package:clipious/player/views/tv/components/player_settings.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/video_left_hold.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -47,6 +48,31 @@ import '../test_settings_cubit.dart';
 
 class _ControlsTestPlayer extends TestPlayerCubit {
   _ControlsTestPlayer(super.initialState, super.settings);
+
+  List<Server>? instanceChoices;
+  int choiceRevision = 0;
+  int reloads = 0;
+  final chosenInstances = <(Server, int)>[];
+
+  @override
+  int get playbackInstanceChoiceGeneration =>
+      super.playbackInstanceChoiceGeneration + choiceRevision;
+
+  @override
+  bool get canChangePlaybackInstance =>
+      instanceChoices != null || super.canChangePlaybackInstance;
+
+  @override
+  Future<List<Server>> playbackInstanceChoices() async => instanceChoices ?? [];
+
+  @override
+  Future<void> reloadCurrentVideo() async => reloads++;
+
+  @override
+  Future<void> selectPlaybackInstance(Server choice,
+      {required int expectedGeneration}) async {
+    chosenInstances.add((choice, expectedGeneration));
+  }
 
   void replaceOccurrence() => emit(state.copyWith(
       currentlyPlaying: const Video(videoId: 'next-track', lengthSeconds: 60)));
@@ -2158,6 +2184,106 @@ void main() {
     expect(settings.state.videoDisplayMode, VideoDisplayMode.stretch);
     expect(player.state.isPlaying, isTrue);
     expect(find.byType(AlertDialog), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  const defaultInstance = Server(url: 'https://default.example');
+  const otherInstance = Server(url: 'https://other.example', name: 'Other');
+
+  testWidgets('phone player menu offers reload and a temporary instance',
+      (tester) async {
+    final videoPlayer = await createPlayingVideo(tester);
+    player.instanceChoices = [defaultInstance, otherInstance];
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 390,
+      height: 220,
+      child: PlayerControls(mediaPlayerCubit: videoPlayer),
+    )));
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(PlayerControls));
+    final locals = AppLocalizations.of(context)!;
+    final menu =
+        find.byTooltip(MaterialLocalizations.of(context).showMenuTooltip);
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(locals.reloadPlayback));
+    await tester.pumpAndSettle();
+    expect(player.reloads, 1);
+
+    await tester.tap(menu);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(locals.chooseInstance));
+    await tester.pumpAndSettle();
+    expect(find.text(locals.playbackChooseInstanceHelp), findsOneWidget);
+    await tester.tap(find.text('Other · https://other.example'));
+    await tester.pumpAndSettle();
+    expect(player.chosenInstances,
+        [(otherInstance, player.playbackInstanceChoiceGeneration)]);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV remote chooses a saved instance and rejects a stale dialog',
+      (tester) async {
+    final videoPlayer = await createPlayingVideo(tester);
+    player.instanceChoices = [defaultInstance, otherInstance];
+    await tester.pumpWidget(hostControls(BlocProvider<VideoPlayerCubit>.value(
+      value: videoPlayer,
+      child: const TvPlayerSettings(),
+    )));
+    await tester.pumpAndSettle();
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(TvPlayerSettings)))!;
+
+    Future<void> openPicker() async {
+      Focus.of(tester.element(find.text(locals.chooseInstance))).requestFocus();
+      await tester.pump();
+      await tester.sendKeyEvent(LogicalKeyboardKey.select);
+      await tester.pumpAndSettle();
+    }
+
+    await openPicker();
+    final other = find.text('Other · https://other.example');
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(other)).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(player.chosenInstances,
+        [(otherInstance, player.playbackInstanceChoiceGeneration)]);
+
+    await openPicker();
+    player.choiceRevision++;
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(player.chosenInstances, hasLength(1));
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV playback recovery actions wrap with large text',
+      (tester) async {
+    final videoPlayer = await createPlayingVideo(tester);
+    player.instanceChoices = [defaultInstance, otherInstance];
+    await tester.pumpWidget(hostControls(Builder(builder: (context) {
+      return MediaQuery(
+        data: MediaQuery.of(context).copyWith(textScaler: TextScaler.linear(2)),
+        child: SizedBox(
+          width: 330,
+          child: BlocProvider<VideoPlayerCubit>.value(
+            value: videoPlayer,
+            child: const TvPlayerSettings(),
+          ),
+        ),
+      );
+    })));
+    await tester.pumpAndSettle();
+
+    final reload = find.byKey(const ValueKey('player-reload'));
+    final choose = find.byKey(const ValueKey('player-instance-open'));
+    expect(tester.takeException(), isNull);
+    expect(
+        tester.getCenter(choose).dy, greaterThan(tester.getCenter(reload).dy));
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

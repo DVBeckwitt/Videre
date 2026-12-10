@@ -3833,5 +3833,9 @@
   "musicHomeSections": "Home sections",
   "musicHomePinnedPlaylists": "Pinned playlists",
   "musicHomeRemoveSection": "Remove from Home",
-  "musicHomeNoPlaylistsToAdd": "No more saved playlists to add."
+  "musicHomeNoPlaylistsToAdd": "No more saved playlists to add.",
+  "reloadPlayback": "Reload playback",
+  "playbackChooseInstanceHelp": "Use a saved instance for this item only.",
+  "playbackNoSavedInstances": "No saved instances are available for this item.",
+  "playbackInstanceChangeFailed": "Could not use this instance. Reopen the picker and try again."
 }

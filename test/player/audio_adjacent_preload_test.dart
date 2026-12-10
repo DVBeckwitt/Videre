@@ -149,6 +149,9 @@ class _Decoder {
   double get volume => volumes.lastOrNull ?? 1;
   double speed = 1;
   double pitch = 1;
+  Completer<void>? pauseGate;
+  Completer<void>? speedSetGate;
+  Completer<void>? pitchSetGate;
   double musicGain = 1;
   bool playing = false;
   bool advanceNativePosition = true;
@@ -279,6 +282,7 @@ void main() {
             decoder.playedTracks.add(decoder.loads.last);
           }
           if (method.method == 'pause') {
+            await decoder.pauseGate?.future;
             decoder.playing = false;
             decoder.playClock.stop();
             decoder.pauses++;
@@ -291,9 +295,11 @@ void main() {
             decoder.musicGain = (method.arguments['gain'] as num).toDouble();
           }
           if (method.method == 'setSpeed') {
+            await decoder.speedSetGate?.future;
             decoder.speed = method.arguments['speed'] as double;
           }
           if (method.method == 'setPitch') {
+            await decoder.pitchSetGate?.future;
             decoder.pitch = method.arguments['pitch'] as double;
           }
           if (method.method == 'seek') {
@@ -1950,6 +1956,65 @@ void main() {
     player.reportMusicDecoderDuration(
         current.queueEntryId!, player.playbackPositionGeneration, decoded);
     expect(player.duration, const Duration(minutes: 2));
+  });
+
+  test(
+      'automatic handoff plays a ready standby without pausing EOF or resetting unchanged tuning',
+      () async {
+    final (outgoing, incoming) =
+        await prepareTransition(SongTransitionMode.seamless);
+    await _until(() => player.isMusicStandbyBuffered?.call(next) == true,
+        'The next song reached native ready');
+    final pause = outgoing.pauseGate = Completer<void>();
+    final speed = incoming.speedSetGate = Completer<void>();
+    final pitch = incoming.pitchSetGate = Completer<void>();
+    player.events.clear();
+    player.onNaturalCompletion = () => selectNext(automatic: true);
+
+    try {
+      await outgoing.report(
+          ProcessingStateMessage.completed, const Duration(minutes: 2));
+      await _until(() => incoming.playing,
+          'The ready standby can play without extra native acknowledgements');
+      expect(incoming.loads, [next.videoId]);
+      expect(player.events.where((event) => event.state == MediaState.loading),
+          isEmpty);
+    } finally {
+      pause.complete();
+      speed.complete();
+      pitch.complete();
+    }
+  });
+
+  test(
+      'automatic handoff publishes loading if the ready standby needs another load',
+      () async {
+    final (outgoing, incoming) =
+        await prepareTransition(SongTransitionMode.seamless);
+    await _until(() => player.isMusicStandbyBuffered?.call(next) == true,
+        'The next song reached native ready');
+    final release = loadGate = Completer<void>();
+    heldTrack = next.videoId;
+    player.events.clear();
+    player.onNaturalCompletion = () {
+      selectNext(automatic: true);
+      unawaited(
+          incoming.report(ProcessingStateMessage.buffering, Duration.zero));
+    };
+
+    try {
+      await outgoing.report(
+          ProcessingStateMessage.completed, const Duration(minutes: 2));
+      await _until(() => incoming.loads.length == 2,
+          'Source admission has to reopen a standby that lost readiness');
+      expect(audio.state.loading, isTrue);
+      expect(player.events.where((event) => event.state == MediaState.loading),
+          isNotEmpty);
+      expect(incoming.playing, isFalse);
+    } finally {
+      release.complete();
+    }
+    await _until(() => incoming.playing, 'The replacement is allowed to play');
   });
 
   test(

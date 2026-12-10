@@ -20,6 +20,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -346,6 +347,61 @@ void main() {
     });
   }
 
+  test(
+      'Listen refreshes a manifest-only one-off Watch handoff on its chosen instance',
+      () async {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    await db.upsertServer(choice);
+    final plan = ActivityInstanceRoute.forPlaybackChoice(
+        db, InstanceActivity.video, choice);
+    final route = BackendPlayback(plan.primary, activityRoute: plan)
+      ..allowInitialPlaybackHandoff();
+    final recording = _loaded('recording01', route).copyWith(
+        title: 'Watch details',
+        isListed: true,
+        playbackConnection: route,
+        playbackSourceId: Object(),
+        dashUrl: '${choice.url}/manifest.mpd');
+    final audio = AdaptiveFormat(
+        null,
+        '128000',
+        null,
+        '${choice.url}/audio.m4a',
+        '140',
+        'audio/mp4',
+        '',
+        '',
+        '',
+        null,
+        null,
+        null,
+        null);
+    final requested = <String>[];
+    final client = MockClient((request) async {
+      const headers = {'content-type': 'application/json'};
+      if (request.url.path != '/api/v1/videos/${recording.videoId}') {
+        return http.Response('[]', 200, request: request, headers: headers);
+      }
+      requested.add(request.url.origin);
+      return http.Response(
+          jsonEncode(Video(videoId: recording.videoId, adaptiveFormats: [audio])
+              .toJson()),
+          200,
+          request: request,
+          headers: headers);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+
+    await player.playVideo([recording], audio: true);
+
+    expect(requested, [choice.url]);
+    final command = player.state.mediaCommand!.value as SwitchVideoValue;
+    expect(command.video.playbackConnection?.activityRoute, same(plan));
+    expect(command.video.adaptiveFormats!.single.url, audio.url);
+    expect(command.video.title, recording.title);
+  });
+
   test('a stale Watch handoff refreshes only streams on its Video primary',
       () async {
     final route = await watchHandoff();
@@ -604,6 +660,177 @@ void main() {
     expect(player.state.position, const Duration(seconds: 42));
     expect(player.state.speed, 1.5);
     expect(player.shouldStartPlayback, isTrue);
+  });
+
+  test('a paused occurrence reloads on its temporary instance, then moves on',
+      () async {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    await db.upsertServer(choice);
+    final route = await watchHandoff();
+    final current = _loaded('recording01', route).copyWith(
+        queueEntryId: 'entry-1',
+        isListed: true,
+        playbackConnection: route,
+        playbackSourceId: Object());
+    const next =
+        Video(videoId: 'recording01', queueEntryId: 'entry-2', isListed: true);
+    player.pause();
+    player.seed(player.state.copyWith(
+        videos: [current, next],
+        currentlyPlaying: current,
+        requestedBackend: route,
+        playQueue: ListQueue.of(['entry-2']),
+        isPlaying: false,
+        mediaEvent: const MediaEvent(
+            state: MediaState.pause, type: MediaEventType.pause)));
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      const headers = {'content-type': 'application/json'};
+      if (request.url.path != '/api/v1/videos/recording01') {
+        return http.Response('[]', 200, request: request, headers: headers);
+      }
+      final origin = request.url.origin;
+      requests.add(origin);
+      final metadata = Video(
+          videoId: current.videoId,
+          title: 'Recording',
+          isListed: true,
+          lengthSeconds: 120,
+          hlsUrl: '$origin/stream-${requests.length}.m3u8');
+      return http.Response(jsonEncode(metadata.toJson()), 200,
+          request: request, headers: headers);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+
+    expect(player.canChangePlaybackInstance, isTrue);
+    expect(await player.playbackInstanceChoices(), contains(choice));
+    await player.selectPlaybackInstance(choice,
+        expectedGeneration: player.playbackInstanceChoiceGeneration);
+    expect(
+        player.state.currentlyPlaying?.hlsUrl, '${choice.url}/stream-1.m3u8');
+    expect(player.shouldStartPlayback, isFalse);
+
+    await player.reloadCurrentVideo();
+
+    final refreshed = player.state.mediaCommand!.value as SwitchVideoValue;
+    expect(refreshed.video.hlsUrl, '${choice.url}/stream-2.m3u8');
+    expect(refreshed.startAt, const Duration(seconds: 42));
+    expect(player.state.position, const Duration(seconds: 42));
+    expect(player.state.speed, 1.5);
+    expect(player.state.currentQueueId, 'entry-1');
+    expect(player.state.playQueue.toList(), ['entry-2']);
+    expect(player.shouldStartPlayback, isFalse);
+    expect(
+        (await db.getCurrentlySelectedServer()).accountId, preferred.accountId);
+
+    final advanced = player.stream.firstWhere((state) =>
+        state.currentQueueId == 'entry-2' &&
+        state.mediaCommand?.type == MediaCommandType.switchVideo);
+    player.playNext();
+    final nextState = await advanced;
+    final command = nextState.mediaCommand!.value as SwitchVideoValue;
+    expect(command.video.hlsUrl, '${watchFirst.url}/stream-3.m3u8');
+    expect(requests, [choice.url, choice.url, watchFirst.url]);
+  });
+
+  test('Reload on the saved ChocolateMoo instance requests fresh media',
+      () async {
+    const account =
+        Server(id: 'chocolate', url: 'https://yt.chocolatemoo53.com');
+    await db.upsertServer(account);
+    await db.useServer(account);
+    final loaded = BackendPlayback(await db.getCurrentlySelectedServer());
+    final current = _loaded('recording01', loaded).copyWith(
+        queueEntryId: 'entry-1',
+        isListed: true,
+        playbackConnection: loaded,
+        playbackSourceId: Object());
+    player.pause();
+    player.seed(player.state.copyWith(
+        videos: [current],
+        currentlyPlaying: current,
+        requestedBackend: loaded,
+        isPlaying: false,
+        mediaEvent: const MediaEvent(state: MediaState.pause)));
+    expect(loaded.requiresFreshMedia, isFalse);
+
+    await player.reloadCurrentVideo();
+
+    final command = player.state.mediaCommand!.value as SwitchVideoValue;
+    final refreshed = command.video.backendPlayback!;
+    expect(refreshed.requiresFreshMedia, isTrue);
+    expect(refreshed.preferredServer.accountId, account.accountId);
+    expect(manualService.metadataCalls, 1);
+    expect(command.startAt, const Duration(seconds: 42));
+    expect(player.shouldStartPlayback, isFalse);
+  });
+
+  test('a public Watch HTTP 500 keeps the one-off instance action reachable',
+      () async {
+    const recording =
+        Video(videoId: 'recording01', queueEntryId: 'entry-1', isListed: true);
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    await db.upsertServer(choice);
+    manualService.failure =
+        InvidiousServiceError('Fixture upstream error', statusCode: 500);
+
+    await player.playVideo([recording]);
+
+    expect(player.state.mediaEvent.state, MediaState.error);
+    expect(player.state.currentQueueId, 'entry-1');
+    expect(player.state.isHidden, isFalse);
+    expect(player.canChangePlaybackInstance, isTrue);
+
+    manualService.failure = null;
+    manualService.response = _loaded(recording.videoId, initial)
+        .copyWith(isListed: true, hlsUrl: '${choice.url}/stream.m3u8');
+    await player.selectPlaybackInstance(choice,
+        expectedGeneration: player.playbackInstanceChoiceGeneration);
+
+    expect(manualService.requested.single.server, choice);
+    expect(player.state.currentQueueId, 'entry-1');
+    expect(player.state.currentlyPlaying?.hlsUrl, '${choice.url}/stream.m3u8');
+    expect(player.shouldStartPlayback, isTrue);
+  });
+
+  test('a temporary Watch details source hands off to playback once', () async {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    const id = 'recording01';
+    await db.upsertServer(choice);
+    await watchHandoff();
+    final route = ActivityInstanceRoute.forPlaybackChoice(
+        db, InstanceActivity.video, choice);
+    final visited = <String>[];
+    final client = MockClient((request) async {
+      const headers = {'content-type': 'application/json'};
+      if (request.url.path != '/api/v1/videos/$id') {
+        return http.Response('[]', 200, request: request, headers: headers);
+      }
+      final origin = request.url.origin;
+      visited.add(origin);
+      final metadata = Video(
+          videoId: id,
+          title: 'Recording',
+          isListed: true,
+          lengthSeconds: 120,
+          hlsUrl: '$origin/index.m3u8');
+      return http.Response(jsonEncode(metadata.toJson()), 200,
+          request: request, headers: headers);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    final fromWatch = await service.getActivityVideo(id, route);
+    fromWatch.playbackConnection!.allowInitialPlaybackHandoff();
+
+    await player.playVideo([fromWatch], audio: false);
+    expect(player.state.currentlyPlaying?.hlsUrl, '${choice.url}/index.m3u8');
+    expect(visited, [choice.url]);
+
+    await player.playVideo([fromWatch], audio: false);
+    expect(
+        player.state.currentlyPlaying?.hlsUrl, '${watchFirst.url}/index.m3u8');
+    expect(visited, [choice.url, watchFirst.url]);
   });
 
   test('Retry keeps Watch details across a failed refresh and success',

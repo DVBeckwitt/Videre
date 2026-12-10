@@ -263,7 +263,8 @@ void main() {
           {required bool retryable,
           bool instanceRetryable = false,
           bool instanceRetryDisallowed = false,
-          bool mediaOriginBlocked = false}) =>
+          bool mediaOriginBlocked = false,
+          int? errorPositionMs}) =>
       messenger.handlePlatformMessage(
           events.name,
           const StandardMethodCodec().encodeErrorEnvelope(
@@ -274,6 +275,10 @@ void main() {
                 'instanceRetryable': instanceRetryable,
                 'instanceRetryDisallowed': instanceRetryDisallowed,
                 'mediaOriginBlocked': mediaOriginBlocked,
+                if (errorPositionMs != null) ...{
+                  'key': sources.last['key'],
+                  'positionMs': errorPositionMs,
+                },
               }),
           (_) {});
 
@@ -3087,7 +3092,7 @@ void main() {
 
   for (final rewind in [false, true]) {
     test(
-        'Watch resumes the alternate EU companion at ${rewind ? 'an explicit zero' : 'the paused playhead'} after a retryable media failure',
+        'Watch resumes the alternate EU companion at ${rewind ? 'an explicit zero' : 'the final native playhead'} after a retryable media failure',
         () async {
       const origin = 'https://eu.yt.chocolatemoo53.com';
       const id = 'recording01';
@@ -3127,19 +3132,23 @@ void main() {
         await video.videoController!.setSpeed(1.75);
         video.setPitchSemitones(-12);
         await video.seek(const Duration(seconds: 10));
+        // Native playback advanced before the transport failed. The Dart
+        // position poll has not received the final 240 ms.
+        const errorPositionMs = 10240;
+        nativePosition = errorPositionMs;
         video.pause();
         await _flush();
-        expect(nativePosition, 10000);
+        expect(video.position(), const Duration(seconds: 10));
         final previousPlayCalls = playCalls;
-        await error(retryable: true);
+        await error(retryable: true, errorPositionMs: errorPositionMs);
         await alternateRequested.future.timeout(const Duration(seconds: 3));
         if (rewind) await video.seek(Duration.zero);
         releaseAlternate.complete();
         await _flush();
         expect(sources.map((source) => source['uri']),
             ['$origin/media-1.mp4', '$origin/media-2.mp4']);
-        expect(sources.last['initialPositionMs'], rewind ? 0 : 10000);
-        expect(nativePosition, rewind ? 0 : 10000);
+        expect(sources.last['initialPositionMs'], rewind ? 0 : errorPositionMs);
+        expect(nativePosition, rewind ? 0 : errorPositionMs);
         expect(speeds.last, 1.75);
         expect(pitches.last, 0.5);
         expect(nativePlaying, isFalse);

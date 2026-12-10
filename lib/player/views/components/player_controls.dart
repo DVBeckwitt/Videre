@@ -12,6 +12,7 @@ import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/player/views/components/backend_request_indicator.dart';
 import 'package:clipious/player/views/components/video_retry_notice.dart';
@@ -228,6 +229,28 @@ class _PlayerControlsState extends State<PlayerControls> {
                 onChanged: pc.setSpeed,
                 onAdvanced: () => showPlaybackSpeedSelection(context, pc),
               ),
+              if (player.canReloadCurrentVideo)
+                ListTile(
+                  key: const ValueKey('player-reload'),
+                  leading: const Icon(Icons.refresh),
+                  title: Text(locals.reloadPlayback),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    if (current()) player.reloadCurrentVideo();
+                  },
+                ),
+              if (player.canChangePlaybackInstance)
+                ListTile(
+                  key: const ValueKey('player-instance-open'),
+                  leading: const Icon(Icons.language),
+                  title: Text(locals.chooseInstance),
+                  onTap: () {
+                    Navigator.of(ctx).pop();
+                    if (current()) {
+                      showPlayerInstancePicker(context, player: player);
+                    }
+                  },
+                ),
               if (pc is VideoPlayerCubit)
                 ListTile(
                   key: const ValueKey('player-video-display-open'),
@@ -531,9 +554,6 @@ class _PlayerControlsState extends State<PlayerControls> {
                 context.select((PlayerCubit cubit) => cubit.state.isPlaying);
             Video? currentlyPlaying = context
                 .select((PlayerCubit cubit) => cubit.state.currentlyPlaying);
-            final watchAudio = mediaPlayerCubit is AudioPlayerCubit &&
-                currentlyPlaying != null &&
-                currentlyPlaying.musicMetadata == null;
             final flowWatch = !isTv &&
                 currentlyPlaying != null &&
                 !context.select((PlayerCubit cubit) => cubit.state.isAudio) &&
@@ -554,6 +574,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                 .select((PlayerCubit cubit) => cubit.recordingPlaybackFailure);
             final canChooseBackend = context.select(
                 (PlayerCubit cubit) => canChoosePlayerBackend(cubit.state));
+            final canChooseInstance = context
+                .select((PlayerCubit cubit) => cubit.canChangePlaybackInstance);
             final requestedBackend = context
                 .select((PlayerCubit cubit) => cubit.state.requestedBackend);
             final retryingMetadata = context.select((PlayerCubit cubit) =>
@@ -996,11 +1018,10 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                   icon: const Icon(Icons
                                                       .picture_in_picture)),
                                               IconButton(
-                                                  tooltip: watchAudio
-                                                      ? MaterialLocalizations
-                                                              .of(context)
-                                                          .showMenuTooltip
-                                                      : null,
+                                                  tooltip:
+                                                      MaterialLocalizations.of(
+                                                              context)
+                                                          .showMenuTooltip,
                                                   onPressed: () =>
                                                       showOptionMenu(
                                                           context, playerState),
@@ -1439,6 +1460,19 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                 icon: const Icon(Icons.refresh),
                                                 label: Text(locals.retry),
                                               ),
+                                              if (canChooseInstance)
+                                                TextButton.icon(
+                                                  key: const ValueKey(
+                                                      'player-instance-error-open'),
+                                                  onPressed: () =>
+                                                      showPlayerInstancePicker(
+                                                          context,
+                                                          player: player),
+                                                  icon: const Icon(
+                                                      Icons.language),
+                                                  label: Text(
+                                                      locals.chooseInstance),
+                                                ),
                                               if (recordingFailure != null) ...[
                                                 if (recordingFailure.watchBackup
                                                     case final backup?)

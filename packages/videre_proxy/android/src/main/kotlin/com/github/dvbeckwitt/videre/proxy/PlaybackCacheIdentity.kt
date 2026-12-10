@@ -16,12 +16,12 @@ internal class PlaybackCacheOwner private constructor(
 
     fun scope(contentId: String) = scopedDigest("1", contentId)
 
-    // Earlier writers could accept a redirected slice as the complete recording.
+    // Earlier writers could accept a shortened 200 response as the complete recording.
     // Keep their keys available only to explicitly selected offline renditions.
     fun offlineKeys(contentId: String, rendition: String): List<String> {
         val prefix = "p:$profileKey:${scope(contentId)}"
-        return listOf(persistentKey(contentId, rendition), "$prefix:r3:$rendition", "$prefix:r2:$rendition",
-            "$prefix:$rendition")
+        return listOf(persistentKey(contentId, rendition), "$prefix:r4:$rendition", "$prefix:r3:$rendition",
+            "$prefix:r2:$rendition", "$prefix:$rendition")
     }
 
     fun persistentKey(contentId: String, rendition: String) =
@@ -33,7 +33,7 @@ internal class PlaybackCacheOwner private constructor(
     )
 
     companion object {
-        private const val GUARDED_RANGES = "r4"
+        private const val GUARDED_RANGES = "r5"
         fun usesGuardedRanges(key: String) = ":$GUARDED_RANGES:" in key
 
         fun parse(values: Map<*, *>): PlaybackCacheOwner {

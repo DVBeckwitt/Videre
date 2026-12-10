@@ -326,10 +326,24 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     }
 
     void errorListener(Object object) {
+      if (_isDisposed) return;
       if (object is PlatformException) {
         final PlatformException e = object;
         final details = e.details;
+        final sourceKey = details is Map ? details['key'] : null;
+        if (sourceKey != null && sourceKey != _activeSourceKey) return;
+        final positionMs = details is Map ? details['positionMs'] : null;
+        // The failure can arrive before the next position poll. Preserve the
+        // latest playhead from this load without accepting a decoder reset.
+        final position = sourceKey != null &&
+                value.initialized &&
+                !value.isLiveStream &&
+                positionMs is int &&
+                positionMs >= value.position.inMilliseconds
+            ? Duration(milliseconds: positionMs)
+            : null;
         value = value.copyWith(
+          position: position,
           errorDescription: e.message,
           backendRetryable:
               details is Map && details['backendRetryable'] == true,
@@ -644,6 +658,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
           // A sample started before a source change or seek belongs to the
           // previous position and must not update or release the new target.
           if (_isDisposed ||
+              value.hasError ||
               sourceGeneration != _sourceGeneration ||
               seekRevision != _seekRevision) {
             return;

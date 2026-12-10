@@ -36,6 +36,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/views/components/playlist_loading_notice.dart';
@@ -687,9 +688,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                               (textScale - 20).clamp(0.0, 45.0);
                           final failed = pending == null &&
                               player.playbackStatus == MediaState.error;
-                          final loading = pending != null ||
-                              player.playbackStatus == MediaState.loading ||
-                              player.playbackStatus == MediaState.buffering;
+                          final loading = player.isMusicPlaybackLoading;
                           final noticeBudget = failed || recovery != null
                               ? 112 + metadataHeight
                               : 0.0;
@@ -933,6 +932,16 @@ class _MusicPlayerState extends State<MusicPlayer>
                                         icon: const Icon(Icons.refresh),
                                         label: Text(locals.retry),
                                       ),
+                                      if (player.canChangePlaybackInstance)
+                                        TextButton.icon(
+                                          key: const ValueKey(
+                                              'player-instance-error-open'),
+                                          onPressed: () =>
+                                              showPlayerInstancePicker(context,
+                                                  player: player),
+                                          icon: const Icon(Icons.language),
+                                          label: Text(locals.chooseInstance),
+                                        ),
                                       if (!onDevice)
                                         MusicAlternateUploadButton(
                                             player: player),
@@ -1958,6 +1967,8 @@ class _MusicPlayerState extends State<MusicPlayer>
     final opening = player.openingMusicEntry != null;
     final locals = AppLocalizations.of(context)!;
     final theme = Theme.of(context);
+    final canUseRecoveryActions =
+        !onDevice && !opening && player.playbackStatus != MediaState.error;
     final actionStyle = TextButton.styleFrom(
       padding: const EdgeInsets.symmetric(horizontal: 8),
       textStyle: theme.textTheme.labelMedium,
@@ -2009,6 +2020,21 @@ class _MusicPlayerState extends State<MusicPlayer>
               () => showMusicSoundSheet(context, player)),
           if (portraitPhone && !onDevice && !opening)
             const MusicAudioQualityButton(),
+          if (canUseRecoveryActions && player.canReloadCurrentVideo)
+            IconButton(
+              key: const ValueKey('player-reload'),
+              tooltip: locals.reloadPlayback,
+              onPressed: player.reloadCurrentVideo,
+              icon: const Icon(Icons.refresh),
+            ),
+          if (canUseRecoveryActions && player.canChangePlaybackInstance)
+            IconButton(
+              key: const ValueKey('player-instance-open'),
+              tooltip: locals.chooseInstance,
+              onPressed: () =>
+                  showPlayerInstancePicker(context, player: player),
+              icon: const Icon(Icons.language),
+            ),
           IconButton(
               tooltip: locals.musicRewind,
               onPressed: opening ? null : player.rewind,

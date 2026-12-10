@@ -40,7 +40,7 @@ Map<String, Object?>? playbackCacheIdentity({
       PlaybackCacheCompanionPolicy.unchanged,
 }) {
   final networkOnly = companionPolicy == PlaybackCacheCompanionPolicy.refresh &&
-      hasChocolateMooCompanionSelector(server);
+      isChocolateMooInstance(server);
   final companion = companionPolicy == PlaybackCacheCompanionPolicy.unchanged
       ? null
       : selectedChocolateMooCompanion(server);

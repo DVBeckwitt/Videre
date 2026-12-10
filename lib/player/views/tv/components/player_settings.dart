@@ -4,6 +4,7 @@ import 'package:clipious/player/states/tv_player_settings.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/playback_speed_controls.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/subtitle_size_picker.dart';
 import 'package:clipious/player/views/components/subtitle_timing_picker.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
@@ -130,6 +131,10 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                 var cubit = context.read<TvPlayerSettingsCubit>();
                 var settings = context.read<SettingsCubit>();
                 final player = context.read<PlayerCubit>();
+                final recoveryShortcuts = {
+                  for (final key in selectKeys)
+                    SingleActivator(key): const ActivateIntent(),
+                };
                 final qualityUnavailable = playerState.selected == Tabs.video &&
                     quality.data == true &&
                     cubit.player.state.video != null &&
@@ -276,6 +281,35 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                             icon: const Icon(Icons.aspect_ratio),
                             label: Text(locals.videoDisplay),
                           ),
+                          if (context.select((PlayerCubit player) =>
+                              player.canReloadCurrentVideo))
+                            Shortcuts(
+                              shortcuts: recoveryShortcuts,
+                              child: TextButton.icon(
+                                key: const ValueKey('player-reload'),
+                                onPressed: () {
+                                  context
+                                      .read<TvPlayerControlsCubit>()
+                                      .hideSettings();
+                                  player.reloadCurrentVideo();
+                                },
+                                icon: const Icon(Icons.refresh),
+                                label: Text(locals.reloadPlayback),
+                              ),
+                            ),
+                          if (context.select((PlayerCubit player) =>
+                              player.canChangePlaybackInstance))
+                            Shortcuts(
+                              shortcuts: recoveryShortcuts,
+                              child: TextButton.icon(
+                                key: const ValueKey('player-instance-open'),
+                                onPressed: () => showPlayerInstancePicker(
+                                    context,
+                                    player: player),
+                                icon: const Icon(Icons.language),
+                                label: Text(locals.chooseInstance),
+                              ),
+                            ),
                           if (context.select((PlayerCubit player) =>
                               canChoosePlayerBackend(player.state)))
                             TextButton.icon(

@@ -1293,6 +1293,9 @@ class Service {
         : null;
   }
 
+  /// Time remaining before playback metadata can be requested on this origin.
+  Duration? recordingRetryCooldown(Server server) => _recordingCooldown(server);
+
   Duration? _recordingCooldown(Server server) {
     final origin = _recordingOrigin(server);
     final cooldown = _recordingCooldowns[origin];
@@ -2059,24 +2062,26 @@ class Service {
     _recordPlayableBackend(connection, loaded);
     // A refresh can narrow this occurrence's known visibility. Missing fields
     // retain prior evidence, and newly public flags cannot authorize backups.
-    return video.copyWith(
-        isListed: loaded.isListed == false ? false : video.isListed,
-        paid: loaded.paid == true ? true : video.paid,
-        premium: loaded.premium == true ? true : video.premium,
-        watchSource: video.watchSource ??
-            (loaded.hasRestrictedDownloadVisibility
-                ? WatchVideoAccount.fromServer(connection.server)
-                : null),
-        downloadPlaybackOnly: false,
-        formatStreams: loaded.formatStreams,
-        adaptiveFormats: loaded.adaptiveFormats,
-        dashUrl: loaded.dashUrl,
-        hlsUrl: loaded.hlsUrl,
-        captions: loaded.captions,
-        storyboards: loaded.storyboards,
-        lengthSeconds: loaded.lengthSeconds ?? video.lengthSeconds,
-        playbackConnection: connection,
-        playbackSourceId: Object());
+    return video
+        .copyWith(
+            isListed: loaded.isListed == false ? false : video.isListed,
+            paid: loaded.paid == true ? true : video.paid,
+            premium: loaded.premium == true ? true : video.premium,
+            watchSource: video.watchSource ??
+                (loaded.hasRestrictedDownloadVisibility
+                    ? WatchVideoAccount.fromServer(connection.server)
+                    : null),
+            downloadPlaybackOnly: false,
+            formatStreams: loaded.formatStreams,
+            adaptiveFormats: loaded.adaptiveFormats,
+            dashUrl: loaded.dashUrl,
+            hlsUrl: loaded.hlsUrl,
+            captions: loaded.captions,
+            storyboards: loaded.storyboards,
+            lengthSeconds: loaded.lengthSeconds ?? video.lengthSeconds,
+            playbackConnection: connection,
+            playbackSourceId: Object())
+        .withFreshPlaybackMedia();
   }
 
   Future<Video> _processVideo(Video video,

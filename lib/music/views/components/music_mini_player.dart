@@ -124,10 +124,8 @@ class MusicMiniPlayer extends StatelessWidget {
         (player.playbackStatus == MediaState.error ||
             recovery?.phase == BackendRecoveryPhase.failed);
     final busy = selection?.failed == false ||
-        pending != null ||
         !failed &&
-            (player.playbackStatus == MediaState.loading ||
-                player.playbackStatus == MediaState.buffering ||
+            (player.isMusicPlaybackLoading ||
                 recovery?.phase == BackendRecoveryPhase.trying);
     final recoveryLabel = failed
         ? playbackFailureText(locals, player.playbackFailureReason,

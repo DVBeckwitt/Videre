@@ -1588,8 +1588,10 @@ void main() {
           bool listed = true,
           bool advertiseHls = false,
           bool progressive = false,
+          bool advertiseProgressive = false,
           bool normalStart = false,
           bool retry = false,
+          bool refreshed = false,
           bool grantOther = false,
           String manifestTarget = signedManifest}) async {
         mockMediaCompanionTransport();
@@ -1622,6 +1624,11 @@ void main() {
               request: request, headers: {'location': manifestTarget});
         }));
 
+        final route = retry
+            ? BackendPlayback(saved, backendRetries: 1).next()!
+            : normalStart
+                ? BackendPlayback(saved)
+                : BackendPlayback.manual(saved, requested);
         final entry = Video(
             videoId: 'startup',
             lengthSeconds: 60,
@@ -1629,16 +1636,12 @@ void main() {
             liveNow: live,
             dashUrl: '$origin$dashPath',
             hlsUrl: advertiseHls ? '$origin$hlsPath' : null,
-            formatStreams: progressive
+            formatStreams: progressive || advertiseProgressive
                 ? _video('startup', heights: [360], serverUrl: origin)
                     .formatStreams
                 : [],
             adaptiveFormats: formats,
-            backendPlayback: retry
-                ? BackendPlayback(saved, backendRetries: 1).next()!
-                : normalStart
-                    ? BackendPlayback(saved)
-                    : BackendPlayback.manual(saved, requested));
+            backendPlayback: refreshed ? route.withFreshMedia() : route);
         final video = await createWatch(entry);
         await video.playVideo(false);
         await _flush();
@@ -1748,6 +1751,34 @@ void main() {
         expect(
             video.videoController!.betterPlayerDataSource!.inlineDashManifest,
             contains('$origin/videoplayback?itag=140'));
+      });
+
+      test('opens refreshed same-origin Watch tracks without old cache spans',
+          () async {
+        await open([
+          adaptive('$origin/videoplayback?itag=134', '134', height: 360),
+          adaptive('$origin/videoplayback?itag=140', '140'),
+        ], grant: false, normalStart: true, refreshed: true);
+
+        expect(manifestRequests, isEmpty);
+        expect(nativeSources.single['mediaCompanions'], isNull);
+        expect(nativeSources.single['playbackCache']['networkOnly'], isTrue);
+      });
+
+      test('tries selected companion media before the generic DASH redirect',
+          () async {
+        failedSources.add('$origin$dashQuery');
+        await open([
+          adaptive(picture, '134', height: 360),
+          adaptive(audio, '140'),
+        ],
+            normalStart: true,
+            advertiseProgressive: true,
+            grantOther: true,
+            manifestTarget: '$otherApproved/manifest.mpd');
+
+        expect(manifestRequests, isEmpty);
+        expect(sources, ['$origin$dashQuery', '$origin/startup-360.mp4']);
       });
 
       for (final caseName in [

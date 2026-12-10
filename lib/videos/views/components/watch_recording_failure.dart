@@ -4,6 +4,7 @@ import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/models/playback_recovery.dart';
 import '../../../player/models/recording_playback_failure.dart';
 import '../../../player/views/components/backend_recovery_notice.dart';
+import '../../../player/views/components/player_instance_picker.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../settings/views/screens/add_server.dart';
 import '../../states/video.dart';
@@ -24,6 +25,27 @@ class WatchRecordingFailureView extends StatelessWidget {
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     final failure = state.recordingFailure;
+    Future<void> chooseInstance(WatchRecordingFailure failure) async {
+      try {
+        final choices = await cubit.playbackInstanceChoices(failure);
+        if (!context.mounted || !cubit.canChoosePlaybackInstance(failure))
+          return;
+        final choice = await pickPlaybackInstance(context,
+            choices: choices, current: failure.instance);
+        if (!context.mounted ||
+            choice == null ||
+            !cubit.canChoosePlaybackInstance(failure)) {
+          return;
+        }
+        await cubit.selectPlaybackInstance(choice, failure);
+      } catch (_) {
+        if (!context.mounted || !cubit.canChoosePlaybackInstance(failure))
+          return;
+        ScaffoldMessenger.maybeOf(context)?.showSnackBar(
+            SnackBar(content: Text(locals.playbackInstanceChangeFailed)));
+      }
+    }
+
     final backup = failure?.backup;
     final cause = failure?.cause;
     final receipt = cause == null
@@ -73,6 +95,12 @@ class WatchRecordingFailureView extends StatelessWidget {
                   onPressed: cubit.tryRecordingBackup,
                   icon: const Icon(Icons.dns_outlined),
                   label: Text(recordingBackupActionLabel(locals, backup)),
+                ),
+              if (failure != null && cubit.canChoosePlaybackInstance(failure))
+                TextButton.icon(
+                  onPressed: () => chooseInstance(failure),
+                  icon: const Icon(Icons.dns_outlined),
+                  label: Text(locals.chooseInstance),
                 ),
               if (receipt != null) ...[
                 RecordingFailureDetailsButton(
