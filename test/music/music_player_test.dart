@@ -7667,6 +7667,37 @@ void main() {
     expect(tester.widget<ListTile>(action).enabled, isFalse);
   });
 
+  testWidgets('queue options follow Music preference changes while open',
+      (tester) async {
+    final cacheAccounts = <String>[];
+    await openUpcomingMenu(tester,
+        splitSources: true, cacheAccounts: cacheAccounts);
+    final action = find.byKey(const ValueKey('music-queue-download-upcoming'));
+    expect(tester.widget<ListTile>(action).enabled, isTrue);
+    expect(cacheAccounts, [queueServer.accountId]);
+
+    final formerAction = tester.widget<ListTile>(action).onTap!;
+    await tester.runAsync(() => InstanceActivityPreferences.save(
+        db, InstanceActivity.music, InstanceActivityPreference()));
+    formerAction();
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(action).enabled, isTrue);
+    expect(cacheAccounts, [queueServer.accountId, currentServer.accountId]);
+
+    await tester.runAsync(() async {
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice:
+                  InstanceActivityPreferences.choiceId(queueServer)));
+      await db.deleteServer(queueServer);
+    });
+    await tester.pumpAndSettle();
+    expect(tester.widget<ListTile>(action).enabled, isFalse);
+    expect(cacheAccounts, [queueServer.accountId, currentServer.accountId]);
+  });
+
   testWidgets('queue summary identifies downloaded and device-file queues',
       (tester) async {
     const downloaded = DownloadedVideo(

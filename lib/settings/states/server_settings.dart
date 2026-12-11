@@ -39,7 +39,7 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
     final saved = _profileDb.getAccount(state.server.accountId);
     if (saved == null) throw StateError('Server no longer exists');
     final selector = await BackendDiscovery(service.httpClient).discover(saved);
-    return _saveDiscoveredBackends(selector);
+    return _saveDiscoveredBackends(saved, selector);
   }
 
   Future<Server> discoverBrowserBackends(
@@ -48,30 +48,36 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
     if (saved == null) throw StateError('Server no longer exists');
     final selector = await BackendDiscovery(service.httpClient)
         .discoverBrowserPage(saved, pageUri: pageUri, source: source);
-    return _saveDiscoveredBackends(selector);
+    return _saveDiscoveredBackends(saved, selector);
   }
 
-  Future<Server> _saveDiscoveredBackends(BackendSelector selector) {
+  Future<Server> _saveDiscoveredBackends(
+      Server expected, BackendSelector selector) {
     // Discovery may finish after another settings edit. Preserve all current
     // credentials, routing cookies and the user's automatic-fallback setting.
-    return _updateServer((latest) => latest.copyWith(
-        backendSelector: selector.copyWith(
-            automaticFallback:
-                latest.backendSelector?.automaticFallback ?? true)));
+    return _queueServerUpdate(() => _profileDb.updateBackendPreferences(
+        expected,
+        (latest) => latest.copyWith(
+            backendSelector: selector.copyWith(
+                automaticFallback:
+                    latest.backendSelector?.automaticFallback ?? true))));
   }
 
-  Future<void> setBackend(String? value, bool automaticFallback) async {
-    // Read the saved record so another settings change cannot lose its headers
-    // or credentials when this screen was opened with an older snapshot.
-    await _updateServer((saved) {
-      final selector = saved.backendSelector;
-      if (selector == null) {
-        throw StateError('Discover available backends first');
-      }
-      return selector
-          .copyWith(automaticFallback: automaticFallback)
-          .withSelection(saved, value);
-    });
+  Future<void> setBackend(String? value, bool? automaticFallback,
+      {bool selectionChanged = true}) async {
+    final expected = state.server;
+    await _queueServerUpdate(
+        () => _profileDb.updateBackendPreferences(expected, (saved) {
+              final selector = saved.backendSelector;
+              if (selector == null) {
+                throw StateError('Discover available backends first');
+              }
+              final updated =
+                  selector.copyWith(automaticFallback: automaticFallback);
+              return selectionChanged
+                  ? updated.withSelection(saved, value)
+                  : saved.copyWith(backendSelector: updated);
+            }));
   }
 
   Server _savedServer() {
@@ -80,20 +86,22 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
     return saved;
   }
 
-  Future<Server> _updateServer(Server Function(Server) update) {
+  Future<Server> _updateServer(Server Function(Server) update) =>
+      _queueServerUpdate(() async {
+        final updated = update(_savedServer());
+        await _profileDb.upsertServer(updated);
+        return updated;
+      });
+
+  Future<Server> _queueServerUpdate(Future<Server> Function() save) {
     final result = _serverUpdates.then((_) async {
-      final updated = update(_savedServer());
-      await _saveServer(updated);
+      final updated = await save();
+      await _refreshServer(updated);
       return updated;
     });
     // Keep later edits usable after a failed save; callers still receive errors.
     _serverUpdates = result.then<void>((_) {}, onError: (Object _) {});
     return result;
-  }
-
-  Future<void> _saveServer(Server updated) async {
-    await _profileDb.upsertServer(updated);
-    await _refreshServer(updated);
   }
 
   bool _matchesAccount(Server expected) =>

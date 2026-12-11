@@ -44,6 +44,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -60,6 +61,8 @@ import 'package:flutter/foundation.dart'
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart'
     show ClippingAudioSource, UriAudioSource;
 import 'package:sembast/sembast.dart';
@@ -231,6 +234,9 @@ class _ProfileStopRecorder extends _AudioStartRecorder {
 }
 
 class _RecordingAudioFocus extends Fake implements AudioSession {
+  _RecordingAudioFocus({this.onActivate});
+
+  final Future<bool> Function()? onActivate;
   bool active = false;
 
   @override
@@ -242,6 +248,7 @@ class _RecordingAudioFocus extends Fake implements AudioSession {
       AudioSessionConfiguration fallbackConfiguration =
           const AudioSessionConfiguration.music()}) async {
     this.active = active;
+    if (active && onActivate != null) return onActivate!();
     return true;
   }
 }
@@ -4963,6 +4970,102 @@ void main() {
       expect(player.state.isPlaying, isFalse);
       expect(player.state.mediaCommand?.type, MediaCommandType.pause);
     });
+
+    for (final listed in [true, false, null]) {
+      test('paired TV uses the pinned Video instance for listing $listed',
+          () async {
+        const global =
+            Server(id: 'global', url: 'https://current.example', inUse: true);
+        const primary = Server(id: 'video', url: 'https://video.example');
+        const backups = [
+          Server(id: 'first-backup', url: 'https://first-backup.example'),
+          Server(id: 'next-backup', url: 'https://next-backup.example'),
+        ];
+        for (final account in [global, primary, ...backups]) {
+          await db.upsertServer(account);
+        }
+        await InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.video,
+            InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(primary),
+              backups: backups.map(InstanceActivityPreferences.choiceId),
+            ));
+        const id = 'recording01';
+        final origins = <String>[];
+        final client = MockClient((request) async {
+          const headers = {'content-type': 'application/json'};
+          if (request.url.path != '/api/v1/videos/$id') {
+            return http.Response('[]', 200, request: request, headers: headers);
+          }
+          origins.add(request.url.origin);
+          return http.Response(
+              jsonEncode(Video(
+                      videoId: id,
+                      isListed: listed,
+                      hlsUrl: '${request.url.origin}/manifest.m3u8',
+                      lengthSeconds: 200)
+                  .toJson()),
+              200,
+              request: request,
+              headers: headers);
+        });
+        addTearDown(client.close);
+        service = Service(httpClient: client, wait: (_) async {});
+        player.audioSession = await AudioSession.instance;
+        app_main.mediaHandler = MediaHandler(player);
+
+        await player.playRemoteVideo(id, 23, false);
+
+        expect(origins, [primary.url]);
+        final mounted = player.state.currentlyPlaying!;
+        final route = mounted.playbackConnection!.activityRoute!;
+        expect(route.primary.accountId, primary.accountId);
+        expect(route.backups.map((account) => account.accountId),
+            listed == true ? backups.map((account) => account.accountId) : []);
+        expect(mounted.watchSource?.accountId,
+            listed == true ? null : primary.accountId);
+        expect(player.state.startAt, const Duration(seconds: 23));
+        expect(player.state.isPlaying, isFalse);
+      });
+    }
+
+    for (final disconnect in [true, false]) {
+      test(
+          'paired TV cancels queue installation after '
+          '${disconnect ? 'disconnect' : 'a Video preference edit'}', () async {
+        const primary =
+            Server(id: 'new-video', url: 'https://new-video.example');
+        await db.upsertServer(primary);
+        final focusing = Completer<void>();
+        final focusResult = Completer<bool>();
+        player.audioSession = _RecordingAudioFocus(onActivate: () {
+          focusing.complete();
+          return focusResult.future;
+        });
+        var paired = true;
+        final remote = player.playRemoteVideo('recording01', 23, true,
+            isActive: () => paired);
+        await focusing.future.timeout(const Duration(seconds: 5));
+
+        if (disconnect) {
+          paired = false;
+        } else {
+          await InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.video,
+              InstanceActivityPreference(
+                  primaryChoice:
+                      InstanceActivityPreferences.choiceId(primary)));
+        }
+        focusResult.complete(true);
+        await remote;
+
+        expect(player.state.currentlyPlaying, isNull);
+        expect(player.state.videos, isEmpty);
+        expect(player.state.isHidden, isTrue);
+      });
+    }
 
     test('a newer pause wins over delayed remote autoplay events', () async {
       final remote = _RemoteLoadPlayer(PlayerState.init(null), settings);

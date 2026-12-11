@@ -1867,7 +1867,7 @@
   "backendBrowserProxyHelp": "This page uses your saved SOCKS5 proxy connection.",
   "backendBrowserProxyUnsupported": "Update Android System WebView to open backend pages with protected routing.",
   "backendAutomatic": "Automatically try another backend",
-  "backendAutomaticHelp": "Allow another backend on this instance for playback and eligible download retries. Set the Music and Video playback retry limit and backup instance in Settings → Profiles.",
+  "backendAutomaticHelp": "Allow another backend on this instance for playback and eligible download retries. Manage playback retry limits and backup instances in Settings → Instances.",
   "@backendAutomaticHelp": {"description": "Explains the bounded automatic playback fallback; it does not change the saved preferred backend."},
   "backendTrying": "Trying another backend…",
   "backendTryingNamed": "Trying {backend}…",

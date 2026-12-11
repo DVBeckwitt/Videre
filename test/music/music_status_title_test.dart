@@ -12,6 +12,7 @@ import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/views/components/music_status_title.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -45,6 +46,7 @@ class _Downloads extends Cubit<DownloadManagerState>
 }
 
 const _server = Server(url: 'https://example.test', id: 'first', inUse: true);
+const _musicServer = Server(url: 'https://music.example.test', id: 'music');
 const _song = Video(videoId: 'exact-song', title: 'One song');
 const _music = MusicMetadata(title: 'One song', artist: 'An artist');
 const _folder = 'content://documents/tree/primary%3AMusic';
@@ -52,12 +54,12 @@ const _uri = '$_folder/document/primary%3AMusic%2Fone.webm';
 final _sha = 'a' * 64;
 final _identity = 'b' * 64;
 
-DownloadedVideo _download({String uri = _uri}) {
+DownloadedVideo _download({String uri = _uri, Server server = _server}) {
   final audio = AdaptiveFormat(
       null,
       '128000',
       null,
-      '${_server.url}/videoplayback?itag=251',
+      '${server.url}/videoplayback?itag=251',
       '251',
       'audio/webm; codecs="opus"',
       '12345',
@@ -71,7 +73,7 @@ DownloadedVideo _download({String uri = _uri}) {
     videoId: _song.videoId,
     title: _music.title,
     musicMetadata: _music,
-    accountId: _server.accountId,
+    accountId: server.accountId,
     audioOnly: true,
     downloadComplete: true,
     container: DownloadContainer.webm,
@@ -79,7 +81,7 @@ DownloadedVideo _download({String uri = _uri}) {
     storageUri: uri,
     playbackProvenance: DownloadPlaybackProvenance.create(
       video: _song.copyWith(adaptiveFormats: [audio]),
-      server: _server,
+      server: server,
       audioOnly: true,
       container: DownloadContainer.webm,
       audio: audio,
@@ -256,6 +258,54 @@ void main() {
         tester,
         MusicStatusTitle.download(
             file: replacement,
+            fileProof: _identity,
+            child: const Text('One song')));
+    await tester.pumpAndSettle();
+    expect(offline, findsOneWidget);
+  }, variant: android);
+
+  testWidgets('catalog status follows the Music primary while the row is open',
+      (tester) async {
+    tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+    messenger.setMockMethodCallHandler(channel, (_) async => approved);
+    await tester.runAsync(() => database.upsertServer(_musicServer));
+    final musicDownload = _download(server: _musicServer);
+    await replace(tester, musicDownload);
+    await show(tester,
+        MusicStatusTitle.song(video: _song, child: const Text('One song')));
+    await tester.pumpAndSettle();
+    expect(offline, findsNothing);
+
+    Future<void> preferMusic(Server? server) =>
+        InstanceActivityPreferences.save(
+            database,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                primaryChoice: server == null
+                    ? null
+                    : InstanceActivityPreferences.choiceId(server)));
+    await tester.runAsync(() => preferMusic(_musicServer));
+    await tester.pumpAndSettle();
+    expect(offline, findsOneWidget);
+    expect(app.state.server, _server);
+
+    final selectedDownload = _download();
+    await replace(tester, selectedDownload);
+    expect(offline, findsNothing);
+    await tester.runAsync(() => preferMusic(null));
+    await tester.pumpAndSettle();
+    expect(offline, findsOneWidget);
+
+    await tester.runAsync(() async {
+      await preferMusic(_musicServer);
+      await database.deleteServer(_musicServer);
+    });
+    await tester.pumpAndSettle();
+    expect(offline, findsNothing);
+    await show(
+        tester,
+        MusicStatusTitle.download(
+            file: selectedDownload,
             fileProof: _identity,
             child: const Text('One song')));
     await tester.pumpAndSettle();

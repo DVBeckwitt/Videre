@@ -76,6 +76,11 @@ abstract class IDbClient {
     }
   }
 
+  /// Merge backend metadata and routing headers into the current account row.
+  Future<Server> updateBackendPreferences(
+          Server expected, Server Function(Server) update) async =>
+      throw UnsupportedError('Backend preferences require the app database');
+
   Future<List<Server>> getServers();
 
   /// Null is undecided. An empty decision remembers an explicit decline.

@@ -15,14 +15,18 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -146,9 +150,13 @@ class _OfflineAudioPlayer extends AudioPlayerPlatform {
       SetAndroidAudioAttributesResponse();
 }
 
-PlaybackSession _onlineSession() => PlaybackSession(
-      videos: const [
-        Video(
+PlaybackSession _onlineSession({
+  bool? listed,
+  WatchVideoAccount? watchSource,
+}) =>
+    PlaybackSession(
+      videos: [
+        const Video(
           videoId: 'repeat',
           queueEntryId: _first,
           musicMetadata: MusicMetadata(title: 'First occurrence', artist: 'A'),
@@ -156,7 +164,10 @@ PlaybackSession _onlineSession() => PlaybackSession(
         Video(
           videoId: 'repeat',
           queueEntryId: _second,
-          musicMetadata: MusicMetadata(title: 'Second occurrence', artist: 'A'),
+          isListed: listed,
+          watchSource: watchSource,
+          musicMetadata:
+              const MusicMetadata(title: 'Second occurrence', artist: 'A'),
         ),
       ],
       currentId: _second,
@@ -178,6 +189,8 @@ AndroidMusicResumption _onlineSource(Server account) => AndroidMusicResumption(
             account.gatewayEnabled,
           ])))
           .toString(),
+      authenticated: account.authToken?.isNotEmpty == true ||
+          account.sidCookie?.isNotEmpty == true,
     );
 
 void main() {
@@ -414,6 +427,113 @@ void main() {
       expect(await controller.androidRecentMusic(), isNull);
       expect(
           await controller.resumeMusicFromAndroid(() async => true), isFalse);
+      expect(controller.state.hasVideo, isFalse);
+      expect(controller.savedSession?.currentId, _second);
+    });
+
+    for (final listed in [true, false]) {
+      test('Android Music resumes its recorded instance for listing $listed',
+          () async {
+        const primary = Server(
+          id: 'pinned-music',
+          url: 'https://pinned.example',
+          authToken: 'pinned-test-token',
+        );
+        const backups = [
+          Server(id: 'first', url: 'https://first-backup.example'),
+          Server(id: 'second', url: 'https://second-backup.example'),
+        ];
+        for (final account in [primary, ...backups]) {
+          await database.upsertServer(account);
+        }
+        await InstanceActivityPreferences.save(
+            database,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(primary),
+              backups: backups.map(InstanceActivityPreferences.choiceId),
+            ));
+        await save(
+            _onlineSession(
+                listed: listed,
+                watchSource:
+                    listed ? null : WatchVideoAccount.fromServer(primary)),
+            _onlineSource(primary));
+        final calls = <http.Request>[];
+        final client = MockClient((request) async {
+          calls.add(request);
+          const headers = {'content-type': 'application/json'};
+          return http.Response(
+              request.url.path == '/api/v1/videos/repeat'
+                  ? jsonEncode(Video(
+                          videoId: 'repeat',
+                          isListed: listed,
+                          lengthSeconds: 120,
+                          hlsUrl: '${primary.url}/manifest.m3u8')
+                      .toJson())
+                  : '[]',
+              200,
+              headers: headers,
+              request: request);
+        });
+        addTearDown(client.close);
+        service = Service(httpClient: client, wait: (_) async {});
+        final controller = player();
+        controller.audioSession = await AudioSession.instance;
+        final media = MediaHandler(controller);
+
+        expect((await media.getChildren(_recentRoot)).single.title,
+            'Second occurrence');
+        expect(calls, isEmpty);
+        expect(
+            await controller.resumeMusicFromAndroid(() async => true), isTrue);
+
+        expect(
+            calls
+                .where((request) => request.url.path.startsWith('/api/v1/'))
+                .map((request) => (request.url.origin, request.url.path)),
+            [
+              (primary.url, '/api/v1/auth/subscriptions'),
+              (primary.url, '/api/v1/videos/repeat'),
+            ]);
+        final mounted = controller.state.currentlyPlaying!;
+        final route = mounted.playbackConnection!.activityRoute!;
+        expect(controller.state.currentQueueId, _second);
+        expect(controller.state.startAt, _position);
+        expect(route.primary.accountId, primary.accountId);
+        expect(route.backups.map((account) => account.accountId),
+            listed ? backups.map((account) => account.accountId) : []);
+        expect(
+            mounted.watchSource?.accountId, listed ? null : primary.accountId);
+      });
+    }
+
+    test('a changed Music primary cannot resume the saved public source',
+        () async {
+      const replacement =
+          Server(id: 'new-primary', url: 'https://new-primary.example');
+      await database.upsertServer(replacement);
+      await InstanceActivityPreferences.save(
+          database,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(replacement),
+            backups: [InstanceActivityPreferences.choiceId(_instance)],
+          ));
+      await save(_onlineSession(listed: true), _onlineSource(_instance));
+      final requests = <http.Request>[];
+      final client = MockClient((request) async {
+        requests.add(request);
+        return http.Response('[]', 200, request: request);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+      final controller = player();
+
+      expect(await controller.androidRecentMusic(), isNull);
+      expect(
+          await controller.resumeMusicFromAndroid(() async => true), isFalse);
+      expect(requests, isEmpty);
       expect(controller.state.hasVideo, isFalse);
       expect(controller.savedSession?.currentId, _second);
     });

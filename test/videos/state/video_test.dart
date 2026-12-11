@@ -821,6 +821,118 @@ void main() {
         expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
       });
 
+      testWidgets('Watch Retry follows a saved primary on a different origin',
+          (tester) async {
+        const alias = Server(
+            id: 'watch-a-alias', url: 'https://watch-a.example:443/mirror');
+        final failed = (await tester.runAsync(() async {
+          await db.upsertServer(alias);
+          await saveVideoRoute(first: primary);
+          statuses['watch-a.example'] = 503;
+          retryAfter['watch-a.example'] = '60';
+          return open(
+              selection: WatchVideoSelection.fromVideo(
+                  const Video(videoId: recording, isListed: true)));
+        }))!;
+        final screen = screens.single;
+        await tester.pumpWidget(MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: Scaffold(
+            body: WatchRecordingFailureView(cubit: screen, state: failed),
+          ),
+        ));
+        TextButton retry() => tester.widget<TextButton>(find.ancestor(
+            of: find.text('Retry'),
+            matching:
+                find.byWidgetPredicate((widget) => widget is TextButton)));
+        expect(retry().onPressed, isNull);
+        requests.clear();
+
+        await tester.runAsync(() async {
+          await saveVideoRoute(first: alias);
+          await screen.onReady();
+        });
+        await tester.pump();
+        expect(retry().onPressed, isNull);
+        expect(screen.state.recordingFailure, same(failed.recordingFailure));
+        expect(getWatchRequests(), isEmpty);
+
+        await tester.runAsync(() async {
+          statuses['watch-b.example'] = 503;
+          retryAfter['watch-b.example'] = '15';
+          final route = ActivityInstanceRoute.forPlaybackChoice(
+              db, InstanceActivity.video, firstBackup);
+          await expectLater(service.getActivityVideo(recording, route),
+              throwsA(isA<InvidiousServiceError>()));
+          statuses.remove('watch-b.example');
+          retryAfter.remove('watch-b.example');
+          requests.clear();
+          await saveVideoRoute(first: firstBackup);
+          await screen.onReady();
+        });
+        await tester.pump();
+        expect(retry().onPressed, isNull);
+        expect(getWatchRequests(), isEmpty);
+
+        now = now.add(const Duration(seconds: 16));
+        await tester.pump(const Duration(seconds: 16));
+        expect(retry().onPressed, isNotNull);
+        await tester.runAsync(() async {
+          final loaded =
+              screen.stream.firstWhere((state) => !state.loadingVideo);
+          await tester.tap(find.text('Retry'));
+          await loaded;
+        });
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
+        expect(screen.state.video?.playbackConnection?.server.accountId,
+            firstBackup.accountId);
+        await tester.pumpWidget(const SizedBox.shrink());
+      });
+
+      test('public Watch Retry follows a selected instance after a cooldown',
+          () async {
+        await db.useServer(primary);
+        await saveVideoRoute();
+        statuses['watch-a.example'] = 503;
+        retryAfter['watch-a.example'] = '60';
+        final failed = await open(
+            selection: WatchVideoSelection.fromVideo(
+                const Video(videoId: recording, isListed: true)));
+        expect(failed.recordingFailure?.retryAt, isNotNull);
+        requests.clear();
+
+        await db.useServer(firstBackup);
+        await screens.single.onReady();
+        expect(getWatchRequests().map((uri) => uri.host), ['watch-b.example']);
+        expect(screens.single.state.error, isEmpty);
+      });
+
+      for (final (label, selection) in [
+        ('unverified link', null),
+        (
+          'source-bound recording',
+          WatchVideoSelection.fromVideo(const Video(videoId: recording),
+              originatingAccount: primary)
+        ),
+      ]) {
+        test('a cooldown keeps Retry disabled for a $label', () async {
+          await saveVideoRoute(first: primary);
+          statuses['watch-a.example'] = 503;
+          retryAfter['watch-a.example'] = '60';
+          final failed = (await open(selection: selection)).recordingFailure!;
+          expect(failed.retryAt, isNotNull);
+          requests.clear();
+
+          await saveVideoRoute(first: firstBackup);
+          final screen = screens.single;
+          expect(screen.recordingRetryDelay(failed, firstBackup), isNotNull);
+          await screen.onReady();
+          expect(screen.state.recordingFailure, same(failed));
+          expect(getWatchRequests(), isEmpty);
+        });
+      }
+
       test('a failed bare Watch link cannot send its ID to another instance',
           () async {
         await saveVideoRoute(first: primary);

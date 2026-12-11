@@ -11,6 +11,10 @@ import 'package:flutter/services.dart';
 import 'server_account_dialogs.dart';
 import 'unsaved_settings_guard.dart';
 
+typedef BackendPreferenceSave = Future<void> Function(
+    String? value, bool? automaticFallback,
+    {required bool selectionChanged});
+
 Future<void> showAccountBackendPicker(
         BuildContext context, ServerSettingsCubit account,
         {bool television = false}) =>
@@ -43,7 +47,7 @@ Future<void> showBackendPicker(
   BuildContext context, {
   required Server server,
   required Future<Server> Function() onDiscover,
-  required Future<void> Function(String?, bool) onSave,
+  required BackendPreferenceSave onSave,
   Future<Server> Function(Uri, String)? onDiscoverFromPage,
 }) =>
     showDialog<void>(
@@ -70,7 +74,7 @@ Future<void> showBackendPicker(
 class BackendPicker extends StatefulWidget {
   final Server server;
   final Future<Server> Function() onDiscover;
-  final Future<void> Function(String?, bool) onSave;
+  final BackendPreferenceSave onSave;
   final Future<Server?> Function()? onBrowserDiscover;
 
   const BackendPicker({
@@ -107,6 +111,8 @@ class _BackendPickerState extends State<BackendPicker> {
   }
 
   bool get _busy => _saving || _discovering;
+
+  bool get _selectionChanged => _value != _initialValue;
 
   bool _knownValue(String? value) =>
       value == null ||
@@ -185,7 +191,9 @@ class _BackendPickerState extends State<BackendPicker> {
       _saveFailed = false;
     });
     try {
-      await widget.onSave(_value, _automatic);
+      await widget.onSave(
+          _value, _automatic != _initialAutomatic ? _automatic : null,
+          selectionChanged: _selectionChanged);
       if (mounted) Navigator.of(context).pop();
     } catch (_) {
       if (!mounted) return;
@@ -239,8 +247,11 @@ class _BackendPickerState extends State<BackendPicker> {
     final locals = AppLocalizations.of(context)!;
     final selector = _server.backendSelector;
     final isCustom = !_knownValue(_value);
-    final changed = _value != _initialValue || _automatic != _initialAutomatic;
-    final canSave = selector != null && !isCustom && !_busy && changed;
+    final changed = _selectionChanged || _automatic != _initialAutomatic;
+    final canSave = selector != null &&
+        (!_selectionChanged || !isCustom) &&
+        !_busy &&
+        changed;
     final error = _saveFailed
         ? locals.backendSaveFailed
         : switch (_discoveryFailure) {

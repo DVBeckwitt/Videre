@@ -187,6 +187,35 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
       _resumeServerIdentity(server) == request.identity &&
       hasHistoryAccount(server) == request.authenticated;
 
+  Future<ActivityInstanceRoute?> _androidResumeOnlineRoute(
+      Video entry, AndroidMusicResumption source) async {
+    final binding = entry.watchSource;
+    final account = binding?.resolve(_profileDatabase);
+    if (entry.explicitMusicDownload != null ||
+        (binding != null && account == null)) {
+      return null;
+    }
+    final route = await ActivityInstanceRoute.resolve(
+        _profileDatabase, InstanceActivity.music,
+        publicContent: isKnownPublicRecording(entry),
+        originatingAccount: account,
+        recentlyFailed: service.backendHealth.hasRecentInstanceStartupFailure);
+    return _androidResumeOnlineRouteIsCurrent(entry, source, route)
+        ? route
+        : null;
+  }
+
+  bool _androidResumeOnlineRouteIsCurrent(
+      Video entry, AndroidMusicResumption source, ActivityInstanceRoute route) {
+    final account = route.liveAccount(route.primary);
+    final public = isKnownPublicRecording(entry);
+    final followsCurrent =
+        entry.watchSource == null && !(public && route.hasExplicitPrimary);
+    return (!public || route.hasCurrentPreference) &&
+        (!followsCurrent || account?.inUse == true) &&
+        _matchesResumeServer(account, source);
+  }
+
   DownloadedVideo? _androidResumeFile(PlaybackSession checkpoint) {
     final source = checkpoint.androidResumption!;
     final id = checkpoint.currentSavedDownloadId ??
@@ -256,13 +285,12 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
             music = file.musicMetadata;
           }
         case AndroidMusicResumeSource.online:
-          final server = await _profileDatabase.getCurrentlySelectedServer();
-          if (_matchesResumeServer(server, source)) {
-            music = checkpoint.videos
-                .where(
-                    (video) => playbackQueueId(video) == checkpoint.currentId)
-                .firstOrNull
-                ?.musicMetadata;
+          final entry = _restoredOnlineEntries(checkpoint)
+              .where((video) => playbackQueueId(video) == checkpoint.currentId)
+              .firstOrNull;
+          if (entry != null &&
+              await _androidResumeOnlineRoute(entry, source) != null) {
+            music = entry.musicMetadata;
           }
       }
       final latest = _androidResumeCheckpoint?.androidResumption;
@@ -311,6 +339,7 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
     final scope = androidAutoSession;
     final revision = _androidResumeRevision;
     final generation = _videoSwitchGeneration;
+    bool Function()? onlineRouteCurrent;
     bool allowed() =>
         scope != null &&
         androidAutoSession == scope &&
@@ -329,73 +358,104 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
           playing: true,
           namedId: checkpoint.namedQueueId,
           expandPlayer: false,
-          canCommit: allowed, onCommit: () {
-        _androidRemoteOccurrence =
-            source.source == AndroidMusicResumeSource.online
-                ? source.occurrence
-                : null;
-        _androidResumeSource = source;
-        _androidResumeStartupTimer = Timer(const Duration(seconds: 15), () {
-          if (!allowed() || state.currentQueueId != source.occurrence) return;
-          _finishAndroidMusicResumeStart();
-          if (state.isPlaying) return;
-          pause();
-          setEvent(const MediaEvent(state: MediaState.error));
-        });
-      }, resolveSystemSource: (entry, current) async {
-        switch (source.source) {
-          case AndroidMusicResumeSource.device:
-            final track = await _androidResumeDeviceTrack(checkpoint, current);
-            return track == null || entry is! DownloadedVideo
-                ? null
-                : (entry: entry, resolved: null);
-          case AndroidMusicResumeSource.download:
-            final file = _androidResumeFile(checkpoint);
-            if (file == null ||
-                await DownloadStorage().musicFileProof(file,
-                        verifyCompletion: file.sponsorSegmentsRemoved) !=
-                    pinnedMusicDownloadFileProof(source.identity) ||
-                !current()) {
-              return null;
+          canCommit: () => allowed() && onlineRouteCurrent?.call() != false,
+          onCommit: () {
+            _androidRemoteOccurrence =
+                source.source == AndroidMusicResumeSource.online
+                    ? source.occurrence
+                    : null;
+            _androidResumeSource = source;
+            _androidResumeStartupTimer = Timer(const Duration(seconds: 15), () {
+              if (!allowed() || state.currentQueueId != source.occurrence) {
+                return;
+              }
+              _finishAndroidMusicResumeStart();
+              if (state.isPlaying) return;
+              pause();
+              setEvent(const MediaEvent(state: MediaState.error));
+            });
+          },
+          resolveSystemSource: (entry, current) async {
+            switch (source.source) {
+              case AndroidMusicResumeSource.device:
+                final track =
+                    await _androidResumeDeviceTrack(checkpoint, current);
+                return track == null || entry is! DownloadedVideo
+                    ? null
+                    : (entry: entry, resolved: null);
+              case AndroidMusicResumeSource.download:
+                final file = _androidResumeFile(checkpoint);
+                if (file == null ||
+                    await DownloadStorage().musicFileProof(file,
+                            verifyCompletion: file.sponsorSegmentsRemoved) !=
+                        pinnedMusicDownloadFileProof(source.identity) ||
+                    !current()) {
+                  return null;
+                }
+                return switch (entry) {
+                  Video() => (
+                      entry: entry,
+                      resolved: entry.copyWith(
+                          explicitMusicDownload: source.identity,
+                          lengthSeconds: file.sponsorSegmentsRemoved
+                              ? file.lengthSeconds
+                              : entry.lengthSeconds,
+                          playbackSourceId: file.sponsorSegmentsRemoved
+                              ? file
+                              : entry.playbackSourceId)
+                    ),
+                  DownloadedVideo() => (
+                      entry: entry.copyWith(
+                          explicitMusicDownload: source.identity),
+                      resolved: null
+                    ),
+                  _ => null,
+                };
+              case AndroidMusicResumeSource.online:
+                if (entry is! Video) return null;
+                final api = service;
+                final route = await _androidResumeOnlineRoute(entry, source);
+                if (route == null || !current()) return null;
+                BackendPlayback? request;
+                Video? resolved;
+                onlineRouteCurrent = () =>
+                    identical(service, api) &&
+                    _androidResumeOnlineRouteIsCurrent(entry, source, route) &&
+                    request?.isAdmitted(_profileDatabase) != false &&
+                    resolved?.playbackConnection
+                            ?.isAdmitted(_profileDatabase) !=
+                        false;
+                final server = await api.preparePlaybackServer(
+                    serverOverride: route.primary);
+                request = BackendPlayback(server,
+                    health: api.backendHealth,
+                    backendRetries:
+                        PlaybackInstanceFallback.backendRetries(route.owner),
+                    reliabilityOwner: route.owner,
+                    activityRoute: route);
+                if (!current() ||
+                    (source.authenticated &&
+                        !await api.validatePlaybackSession(request,
+                            isCurrent: current)) ||
+                    !current()) {
+                  return null;
+                }
+                try {
+                  resolved = await _resolvePlaybackVideo(entry,
+                      audio: true, active: current, backendRequest: request);
+                } catch (error) {
+                  if (!isPlaybackMetadataRetryable(error)) rethrow;
+                  resolved = await _loadPlaybackInstanceFallback(
+                      entry.copyWith(playbackConnection: request),
+                      isCurrent: current,
+                      reserve: _reservePlaybackInstanceFallback);
+                  if (resolved == null) rethrow;
+                }
+                return resolved == null || !current()
+                    ? null
+                    : (entry: entry, resolved: resolved);
             }
-            return switch (entry) {
-              Video() => (
-                  entry: entry,
-                  resolved: entry.copyWith(
-                      explicitMusicDownload: source.identity,
-                      lengthSeconds: file.sponsorSegmentsRemoved
-                          ? file.lengthSeconds
-                          : entry.lengthSeconds,
-                      playbackSourceId: file.sponsorSegmentsRemoved
-                          ? file
-                          : entry.playbackSourceId)
-                ),
-              DownloadedVideo() => (
-                  entry: entry.copyWith(explicitMusicDownload: source.identity),
-                  resolved: null
-                ),
-              _ => null,
-            };
-          case AndroidMusicResumeSource.online:
-            final server = await _profileDatabase.getCurrentlySelectedServer();
-            if (entry is! Video ||
-                entry.explicitMusicDownload != null ||
-                !_matchesResumeServer(server, source) ||
-                !current() ||
-                (source.authenticated &&
-                    !await service.validateCurrentSession()) ||
-                !current()) {
-              return null;
-            }
-            final resolved = await _resolvePlaybackVideo(entry,
-                audio: true,
-                active: current,
-                backendRequest: BackendPlayback(server));
-            return resolved == null || !current()
-                ? null
-                : (entry: entry, resolved: resolved);
-        }
-      }).timeout(const Duration(seconds: 15), onTimeout: () {
+          }).timeout(const Duration(seconds: 15), onTimeout: () {
         if (allowed() && state.currentQueueId != source.occurrence) {
           cancelPendingAndroidMusicResumption();
         }

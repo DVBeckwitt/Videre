@@ -9,7 +9,10 @@ import '../../../downloads/models/downloaded_video.dart';
 import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../network/activity_instance_route.dart';
 import '../../../player/models/local_music_playback.dart';
+import '../../../settings/models/db/server.dart';
+import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../videos/models/video.dart';
 import '../../models/local_music_track.dart';
@@ -40,12 +43,12 @@ class MusicOfflineFilter extends StatefulWidget {
 
 class _MusicOfflineFilterState extends State<MusicOfflineFilter>
     with WidgetsBindingObserver {
-  final _noChanges = Listenable.merge(const []);
   bool _enabled = false;
   late bool _foreground;
   int _generation = 0;
   AppState? _session;
   IDbClient? _database;
+  Server? _sourceAccount;
   List<DownloadedVideo>? _downloads;
   List<LocalMusicTrack?>? _deviceTracks;
   Future<List<Video?>>? _probe;
@@ -79,9 +82,12 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
           first.filterHide != next.filterHide ||
           first.isUpcoming != next.isUpcoming ||
           first.liveNow != next.liveNow ||
+          first.watchSource != next.watchSource ||
           first.explicitMusicDownload != next.explicitMusicDownload ||
           firstCache?.owner != nextCache?.owner ||
           firstCache?.rendition != nextCache?.rendition ||
+          firstCache?.account != nextCache?.account ||
+          firstCache?.currentRangesOnly != nextCache?.currentRangesOnly ||
           (!listEquals(first.adaptiveFormats, next.adaptiveFormats) &&
               jsonEncode(first.adaptiveFormats) !=
                   jsonEncode(next.adaptiveFormats))) {
@@ -138,7 +144,10 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
             .toSet()
         : const <String>{};
     return ListenableBuilder(
-      listenable: deviceIds.isEmpty ? _noChanges : LocalMusicLibrary.instance,
+      listenable: Listenable.merge([
+        InstanceActivityPreferences.revision,
+        if (deviceIds.isNotEmpty) LocalMusicLibrary.instance,
+      ]),
       builder: (context, _) => _buildResults(
           context, deviceIds.map(localMusicTrackForPlayback).toList()),
     );
@@ -151,20 +160,27 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
     final database = db;
     final downloads = context
         .select((DownloadManagerCubit? manager) => manager?.state.videos);
-    if (!_enabled ||
-        !_foreground ||
-        session.globalLoading ||
-        session.sessionRecoveryRequired ||
-        database.profileId != session.profileId) {
+    final canProbe = _enabled &&
+        _foreground &&
+        !session.globalLoading &&
+        !session.sessionRecoveryRequired &&
+        database.profileId == session.profileId;
+    final sourceAccount = canProbe
+        ? ActivityInstanceRoute.primaryFor(
+            database, InstanceActivity.music, session.server)
+        : null;
+    if (!canProbe) {
       _invalidate();
     } else if (_probe == null ||
         _session != session ||
         !identical(_database, database) ||
+        _sourceAccount != sourceAccount ||
         !listEquals(_downloads, downloads) ||
         !listEquals(_deviceTracks, deviceTracks)) {
       final generation = ++_generation;
       _session = session;
       _database = database;
+      _sourceAccount = sourceAccount;
       _downloads = downloads;
       _deviceTracks = deviceTracks;
       final videos = widget.videos;
@@ -172,6 +188,7 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
             database: database,
             session: session,
             videos: videos,
+            sourceAccount: sourceAccount,
             isCurrent: () => _current(generation, app, session, database),
           ));
     }
@@ -200,7 +217,10 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
       generation == _generation &&
       app.state == session &&
       identical(db, database) &&
-      database.profileId == session.profileId;
+      database.profileId == session.profileId &&
+      ActivityInstanceRoute.primaryFor(
+              database, InstanceActivity.music, session.server) ==
+          _sourceAccount;
 }
 
 Widget musicOfflineFilterButton(BuildContext context, MusicOfflineView offline,

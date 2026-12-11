@@ -1,15 +1,20 @@
-import 'package:flutter/material.dart';
+import 'dart:async';
 
+import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
+
+import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/models/playback_recovery.dart';
 import '../../../player/models/recording_playback_failure.dart';
 import '../../../player/views/components/backend_recovery_notice.dart';
 import '../../../player/views/components/player_instance_picker.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
+import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../settings/views/screens/add_server.dart';
 import '../../states/video.dart';
 
-class WatchRecordingFailureView extends StatelessWidget {
+class WatchRecordingFailureView extends StatefulWidget {
   final VideoCubit cubit;
   final VideoState state;
   final bool autofocus;
@@ -22,9 +27,44 @@ class WatchRecordingFailureView extends StatelessWidget {
   });
 
   @override
+  State<WatchRecordingFailureView> createState() =>
+      _WatchRecordingFailureViewState();
+}
+
+class _WatchRecordingFailureViewState extends State<WatchRecordingFailureView> {
+  Timer? _retryTimer;
+
+  void _refreshRetry() => setState(() {});
+
+  @override
+  void initState() {
+    super.initState();
+    InstanceActivityPreferences.revision.addListener(_refreshRetry);
+  }
+
+  @override
+  void dispose() {
+    InstanceActivityPreferences.revision.removeListener(_refreshRetry);
+    _retryTimer?.cancel();
+    super.dispose();
+  }
+
+  @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
-    final failure = state.recordingFailure;
+    final cubit = widget.cubit;
+    final autofocus = widget.autofocus;
+    final current = context.select((AppCubit? app) => app?.state.server);
+    final failure = widget.state.recordingFailure;
+    final retryDelay = failure == null ||
+            (failure.retryAt == null &&
+                !cubit.canChoosePlaybackInstance(failure))
+        ? null
+        : cubit.recordingRetryDelay(failure, current);
+    _retryTimer?.cancel();
+    final retryAvailable = retryDelay == null;
+    if (retryDelay != null) _retryTimer = Timer(retryDelay, _refreshRetry);
+
     Future<void> chooseInstance(WatchRecordingFailure failure) async {
       try {
         final choices = await cubit.playbackInstanceChoices(failure);
@@ -85,8 +125,8 @@ class WatchRecordingFailureView extends StatelessWidget {
             alignment: WrapAlignment.center,
             children: [
               TextButton.icon(
-                autofocus: autofocus && failure?.retryAt == null,
-                onPressed: failure?.retryAt == null ? cubit.onReady : null,
+                autofocus: autofocus && retryAvailable,
+                onPressed: retryAvailable ? cubit.onReady : null,
                 icon: const Icon(Icons.refresh),
                 label: Text(locals.retry),
               ),
@@ -104,8 +144,7 @@ class WatchRecordingFailureView extends StatelessWidget {
                 ),
               if (receipt != null) ...[
                 RecordingFailureDetailsButton(
-                    failure: receipt,
-                    autofocus: autofocus && failure?.retryAt != null),
+                    failure: receipt, autofocus: autofocus && !retryAvailable),
                 RecordingConnectionActionButton(
                     failure: receipt,
                     fallback: connectionHelp ?? const SizedBox.shrink()),

@@ -7,9 +7,13 @@ import '../../../downloads/services/explicit_music_download.dart';
 import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
+import '../../../network/activity_instance_route.dart';
+import '../../../settings/models/db/server.dart';
+import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../videos/models/video.dart';
 import '../../models/music_library_entry.dart';
+import '../../services/cached_music.dart';
 import '../../services/music_library_service.dart';
 import '../../services/music_offline_collection.dart';
 
@@ -20,6 +24,7 @@ typedef _OfflineRequest = ({
   String fingerprint,
   Video? song,
   String? pinnedFileProof,
+  Server? sourceAccount,
 });
 
 /// Passive indicators for the exact item represented by a Music row.
@@ -100,7 +105,8 @@ class _MusicStatusTitleState extends State<MusicStatusTitle>
       id: id,
       fingerprint: fingerprint,
       song: song,
-      pinnedFileProof: pinnedFileProof
+      pinnedFileProof: pinnedFileProof,
+      sourceAccount: sourceAccount,
     ) = request;
 
     bool current() =>
@@ -109,7 +115,9 @@ class _MusicStatusTitleState extends State<MusicStatusTitle>
         identical(_request, request) &&
         identical(db, database) &&
         database.profileId == session.profileId &&
-        context.read<AppCubit?>()?.state == session;
+        context.read<AppCubit?>()?.state == session &&
+        (song == null ||
+            _sourceAccount(database, session, song) == sourceAccount);
 
     return await verifyOfflineMusicDownload(
           database: database,
@@ -118,12 +126,21 @@ class _MusicStatusTitleState extends State<MusicStatusTitle>
           fingerprint: fingerprint,
           song: song,
           pinnedFileProof: pinnedFileProof,
+          sourceAccount: sourceAccount,
           isCurrent: current,
         ) !=
         null;
   }
 
-  _OfflineRequest? _offlineRequest(IDbClient database, AppState session) {
+  Server? _sourceAccount(IDbClient database, AppState session, Video song) =>
+      musicOfflineSource(
+          database,
+          song,
+          ActivityInstanceRoute.primaryFor(
+              database, InstanceActivity.music, session.server));
+
+  _OfflineRequest? _offlineRequest(
+      BuildContext context, IDbClient database, AppState session) {
     final song = widget._song;
     final download = widget._download;
     if (song == null && download == null) return null;
@@ -145,25 +162,42 @@ class _MusicStatusTitleState extends State<MusicStatusTitle>
             musicDownloadFingerprint(download) != fingerprint)) {
       return null;
     }
+    final remote = song != null && pinned == null ? song : null;
+    final sourceAccount =
+        remote == null ? null : _sourceAccount(database, session, remote);
+    if (remote != null && sourceAccount == null) return null;
     return (
       database: database,
       session: session,
       id: widget.id,
       fingerprint: fingerprint,
-      song: song == null || pinned != null
+      song: remote == null
           ? null
           : Video(
-              videoId: song.videoId,
-              liveNow: song.liveNow,
-              adaptiveFormats: song.adaptiveFormats),
+              videoId: remote.videoId,
+              liveNow: remote.liveNow,
+              adaptiveFormats: remote.adaptiveFormats,
+              watchSource: CachedMusicPlayback.of(remote)?.account ??
+                  remote.watchSource),
       pinnedFileProof: pinned == null
           ? widget._fileProof
           : pinnedMusicDownloadFileProof(pinned),
+      sourceAccount: sourceAccount,
     );
   }
 
   @override
   Widget build(BuildContext context) {
+    final song = widget._song;
+    return song == null || song.explicitMusicDownload != null
+        ? _buildStatus(context)
+        : ListenableBuilder(
+            listenable: InstanceActivityPreferences.revision,
+            builder: (context, _) => _buildStatus(context),
+          );
+  }
+
+  Widget _buildStatus(BuildContext context) {
     final session = context.watch<AppCubit?>()?.state;
     if (session == null ||
         session.globalLoading ||
@@ -178,7 +212,7 @@ class _MusicStatusTitleState extends State<MusicStatusTitle>
       _probe = null;
       return widget.child;
     }
-    final request = _offlineRequest(database, session);
+    final request = _offlineRequest(context, database, session);
     if (request != _request) {
       _request = request;
       _probe = request == null ? null : _verify(request);

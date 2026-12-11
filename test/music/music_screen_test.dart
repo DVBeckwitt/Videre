@@ -183,11 +183,11 @@ class _Catalog extends MusicCatalogService {
   }
 
   final searches = <String>[];
-  List<Server> searchBackups = const [];
+  FutureOr<List<Server>> Function() readSearchBackups = () => const [];
   final backupSearches = <(String, int, Server)>[];
 
   @override
-  Future<List<Server>> publicSearchBackups() async => searchBackups;
+  Future<List<Server>> publicSearchBackups() async => readSearchBackups();
 
   @override
   Future<MusicCatalogSearchPage> searchPageOn(
@@ -782,7 +782,7 @@ void main() {
       (tester) async {
     const backup =
         Server(id: 'music-b', name: 'Music B', url: 'https://music-b.example');
-    catalog.searchBackups = [backup];
+    catalog.readSearchBackups = () => [backup];
     await show(tester);
     await search(tester, 'a public search');
     catalog.responses.single
@@ -797,6 +797,104 @@ void main() {
     await tester.tap(alternate);
     await tester.pumpAndSettle();
     expect(catalog.backupSearches, [('a public search', 1, backup)]);
+    expect(find.text(first.title), findsOneWidget);
+  });
+
+  testWidgets(
+      'Music refreshes failed search backup choices without rerunning the query',
+      (tester) async {
+    const primary = Server(id: 'music-a', url: 'https://music-a.example');
+    const backupB =
+        Server(id: 'music-b', name: 'Music B', url: 'https://music-b.example');
+    const backupC =
+        Server(id: 'music-c', name: 'Music C', url: 'https://music-c.example');
+    Future<void> chooseBackups(List<Server> backups) =>
+        InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                backups: backups.map(InstanceActivityPreferences.choiceId)));
+    await tester.runAsync(() async {
+      await db.useServer(primary);
+      await db.upsertServer(backupB);
+      await db.upsertServer(backupC);
+      await chooseBackups([backupB]);
+    });
+    app.setServer(primary);
+
+    final heldLookup = Completer<void>();
+    var lookups = 0;
+    catalog.readSearchBackups = () async {
+      final choices = InstanceActivityPreferences.resolveBackups(
+          db, InstanceActivity.music, primary, const [backupB, backupC]);
+      if (++lookups == 2) await heldLookup.future;
+      return choices;
+    };
+    const query = 'a public search';
+    await show(tester);
+    await search(tester, query);
+    catalog.responses.single
+        .completeError(InvidiousServiceError('Unavailable', statusCode: 503));
+    await tester.pumpAndSettle();
+
+    final alternateB = find.text('Search on Music B');
+    final alternateC = find.text('Search on Music C');
+    expect(alternateB, findsOneWidget);
+    final formerAction = tester
+        .widget<OutlinedButton>(
+            find.byKey(const ValueKey(('music-search-on', 'music-b'))))
+        .onPressed!;
+
+    await tester.runAsync(() => chooseBackups([backupC]));
+    formerAction();
+    await tester.pumpAndSettle();
+    expect(alternateB, findsNothing);
+    expect(lookups, 2);
+
+    await tester.runAsync(() => chooseBackups([]));
+    heldLookup.complete();
+    await tester.pumpAndSettle();
+    expect(alternateC, findsNothing);
+    expect(find.text('Retry'), findsOneWidget);
+
+    await tester.runAsync(() => chooseBackups([backupC]));
+    await tester.pumpAndSettle();
+    expect(catalog.searches, [query]);
+    expect(catalog.backupSearches, isEmpty);
+    expect(alternateC, findsOneWidget);
+    await tester.tap(alternateC);
+    await tester.pumpAndSettle();
+    expect(catalog.backupSearches, [(query, 1, backupC)]);
+    expect(find.text(first.title), findsOneWidget);
+  });
+
+  testWidgets('A late Music rate limit leaves the new primary available',
+      (tester) async {
+    const former = Server(id: 'music-a', url: 'https://music-a.example');
+    const next = Server(id: 'music-b', url: 'https://music-b.example');
+    await tester.runAsync(() async {
+      await db.useServer(former);
+      await db.upsertServer(next);
+    });
+    app.setServer(former);
+    await show(tester);
+
+    await search(tester, 'old query');
+    final oldResponse = catalog.responses.single;
+    await tester.runAsync(() => InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.music,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(next))));
+    oldResponse.completeError(InvidiousServiceError('Too many requests',
+        statusCode: 429, retryAfter: const Duration(seconds: 30)));
+    await tester.pumpAndSettle();
+
+    await search(tester, 'new query');
+    expect(catalog.searches, ['old query', 'new query']);
+    catalog.responses.last.complete([first]);
+    await tester.pumpAndSettle();
     expect(find.text(first.title), findsOneWidget);
   });
 

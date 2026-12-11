@@ -13,6 +13,7 @@ import '../../../player/states/player.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../playlists/models/playlist_reference.dart';
 import '../../../settings/models/db/server.dart';
+import '../../../settings/models/instance_activity_preferences.dart';
 import '../../../videos/models/ided_video.dart';
 import '../../../videos/models/video.dart';
 import '../../services/cached_music.dart';
@@ -63,8 +64,8 @@ Server? _savedQueueAccount(Server account) {
   return saved != null && key == cachedMusicOwner(saved) ? saved : null;
 }
 
-Future<Server?> _queueAccount(
-    PlayerCubit player, List<IdedVideo> entries, AppState session) async {
+Future<Server?> _queueAccount(PlayerCubit player, List<IdedVideo> entries,
+    AppState session, Server? musicPrimary) async {
   final reference = player.playlistReference;
   try {
     final owner = db.forProfile(session.profileId);
@@ -87,8 +88,7 @@ Future<Server?> _queueAccount(
             .firstOrNull;
       }
     }
-    return ActivityInstanceRoute.primaryFor(
-        owner, InstanceActivity.music, session.server);
+    return musicPrimary;
   } on StateError {
     return null;
   }
@@ -154,6 +154,7 @@ class _QueueOptionsState extends State<_QueueOptions>
   List<IdedVideo>? _checked;
   List<DownloadedVideo>? _downloads;
   AppState? _session;
+  Server? _musicPrimary;
   Future<({Server? owner, Set<String> offline})>? _probe;
 
   @override
@@ -174,33 +175,52 @@ class _QueueOptionsState extends State<_QueueOptions>
   }
 
   @override
-  Widget build(BuildContext context) {
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: InstanceActivityPreferences.revision,
+        builder: (context, _) => _buildOptions(context),
+      );
+
+  Widget _buildOptions(BuildContext context) {
     final labels = AppLocalizations.of(context)!;
-    final session = context.watch<AppCubit>().state;
+    final app = context.watch<AppCubit>();
+    final session = app.state;
+    final database = db;
     final player = context.read<PlayerCubit>();
     final entries = context.select((PlayerCubit player) => _upcoming(player));
     final manager = context.read<DownloadManagerCubit?>();
     final downloads = context
         .select((DownloadManagerCubit? manager) => manager?.state.videos);
-    final current = widget.isCurrent() && db.profileId == session.profileId;
+    final current =
+        widget.isCurrent() && database.profileId == session.profileId;
+    Server? resolvePrimary() => ActivityInstanceRoute.primaryFor(
+        database, InstanceActivity.music, session.server);
+    final musicPrimary = current ? resolvePrimary() : null;
+    bool optionsCurrent() =>
+        mounted &&
+        identical(db, database) &&
+        app.state == session &&
+        database.profileId == session.profileId &&
+        widget.isCurrent() &&
+        resolvePrimary() == musicPrimary;
     if (!current) {
       _checked = null;
       _probe = null;
-    } else if (_session?.sessionRevision != session.sessionRevision ||
-        _session?.server != session.server ||
+    } else if (_session != session ||
+        _musicPrimary != musicPrimary ||
         !listEquals(_checked, entries) ||
         !listEquals(_downloads, downloads)) {
       _session = session;
+      _musicPrimary = musicPrimary;
       _checked = entries;
       _downloads = downloads;
       _probe = Future.microtask(() async {
-        bool stillCurrent() =>
-            mounted && identical(_checked, entries) && widget.isCurrent();
+        bool stillCurrent() => identical(_checked, entries) && optionsCurrent();
         if (!stillCurrent()) return (owner: null, offline: <String>{});
-        final owner = await _queueAccount(player, entries, session);
+        final owner =
+            await _queueAccount(player, entries, session, musicPrimary);
         if (!stillCurrent()) return (owner: null, offline: <String>{});
         final offline = await verifiedOfflineMusicQueueIds(
-          database: db,
+          database: database,
           session: session,
           entries: entries,
           sourceAccount: owner,
@@ -266,7 +286,7 @@ class _QueueOptionsState extends State<_QueueOptions>
                 onTap: songs.isEmpty
                     ? null
                     : () {
-                        if (widget.isCurrent() &&
+                        if (optionsCurrent() &&
                             listEquals(entries, _upcoming(player))) {
                           final download = widget.download;
                           Navigator.pop(

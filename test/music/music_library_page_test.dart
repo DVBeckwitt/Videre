@@ -42,6 +42,7 @@ import 'package:clipious/playlists/services/playlist_load_session.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/models/image_object.dart';
@@ -50,6 +51,7 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:dio/dio.dart' show CancelToken;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -3587,27 +3589,43 @@ void main() {
   });
 
   testWidgets(
-      'Playable offline only filters Saved Songs in place and queues a complete cache',
+      'Playable offline only follows the Music primary and pins its complete cache',
       (tester) async {
     const unavailable = MusicLibraryEntry(
         kind: MusicLibraryKind.song, id: 'partial0001', title: 'Partial song');
+    const selected = Server(
+        url: 'https://current-music.example', id: 'current', inUse: true);
+    final music = _cacheServer.copyWith(inUse: false);
     final pendingCache = Completer<List<Map<String, Object>>>();
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     final owners = <String>[];
     messenger.setMockMethodCallHandler(_cacheChannel, (call) async {
       expect(call.method, 'cachedMusicSongs');
-      expect(call.arguments['profileId'], _cacheServer.profileId);
-      owners.add(call.arguments['accountId'] as String);
-      return pendingCache.future;
+      expect(call.arguments['profileId'], music.profileId);
+      final account = call.arguments['accountId'] as String;
+      owners.add(account);
+      return account == music.accountId
+          ? await pendingCache.future
+          : [_cachedSong(unavailable.toVideo(), 'b')];
     });
     addTearDown(() => messenger.setMockMethodCallHandler(_cacheChannel, null));
+    Future<void> preferMusic(Server? server) =>
+        InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                primaryChoice: server == null
+                    ? null
+                    : InstanceActivityPreferences.choiceId(server)));
     await tester.runAsync(() async {
-      await db.upsertServer(_cacheServer);
+      await db.upsertServer(selected);
+      await db.upsertServer(music);
+      await preferMusic(music);
       await library.save(MusicLibraryEntry.song(song));
       await library.save(unavailable);
     });
-    app.selectServer(_cacheServer);
+    app.selectServer(selected);
     await show(tester);
     await tester.tap(find.byKey(const ValueKey('music-library-tab-songs')));
     await tester.pumpAndSettle();
@@ -3622,10 +3640,21 @@ void main() {
     await tester.pump();
     expect(find.byType(CircularProgressIndicator), findsOneWidget);
     expect(find.text(unavailable.title), findsNothing);
+    expect(owners, [music.accountId]);
+
+    await tester.runAsync(() => preferMusic(null));
+    await tester.pumpAndSettle();
+    expect(owners, [music.accountId, selected.accountId]);
+    expect(find.text(unavailable.title), findsOneWidget);
+    expect(find.text('Saved song'), findsNothing);
     pendingCache.complete([_cachedSong(song, 'a')]);
     await tester.pumpAndSettle();
-    expect(owners, isNotEmpty);
-    expect(owners, everyElement(_cacheServer.accountId));
+    expect(find.text(unavailable.title), findsOneWidget);
+    expect(find.text('Saved song'), findsNothing);
+
+    await tester.runAsync(() => preferMusic(music));
+    await tester.pumpAndSettle();
+    expect(owners.last, music.accountId);
     expect(find.text('Saved song'), findsOneWidget);
     expect(find.text(unavailable.title), findsNothing);
     expect(find.text('Cache metadata'), findsNothing);
@@ -3635,8 +3664,17 @@ void main() {
     final cached = CachedMusicPlayback.of(call.entries.single)!;
     expect(call.title, 'Saved songs');
     expect(call.startIndex, 0);
-    expect(cached.owner, cachedMusicOwner(_cacheServer));
+    expect(cached.owner, cachedMusicOwner(music));
+    expect(cached.account, WatchVideoAccount.fromServer(music));
     expect(cached.rendition, 'a' * 64);
+
+    final probes = owners.length;
+    await tester.runAsync(() => db.deleteServer(music));
+    app.selectServer(selected);
+    await tester.pumpAndSettle();
+    expect(owners, hasLength(probes));
+    expect(find.text(unavailable.title), findsNothing);
+    expect(find.text('Saved song'), findsNothing);
 
     await tester.tap(filter);
     await tester.pumpAndSettle();

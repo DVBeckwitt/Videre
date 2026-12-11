@@ -45,10 +45,15 @@ bool isKnownPublicRecording(Video video) =>
     video.explicitMusicDownload == null &&
     !video.downloadPlaybackOnly;
 
-bool canTryNextBackupForMissingRendition(Video? video, Object error) {
-  final route = video?.playbackConnection;
-  return error is NoPlayableMusicRendition &&
-      route?.isInstanceFallback == true &&
+bool canTryBackupForMissingRendition(Video? video, Object error) {
+  if (error is! NoPlayableMusicRendition ||
+      video == null ||
+      video.musicMetadata == null ||
+      !isKnownPublicRecording(video)) {
+    return false;
+  }
+  final route = video.playbackConnection ?? video.backendPlayback;
+  return route?.manualSelection != true &&
       route?.activityRoute?.hasBackups == true;
 }
 

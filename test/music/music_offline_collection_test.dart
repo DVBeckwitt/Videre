@@ -13,6 +13,7 @@ import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -120,11 +121,13 @@ void main() {
     await database.close();
   });
 
-  Future<List<Video?>> resolve(List<Video> videos) =>
+  Future<List<Video?>> resolve(List<Video> videos,
+          {Server? sourceAccount = _server}) =>
       resolveOfflineMusicCollection(
         database: database,
         session: session,
         videos: videos,
+        sourceAccount: sourceAccount,
         isCurrent: () => true,
       );
 
@@ -133,6 +136,7 @@ void main() {
         database: database,
         session: session,
         entries: entries,
+        sourceAccount: _server,
         isCurrent: () => true,
       );
 
@@ -215,6 +219,22 @@ void main() {
       duplicate.copyWith(explicitMusicDownload: pin),
     ]);
     expect(downloadProbes, 1);
+  });
+
+  test('without a Music primary, verifies only the exact bound or pinned file',
+      () async {
+    final file = _download();
+    await database.upsertDownload(file);
+    final pin = musicDownloadFileFingerprint(file, _fileIdentity);
+    final bound = WatchVideoSelection.bind(
+        _song.copyWith(queueEntryId: 'bound'), _server);
+    final pinned =
+        _song.copyWith(queueEntryId: 'pinned', explicitMusicDownload: pin);
+    expect(await resolve([_song, bound, pinned], sourceAccount: null), [
+      null,
+      bound.copyWith(explicitMusicDownload: pin),
+      pinned,
+    ]);
   });
 
   test('excludes a replaced or revoked pinned file with no cache fallback',

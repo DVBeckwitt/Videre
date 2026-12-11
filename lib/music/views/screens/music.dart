@@ -150,6 +150,7 @@ class _OnlineSearchListing {
   final bool paginated;
   final bool verifiedSongsOnly;
   final Server? backup;
+  InstanceActivityPreference? retryBackupPreference;
   List<Server> retryBackups = const [];
   final String? country;
   final SocksProxyConfig proxy;
@@ -1554,9 +1555,16 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
   void _musicPreferenceChanged() {
     if (!mounted) return;
-    final next = _effectiveMusicPrimary(context.read<AppCubit>().state);
+    final session = context.read<AppCubit>().state;
+    final next = _effectiveMusicPrimary(session);
     final previous = _musicPrimary;
-    if (next == previous) return;
+    if (next == previous) {
+      final listing = _onlineListing;
+      if (listing != null && listing.retryBackupPreference != null) {
+        unawaited(_refreshSearchBackups(listing, session));
+      }
+      return;
+    }
     _musicPrimary = next;
     // The player already owns its admitted source. Retire browsing state
     // without replacing an active TV player or re-running the current query.
@@ -1911,6 +1919,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _browseHistory.clear();
     });
     await _run((generation, session) async {
+      final primary = _effectiveMusicPrimary(session);
       bool ownsResults() =>
           _active(generation, session) &&
           identical(_onlineListing, listing) &&
@@ -1947,18 +1956,46 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         setState(() => listing.accept(page, showHidden: _showCommunityHidden));
       } catch (error) {
         _recordOnlineCooldown(error, session,
-            alternate: backup, connectionCurrent: listing.connectionCurrent);
-        if (backup == null && ownsResults() && listing.connectionCurrent) {
-          try {
-            listing.retryBackups =
-                await musicCatalogService.publicSearchBackups();
-          } catch (_) {
-            // Preserve the initial search error if no backup is admissible.
-          }
-        }
-        if (ownsResults()) rethrow;
+            alternate: backup,
+            connectionCurrent: listing.connectionCurrent &&
+                (backup != null || primary == _effectiveMusicPrimary(session)));
+        if (!ownsResults()) return;
+        if (backup == null) unawaited(_refreshSearchBackups(listing, session));
+        rethrow;
       }
     }, () => _submit(retryQuery: query, backup: backup));
+  }
+
+  Future<void> _refreshSearchBackups(
+      _OnlineSearchListing listing, AppState session) async {
+    final database = db;
+    if (!_sameSession(session) ||
+        database.profileId != session.profileId ||
+        !listing.connectionCurrent) {
+      return;
+    }
+    final preference = InstanceActivityPreferences.preference(
+        database, InstanceActivity.music);
+    if (listEquals(
+        listing.retryBackupPreference?.backups, preference.backups)) {
+      return;
+    }
+    listing.retryBackupPreference = preference;
+    if (listing.retryBackups.isNotEmpty) {
+      setState(() => listing.retryBackups = const []);
+    }
+    try {
+      final backups = await musicCatalogService.publicSearchBackups();
+      if (_sameSession(session) &&
+          identical(db, database) &&
+          identical(_onlineListing, listing) &&
+          identical(listing.retryBackupPreference, preference) &&
+          listing.connectionCurrent) {
+        setState(() => listing.retryBackups = backups);
+      }
+    } catch (_) {
+      // Backup eligibility is optional. Keep the original search error visible.
+    }
   }
 
   Future<MusicCatalogSearchPage> _searchOnlinePage(
@@ -2091,6 +2128,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       await _retireOnlinePagination();
       return;
     }
+    final primary = _effectiveMusicPrimary(session);
     final request = Object();
     bool current() =>
         ownsResults() &&
@@ -2116,7 +2154,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     } catch (error) {
       _recordOnlineCooldown(error, session,
           alternate: listing.backup,
-          connectionCurrent: listing.connectionCurrent);
+          connectionCurrent: listing.connectionCurrent &&
+              (listing.backup != null ||
+                  primary == _effectiveMusicPrimary(session)));
       if (current()) {
         setState(() => listing.failure = error);
       }
@@ -3355,8 +3395,15 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                         key: ValueKey(('music-search-on', backup.accountId)),
                         onPressed: _onlineCooldownErrorFor(backup) != null
                             ? null
-                            : () => _submit(
-                                retryQuery: listing.query, backup: backup),
+                            : () {
+                                if (identical(_onlineListing, listing) &&
+                                    listing.connectionCurrent &&
+                                    listing.retryBackups.contains(backup)) {
+                                  unawaited(_submit(
+                                      retryQuery: listing.query,
+                                      backup: backup));
+                                }
+                              },
                         icon: const Icon(Icons.search),
                         label: Text(locals.musicSearchOnInstance(
                             backup.name.trim().isEmpty

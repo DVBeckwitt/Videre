@@ -3991,14 +3991,29 @@ void main() {
         }
       });
 
-      for (final (status, expectBackup, missingRendition) in [
-        (500, true, false),
-        (429, false, false),
-        (500, true, true),
+      for (final (
+            status,
+            expectBackup,
+            missingRendition,
+            primaryEmpty,
+            allEmpty
+          ) in [
+        (500, true, false, false, false),
+        (429, false, false, false, false),
+        (500, true, true, false, false),
+        (500, true, true, true, false),
+        (500, true, true, true, true),
       ]) {
         test(
             'staged Music handles backend metadata $status after a stream error '
-            '(backup missing audio=$missingRendition)', () async {
+            '(backup missing audio=$missingRendition, '
+            'primary missing audio=$primaryEmpty, all missing audio=$allEmpty)',
+            () async {
+          final previousCatalog = musicCatalogService;
+          final catalog = _MatchedUploadCatalog(song('alternate01'))
+            ..available = false;
+          musicCatalogService = catalog;
+          addTearDown(() => musicCatalogService = previousCatalog);
           final selector = BackendSelector('ROUTE', const [
             BackendOption('initial', 'Initial'),
             BackendOption('second', 'Second'),
@@ -4062,9 +4077,10 @@ void main() {
               songTap: true).whenComplete(() => finished = true);
           await until(() => preparer.requests.containsKey(id));
           final first = preparer.requests[id]!;
-          first.completeError(const ManualMusicSourceFailure(
-              'stream open failed',
-              canTryInstanceFallback: true));
+          first.completeError(primaryEmpty
+              ? const ManualMusicSourceFailure(NoPlayableMusicRendition())
+              : const ManualMusicSourceFailure('stream open failed',
+                  canTryInstanceFallback: true));
           await until(
               () => finished || !identical(preparer.requests[id], first));
           expect(player.state.currentlyPlaying, same(original));
@@ -4076,7 +4092,12 @@ void main() {
                   () => finished || !identical(preparer.requests[id], retry));
               expect(player.state.currentlyPlaying, same(original));
               if (preparer.requests[id] case final last? when last != retry) {
-                last.complete(true);
+                if (allEmpty) {
+                  last.completeError(const ManualMusicSourceFailure(
+                      NoPlayableMusicRendition()));
+                } else {
+                  last.complete(true);
+                }
               }
             } else {
               retry.complete(true);
@@ -4091,7 +4112,9 @@ void main() {
               expectBackup ? [backup.url] : isEmpty);
           expect(destinations.where((origin) => origin == next.url),
               missingRendition ? [next.url] : isEmpty);
-          if (expectBackup) {
+          expect(catalog.requests.map((request) => request.$2?.accountId),
+              allEmpty ? [primary.accountId] : isEmpty);
+          if (expectBackup && !allEmpty) {
             expect(player.state.currentlyPlaying?.playbackConnection?.server,
                 missingRendition ? next : backup);
           } else {

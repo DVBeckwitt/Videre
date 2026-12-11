@@ -13,6 +13,7 @@ import '../../settings/models/db/server.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/ided_video.dart';
 import '../../videos/models/video.dart';
+import '../../videos/models/watch_video_selection.dart';
 import '../models/local_music_track.dart';
 import 'cached_music.dart';
 import 'local_music_library.dart';
@@ -46,7 +47,7 @@ Future<String?> verifyOfflineMusicDownload({
   required Video? song,
   required String? pinnedFileProof,
   required bool Function() isCurrent,
-  Server? sourceAccount,
+  required Server? sourceAccount,
 }) async {
   bool current() => database.profileId == session.profileId && isCurrent();
   if (!current()) return null;
@@ -64,7 +65,7 @@ Future<String?> verifyOfflineMusicDownload({
     }
     BackendPlayback? route;
     if (song != null) {
-      final server = sourceAccount ?? session.server;
+      final server = sourceAccount;
       // Older and progressive downloads can be opened explicitly by their
       // fingerprint, but cannot establish a matching online rendition.
       if (server == null || provenance == null) return null;
@@ -96,7 +97,7 @@ Future<String?> verifyOfflineMusicDownload({
           audioOnly: true,
           server: server,
           isCurrent: current,
-          requireSelectedAccount: sourceAccount == null,
+          requireSelectedAccount: false,
         );
         final admitted = admittedMusicDownload(prepared);
         if (!current() ||
@@ -113,10 +114,7 @@ Future<String?> verifyOfflineMusicDownload({
         (pinnedFileProof != null && pinnedFileProof != proof)) {
       return null;
     }
-    if (route != null &&
-        !await _matchesSource(database, route, sourceAccount)) {
-      return null;
-    }
+    if (route != null && !_matchesSource(database, route)) return null;
     return current() &&
             readyMusicDownload(database, id, fingerprint: fingerprint) != null
         ? musicDownloadFileFingerprint(file, proof)
@@ -126,12 +124,15 @@ Future<String?> verifyOfflineMusicDownload({
   }
 }
 
-Future<bool> _matchesSource(
-    IDbClient database, BackendPlayback route, Server? sourceAccount) async {
-  final saved = sourceAccount == null
-      ? await database.getCurrentlySelectedServer()
-      : database.getAccount(sourceAccount.accountId);
+bool _matchesSource(IDbClient database, BackendPlayback route) {
+  final saved = database.getAccount(route.preferredServer.accountId);
   return saved != null && route.matches(saved);
+}
+
+/// A bound recording keeps its saved account even when the Music primary changes.
+Server? musicOfflineSource(IDbClient database, Video video, Server? primary) {
+  final binding = CachedMusicPlayback.of(video)?.account ?? video.watchSource;
+  return binding == null ? primary : binding.resolve(database);
 }
 
 /// Resolves each collection occurrence in place. Every admitted remote ID
@@ -142,11 +143,10 @@ Future<List<Video?>> resolveOfflineMusicCollection({
   required AppState session,
   required List<Video> videos,
   required bool Function() isCurrent,
+  required Server? sourceAccount,
   bool verifyDeviceFiles = false,
-  Server? sourceAccount,
 }) async {
   final resolved = List<Video?>.filled(videos.length, null);
-  final server = sourceAccount ?? session.server;
   bool current() =>
       !session.globalLoading &&
       !session.sessionRecoveryRequired &&
@@ -155,8 +155,8 @@ Future<List<Video?>> resolveOfflineMusicCollection({
 
   if (!current() || videos.isEmpty) return resolved;
   final deviceIndices = <int>[];
-  final cacheIndices = <int>[];
-  final verifiedDownloads = <(Video, String?, String), String?>{};
+  final cacheIndices = <Server, List<int>>{};
+  final verifiedDownloads = <(Video, String?, String, Server?), String?>{};
   for (final (index, video) in videos.indexed) {
     if (!current()) break;
     if (video.filtered ||
@@ -170,6 +170,7 @@ Future<List<Video?>> resolveOfflineMusicCollection({
       continue;
     }
     final pinned = video.explicitMusicDownload;
+    final server = musicOfflineSource(database, video, sourceAccount);
     if (CachedMusicPlayback.of(video) == null) {
       final file =
           readyMusicDownload(database, video.videoId, fingerprint: pinned);
@@ -180,7 +181,7 @@ Future<List<Video?>> resolveOfflineMusicCollection({
           liveNow: video.liveNow,
           adaptiveFormats: pinned == null ? video.adaptiveFormats : null,
         );
-        final key = (descriptor, pinned, fingerprint);
+        final key = (descriptor, pinned, fingerprint, server);
         if (!verifiedDownloads.containsKey(key)) {
           verifiedDownloads[key] = await verifyOfflineMusicDownload(
             database: database,
@@ -191,7 +192,7 @@ Future<List<Video?>> resolveOfflineMusicCollection({
             pinnedFileProof:
                 pinned == null ? null : pinnedMusicDownloadFileProof(pinned),
             isCurrent: current,
-            sourceAccount: sourceAccount,
+            sourceAccount: server,
           );
         }
         final pin = verifiedDownloads[key];
@@ -205,13 +206,14 @@ Future<List<Video?>> resolveOfflineMusicCollection({
         }
       }
     }
-    if (pinned == null) cacheIndices.add(index);
+    if (pinned == null && server != null) {
+      (cacheIndices[server] ??= []).add(index);
+    }
   }
 
-  if (current() &&
-      server != null &&
-      cacheIndices.isNotEmpty &&
-      server.profileId == session.profileId) {
+  for (final MapEntry(key: server, value: indices) in cacheIndices.entries) {
+    if (!current()) break;
+    if (server.profileId != session.profileId) continue;
     final owner = cachedMusicOwner(server);
     if (owner != null) {
       try {
@@ -222,9 +224,9 @@ Future<List<Video?>> resolveOfflineMusicCollection({
         };
         if (matches.isNotEmpty &&
             current() &&
-            await _matchesSource(database, route, sourceAccount) &&
-            current()) {
-          for (final index in cacheIndices) {
+            _matchesSource(database, route)) {
+          final account = WatchVideoAccount.fromServer(server);
+          for (final index in indices) {
             final video = videos[index];
             final rendition = matches[video.videoId];
             if (rendition == null) continue;
@@ -234,8 +236,9 @@ Future<List<Video?>> resolveOfflineMusicCollection({
               continue;
             }
             resolved[index] = video.copyWith(
-                playbackSourceId:
-                    pinned ?? CachedMusicPlayback(owner, rendition));
+                playbackSourceId: CachedMusicPlayback(owner, rendition,
+                    account: account,
+                    currentRangesOnly: pinned?.currentRangesOnly ?? false));
           }
         }
       } on Exception {
@@ -312,7 +315,7 @@ Future<Set<String>> verifiedOfflineMusicQueueIds({
   required AppState session,
   required List<IdedVideo> entries,
   required bool Function() isCurrent,
-  Server? sourceAccount,
+  required Server? sourceAccount,
 }) async {
   final videos = <Video>[];
   for (final entry in entries) {

@@ -3347,13 +3347,34 @@ class Service {
     final owner = db.forProfile(db.profileId);
     final server = await _authenticatedAccount(owner);
     if (server == null) return false;
+    return _validateSession(server);
+  }
+
+  /// Validate the account admitted for playback even when another instance is
+  /// selected for the rest of the profile.
+  Future<bool> validatePlaybackSession(BackendPlayback route,
+      {required bool Function() isCurrent}) async {
+    final database = db;
+    final revision = _sessionRevision;
+    bool active() =>
+        identical(db, database) && _sessionRevision == revision && isCurrent();
+    Future<void> check() => _requirePlaybackRoute(route, active);
+    if (!hasHistoryAccount(route.server)) return false;
+    await check();
+    return _validateSession(route.server, beforeRequest: check);
+  }
+
+  Future<bool> _validateSession(Server server,
+      {Future<void> Function()? beforeRequest}) async {
     final generation = _authenticationAttempts[_accountKey(server)] ?? 0;
     try {
       final req = await buildRequest(urlGetSubscriptions,
           authenticated: true, serverOverride: server);
       // Startup must remain usable when the instance stalls. Bound the response
       // before handling it so a late rejection cannot clear saved credentials.
-      final response = await _get(req).timeout(const Duration(seconds: 5));
+      final response = await _get(req, beforeRequest: beforeRequest)
+          .timeout(const Duration(seconds: 5));
+      if (beforeRequest != null) await beforeRequest();
       final subscriptions = handleResponse(response);
       if (subscriptions is! Iterable) {
         throw InvidiousServiceError(

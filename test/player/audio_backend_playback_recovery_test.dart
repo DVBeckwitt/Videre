@@ -1288,10 +1288,22 @@ void main() {
     });
   }
 
-  for (final blockedHost in [false, true]) {
+  for (final (primaryEmpty, firstBackup, lastHasAudio) in [
+    (false, 'empty', true),
+    (false, 'blocked host', true),
+    (true, 'empty', true),
+    (true, 'blocked host', true),
+    (true, 'private recording', true),
+    (true, 'empty', false),
+  ]) {
     test(
-        'Music backup with no playable rendition handles blockedHost=$blockedHost',
-        () async {
+        'Music tries backups for empty audio '
+        '(primary empty=$primaryEmpty, first backup=$firstBackup, '
+        'playable final backup=$lastHasAudio)', () async {
+      final previousCatalog = musicCatalogService;
+      final catalog = _MissingMusicCatalog();
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previousCatalog);
       const first = Server(id: 'first-backup', url: 'https://first.example');
       const next = Server(id: 'next-backup', url: 'https://next.example');
       await db.upsertServer(first);
@@ -1307,8 +1319,10 @@ void main() {
           db, InstanceActivity.music,
           publicContent: true);
       const id = 'songtest001';
-      final source = _video(id, preferred).copyWith(
+      final loaded = _video(id, preferred);
+      final source = loaded.copyWith(
           backendPlayback: null,
+          formatStreams: primaryEmpty ? const [] : loaded.formatStreams,
           playbackConnection:
               BackendPlayback(plan.primary, activityRoute: plan),
           playbackSourceId: Object(),
@@ -1323,13 +1337,17 @@ void main() {
         final origin = request.url.origin;
         requests.add(origin);
         final audio = [
-          if (origin == next.url) _adaptive('$origin/audio.mp4'),
-          if (origin == first.url && blockedHost)
+          if (origin == next.url && lastHasAudio)
+            _adaptive('$origin/audio.mp4'),
+          if (origin == first.url && firstBackup == 'blocked host')
             _adaptive('https://unapproved.example/audio.mp4'),
         ];
         return http.Response(
             jsonEncode(Video(
                 videoId: id,
+                title: origin == first.url && firstBackup == 'private recording'
+                    ? Video.privatePlaceholderTitle
+                    : null,
                 isListed: true,
                 adaptiveFormats: audio,
                 formatStreams: const []).toJson()),
@@ -1340,15 +1358,27 @@ void main() {
       addTearDown(client.close);
       service = Service(httpClient: client, wait: (_) async {});
 
-      final native = _NativeAudio()..errors.add(_retryable());
+      final native = _NativeAudio();
+      if (!primaryEmpty) native.errors.add(_retryable());
       player.emit(player.state.copyWith(isHidden: false));
       final audio = create(native, video: source);
       const position = Duration(seconds: 37);
       await audio.playVideo(false, startAt: position);
 
-      expect(requests, [first.url, if (!blockedHost) next.url]);
-      expect(native.nativePlaying, !blockedHost);
-      if (!blockedHost) {
+      final reachesLast = firstBackup == 'empty';
+      expect(requests, [first.url, if (reachesLast) next.url]);
+      expect(native.nativePlaying, reachesLast && lastHasAudio);
+      expect(
+          catalog.originals.map((video) => video.playbackConnection?.server),
+          primaryEmpty && reachesLast && !lastHasAudio
+              ? [plan.primary]
+              : isEmpty);
+      if (reachesLast && lastHasAudio) {
+        expect(
+            native.sources
+                .cast<UriAudioSource>()
+                .map((source) => source.uri.origin),
+            [if (!primaryEmpty) preferred.url, next.url]);
         expect(native.sourcePositions.last, position);
         expect(audio.state.video?.playbackConnection?.server, next);
       }

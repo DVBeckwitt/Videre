@@ -141,6 +141,80 @@ void main() {
           isFalse);
     });
 
+    for (final mode in ['plain', 'PREFS']) {
+      test('changing fallback retains the exact custom $mode routing cookie',
+          () async {
+        final preferences = mode == 'PREFS';
+        final routing = preferences
+            ? BackendSelector('PREFS', selector.options,
+                preferenceField: 'current_companion')
+            : selector;
+        final value = preferences ? '99' : 'future';
+        final cookie = preferences
+            ? 'PREFS=%7b%22current_companion%22%3a99%2c%22theme%22%3a%22dark%22%7d'
+            : 'COMPANION_ID=future';
+        final headers = {
+          'cookie': 'session=keep; $cookie',
+          'X-New': 'kept',
+        };
+        final account = db.getAccount(instance.accountId)!.copyWith(
+            authToken: 'new-token',
+            customHeaders: headers,
+            backendSelector: routing);
+        await db.upsertServer(account);
+        expect(routing.selectedValue(account), value);
+
+        await settings.setBackend(value, false, selectionChanged: false);
+
+        final expected = account.copyWith(
+            backendSelector: routing.copyWith(automaticFallback: false));
+        expect(db.getAccount(account.accountId), expected);
+        expect(app.state.server, expected);
+        expect(await fileDb.getCurrentlySelectedServer(), expected);
+
+        await expectLater(
+            settings.setBackend('100', true), throwsArgumentError);
+        expect(db.getAccount(account.accountId), expected);
+      });
+    }
+
+    test('saving one backend preference preserves a newer value of the other',
+        () async {
+      await db.upsertServer(
+          selector.withSelection(db.getAccount(instance.accountId)!, '5'));
+
+      await settings.setBackend('future', false, selectionChanged: false);
+      final saved = db.getAccount(instance.accountId)!;
+      expect(selector.selectedValue(saved), '5');
+      expect(saved.backendSelector!.automaticFallback, isFalse);
+
+      await settings.setBackend('3', null);
+      final changed = db.getAccount(instance.accountId)!;
+      expect(selector.selectedValue(changed), '3');
+      expect(changed.backendSelector!.automaticFallback, isFalse);
+    });
+
+    test('overlapping backend preference saves merge changes from both editors',
+        () async {
+      final original = db.getAccount(instance.accountId)!.copyWith(
+          customHeaders: {'Cookie': 'session=keep; COMPANION_ID=future'});
+      await db.upsertServer(original);
+      final otherEditor =
+          ServerSettingsCubit(ServerSettingsState(server: original), app);
+      addTearDown(otherEditor.close);
+
+      await Future.wait([
+        settings.setBackend('3', null),
+        otherEditor.setBackend('future', false, selectionChanged: false),
+      ]);
+
+      final saved = db.getAccount(instance.accountId)!;
+      expect(saved.customHeaders, {'Cookie': 'session=keep; COMPANION_ID=3'});
+      expect(saved.backendSelector!.automaticFallback, isFalse);
+      expect(app.state.server, saved);
+      expect(await fileDb.getCurrentlySelectedServer(), saved);
+    });
+
     test('editing inactive server never changes the active background server',
         () async {
       await db.useServer(other);

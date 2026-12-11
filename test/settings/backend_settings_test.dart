@@ -91,7 +91,7 @@ void main() {
       {Server? initial,
       Future<Server> Function()? discover,
       bool settle = true,
-      required Future<void> Function(String?, bool) onSave}) async {
+      required BackendPreferenceSave onSave}) async {
     await tester.pumpWidget(testApp(Scaffold(
       body: Builder(
         builder: (context) => TextButton(
@@ -265,7 +265,7 @@ void main() {
         id: 'backend-account',
         name: 'Backend test account',
         customHeaders: {
-          'Cookie': 'session=keep; COMPANION_ID=0',
+          'Cookie': 'session=keep; COMPANION_ID=future',
           'Authorization': 'Basic unchanged',
         },
       );
@@ -344,7 +344,7 @@ void main() {
       }
 
       final router = await openAccounts();
-      expect(find.text(selector.options.first.label), findsOneWidget);
+      expect(find.text('Custom selection'), findsOneWidget);
 
       Future<void> openSetting() async {
         await tester.ensureVisible(setting);
@@ -362,23 +362,34 @@ void main() {
         await tester.pumpAndSettle();
       }
 
+      Future<void> savePicker() async {
+        // The picker closes after the database write and account refresh.
+        await tester.runAsync(() => tester.tap(save));
+        final picker = find.byType(BackendPicker);
+        final deadline = Stopwatch()..start();
+        do {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump(const Duration(milliseconds: 100));
+        } while (picker.evaluate().isNotEmpty &&
+            deadline.elapsed < const Duration(seconds: 5));
+        expect(picker, findsNothing);
+      }
+
       await openSetting();
-      expect(find.byType(BackendPicker), findsOneWidget);
+      expect(tester.widget<ListTile>(choice('future')).selected, isTrue);
       expect(tester.widget<SwitchListTile>(automatic).value, isTrue);
-      await selectChoice(tester, '4');
       await toggleAutomatic(tester);
-      expect(selector.selectedValue(db.getAccount(initial.accountId)!), '0');
-      // The picker closes after the real disk write and account refresh finish.
-      await tester.runAsync(() => tester.tap(save));
-      final picker = find.byType(BackendPicker);
-      final deadline = Stopwatch()..start();
-      do {
-        await tester.runAsync(
-            () => Future<void>.delayed(const Duration(milliseconds: 10)));
-        await tester.pump(const Duration(milliseconds: 100));
-      } while (picker.evaluate().isNotEmpty &&
-          deadline.elapsed < const Duration(seconds: 5));
-      expect(picker, findsNothing);
+      await savePicker();
+      final withCustom = db.getAccount(initial.accountId)!;
+      expect(withCustom.customHeaders, initial.customHeaders);
+      expect(withCustom.backendSelector!.automaticFallback, isFalse);
+
+      await openSetting();
+      expect(tester.widget<ListTile>(choice('future')).selected, isTrue);
+      expect(tester.widget<SwitchListTile>(automatic).value, isFalse);
+      await selectChoice(tester, '4');
+      await savePicker();
       final saved = db.getAccount(initial.accountId)!;
       expect(selector.selectedValue(saved), '4');
       expect(saved.backendSelector!.automaticFallback, isFalse);
@@ -467,7 +478,10 @@ void main() {
     final semantics = tester.ensureSemantics();
     final saved = <String?>[];
     await pumpPicker(tester,
-        onSave: (value, automatic) async => saved.add(value));
+        onSave: (value, _, {required selectionChanged}) async {
+      expect(selectionChanged, isTrue);
+      saved.add(value);
+    });
     expect(tester.widget<ListTile>(choice(null)).selected, isTrue);
     expect(tester.getSemantics(choice(null)).flagsCollection.isChecked, isTrue);
     expect(
@@ -496,7 +510,8 @@ void main() {
   testWidgets('Back leaves reverted choices and can discard a pending toggle',
       (tester) async {
     var saves = 0;
-    await pumpPicker(tester, onSave: (_, __) async => saves++);
+    await pumpPicker(tester,
+        onSave: (_, __, {required selectionChanged}) async => saves++);
     await toggleAutomatic(tester);
     await toggleAutomatic(tester);
     await tester.binding.handlePopRoute();
@@ -525,7 +540,8 @@ void main() {
     final saved = <String?>[];
     await pumpPicker(tester,
         discover: () => pending.future,
-        onSave: (value, _) async => saved.add(value));
+        onSave: (value, _, {required selectionChanged}) async =>
+            saved.add(value));
     await selectChoice(tester, '0');
     await tester.ensureVisible(refresh);
     await tester.tap(refresh);
@@ -547,7 +563,7 @@ void main() {
       (tester) async {
     final pending = Completer<void>();
     var calls = 0;
-    await pumpPicker(tester, onSave: (_, automatic) {
+    await pumpPicker(tester, onSave: (_, __, {required selectionChanged}) {
       calls++;
       return calls == 1 ? pending.future : Future.value();
     });
@@ -580,20 +596,30 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  testWidgets('unknown manual selection stays custom until explicitly replaced',
+  testWidgets('custom selection can stay in place when saving fallback',
       (tester) async {
-    final saved = <String?>[];
+    final saved = <(String?, bool?, bool)>[];
     await pumpPicker(tester,
         initial:
             server.copyWith(customHeaders: {'Cookie': 'COMPANION_ID=future'}),
-        onSave: (value, automatic) async => saved.add(value));
+        onSave: (value, automatic, {required selectionChanged}) async =>
+            saved.add((value, automatic, selectionChanged)));
     expect(find.text('Custom selection'), findsOneWidget);
     expect(find.textContaining('future'), findsNothing);
     expect(tester.widget<FilledButton>(save).onPressed, isNull);
+    await toggleAutomatic(tester);
+    expect(tester.widget<ListTile>(choice('future')).selected, isTrue);
+    await tester.tap(save);
+    await tester.pumpAndSettle();
+    expect(saved, [('future', false, false)]);
+    expect(find.byType(BackendPicker), findsNothing);
+
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
     await selectChoice(tester, null);
     await tester.tap(save);
     await tester.pumpAndSettle();
-    expect(saved, [null]);
+    expect(saved.last, (null, null, true));
   });
 
   testWidgets(
@@ -607,7 +633,8 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     final saved = <String?>[];
     await pumpPicker(tester,
-        onSave: (value, automatic) async => saved.add(value));
+        onSave: (value, _, {required selectionChanged}) async =>
+            saved.add(value));
     expect(tester.takeException(), isNull);
     await selectChoice(tester, '7');
     expect(tester.takeException(), isNull);
@@ -628,7 +655,7 @@ void main() {
     addTearDown(tester.platformDispatcher.clearTextScaleFactorTestValue);
     await pumpPicker(tester,
         initial: server.copyWith(customHeaders: {'Cookie': 'COMPANION_ID=7'}),
-        onSave: (_, automatic) async {});
+        onSave: (_, __, {required selectionChanged}) async {});
     expect(choice('7').hitTestable(), findsOneWidget);
     expect(
         FocusManager.instance.primaryFocus?.context
@@ -646,7 +673,7 @@ void main() {
         initial: const Server(url: 'https://custom.example'),
         settle: false,
         discover: () => pending.future,
-        onSave: (_, automatic) async => saves++);
+        onSave: (_, __, {required selectionChanged}) async => saves++);
     expect(find.byType(LinearProgressIndicator), findsOneWidget);
     expect(find.text('Checking available backends…'), findsOneWidget);
     expect(save, findsNothing);
@@ -674,7 +701,7 @@ void main() {
           throw StateError('private network details');
         }
         return server;
-      }, onSave: (_, automatic) async {});
+      }, onSave: (_, __, {required selectionChanged}) async {});
       expect(
           find.text(unsupported
               ? 'This instance does not expose a compatible backend selector.'
@@ -694,7 +721,7 @@ void main() {
   testWidgets(
       'refresh replaces metadata while preserving unsaved choice and fallback',
       (tester) async {
-    final saved = <(String?, bool)>[];
+    final saved = <(String?, bool?)>[];
     var calls = 0;
     await pumpPicker(tester,
         discover: () async {
@@ -705,7 +732,8 @@ void main() {
             const BackendOption('8', 'New backend'),
           ]));
         },
-        onSave: (value, automatic) async => saved.add((value, automatic)));
+        onSave: (value, automatic, {required selectionChanged}) async =>
+            saved.add((value, automatic)));
     expect(calls, 0);
     await selectChoice(tester, '4');
     await toggleAutomatic(tester);
@@ -730,7 +758,7 @@ void main() {
         initial: const Server(url: 'https://custom.example'),
         settle: false,
         discover: () => pending.future,
-        onSave: (_, automatic) async => saves++);
+        onSave: (_, __, {required selectionChanged}) async => saves++);
     await tester.tap(cancel);
     await tester.pumpAndSettle();
     pending.complete(server);
@@ -742,10 +770,11 @@ void main() {
 
   testWidgets('a failed refresh retains the saved list and unsaved choices',
       (tester) async {
-    final saved = <(String?, bool)>[];
+    final saved = <(String?, bool?)>[];
     await pumpPicker(tester,
         discover: () async => throw StateError('offline'),
-        onSave: (value, automatic) async => saved.add((value, automatic)));
+        onSave: (value, automatic, {required selectionChanged}) async =>
+            saved.add((value, automatic)));
     await selectChoice(tester, '4');
     await toggleAutomatic(tester);
     await tester.ensureVisible(refresh);
@@ -763,9 +792,10 @@ void main() {
 
   testWidgets('automatic fallback alone requires Save and can be cancelled',
       (tester) async {
-    final saved = <(String?, bool)>[];
+    final saved = <bool?>[];
     await pumpPicker(tester,
-        onSave: (value, automatic) async => saved.add((value, automatic)));
+        onSave: (_, automatic, {required selectionChanged}) async =>
+            saved.add(automatic));
     await toggleAutomatic(tester);
     expect(tester.widget<FilledButton>(save).onPressed, isNotNull);
     expect(saved, isEmpty);
@@ -773,10 +803,13 @@ void main() {
     await tester.pumpAndSettle();
     expect(saved, isEmpty);
     await pumpPicker(tester,
-        onSave: (value, automatic) async => saved.add((value, automatic)));
+        onSave: (_, automatic, {required selectionChanged}) async {
+      expect(selectionChanged, isFalse);
+      saved.add(automatic);
+    });
     await toggleAutomatic(tester);
     await tester.tap(save);
     await tester.pumpAndSettle();
-    expect(saved, [(null, false)]);
+    expect(saved, [false]);
   });
 }

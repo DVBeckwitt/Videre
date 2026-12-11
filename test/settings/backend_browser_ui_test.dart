@@ -35,7 +35,7 @@ void main() {
     Server? initial,
     Future<Server> Function()? discover,
     Future<Server?> Function()? browserDiscover,
-    Future<void> Function(String?, bool)? onSave,
+    BackendPreferenceSave? onSave,
   }) async {
     await tester.pumpWidget(MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -50,7 +50,7 @@ void main() {
                 onDiscover: discover ??
                     () async => throw const BackendDiscoveryException(),
                 onBrowserDiscover: browserDiscover,
-                onSave: onSave ?? (_, __) async {},
+                onSave: onSave ?? (_, __, {required selectionChanged}) async {},
               ),
             ),
             child: const Text('Open picker'),
@@ -95,7 +95,7 @@ void main() {
           throw const BackendDiscoveryException();
         },
         browserDiscover: () async => null,
-        onSave: (_, __) async => saves++);
+        onSave: (_, __, {required selectionChanged}) async => saves++);
 
     await tapVisible(tester, browser);
     expect(browser, findsOneWidget);
@@ -113,7 +113,8 @@ void main() {
     bool? fallback;
     await pumpPicker(tester,
         browserDiscover: () async => discovered,
-        onSave: (value, enabled) async {
+        onSave: (value, enabled, {required selectionChanged}) async {
+          expect(selectionChanged, isTrue);
           selected = value;
           fallback = enabled;
         });

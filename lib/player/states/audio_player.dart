@@ -1756,6 +1756,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     var failureFromDownload = firstError != null && _usingDownloadedSource;
     var reconnectDisabled = false;
     var eligibleBackupFailure = false;
+    var triedBackupForMissingPrimaryRendition = false;
+    var missingRenditionBackupUnavailable = false;
     if (queueId != null && active()) {
       player.reportMusicContentAdvisory(
           queueId: queueId, generation: parentGeneration, advisory: null);
@@ -1764,8 +1766,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       while (active()) {
         if (failure != null) {
           final source = instanceFallback ?? video;
-          final missingBackupRendition =
-              canTryNextBackupForMissingRendition(instanceFallback, failure);
+          final route = source?.backendPlayback ?? source?.playbackConnection;
+          final canSwitchInstance = selectionRoute == null &&
+              requestedWatchTrack == null &&
+              !failureFromDownload &&
+              source?.downloadPlaybackOnly != true &&
+              route?.manualSelection != true;
+          final missingBackupRendition = canSwitchInstance &&
+              canTryBackupForMissingRendition(source, failure);
           if (_playbackOffline ||
               (!_retryableAudioFailure(failure) && !missingBackupRendition) ||
               source?.playbackSourceId is MusicAlternateUpload ||
@@ -1814,14 +1822,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 metadataFailure = error;
               }
             }
-            final route = source.backendPlayback ?? source.playbackConnection;
             if (next == null &&
                 active() &&
-                selectionRoute == null &&
-                requestedWatchTrack == null &&
-                !failureFromDownload &&
-                !source.downloadPlaybackOnly &&
-                route?.manualSelection != true &&
+                canSwitchInstance &&
                 (route?.isInstanceFallback != true ||
                     route?.activityRoute?.hasBackups == true) &&
                 (missingBackupRendition ||
@@ -1830,6 +1833,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               eligibleBackupFailure = true;
               instanceFallback = await player
                   .tryPlaybackInstanceFallback(source, isCurrent: active);
+              if (missingBackupRendition) {
+                triedBackupForMissingPrimaryRendition |=
+                    route?.isInstanceFallback != true;
+                // A rejected backup does not establish that this upload lacks
+                // a usable rendition on every admitted route.
+                missingRenditionBackupUnavailable = instanceFallback == null;
+              }
             }
           } finally {
             if (_backendMetadataGeneration == generation) {
@@ -2365,7 +2375,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           // the remaining backups without committing a replacement.
           failedBackup = instanceFallback;
           if (instanceFallback != null &&
-              !canTryNextBackupForMissingRendition(instanceFallback, error) &&
+              !canTryBackupForMissingRendition(instanceFallback, error) &&
               (instanceFallback.playbackConnection?.activityRoute?.hasBackups !=
                       true ||
                   !_transientAudioOpenFailure(error))) {
@@ -2383,6 +2393,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             _selectedSourceIsMusic &&
             selectionRoute == null &&
             requestedWatchTrack == null &&
+            !missingRenditionBackupUnavailable &&
             (_playbackOffline && error is UnavailableLocalMusicSource ||
                 classifyMusicAlternateFailure(error) ==
                     MusicAlternateUploadStatus.exhausted);
@@ -2393,7 +2404,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             !_playbackOffline &&
             !failureFromDownload &&
             !source.downloadPlaybackOnly &&
-            instanceFallback == null &&
+            (instanceFallback == null ||
+                (triedBackupForMissingPrimaryRendition &&
+                    error is NoPlayableMusicRendition)) &&
             (!allowStreamRefresh ||
                 (player.intendsPlayback && !player.playbackInterrupted));
         if (canFindAlternate && !player.skipAlternateMusicUpload) {

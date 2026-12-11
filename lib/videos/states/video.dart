@@ -34,9 +34,11 @@ class WatchRecordingFailure {
   final Server? instance;
   final Server? backup;
   final DateTime? retryAt;
+  // A failed temporary choice can leave the saved Retry destination cooling.
+  final Server? retryInstance;
 
   const WatchRecordingFailure(this.cause, this.instance,
-      {this.backup, this.retryAt});
+      {this.backup, this.retryAt, this.retryInstance});
 }
 
 class VideoCubit extends Cubit<VideoState> {
@@ -94,6 +96,31 @@ class VideoCubit extends Cubit<VideoState> {
       _restrictedSource == null &&
       (failure.instance?.profileId ?? db.profileId) == db.profileId;
 
+  Duration? _remainingCooldown(DateTime? until) {
+    final delay = until?.difference(DateTime.now());
+    return delay != null && delay > Duration.zero ? delay : null;
+  }
+
+  Duration? recordingRetryDelay(
+      WatchRecordingFailure failure, Server? current) {
+    final previous = _remainingCooldown(failure.retryAt);
+    if (!canChoosePlaybackInstance(failure)) return previous;
+    final target =
+        ActivityInstanceRoute.primaryFor(db, InstanceActivity.video, current);
+    if (target == null) return previous;
+    final recordedOn = failure.retryInstance ?? failure.instance;
+    final currentDelay = _recordingCooldown(target);
+    if (previous == null ||
+        (recordedOn != null &&
+            recordedOn.url != target.url &&
+            !InstanceActivityPreferences.sameOrigin(recordedOn, target))) {
+      return currentDelay;
+    }
+    return currentDelay != null && currentDelay > previous
+        ? currentDelay
+        : previous;
+  }
+
   Future<List<Server>> playbackInstanceChoices(
       WatchRecordingFailure failure) async {
     if (!canChoosePlaybackInstance(failure)) return const [];
@@ -123,18 +150,43 @@ class VideoCubit extends Cubit<VideoState> {
   (String, String, String) _accountKey(Server account) =>
       (account.profileId, account.accountId, account.url);
 
+  Duration? _recordingCooldown(Server target) {
+    final remote = service.recordingRetryCooldown(target);
+    final local = _remainingCooldown(_backupRetryAfter[_accountKey(target)]);
+    return remote == null || (local != null && local > remote) ? local : remote;
+  }
+
   bool _recordingCoolingDown(Server target) =>
-      service.recordingRetryCooldown(target) != null ||
-      _backupRetryAfter[_accountKey(target)]?.isAfter(DateTime.now()) == true;
+      _recordingCooldown(target) != null;
 
   Future<void> _loadVideo(
       {Server? explicitBackup, ActivityInstanceRoute? explicitChoice}) async {
     if (isClosed) return;
-    final retryAt = state.recordingFailure?.retryAt;
-    if (explicitChoice == null &&
-        retryAt != null &&
-        retryAt.isAfter(DateTime.now())) {
-      return;
+    final failure = state.recordingFailure;
+    if (explicitChoice == null && failure != null) {
+      if (explicitBackup != null || !canChoosePlaybackInstance(failure)) {
+        if (_remainingCooldown(failure.retryAt) != null) return;
+      } else {
+        final database = db;
+        final profile = database.profileId;
+        Server? current;
+        try {
+          final preference = InstanceActivityPreferences.preference(
+              database, InstanceActivity.video);
+          if (preference.primaryChoice == null) {
+            current = await database.getCurrentlySelectedServer();
+          }
+        } catch (_) {
+          // If no selection is available, the normal load can report it.
+        }
+        if (isClosed ||
+            !identical(db, database) ||
+            database.profileId != profile ||
+            !identical(state.recordingFailure, failure) ||
+            recordingRetryDelay(failure, current) != null) {
+          return;
+        }
+      }
     }
     _retryTimer?.cancel();
     final generation = ++_loadGeneration;
@@ -519,6 +571,7 @@ class VideoCubit extends Cubit<VideoState> {
         _backupRetryAfter[_accountKey(alternative)] = cooldown;
       }
       var retryAt = alternative == null ? cooldown : null;
+      Server? retryInstance;
       if (explicitChoice != null) {
         // Retry returns to the saved Video route. Its cooldown can outlive a
         // separate failure from this temporary instance.
@@ -528,14 +581,17 @@ class VideoCubit extends Cubit<VideoState> {
               database, InstanceActivity.video, selected);
           final delay =
               target == null ? null : api.recordingRetryCooldown(target);
-          if (delay != null) retryAt = DateTime.now().add(delay);
+          if (delay != null) {
+            retryAt = DateTime.now().add(delay);
+            retryInstance = target;
+          }
         } catch (_) {
           // A missing saved route cannot replace the temporary choice's error.
         }
         if (!isCurrent()) return;
       }
       final failure = WatchRecordingFailure(err, instance,
-          backup: backup, retryAt: retryAt);
+          backup: backup, retryAt: retryAt, retryInstance: retryInstance);
       emit(state.copyWith(
           error: error,
           recordingFailure: failure,

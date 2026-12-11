@@ -2226,6 +2226,31 @@ class SembastSqfDb extends IDbClient {
     await super.upsertServer(server);
   }
 
+  @override
+  Future<Server> updateBackendPreferences(
+      Server expected, Server Function(Server) update) {
+    _checkServerOwner(expected);
+    return _writeProfile((owner, txn) async {
+      final record = owner.serversStore.record(expected.accountId);
+      final row = await record.get(txn);
+      if (row == null) throw StateError('Account no longer exists');
+      final saved = Server.fromJson(row);
+      if (saved.profileId != expected.profileId ||
+          saved.accountId != expected.accountId ||
+          saved.url != expected.url) {
+        throw StateError('Instance changed');
+      }
+      final updated = update(saved);
+      final preferences = {
+        ...row,
+        'backendSelector': updated.backendSelector?.toJson(),
+        'customHeaders': updated.customHeaders,
+      };
+      await record.put(txn, preferences);
+      return owner._withInstanceDecision(Server.fromJson(preferences), txn);
+    });
+  }
+
   // Legacy databases can contain incomplete rows. Resolving a playback scope
   // needs only the account identity, instance address and local permission.
   static Server? _mediaAccount(Map<String, Object?>? row) {
