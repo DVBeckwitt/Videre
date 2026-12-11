@@ -173,11 +173,16 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
     if (!_current) return;
     final player = context.read<PlayerCubit>().state;
     final inPlayer = player.hasVideo && !player.isMini;
+    final revision = _revision;
     VideoModalSheet.showVideoModalSheet(
       context,
       item,
       inPlayer: inPlayer,
       originatingAccount: widget.video.playbackConnection?.server,
+      isCurrent: () =>
+          _current &&
+          revision == _revision &&
+          !_pendingDismissals.contains(item.videoId),
       recommendationActions: (context) => _actions(item,
           inPlayer: inPlayer, closeMenu: () => Navigator.pop(context)),
     );
@@ -283,6 +288,8 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                     video: item,
                     autoFocus: false,
                     showCommunityLabels: true,
+                    playbackInstanceVideo: (_, video) =>
+                        _current ? video : null,
                     onSelect: (context, video) {
                       if (video.isUpcoming == true) return;
                       AutoRouter.of(context).push(TvVideoRoute(

@@ -82,6 +82,7 @@ import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/video_retry_notice.dart';
 import 'package:clipious/player/views/components/playlist_loading_notice.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -489,6 +490,43 @@ class MusicScreen extends StatefulWidget {
         !pending.failed &&
         identical(origin.musicSelectionFeedback.value, pending)) {
       origin.cancelPendingMusicSelection();
+    }
+  }
+
+  static Future<void> playSongOnTvInstance(
+      BuildContext context, Video song, Server choice,
+      {required bool Function() isCurrent}) async {
+    final source = ModalRoute.of(context);
+    final session = MusicLibrarySession(context.read<AppCubit>());
+    bool current() =>
+        context.mounted &&
+        source?.isActive != false &&
+        session.isCurrent &&
+        isCurrent();
+    if (!current()) return;
+    if (source is! _PlayingMusicSourceRoute) {
+      await _openTvPlayer(
+          context,
+          _MusicTvPlayer(
+            videos: [song],
+            resultSong: true,
+            resultSongIsCurrent: current,
+            playbackInstance: choice,
+          ));
+      return;
+    }
+
+    final player = context.read<PlayerCubit>();
+    final generation = player.playlistGeneration;
+    await player.playVideoOnInstance(song, choice,
+        expectedGeneration: player.playbackInstanceChoiceGeneration,
+        audio: true,
+        isCurrent: current);
+    if (current() &&
+        source.isCurrent &&
+        player.playlistGeneration != generation &&
+        player.state.currentlyPlaying?.videoId == song.videoId) {
+      source.navigator!.pop();
     }
   }
 
@@ -5245,6 +5283,7 @@ class _MusicTvPlayer extends StatelessWidget {
   final bool collectionDetail;
   final bool resultSong;
   final bool Function()? resultSongIsCurrent;
+  final Server? playbackInstance;
   final bool songRadio;
   final Future<bool?> Function(PlayerCubit)? startMix;
 
@@ -5268,6 +5307,7 @@ class _MusicTvPlayer extends StatelessWidget {
       this.collectionDetail = false,
       this.resultSong = false,
       this.resultSongIsCurrent,
+      this.playbackInstance,
       this.songRadio = false,
       this.startMix});
 
@@ -5276,7 +5316,24 @@ class _MusicTvPlayer extends StatelessWidget {
       MusicScreenPrivacySurface(child: _buildPlayer(context));
 
   Widget _buildPlayer(BuildContext context) {
-    Future<void> playResult(PlayerCubit player) {
+    Future<void> playResult(PlayerCubit player) async {
+      if (playbackInstance case final choice?) {
+        player.setEvent(const MediaEvent(state: MediaState.loading));
+        try {
+          await player.playVideoOnInstance(videos.single, choice,
+              expectedGeneration: player.playbackInstanceChoiceGeneration,
+              audio: true,
+              isCurrent: resultSongIsCurrent);
+        } catch (_) {
+          // The route owns this attempt and keeps its retry on the chosen account.
+        }
+        if (!player.isClosed &&
+            !player.state.isClosing &&
+            !player.state.hasVideo) {
+          player.setEvent(const MediaEvent(state: MediaState.error));
+        }
+        return;
+      }
       if (songRadio) {
         return player.playMusicSongRadio(videos.single,
             queueTitle: queueTitle!, isCurrent: resultSongIsCurrent);
@@ -5387,7 +5444,8 @@ class _MusicTvPlayer extends StatelessWidget {
                           ? _MusicPlaybackFailure(
                               reason: player.playbackFailureReason,
                               failure: player.recordingPlaybackFailure,
-                              showBackup: player.playbackFailureReason ==
+                              showBackup: playbackInstance == null &&
+                                  player.playbackFailureReason ==
                                       PlaybackFailureReason
                                           .temporaryStreamFailure &&
                                   PlayerCubit.supportsPlaybackBackup(
@@ -5550,6 +5608,7 @@ class _MusicPlaybackFailure extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
+    final player = context.watch<PlayerCubit?>();
     return Center(
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(playbackFailureText(locals, reason, failure: failure, music: true),
@@ -5560,6 +5619,13 @@ class _MusicPlaybackFailure extends StatelessWidget {
             onPressed: onRetry,
             icon: const Icon(Icons.refresh),
             label: Text(locals.retry)),
+        if (player != null && player.canChangePlaybackInstance)
+          TextButton.icon(
+              key: const ValueKey('player-instance-error-open'),
+              onPressed: () =>
+                  showPlayerInstancePicker(context, player: player),
+              icon: const Icon(Icons.language),
+              label: Text(locals.switchPlaybackInstance)),
         if (reason == PlaybackFailureReason.chooseMusicUpload)
           MusicAlternateUploadButton(player: context.read<PlayerCubit>()),
         if (failure case final details?) ...[
@@ -5704,11 +5770,23 @@ class _MusicTvAudio extends StatelessWidget {
                       : null,
                   icon: const Icon(Icons.skip_next)),
             ]),
-            TextButton.icon(
-                key: const ValueKey('music-tv-sound'),
-                onPressed: () => showMusicSoundSheet(context, player),
-                icon: const Icon(Icons.tune),
-                label: Text(locals.musicSound)),
+            Wrap(
+              alignment: WrapAlignment.center,
+              children: [
+                TextButton.icon(
+                    key: const ValueKey('music-tv-sound'),
+                    onPressed: () => showMusicSoundSheet(context, player),
+                    icon: const Icon(Icons.tune),
+                    label: Text(locals.musicSound)),
+                if (player.canChangePlaybackInstance)
+                  TextButton.icon(
+                      key: const ValueKey('player-instance-open'),
+                      onPressed: () =>
+                          showPlayerInstancePicker(context, player: player),
+                      icon: const Icon(Icons.language),
+                      label: Text(locals.switchPlaybackInstance)),
+              ],
+            ),
           ]),
         );
       },

@@ -248,7 +248,16 @@ class _Player extends Cubit<PlayerState>
   int get playlistGeneration => 1;
 
   @override
+  PlaylistReference? get playlistReference => source;
+
+  @override
   bool canAddMusicRequest(IdedVideo entry) => false;
+
+  @override
+  bool get canChangePlaybackInstance => false;
+
+  @override
+  bool canPlayVideoOnInstance(Video video) => false;
 
   @override
   bool canEnqueueMusicSongs(List<Video> selection,

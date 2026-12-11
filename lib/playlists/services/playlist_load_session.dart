@@ -156,10 +156,12 @@ class PlaylistLoadSession {
         (video.watchSource != null || video.canRoutePublicly)) {
       return video;
     }
-    // A listed playlist can include unlisted uploads. Its visibility alone
-    // does not authorize sending every recording ID to another instance.
+    // Public routing requires the recording's own visibility. A public
+    // playlist response can omit collection visibility or include unlisted
+    // recordings.
     if (kind == PlaylistSourceKind.public &&
-        listing.isListed == true &&
+        listing.isListed != false &&
+        listing.type != invidiousPlaylist &&
         video.canRoutePublicly) {
       return video;
     }

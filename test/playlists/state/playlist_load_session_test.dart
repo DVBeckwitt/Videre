@@ -184,24 +184,40 @@ void main() {
         [original.accountId, original.accountId]);
   });
 
-  test('a listed public playlist does not authorize unverified recordings',
-      () async {
-    final session = open();
-    await _until(() => pages.requests.length == 1);
-    pages.responses[0]
-        .complete(initial.copyWith(isListed: true, videoCount: 3, videos: [
-      const Video(videoId: 'ABCDEFGHIJK', isListed: true),
-      const Video(videoId: 'LMNOPQRSTUV', isListed: false),
-      const Video(videoId: 'WXYZABCDEFG'),
-    ]));
-    await _until(() => session.complete && !session.loading);
-    expect(session.videos.map((entry) => entry.canRoutePublicly),
-        [true, false, false]);
-    expect(
-        session.videos
-            .map((entry) => entry.watchSource?.resolve(db)?.accountId),
-        [null, original.accountId, original.accountId]);
-  });
+  for (final (listed, type, canRoutePublicly) in [
+    (true, youtubePlaylist, true),
+    (null, youtubePlaylist, true),
+    (false, youtubePlaylist, false),
+    (null, invidiousPlaylist, false),
+  ]) {
+    test('playlist member visibility with collection $type, isListed=$listed',
+        () async {
+      final session = open();
+      await _until(() => pages.requests.length == 1);
+      expect(pages.requests.single.private, isFalse);
+      pages.responses[0].complete(initial.copyWith(
+        isListed: listed,
+        type: type,
+        videoCount: 3,
+        videos: [
+          const Video(videoId: 'ABCDEFGHIJK', isListed: true),
+          const Video(videoId: 'LMNOPQRSTUV', isListed: false),
+          const Video(videoId: 'WXYZABCDEFG'),
+        ],
+      ));
+      await _until(() => session.complete && !session.loading);
+      expect(session.videos.map((entry) => entry.canRoutePublicly),
+          [canRoutePublicly, false, false]);
+      expect(
+          session.videos
+              .map((entry) => entry.watchSource?.resolve(db)?.accountId),
+          [
+            canRoutePublicly ? null : original.accountId,
+            original.accountId,
+            original.accountId,
+          ]);
+    });
+  }
 
   test('repeated pages stop with retryable error instead of an infinite queue',
       () async {

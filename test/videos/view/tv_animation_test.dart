@@ -191,6 +191,9 @@ class _Player extends Fake implements PlayerCubit {
 
   @override
   Stream<PlayerState> get stream => const Stream.empty();
+
+  @override
+  bool canPlayVideoOnInstance(Video video) => false;
 }
 
 void main() {

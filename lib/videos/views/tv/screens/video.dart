@@ -17,7 +17,10 @@ import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/views/components/video_metrics.dart';
 
 import '../../../../player/states/player.dart';
+import '../../../../player/views/components/player_instance_picker.dart';
 import '../../../../player/views/components/video_retry_notice.dart';
+import '../../../../player/views/tv/screens/tv_player_view.dart';
+import '../../../../utils.dart' show selectKeys;
 import '../../../models/video.dart';
 import '../../../models/watch_video_selection.dart';
 import '../../../states/tv_video.dart';
@@ -38,13 +41,13 @@ class TvVideoScreen extends StatelessWidget {
   const TvVideoScreen(
       {super.key, required this.videoId, this.startAt, this.selection});
 
-  playVideo(BuildContext context, Video video) {
+  void playVideo(BuildContext context, Video video) {
     final videos = context.read<VideoCubit>().playbackQueue(video);
     AutoRouter.of(context)
         .push(TvPlayerRoute(videos: videos, startAt: startAt));
   }
 
-  showChannel(BuildContext context, String channelId) {
+  void showChannel(BuildContext context, String channelId) {
     AutoRouter.of(context).push(TvChannelRoute(channelId: channelId));
   }
 
@@ -70,6 +73,7 @@ class TvVideoScreen extends StatelessWidget {
       child: Scaffold(body: Builder(builder: (context) {
         var tvState = context.watch<TvVideoCubit>().state;
         var videoState = context.watch<VideoCubit>().state;
+        final videoCubit = context.read<VideoCubit>();
         final showDislikes = context.select(
             (SettingsCubit cubit) => cubit.state.useReturnYoutubeDislike);
         var tvCubit = context.read<TvVideoCubit>();
@@ -241,6 +245,46 @@ class TvVideoScreen extends StatelessWidget {
                                             ),
                                           ],
                                         ),
+                                        if (videoState.video case final video?
+                                            when video.isUpcoming != true &&
+                                                player.canPlayVideoOnInstance(
+                                                    video))
+                                          Shortcuts(
+                                            shortcuts: {
+                                              for (final key in selectKeys)
+                                                SingleActivator(key,
+                                                        includeRepeats: false):
+                                                    const ActivateIntent(),
+                                            },
+                                            child: FilledButton.tonalIcon(
+                                              onPressed: () async {
+                                                final action =
+                                                    playbackInstanceAction(
+                                                  context,
+                                                  video,
+                                                  isCurrent: () =>
+                                                      !videoCubit.isClosed &&
+                                                      identical(
+                                                          videoCubit
+                                                              .state.video,
+                                                          video) &&
+                                                      !videoCubit
+                                                          .state.loadingVideo,
+                                                  onSelect: (choice) =>
+                                                      TvPlayerScreen
+                                                          .playOnInstance(
+                                                              context,
+                                                              video,
+                                                              choice),
+                                                );
+                                                await action?.call();
+                                              },
+                                              icon: const Icon(
+                                                  Icons.dns_outlined),
+                                              label: Text(
+                                                  locals.playOnAnotherInstance),
+                                            ),
+                                          ),
                                         Padding(
                                           padding: const EdgeInsets.only(
                                               bottom: 10.0),

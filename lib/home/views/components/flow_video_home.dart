@@ -1564,6 +1564,12 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     VideoModalSheet.showVideoModalSheet(
       context,
       display,
+      isCurrent: () =>
+          _current &&
+          tab == _selectedTab &&
+          generation == _tasteGeneration &&
+          context.findAncestorWidgetOfExactType<VideoListItem>()?.video ==
+              display,
       recommendationActions: (context) => VideoRecommendationActions(
         video: video,
         reason: reason,

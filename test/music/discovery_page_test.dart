@@ -270,6 +270,9 @@ class _Player extends Cubit<PlayerState>
   @override
   bool canAddMusicRequest(IdedVideo entry) => false;
 
+  @override
+  bool canPlayVideoOnInstance(Video video) => false;
+
   final plays =
       <({List<String> ids, int? startIndex, bool? audio, bool fromMusic})>[];
 

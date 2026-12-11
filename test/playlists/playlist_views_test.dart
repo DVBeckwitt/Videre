@@ -62,6 +62,14 @@ class _SkippedSongPlayer extends TestPlayerCubit {
   void markSecondOccurrenceSkipped() =>
       emit(PlayerState.init(_playlist.videos));
 
+  final instanceRequests = <String?>[];
+
+  @override
+  Future<List<Server>> playbackInstanceChoicesForVideo(Video video) async {
+    instanceRequests.add(video.queueEntryId);
+    return [];
+  }
+
   @override
   bool isSkippedMusicVersionTarget(String occurrenceId, String videoId,
           {PlaylistReference? playlist}) =>
@@ -109,7 +117,19 @@ class _SnapshotLoader extends Fake implements PlaylistLoadSession {
   @override
   final bool complete;
 
-  _SnapshotLoader({required this.complete});
+  @override
+  final bool hasWatchSource;
+
+  @override
+  final List<Video> videos;
+
+  _SnapshotLoader(
+      {required this.complete,
+      this.hasWatchSource = false,
+      this.videos = const []});
+
+  @override
+  Video watchEntry(Video video) => video;
 
   @override
   PlaylistReference get reference => _reference;
@@ -490,6 +510,53 @@ void main() {
     expect(selected, ['occurrence-1', 'occurrence-2']);
     expect(tester.takeException(), isNull);
   });
+
+  for (final tablet in [false, true]) {
+    testWidgets(
+        '${tablet ? 'tablet' : 'phone'} playlist chooser uses the selected public occurrence',
+        (tester) async {
+      final selected = <String?>[];
+      final restricted = WatchVideoSelection.bind(
+          _first.copyWith(isListed: true),
+          const Server(url: 'https://playlist-owner.test'));
+      final entries = [restricted, _second.copyWith(isListed: true)];
+      await pump(
+          tester,
+          tablet
+              ? TabletPlaylistInnerView(
+                  canDeleteVideos: false,
+                  openVideo: (_, video) => selected.add(video.queueEntryId),
+                  removeVideoFromPlaylist: (_, __) {})
+              : PlaylistInnerView(
+                  canDeleteVideos: false,
+                  openVideo: (_, video) => selected.add(video.queueEntryId),
+                  removeVideoFromPlaylist: (_, __) {}),
+          size: tablet ? const Size(1024, 500) : const Size(390, 650),
+          data: _playlist.copyWith(videos: entries),
+          loadSession: _SnapshotLoader(
+              complete: true, hasWatchSource: true, videos: entries));
+      final choose = find.text('Play on another instance…');
+      final second = find.text('Second occurrence');
+      if (!tablet) await tester.scrollUntilVisible(second, 100);
+      await tester.longPress(second);
+      await tester.pumpAndSettle();
+      expect(choose, findsOneWidget);
+      await tester.tap(choose);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsOneWidget);
+      expect(selected, isEmpty);
+      expect(player.instanceRequests, ['occurrence-2']);
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+
+      final first = find.text('First occurrence');
+      await tester.ensureVisible(first);
+      await tester.longPress(first);
+      await tester.pumpAndSettle();
+      expect(choose, findsNothing);
+      expect(tester.takeException(), isNull);
+    });
+  }
 
   testWidgets(
       'tablet reveals a filtered entry before playing its revealed copy',

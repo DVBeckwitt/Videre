@@ -18,6 +18,8 @@ import '../../../../music/views/components/music_selection_feedback.dart';
 import '../../../../music/views/screens/music.dart';
 import '../../../../playlists/models/playlist_reference.dart';
 import '../../../../playlists/services/playlist_load_session.dart';
+import '../../../../router.dart';
+import '../../../../settings/models/db/server.dart';
 
 @RoutePage()
 class TvPlayerScreen extends StatefulWidget {
@@ -31,6 +33,7 @@ class TvPlayerScreen extends StatefulWidget {
   final bool skipUnavailableOnStart;
   final bool? audio;
   final DownloadedVideo? _download;
+  final Server? _instance;
   final bool _fromMusic;
 
   const TvPlayerScreen(
@@ -45,11 +48,13 @@ class TvPlayerScreen extends StatefulWidget {
       this.audio,
       this.receiveRemote = false})
       : _download = null,
+        _instance = null,
         _fromMusic = false;
 
   const TvPlayerScreen.download(
       {super.key, required DownloadedVideo download, required bool fromMusic})
       : _download = download,
+        _instance = null,
         _fromMusic = fromMusic,
         videos = const [],
         resumeSession = false,
@@ -60,6 +65,28 @@ class TvPlayerScreen extends StatefulWidget {
         startIndex = 0,
         skipUnavailableOnStart = true,
         audio = null;
+
+  TvPlayerScreen._onInstance({required Video video, required Server choice})
+      : videos = [video],
+        _instance = choice,
+        _download = null,
+        _fromMusic = false,
+        resumeSession = false,
+        startAt = null,
+        receiveRemote = false,
+        playlistReference = null,
+        playlistLoader = null,
+        startIndex = 0,
+        skipUnavailableOnStart = false,
+        audio = false;
+
+  static Future<void> playOnInstance(
+          BuildContext context, Video video, Server choice) =>
+      Navigator.of(context).push<void>(MaterialPageRoute(
+        settings: const RouteSettings(name: TvPlayerRoute.name),
+        builder: (_) =>
+            TvPlayerScreen._onInstance(video: video, choice: choice),
+      ));
 
   @override
   State<TvPlayerScreen> createState() => _TvPlayerScreenState();
@@ -83,6 +110,7 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
           playlistLoader: widget.playlistLoader,
           startIndex: widget.startIndex,
           skipUnavailableOnStart: widget.skipUnavailableOnStart,
+          initialPlaybackInstance: widget._instance,
           playlistAudio: widget.audio),
       child: Theme(
         data: ThemeData(useMaterial3: true, colorScheme: darkColorScheme),
@@ -107,11 +135,15 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
                       });
                     }
                     if (!state.hasVideo) {
-                      if (widget._download != null) {
+                      if (widget._download != null ||
+                          widget._instance != null) {
                         return Center(
                           child: state.mediaEvent.state == MediaState.error
-                              ? Text(AppLocalizations.of(context)!
-                                  .couldntLoadVideo)
+                              ? Text(widget._instance != null
+                                  ? AppLocalizations.of(context)!
+                                      .playbackInstanceChangeFailed
+                                  : AppLocalizations.of(context)!
+                                      .couldntLoadVideo)
                               : const MotionLoadingIndicator(
                                   child: CircularProgressIndicator()),
                         );

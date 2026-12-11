@@ -99,11 +99,14 @@ void main() {
 
     final previous = find.text('Previous chapter');
     final next = find.text('Next chapter');
+    final display = find.byKey(const ValueKey('player-video-display-cycle'));
+    final modeLabel = find.descendant(of: display, matching: find.text('Fit'));
     bool focused(Finder button) =>
         Focus.of(tester.element(button)).hasPrimaryFocus;
 
     expect(previous, findsNothing);
     expect(next, findsNothing);
+    expect(display, findsNothing);
     await press(LogicalKeyboardKey.arrowRight);
     expect(player.state.position, const Duration(seconds: 7));
     await press(LogicalKeyboardKey.select);
@@ -117,6 +120,11 @@ void main() {
     expect(player.state.position, const Duration(seconds: 35));
     await press(LogicalKeyboardKey.select);
     expect(player.state.position, const Duration(seconds: 35));
+    expect(focused(next), isTrue);
+    expect(tester.getRect(display).right, lessThanOrEqualTo(720));
+    await press(LogicalKeyboardKey.arrowRight);
+    expect(focused(modeLabel), isTrue);
+    await press(LogicalKeyboardKey.arrowLeft);
     expect(focused(next), isTrue);
     await press(LogicalKeyboardKey.arrowLeft);
     expect(focused(previous), isTrue);

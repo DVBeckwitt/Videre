@@ -444,6 +444,7 @@
   "themePalette": "Color palette",
   "neutralPalette": "Neutral",
   "classicPurplePalette": "Classic purple",
+  "gruvboxPalette": "Gruvbox",
   "useDynamicTheme": "Dynamic colors",
   "@useDynamicTheme": {
     "description": ""
@@ -465,6 +466,7 @@
     "description": "Title for video player related options"
   },
   "videoDisplay": "Video display",
+  "cycleVideoDisplayMode": "Cycle video display mode",
   "videoDisplayFit": "Fit",
   "videoDisplayFitDescription": "Show the whole frame and keep its original proportions.",
   "videoDisplayCrop": "Crop",
@@ -3843,6 +3845,9 @@
   "musicHomeRemoveSection": "Remove from Home",
   "musicHomeNoPlaylistsToAdd": "No more saved playlists to add.",
   "reloadPlayback": "Reload playback",
+  "switchPlaybackInstance": "Switch instance",
+  "playOnAnotherInstance": "Play on another instance…",
+  "tvPlaybackInstanceHint": "Hold Select for playback options",
   "playbackChooseInstanceHelp": "Use a saved instance for this item only.",
   "playbackNoSavedInstances": "No saved instances are available for this item.",
   "playbackInstanceChangeFailed": "Could not use this instance. Reopen the picker and try again."

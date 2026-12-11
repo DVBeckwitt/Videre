@@ -388,18 +388,20 @@ KeyEventResult onTvSelect(
   return KeyEventResult.ignored;
 }
 
+Brightness resolveThemeBrightness(BuildContext context, ThemeMode mode) =>
+    switch (mode) {
+      ThemeMode.dark => Brightness.dark,
+      ThemeMode.light => Brightness.light,
+      ThemeMode.system => MediaQuery.platformBrightnessOf(context),
+    };
+
 ColorScheme getColorSchemeOutsideOfMaterial(BuildContext context,
-    {required ColorScheme dark, required ColorScheme light}) {
-  var colors = switch (context.read<SettingsCubit>().state.themeMode) {
-    (ThemeMode.dark) => dark,
-    (ThemeMode.light) => light,
-    (ThemeMode.system) =>
-      MediaQuery.platformBrightnessOf(context) == Brightness.light
-          ? light
-          : dark
-  };
-  return colors;
-}
+        {required ColorScheme dark, required ColorScheme light}) =>
+    resolveThemeBrightness(
+                context, context.read<SettingsCubit>().state.themeMode) ==
+            Brightness.dark
+        ? dark
+        : light;
 
 SystemUiOverlayStyle getUiOverlayStyle(BuildContext context,
     {required ColorScheme dark, required ColorScheme light}) {

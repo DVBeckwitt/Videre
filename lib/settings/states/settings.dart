@@ -546,7 +546,8 @@ class SettingsCubit extends Cubit<SettingsState> {
   }
 
   Future<void> setVideoDisplayMode(VideoDisplayMode mode) =>
-      _set(videoDisplayModeSettingName, mode.name);
+      _savePlaybackPreference(
+          SettingsValue(videoDisplayModeSettingName, mode.name));
 
   setForceTvUi(bool b) async => await _set(forceTvUiSettingName, b);
 
@@ -554,25 +555,26 @@ class SettingsCubit extends Cubit<SettingsState> {
       await _set(searchHistoryLimitSettingName, b);
 
   Future<void> setLastSpeed(double value, {bool music = false}) =>
-      _savePlaybackPreference(
-          music ? musicSpeedSettingName : videoSpeedSettingName, value);
+      _savePlaybackPreference(SettingsValue(
+          music ? musicSpeedSettingName : videoSpeedSettingName,
+          value.toString()));
 
   Future<void> setLastPitch(int semitones, {required bool music}) =>
-      _savePlaybackPreference(
+      _savePlaybackPreference(SettingsValue(
           music ? musicPitchSettingName : videoPitchSettingName,
-          clampPitchSemitones(semitones));
+          clampPitchSemitones(semitones).toString()));
 
   Future<void> setMusicSkipSilence(bool enabled) =>
       _saveSettingInOrder(musicSkipSilenceSettingName, enabled.toString);
 
-  Future<void> _savePlaybackPreference(String name, num value) {
+  Future<void> _savePlaybackPreference(SettingsValue setting) {
     if (isClosed) return Future.value();
+    final name = setting.name;
     final profile = db.profileId;
     final owner = db.forProfile(profile);
     final session = appCubit.state.sessionRevision;
-    final setting = SettingsValue(name, value.toString());
-    // A track switch or preload can read this preference in the same turn.
-    emit(state.copyWith(settings: {...state.settings, name: setting}));
+    // Apply playback adjustments immediately while persisting them in order.
+    _publishSettings([setting]);
     return _queueSettingWrite(name, () async {
       try {
         await owner.saveSetting(setting);

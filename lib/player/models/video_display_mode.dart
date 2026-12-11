@@ -15,6 +15,8 @@ enum VideoDisplayMode {
   final BoxFit boxFit;
   final double? aspectRatio;
 
+  VideoDisplayMode get next => values[(index + 1) % values.length];
+
   static VideoDisplayMode? fromStorage(String? value) {
     for (final mode in values) {
       if (mode.name == value) return mode;

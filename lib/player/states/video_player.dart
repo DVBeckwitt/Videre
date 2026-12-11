@@ -1990,7 +1990,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
         );
         final local = _downloadReuseFailed ||
                 connection?.requiresFreshMedia == true ||
-                connection?.isInstanceFallback == true
+                connection?.isInstanceFallback == true ||
+                connection?.activityRoute?.isPlaybackChoice == true
             ? null
             : await resolveDownloadPlaybackSource(
                 database: db,

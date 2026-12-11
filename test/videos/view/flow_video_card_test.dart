@@ -48,10 +48,40 @@ class _CardRouter extends AppRouter {
   }
 }
 
+class _InstanceMenuPlayer extends TestPlayerCubit {
+  _InstanceMenuPlayer(super.initialState, super.settings);
+
+  static const alternate = Server(url: 'https://alternate.example');
+  final selected = <(Video, Server, bool)>[];
+  bool offerInstances = false;
+  int choiceRevision = 0;
+
+  @override
+  int get playbackInstanceChoiceGeneration => choiceRevision;
+
+  @override
+  bool canPlayVideoOnInstance(Video video) =>
+      offerInstances && video.canRoutePublicly;
+
+  @override
+  Future<List<Server>> playbackInstanceChoicesForVideo(Video video) async =>
+      [alternate];
+
+  @override
+  Future<void> playVideoOnInstance(Video video, Server choice,
+      {required int expectedGeneration,
+      bool audio = false,
+      bool Function()? isCurrent}) async {
+    expect(expectedGeneration, choiceRevision);
+    expect(isCurrent?.call(), isTrue);
+    selected.add((video, choice, audio));
+  }
+}
+
 void main() {
   late TestAppCubit app;
   late TestSettingsCubit settings;
-  late TestPlayerCubit player;
+  late _InstanceMenuPlayer player;
 
   setUp(() async {
     db = await SembastSqfDb.createInMemory();
@@ -60,7 +90,7 @@ void main() {
         const Stream<void>.empty().listen((_) {});
     await app.initState();
     settings = TestSettingsCubit(SettingsState.init(), app);
-    player = TestPlayerCubit(PlayerState.init(null), settings);
+    player = _InstanceMenuPlayer(PlayerState.init(null), settings);
   });
 
   tearDown(() async {
@@ -186,6 +216,49 @@ void main() {
     await tester.longPress(find.text(video.title!));
     expect(menu, 2);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('a public card picks an instance for its own video',
+      (tester) async {
+    player.offerInstances = true;
+    await show(
+        tester, const VideoListItem(video: video, publicRecordingSource: true));
+
+    Future<void> openPicker() async {
+      await tester.longPress(find.text(video.title!));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('video-play-on-another-instance')));
+      await tester.pumpAndSettle();
+      expect(find.text('Choose instance'), findsOneWidget);
+    }
+
+    await openPicker();
+    expect(player.selected, isEmpty);
+    await tester.tap(find.text('https://alternate.example'));
+    await tester.pumpAndSettle();
+    expect(player.selected, [
+      (video.copyWith(isListed: true), _InstanceMenuPlayer.alternate, false)
+    ]);
+
+    await openPicker();
+    player.choiceRevision++;
+    await tester.tap(find.text('https://alternate.example'));
+    await tester.pumpAndSettle();
+    expect(player.selected, hasLength(1));
+  });
+
+  testWidgets('a source-bound card has no instance action', (tester) async {
+    player.offerInstances = true;
+    final bound = WatchVideoSelection.bind(video.copyWith(isListed: true),
+        const Server(url: 'https://protected.example'));
+    await show(
+        tester, VideoListItem(video: bound, publicRecordingSource: true));
+    await tester.longPress(find.text(video.title!));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('video-play-on-another-instance')),
+        findsNothing);
+    expect(player.selected, isEmpty);
   });
 
   testWidgets('a card tap marks an explicit watch when autoplay is enabled',

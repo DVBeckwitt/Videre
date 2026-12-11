@@ -1,7 +1,10 @@
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:clipious/settings/models/theme_palette.dart';
+import 'package:clipious/settings/states/settings.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../utils/motion.dart';
 import '../../../utils/views/components/artwork_image_builder.dart';
@@ -25,8 +28,16 @@ class MusicPlayerBackgroundView extends StatelessWidget {
     if (style == MusicPlayerBackground.solid) return const SizedBox.shrink();
     final surface = Theme.of(context).colorScheme.surface;
     final gradient = style == MusicPlayerBackground.gradient;
-    final imageBuilder = switch (style) {
-      MusicPlayerBackground.gradient => _gradientArtwork,
+    final gruvbox = context.select((SettingsCubit cubit) =>
+        cubit.state.themePalette == ThemePalette.gruvbox);
+    // Keep accent text legible over the strongest possible artwork colors.
+    const gruvboxArtworkStrength = 0.14;
+    final ArtworkImageBuilder? imageBuilder = switch (style) {
+      MusicPlayerBackground.gradient => (_, provider, __) => _ArtworkGradient(
+            key: ValueKey(provider),
+            provider: provider,
+            strength: gruvbox ? gruvboxArtworkStrength : 0.25,
+          ),
       MusicPlayerBackground.movingArtwork => _movingArtwork,
       _ => null,
     };
@@ -57,8 +68,10 @@ class MusicPlayerBackgroundView extends StatelessWidget {
                         end: Alignment.bottomCenter,
                         colors: [
                           surface,
-                          surface.withAlpha(0xbc),
-                          surface.withAlpha(0xcf),
+                          surface.withAlpha(gruvbox
+                              ? ((1 - gruvboxArtworkStrength) * 255).round()
+                              : 0xbc),
+                          surface.withAlpha(gruvbox ? 0xe5 : 0xcf),
                           surface,
                         ],
                         stops: const [0, 0.27, 0.76, 1],
@@ -72,13 +85,6 @@ class MusicPlayerBackgroundView extends StatelessWidget {
       ),
     );
   }
-
-  Widget _gradientArtwork(
-    BuildContext context,
-    ImageProvider<Object> provider,
-    Widget child,
-  ) =>
-      _ArtworkGradient(key: ValueKey(provider), provider: provider);
 
   Widget _movingArtwork(
     BuildContext context,
@@ -98,9 +104,14 @@ class MusicPlayerBackgroundView extends StatelessWidget {
 }
 
 class _ArtworkGradient extends StatefulWidget {
-  const _ArtworkGradient({super.key, required this.provider});
+  const _ArtworkGradient({
+    super.key,
+    required this.provider,
+    required this.strength,
+  });
 
   final ImageProvider<Object> provider;
+  final double strength;
 
   @override
   State<_ArtworkGradient> createState() => _ArtworkGradientState();
@@ -163,8 +174,8 @@ class _ArtworkGradientState extends State<_ArtworkGradient> {
           begin: Alignment.topCenter,
           end: Alignment.bottomCenter,
           colors: [
-            Color.lerp(surface, palette.$1, 0.25)!,
-            Color.lerp(surface, palette.$2, 0.18)!,
+            Color.lerp(surface, palette.$1, widget.strength)!,
+            Color.lerp(surface, palette.$2, widget.strength * 0.72)!,
             surface,
           ],
           stops: const [0, 0.6, 1],

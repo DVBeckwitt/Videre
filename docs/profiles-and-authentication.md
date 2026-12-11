@@ -42,6 +42,12 @@ first choice. Music backups apply to eligible public playback failures.
 Downloads choices apply to new eligible video and Music jobs. Existing jobs
 retain their saved source and completed files remain available.
 
+To play a public video or song on a different saved instance, open its item
+menu and choose **Play on another instance…**. On TV, focus an eligible video
+and hold Select to open the instance picker. During playback, **Switch
+instance** keeps your place in the recording. Your first choice and backup
+order still apply to subsequent items.
+
 Video and Music can use **Best saved instance** to choose one eligible backup
 from the active profile. An ordered list uses the accounts you choose.
 Primary choices, Music catalog requests, and downloads use the active person's

@@ -224,6 +224,9 @@ it from one list preserves its entry in the other and its resume position.
 
 For the original purple colors, choose **Settings → Appearance → Color palette
 → Classic purple**. The choice also applies to the Music player.
+For Gruvbox Light, choose **Gruvbox** in the same palette menu and set
+**Theme** to **Light**. Choose **Follow system** to switch between the light
+and dark palettes with the device.
 
 In the expanded Music player, tap a linked artist name to open that artist’s
 Music page while the song continues. Songs with only an artist name display it

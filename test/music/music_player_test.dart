@@ -875,6 +875,52 @@ void main() {
     expect(progress.color, ThemePalette.classicDark.onPrimaryContainer);
   });
 
+  testWidgets('Gruvbox Music players follow the effective app brightness',
+      (tester) async {
+    final dispatcher = tester.binding.platformDispatcher;
+    dispatcher.platformBrightnessTestValue = Brightness.light;
+    addTearDown(dispatcher.clearPlatformBrightnessTestValue);
+    await tester.runAsync(() => settings.setThemePalette(ThemePalette.gruvbox));
+
+    final play = find.byKey(const ValueKey('music-player-play'));
+    final progress = find.byKey(const ValueKey('music-mini-progress'));
+    const players = Column(children: [
+      Expanded(child: MusicPlayer()),
+      MusicMiniPlayer(),
+    ]);
+    await pump(tester, child: players);
+
+    void expectColors(ColorScheme colors) {
+      expect(Theme.of(tester.element(play)).colorScheme, colors);
+      final style = tester.widget<IconButton>(play).style!;
+      expect(style.backgroundColor!.resolve({}), colors.primaryContainer);
+      expect(style.foregroundColor!.resolve({}), colors.onPrimaryContainer);
+      expect(tester.widget<LinearProgressIndicator>(progress).color,
+          colors.onPrimaryContainer);
+    }
+
+    final light = ThemePalette.gruvbox.seededScheme(Brightness.light);
+    final dark = ThemePalette.gruvbox.seededScheme(Brightness.dark);
+    expectColors(light);
+
+    dispatcher.platformBrightnessTestValue = Brightness.dark;
+    await tester.pump();
+    expectColors(dark);
+
+    await tester.runAsync(() => settings.setThemeMode(ThemeMode.light));
+    await tester.pump();
+    expectColors(light);
+
+    dispatcher.platformBrightnessTestValue = Brightness.light;
+    await tester.runAsync(() async {
+      await settings.setThemeMode(ThemeMode.dark);
+      await settings.toggleBlackBackground(true);
+    });
+    await tester.pump();
+    expectColors(dark.copyWith(surface: Colors.black));
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('opening a song uses the same saved appearance as Now Playing',
       (tester) async {
     await tester.runAsync(() => MusicPlayerBackground.gradient.save(db));
@@ -4521,8 +4567,14 @@ void main() {
       final play = find.byKey(const ValueKey('music-player-play'));
       final playElement = tester.element(play);
 
-      for (final palette in ThemePalette.values) {
-        await tester.runAsync(() => settings.setThemePalette(palette));
+      for (final (palette, themeMode) in [
+        for (final palette in ThemePalette.values) (palette, ThemeMode.light),
+        (ThemePalette.gruvbox, ThemeMode.dark),
+      ]) {
+        await tester.runAsync(() async {
+          await settings.setThemePalette(palette);
+          await settings.setThemeMode(themeMode);
+        });
         await tester.pump();
         final gradient = tester
             .widgetList<DecoratedBox>(
@@ -4535,13 +4587,22 @@ void main() {
             .whereType<LinearGradient>()
             .single;
         final colors = Theme.of(tester.element(play)).colorScheme;
+        final light = colors.brightness == Brightness.light;
         for (final scrim in gradient.colors) {
-          final brightest = Color.alphaBlend(scrim, Colors.white);
-          expect(
-            (colors.onSurfaceVariant.computeLuminance() + 0.05) /
-                (brightest.computeLuminance() + 0.05),
-            greaterThanOrEqualTo(4.5),
-          );
+          final artwork = light ? Colors.black : Colors.white;
+          final background =
+              Color.alphaBlend(scrim, artwork).computeLuminance();
+          for (final foreground in [
+            colors.onSurfaceVariant,
+            if (palette == ThemePalette.gruvbox) colors.primary,
+          ]) {
+            final text = foreground.computeLuminance();
+            final contrast = light
+                ? (background + 0.05) / (text + 0.05)
+                : (text + 0.05) / (background + 0.05);
+            expect(contrast, greaterThanOrEqualTo(4.5),
+                reason: '$palette $themeMode $foreground');
+          }
         }
       }
 
@@ -5244,7 +5305,7 @@ void main() {
     expect(lyrics.hitTestable(), findsOneWidget);
     expect(find.byTooltip('Lyrics'), findsOneWidget);
     expect(find.byTooltip('Reload playback').hitTestable(), findsOneWidget);
-    expect(find.byTooltip('Choose instance').hitTestable(), findsOneWidget);
+    expect(find.byTooltip('Switch instance').hitTestable(), findsOneWidget);
     await tester.tap(lyrics);
     await tester.pumpAndSettle();
     expect(find.text('Enable LRCLIB lyrics?'), findsOneWidget);

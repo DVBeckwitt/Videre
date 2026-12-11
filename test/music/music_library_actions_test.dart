@@ -56,6 +56,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:just_audio_platform_interface/just_audio_platform_interface.dart';
 
 import '../test_player_cubit.dart';
@@ -185,6 +187,52 @@ class _Downloads implements DownloadManagerCubit {
 
 class _PlaybackPlayer extends TestPlayerCubit {
   _PlaybackPlayer(super.initialState, super.settings);
+
+  List<Server>? instanceChoices;
+  int instanceGeneration = 0;
+  Object? instanceSelectionFailure;
+  final browsedInstances = <(Video, Server, bool)>[];
+  final activeInstances = <(Server, String?)>[];
+
+  @override
+  int get playbackInstanceChoiceGeneration =>
+      super.playbackInstanceChoiceGeneration + instanceGeneration;
+
+  @override
+  bool get canChangePlaybackInstance =>
+      instanceChoices != null &&
+      state.currentlyPlaying?.canRoutePublicly == true;
+
+  @override
+  bool canPlayVideoOnInstance(Video video) =>
+      instanceChoices != null && video.canRoutePublicly;
+
+  @override
+  Future<List<Server>> playbackInstanceChoices() async =>
+      instanceChoices ?? const [];
+
+  @override
+  Future<List<Server>> playbackInstanceChoicesForVideo(Video video) =>
+      playbackInstanceChoices();
+
+  @override
+  Future<void> playVideoOnInstance(Video video, Server choice,
+      {required int expectedGeneration,
+      bool audio = false,
+      bool Function()? isCurrent}) async {
+    expect(isCurrent?.call(), isTrue);
+    browsedInstances.add((video, choice, audio));
+  }
+
+  @override
+  Future<void> selectPlaybackInstance(Server choice,
+      {required int expectedGeneration}) async {
+    activeInstances.add((choice, state.currentQueueId));
+    if (instanceSelectionFailure case final failure?) {
+      instanceGeneration++;
+      throw failure;
+    }
+  }
 
   final calls = <({
     List<Video> videos,
@@ -621,6 +669,124 @@ void main() {
     await tester.longPress(find.byKey(const ValueKey('song-long-press-row')));
     await tester.pumpAndSettle();
   }
+
+  testWidgets('both catalog song menus choose an instance for the clicked row',
+      (tester) async {
+    const alternate = Server(url: 'https://music-alternate.example');
+    const track = MusicTrack(
+        videoId: 'firstsong01',
+        title: 'First song',
+        artists: ['Artist'],
+        isListed: true);
+    final song = track.toVideo();
+    final mounted = song.copyWith(queueEntryId: 'existing-occurrence');
+    final row = ValueNotifier(song);
+    addTearDown(row.dispose);
+    final current = await showSongActions(tester,
+        initial: PlayerState.init(null).copyWith(
+            currentlyPlaying: mounted,
+            videos: [mounted],
+            isAudio: true,
+            isHidden: false),
+        body: (_) => ValueListenableBuilder(
+            valueListenable: row, builder: (_, latest, __) => songRow(latest)));
+    current.instanceChoices = [alternate];
+
+    Future<void> selectInstance() async {
+      final action = find.text('Play on another instance…');
+      expect(action, findsOneWidget);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+      await tester.tap(find.text(alternate.url));
+      await tester.pumpAndSettle();
+    }
+
+    await openSongMenu(tester);
+    await selectInstance();
+    await tester.tap(find.byTooltip('Music actions'));
+    await tester.pumpAndSettle();
+    row.value = track.toVideo();
+    await tester.pump();
+    await selectInstance();
+    expect(current.browsedInstances, [
+      (song, alternate, true),
+      (song, alternate, true),
+    ]);
+    expect(current.activeInstances, isEmpty);
+  });
+
+  testWidgets('a TV song opens its player on the chosen instance',
+      (tester) async {
+    app_globals.isTv = true;
+    app_globals.darkColorScheme = ColorScheme.fromSeed(
+        seedColor: Colors.blue, brightness: Brightness.dark);
+    const selected =
+        Server(id: 'tv-current', url: 'https://music-home.example');
+    const alternate =
+        Server(id: 'tv-alternate', url: 'https://music-alternate.example');
+    await tester.runAsync(() async {
+      await db.useServer(selected);
+      await db.upsertServer(alternate);
+      await db.saveSetting(
+          SettingsValue(musicRememberQueueAfterRestartSettingName, 'false'));
+    });
+    const session = MethodChannel('com.ryanheise.audio_session');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(session, (_) async => null);
+    addTearDown(() => messenger.setMockMethodCallHandler(session, null));
+    final previousDecoder = JustAudioPlatform.instance;
+    final decoder = _PreviewPlatform()..release.complete();
+    JustAudioPlatform.instance = decoder;
+    addTearDown(() => JustAudioPlatform.instance = previousDecoder);
+    final song = first.copyWith(isListed: true);
+    final requests = <String>[];
+    final client = MockClient((request) async {
+      const headers = {'content-type': 'application/json'};
+      if (request.url.path != '/api/v1/videos/${song.videoId}') {
+        return http.Response('[]', 200, request: request, headers: headers);
+      }
+      final origin = request.url.origin;
+      requests.add(origin);
+      final metadata =
+          song.copyWith(lengthSeconds: 15, hlsUrl: '$origin/index.m3u8');
+      return http.Response(jsonEncode(metadata.toJson()), 200,
+          request: request, headers: headers);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    final origin = await showSongActions(tester, body: (_) => songRow(song));
+    origin.instanceChoices = [alternate];
+
+    await openSongMenu(tester);
+    await tester.tap(find.text('Play on another instance…'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      await tester.tap(find.text(alternate.url));
+      await tester.pump();
+      for (var frame = 0;
+          frame < 30 && find.byType(MusicPlayer).evaluate().isEmpty;
+          frame++) {
+        await Future<void>.delayed(const Duration(milliseconds: 10));
+        await tester.pump(const Duration(milliseconds: 100));
+      }
+
+      final surface = find.byType(MusicPlayer);
+      expect(surface, findsOneWidget);
+      final surfaceContext = tester.element(surface);
+      final navigator = Navigator.of(surfaceContext);
+      final mounted = surfaceContext.read<PlayerCubit>();
+      expect(mounted, isNot(same(origin)));
+      expect(mounted.state.currentlyPlaying?.videoId, song.videoId);
+      expect(requests, [alternate.url]);
+      expect(origin.browsedInstances, isEmpty);
+      navigator.pop();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.pumpWidget(const SizedBox.shrink());
+      await tester.pump();
+      await PlaybackSessionPersistence.pendingWrites
+          .timeout(const Duration(seconds: 2));
+    });
+  });
 
   testWidgets('a remote catalog song has no ringtone action', (tester) async {
     await showSongActions(tester);
@@ -1241,6 +1407,42 @@ void main() {
     expect(shared.single.arguments, {
       'text': 'https://www.youtube.com/watch?v=${song.videoId}&t=37',
     });
+  });
+
+  testWidgets('Now Playing switches the active occurrence', (tester) async {
+    const alternate = Server(url: 'https://music-alternate.example');
+    final initial = mountedRadioPlaylist();
+    final song = initial.currentlyPlaying!.copyWith(isListed: true);
+    final current = await showSongActions(tester,
+        initial: initial.copyWith(currentlyPlaying: song),
+        body: (_) => Builder(
+            builder: (context) => TextButton(
+                onPressed: () => MusicLibraryActions.showPlayingSongMenu(
+                    context, song,
+                    television: false),
+                child: const Text('Now Playing actions'))));
+    current.instanceChoices = [alternate];
+    await tester.tap(find.text('Now Playing actions'));
+    await tester.pumpAndSettle();
+    expect(find.text('Play on another instance…'), findsNothing);
+    await tester.tap(find.text('Switch instance'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(alternate.url));
+    await tester.pumpAndSettle();
+    expect(current.activeInstances, [(alternate, playbackQueueId(song))]);
+    expect(current.browsedInstances, isEmpty);
+
+    current.instanceSelectionFailure = StateError('fixture failure');
+    await tester.tap(find.text('Now Playing actions'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Switch instance'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(alternate.url));
+    await tester.pumpAndSettle();
+    expect(
+        find.text(
+            'Could not use this instance. Reopen the picker and try again.'),
+        findsOneWidget);
   });
 
   for (final playing in [true, false]) {

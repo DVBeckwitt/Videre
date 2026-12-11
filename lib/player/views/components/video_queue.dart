@@ -13,6 +13,7 @@ import 'package:clipious/videos/views/components/compact_video.dart';
 import '../../../globals.dart';
 import 'minimize_on_swipe_down.dart';
 import 'playlist_loading_notice.dart';
+import 'player_instance_picker.dart';
 import 'player_modal_back_handler.dart';
 
 class VideoQueue extends StatefulWidget {
@@ -127,6 +128,20 @@ class _VideoQueueState extends State<VideoQueue> {
       offlineVideo: offline,
       highlighted: isPlaying,
       trailing: [
+        if (isPlaying && video is Video)
+          BlocSelector<PlayerCubit, PlayerState, bool>(
+            selector: (_) => controller.canChangePlaybackInstance,
+            builder: (context, eligible) => eligible
+                ? IconButton(
+                    tooltip:
+                        AppLocalizations.of(context)!.switchPlaybackInstance,
+                    icon: const Icon(Icons.language),
+                    onPressed: () => showPlayerInstancePicker(context,
+                        player: controller,
+                        isCurrent: () => controller.state.currentQueueId == id),
+                  )
+                : const SizedBox.shrink(),
+          ),
         if (offline?.audioOnly ?? false)
           Icon(Icons.audiotrack,
               color: Theme.of(context).colorScheme.secondary),

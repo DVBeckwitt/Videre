@@ -313,6 +313,8 @@ class _HistoryVideoState extends State<_HistoryVideo> {
             musicArtwork: widget.source == HistorySource.music,
             autoFocus: false,
             onSelect: widget.onOpen,
+            playbackInstanceVideo: (_, video) =>
+                historyPlaybackInstanceVideo(widget.source, video),
             onFocusChange: (focused) {
               if (focused) {
                 Scrollable.ensureVisible(context,

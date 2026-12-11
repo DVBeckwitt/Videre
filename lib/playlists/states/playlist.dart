@@ -102,6 +102,28 @@ class PlaylistCubit extends Cubit<PlaylistState> {
     return loader.watchEntry(video);
   }
 
+  Video? playbackInstanceEntry(Video video) {
+    if (!canPlayEntries ||
+        !loader.hasWatchSource ||
+        video.filtered ||
+        video.filterHide ||
+        video.isUpcoming == true) {
+      return null;
+    }
+    final liveEntry = loader.videos
+        .where((entry) =>
+            entry.videoId == video.videoId &&
+            entry.queueEntryId == video.queueEntryId)
+        .firstOrNull;
+    if (liveEntry == null ||
+        liveEntry.filtered ||
+        liveEntry.filterHide ||
+        liveEntry.isUpcoming == true) {
+      return null;
+    }
+    return loader.watchEntry(liveEntry);
+  }
+
   void onReady() => loader.retain();
 
   void _syncLoader() {

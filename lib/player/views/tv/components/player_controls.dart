@@ -4,6 +4,7 @@ import 'package:clipious/player/states/tv_player_controls.dart';
 import 'package:clipious/player/views/components/remote_control.dart';
 import 'package:clipious/player/views/components/seek_preview.dart';
 import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
+import 'package:clipious/player/views/components/video_display_mode_controls.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
@@ -92,6 +93,19 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
               playerState.showSettings || playerState.showQueue
                   ? 0.0
                   : playerState.controlsOpacity;
+          final backendIndicator = requestedBackend == null
+              ? null
+              : ExcludeSemantics(
+                  excluding: backendIndicatorOpacity == 0,
+                  child: AnimatedOpacity(
+                    opacity: backendIndicatorOpacity,
+                    duration: AppMotion.fadeDuration(context),
+                    child: BackendRequestIndicator(
+                      playback: requestedBackend,
+                      overlay: true,
+                    ),
+                  ),
+                );
 
           return BlocListener<PlayerCubit, PlayerState>(
             listenWhen: (previous, current) =>
@@ -235,6 +249,9 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [
+                            if (playerState.displayControls &&
+                                backendIndicator != null)
+                              backendIndicator,
                             playerState.displayControls
                                 ? Padding(
                                     padding: const EdgeInsets.symmetric(
@@ -581,7 +598,8 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                             showPlayerInstancePicker(context,
                                                 player: player),
                                         icon: const Icon(Icons.language),
-                                        label: Text(locals.chooseInstance),
+                                        label:
+                                            Text(locals.switchPlaybackInstance),
                                       ),
                                     ),
                                   if (recordingFailure != null) ...[
@@ -633,24 +651,12 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                         ),
                       ),
                     ),
-                  if (requestedBackend != null)
+                  if (!playerState.displayControls && backendIndicator != null)
                     Positioned(
                       left: 0,
                       right: 0,
-                      bottom: playerState.displayControls ? 144 : 48,
-                      child: ExcludeSemantics(
-                        excluding: backendIndicatorOpacity == 0,
-                        child: AnimatedOpacity(
-                          opacity: backendIndicatorOpacity,
-                          duration: AppMotion.fadeDuration(context),
-                          child: TvOverscan(
-                            child: BackendRequestIndicator(
-                              playback: requestedBackend,
-                              overlay: true,
-                            ),
-                          ),
-                        ),
-                      ),
+                      bottom: 48,
+                      child: TvOverscan(child: backendIndicator),
                     ),
                 ],
               ),
@@ -675,6 +681,10 @@ class _TvTransportControls extends StatelessWidget {
     });
     final hasOfflineChapters =
         context.select((PlayerCubit player) => player.canOpenOfflineChapters);
+    final canCycleVideoDisplay = context.select(
+        (PlayerCubit cubit) => cubit.state.hasVideo && !cubit.state.isAudio);
+    final hasChapterActions =
+        targets.previous || targets.next || hasOfflineChapters;
     final locals = AppLocalizations.of(context)!;
     final player = context.read<PlayerCubit>();
     final controls = context.read<TvPlayerControlsCubit>();
@@ -709,7 +719,7 @@ class _TvTransportControls extends StatelessWidget {
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (targets.previous || targets.next || hasOfflineChapters)
+          if (hasChapterActions || canCycleVideoDisplay)
             Padding(
               padding: const EdgeInsets.only(bottom: 4),
               child: Wrap(
@@ -722,14 +732,23 @@ class _TvTransportControls extends StatelessWidget {
                         () => WatchChapterList.showOffline(context, tv: true),
                       ),
                     ),
-                  chapterButton(
-                    locals.previousChapter,
-                    targets.previous ? () => skipChapter(false) : null,
-                  ),
-                  chapterButton(
-                    locals.nextChapter,
-                    targets.next ? () => skipChapter(true) : null,
-                  ),
+                  if (hasChapterActions) ...[
+                    chapterButton(
+                      locals.previousChapter,
+                      targets.previous ? () => skipChapter(false) : null,
+                    ),
+                    chapterButton(
+                      locals.nextChapter,
+                      targets.next ? () => skipChapter(true) : null,
+                    ),
+                  ],
+                  if (canCycleVideoDisplay)
+                    VideoDisplayModeCycleButton(
+                      key: const ValueKey('player-video-display-cycle'),
+                      settings: player.settings,
+                      tv: true,
+                      onInteract: controls.showUi,
+                    ),
                 ],
               ),
             ),

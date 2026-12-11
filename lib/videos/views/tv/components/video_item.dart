@@ -1,8 +1,13 @@
+import 'dart:async';
 import 'dart:math';
 
 import 'package:clipious/utils/motion.dart';
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/music/views/screens/music.dart';
+import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
+import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -57,7 +62,7 @@ class TvVideoGridDelegate extends SliverGridDelegate {
       _metadataHeight != oldDelegate._metadataHeight;
 }
 
-class TvVideoItem extends StatelessWidget {
+class TvVideoItem extends StatefulWidget {
   static const _endPadding = 8.0;
 
   final Video video;
@@ -67,6 +72,8 @@ class TvVideoItem extends StatelessWidget {
   final bool musicArtwork;
   final void Function(bool focus)? onFocusChange;
   final Function(BuildContext context, Video video)? onSelect;
+  final Video? Function(BuildContext context, Video video)?
+      playbackInstanceVideo;
 
   const TvVideoItem(
       {super.key,
@@ -76,34 +83,130 @@ class TvVideoItem extends StatelessWidget {
       this.publicRecordingSource = false,
       this.musicArtwork = false,
       this.onSelect,
+      this.playbackInstanceVideo,
       this.onFocusChange});
 
-  KeyEventResult openVideo(
-      BuildContext context, Video e, FocusNode node, KeyEvent event) {
-    if (event is KeyUpEvent &&
-        isOk(event.logicalKey, physicalKeyboardKey: event.physicalKey)) {
-      if (e.filtered) {
-        var cubit = context.read<VideoInListCubit>();
-        cubit.showVideoDetails();
-        return KeyEventResult.handled;
+  @override
+  State<TvVideoItem> createState() => _TvVideoItemState();
+}
+
+class _TvVideoItemState extends State<TvVideoItem> {
+  ({PhysicalKeyboardKey key, bool held})? _selectPress;
+  bool _choosingInstance = false;
+
+  Video _watchRecording(Video video) => widget.publicRecordingSource
+      ? WatchVideoSelection.fromPublicListing(video)
+      : video;
+
+  Video? _instanceVideo(BuildContext context, Video video) {
+    if (video.filtered || video.filterHide || video.isUpcoming == true) {
+      return null;
+    }
+    final resolve = widget.playbackInstanceVideo;
+    final entry = resolve != null
+        ? resolve(context, video)
+        : widget.onSelect == null
+            ? _watchRecording(video)
+            : null;
+    return entry?.canRoutePublicly == true ? entry : null;
+  }
+
+  bool _canChooseInstance(BuildContext context, Video video) {
+    final entry = _instanceVideo(context, video);
+    return entry != null &&
+        context.read<PlayerCubit?>()?.canPlayVideoOnInstance(entry) == true;
+  }
+
+  (String, String, String)? _playbackAccount(Video video) {
+    final account = (video.playbackConnection ?? video.backendPlayback)?.server;
+    return account == null
+        ? null
+        : (account.profileId, account.accountId, account.url);
+  }
+
+  Future<void> _chooseInstance(BuildContext context, Video row) async {
+    if (_choosingInstance) return;
+    final entry = _instanceVideo(context, row);
+    if (entry == null) return;
+    final openedVideo = widget.video;
+    final playbackAccount = _playbackAccount(entry);
+
+    Video? liveEntry() {
+      if (!context.mounted) return null;
+      final current = context.read<VideoInListCubit>().state.video;
+      if (current == null) return null;
+      final displayed =
+          identical(widget.video, openedVideo) ? current : widget.video;
+      final live = _instanceVideo(context, displayed);
+      if (live == null ||
+          live.videoId != entry.videoId ||
+          live.queueEntryId != entry.queueEntryId ||
+          (live.musicMetadata == null) != (entry.musicMetadata == null) ||
+          _playbackAccount(live) != playbackAccount ||
+          context.read<PlayerCubit?>()?.canPlayVideoOnInstance(live) != true) {
+        return null;
       }
-      if (onSelect != null) {
-        onSelect!(context, e);
-      } else {
-        if (!(video.isUpcoming ?? false)) {
-          AutoRouter.of(context).push(TvVideoRoute(
-              videoId: e.videoId,
-              selection: WatchVideoSelection.fromVideo(
-                  publicRecordingSource
-                      ? WatchVideoSelection.fromPublicListing(e)
-                      : e,
-                  originatingAccount:
-                      context.read<AppCubit?>()?.state.server)));
-        }
+      return live;
+    }
+
+    final action = playbackInstanceAction(context, entry,
+        isCurrent: () => liveEntry() != null,
+        onSelect: (choice) async {
+          final live = liveEntry();
+          if (live == null) return;
+          if (live.musicMetadata == null) {
+            await TvPlayerScreen.playOnInstance(context, live, choice);
+          } else {
+            await MusicScreen.playSongOnTvInstance(context, live, choice,
+                isCurrent: () => liveEntry() != null);
+          }
+        });
+    if (action == null) return;
+    _choosingInstance = true;
+    try {
+      await action();
+    } finally {
+      _choosingInstance = false;
+    }
+  }
+
+  KeyEventResult _handleKey(BuildContext context, Video video, KeyEvent event) {
+    final menu = event.logicalKey == LogicalKeyboardKey.contextMenu;
+    final select =
+        isOk(event.logicalKey, physicalKeyboardKey: event.physicalKey);
+    if (event is KeyDownEvent && select && !event.synthesized) {
+      _selectPress = (key: event.physicalKey, held: false);
+      return KeyEventResult.handled;
+    }
+    final press = _selectPress;
+    final matchingPress = select && press?.key == event.physicalKey;
+    if (event is KeyRepeatEvent && matchingPress && !event.synthesized) {
+      if (_canChooseInstance(context, video)) {
+        _selectPress = (key: event.physicalKey, held: true);
       }
       return KeyEventResult.handled;
     }
-    return KeyEventResult.ignored;
+    if (event is! KeyUpEvent) return KeyEventResult.ignored;
+    if (menu && _canChooseInstance(context, video)) {
+      unawaited(_chooseInstance(context, video));
+      return KeyEventResult.handled;
+    }
+    if (!matchingPress) return KeyEventResult.ignored;
+    _selectPress = null;
+    if (event.synthesized) return KeyEventResult.handled;
+    if (press!.held) {
+      unawaited(_chooseInstance(context, video));
+    } else if (video.filtered) {
+      context.read<VideoInListCubit>().showVideoDetails();
+    } else if (widget.onSelect case final onSelect?) {
+      onSelect(context, video);
+    } else if (widget.video.isUpcoming != true) {
+      AutoRouter.of(context).push(TvVideoRoute(
+          videoId: video.videoId,
+          selection: WatchVideoSelection.fromVideo(_watchRecording(video),
+              originatingAccount: context.read<AppCubit?>()?.state.server)));
+    }
+    return KeyEventResult.handled;
   }
 
   Widget _durationBadge(int? seconds, TextTheme textTheme) {
@@ -123,6 +226,7 @@ class TvVideoItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final video = widget.video;
     ColorScheme colors = Theme.of(context).colorScheme;
     TextTheme textTheme = Theme.of(context).textTheme;
     var locals = AppLocalizations.of(context)!;
@@ -133,9 +237,39 @@ class TvVideoItem extends StatelessWidget {
         ? DateTime.fromMillisecondsSinceEpoch(premiereTimestamp * 1000)
             .difference(DateTime.now())
         : Duration.zero;
-    Widget thumbnail(Widget child) => showCommunityLabels
-        ? labelVideoThumbnail(video, child, focusable: false)
-        : child;
+    Widget labeledThumbnail(Widget child, {required bool showInstanceHint}) {
+      final image = widget.showCommunityLabels
+          ? labelVideoThumbnail(video, child, focusable: false)
+          : child;
+      return Stack(children: [
+        image,
+        if (showInstanceHint)
+          PositionedDirectional(
+            start: 8,
+            end: 8,
+            bottom: 28,
+            child: Align(
+              alignment: AlignmentDirectional.bottomStart,
+              child: DecoratedBox(
+                decoration: BoxDecoration(
+                  color: colors.surface,
+                  borderRadius: BorderRadius.circular(5),
+                ),
+                child: Padding(
+                  padding: const EdgeInsets.all(4),
+                  child: Text(
+                    locals.tvPlaybackInstanceHint,
+                    style:
+                        textTheme.bodySmall?.copyWith(color: colors.onSurface),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
+              ),
+            ),
+          ),
+      ]);
+    }
 
     return BlocProvider(
       create: (context) =>
@@ -144,16 +278,27 @@ class TvVideoItem extends StatelessWidget {
         builder: (context, state) => DefaultTextStyle(
           style: textTheme.bodyLarge!,
           child: Padding(
-            padding: const EdgeInsets.only(right: _endPadding),
+            padding: const EdgeInsets.only(right: TvVideoItem._endPadding),
             child: Focus(
-                onFocusChange: onFocusChange,
-                onKeyEvent: (node, event) =>
-                    openVideo(context, state.video!, node, event),
-                autofocus: autoFocus,
+                onFocusChange: (focused) {
+                  if (!focused) _selectPress = null;
+                  widget.onFocusChange?.call(focused);
+                },
+                onKeyEvent: (_, event) =>
+                    _handleKey(context, state.video!, event),
+                autofocus: widget.autoFocus,
                 child: Builder(builder: (ctx) {
                   final FocusNode focusNode = Focus.of(ctx);
                   final bool hasFocus = focusNode.hasFocus;
+                  final canChooseInstance =
+                      _canChooseInstance(context, state.video!);
+                  Widget thumbnail(Widget child) => labeledThumbnail(child,
+                      showInstanceHint: hasFocus && canChooseInstance);
                   return GestureDetector(
+                    onLongPress: canChooseInstance
+                        ? () =>
+                            unawaited(_chooseInstance(context, state.video!))
+                        : null,
                     child: AnimatedScale(
                       curve: Curves.easeInOutQuad,
                       duration:
@@ -213,7 +358,7 @@ class TvVideoItem extends StatelessWidget {
                                         // Give the text its actual line height,
                                         // including fallback font metrics.
                                         child: thumbnail(VideoThumbnailView(
-                                            musicArtwork: musicArtwork,
+                                            musicArtwork: widget.musicArtwork,
                                             musicThumbnails:
                                                 video.musicMetadata?.thumbnails,
                                             videoId: video.videoId,

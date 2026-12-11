@@ -236,6 +236,10 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                                                                 _play(context,
                                                                     video:
                                                                         selected),
+                                                            playbackInstanceVideo:
+                                                                (_, video) => cubit
+                                                                    .playbackInstanceEntry(
+                                                                        video),
                                                           ),
                                                         ),
                                                         TextButton.icon(

@@ -134,6 +134,30 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   final calls = <({List<Video> videos, bool? audio, Duration? startAt})>[];
   bool failPlayback = false;
   final offline = <({String id, bool music})>[];
+  final instanceRequests = <String>[];
+  final instancePlays = <({String id, Server choice, bool audio})>[];
+  List<Server> instanceChoices = const [];
+
+  @override
+  bool canPlayVideoOnInstance(Video video) => video.canRoutePublicly;
+
+  @override
+  int get playbackInstanceChoiceGeneration => 0;
+
+  @override
+  Future<List<Server>> playbackInstanceChoicesForVideo(Video video) async {
+    instanceRequests.add(video.videoId);
+    return instanceChoices;
+  }
+
+  @override
+  Future<void> playVideoOnInstance(Video video, Server choice,
+      {required int expectedGeneration,
+      bool audio = false,
+      bool Function()? isCurrent}) async {
+    if (isCurrent?.call() == false) return;
+    instancePlays.add((id: video.videoId, choice: choice, audio: audio));
+  }
 
   @override
   Future<void> playOfflineVideos(List<DownloadedVideo> videos,
@@ -186,9 +210,11 @@ class _Navigator extends Navigator {
 class _NavigatorState extends NavigatorState {
   final pushed = <Route<dynamic>>[];
   bool failPlayback = false;
+  bool showDialogs = false;
 
   @override
   Future<T?> push<T extends Object?>(Route<T> route) {
+    if (showDialogs && route is DialogRoute<T>) return super.push(route);
     if (failPlayback) {
       return Future<T?>.error(StateError('Playback unavailable'));
     }
@@ -362,6 +388,155 @@ void main() {
       ),
     ));
     await settle(tester);
+  }
+
+  testWidgets('phone History offers an instance only for a stored public video',
+      (tester) async {
+    const server = Server(
+        url: 'https://instance.example', authToken: 'test-token', inUse: true);
+    const public = Video(videoId: 'public00001', isListed: true);
+    final rows = [
+      (public, false),
+      (const Video(videoId: 'unknown0001'), false),
+      (
+        WatchVideoSelection.bind(
+            const Video(videoId: 'bound000001', isListed: true), server),
+        false,
+      ),
+      (const Video(videoId: 'offline0001', isListed: true), true),
+    ];
+    await tester.runAsync(() async {
+      await db.upsertServer(server);
+      for (final (video, downloaded) in rows) {
+        final cached = HistoryVideoCache(video.videoId, video.videoId, null, '',
+            playedFromDownload: downloaded, downloadAccountId: server.accountId)
+          ..rememberPlaybackSource(video, profileId: db.profileId);
+        await db.recordPlaybackHistory(PlaybackHistoryOrigin.video, cached);
+      }
+    });
+    final player = _Player();
+    addTearDown(player.close);
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<AppCubit>.value(value: app),
+        BlocProvider<PlayerCubit>.value(value: player),
+      ],
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(body: HistoryView()),
+      ),
+    ));
+    await settle(tester);
+
+    final instanceAction = find.byTooltip('Play on another instance…');
+    for (final (video, _) in rows) {
+      final row = find.byKey(ValueKey(video.videoId));
+      expect(row, findsOneWidget);
+      expect(find.descendant(of: row, matching: instanceAction),
+          video == public ? findsOneWidget : findsNothing);
+    }
+    await tester.tap(instanceAction);
+    await settle(tester);
+    expect(player.instanceRequests, [public.videoId]);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await settle(tester);
+
+    await tester.longPress(find.byKey(ValueKey(public.videoId)));
+    await settle(tester);
+    expect(find.widgetWithText(TextButton, 'Delete'), findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Cancel'));
+    await settle(tester);
+
+    history.serverPages[1] = [public.videoId];
+    app.setServer(server);
+    await settle(tester);
+    expect(find.byKey(ValueKey(public.videoId)), findsOneWidget);
+    expect(instanceAction, findsNothing);
+  });
+
+  for (final tv in [false, true]) {
+    testWidgets('${tv ? 'TV' : 'phone'} History routes a public song as Music',
+        (tester) async {
+      const source = HistorySource.music;
+      const songId = 'historySong';
+      const incompleteId = 'noSongLabel';
+      const choice = Server(url: 'https://playback.example');
+      const music = MusicMetadata(title: 'Public song', artist: 'Artist');
+      await tester.runAsync(() async {
+        for (final (id, metadata) in [(songId, music), (incompleteId, null)]) {
+          await db.recordPlaybackHistory(
+              PlaybackHistoryOrigin.music,
+              HistoryVideoCache(id, id, null, '', musicMetadata: metadata)
+                ..rememberPlaybackSource(Video(videoId: id, isListed: true),
+                    profileId: db.profileId));
+        }
+      });
+      final player = _Player()..instanceChoices = [choice];
+      final navigator = GlobalKey<_NavigatorState>();
+      addTearDown(player.close);
+      await tester.pumpWidget(MultiBlocProvider(
+        providers: [
+          BlocProvider<AppCubit>.value(value: app),
+          BlocProvider<PlayerCubit>.value(value: player),
+        ],
+        child: MaterialApp(
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: _Navigator(
+            key: navigator,
+            onGenerateRoute: (_) => MaterialPageRoute<void>(
+                builder: (_) => tv
+                    ? const TvHistoryScreen(music: true)
+                    : const Scaffold(body: HistoryView(music: true))),
+          ),
+        ),
+      ));
+      await settle(tester);
+      navigator.currentState!.showDialogs = true;
+
+      if (tv) {
+        await focusCard(tester, incompleteId);
+        await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+        await settle(tester);
+        expect(find.byType(AlertDialog), findsNothing);
+        await focusCard(tester, songId);
+        await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+      } else {
+        final instanceAction = find.byTooltip('Play on another instance…');
+        expect(instanceAction, findsOneWidget);
+        expect(
+            find.descendant(
+                of: find.byKey(const ValueKey(songId)),
+                matching: instanceAction),
+            findsOneWidget);
+        await tester.tap(instanceAction);
+      }
+      await settle(tester);
+      expect(player.instanceRequests, [songId]);
+      await tester
+          .tap(find.byKey(const ValueKey(('playback-instance-choice', 0))));
+      await settle(tester);
+
+      if (tv) {
+        expect(player.instancePlays, isEmpty);
+        final route =
+            navigator.currentState!.pushed.single as MaterialPageRoute<void>;
+        final dynamic screen = route.builder(cardContext(tester, songId));
+        final videos = screen.videos as List<Video>;
+        final song = videos.single;
+        expect(song.videoId, songId);
+        expect(song.musicMetadata?.title, music.title);
+        expect(song.musicMetadata?.artist, music.artist);
+        expect(screen.playbackInstance, choice);
+        route.dispose();
+      } else {
+        expect(
+            player.instancePlays, [(id: songId, choice: choice, audio: true)]);
+      }
+      expect(source.cached(incompleteId)?.publicRecording, isTrue);
+      expect(tester.takeException(), isNull);
+    });
   }
 
   for (final tv in [false, true]) {
@@ -1013,7 +1188,10 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
-  Widget tightCard(Video video) => MaterialApp(
+  Widget tightCard(Video video,
+          {void Function(BuildContext, Video)? onSelect,
+          Video? Function(BuildContext, Video)? playbackInstanceVideo}) =>
+      MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
@@ -1022,11 +1200,109 @@ void main() {
             child: SizedBox(
               width: 208,
               height: 183,
-              child: TvVideoItem(video: video, autoFocus: true),
+              child: TvVideoItem(
+                  video: video,
+                  autoFocus: true,
+                  onSelect: onSelect,
+                  playbackInstanceVideo: playbackInstanceVideo),
             ),
           ),
         ),
       );
+
+  testWidgets('TV card keeps Select and opens the chooser on a held Select',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    final selected = <String>[];
+    const video = Video(
+        videoId: 'playback-card',
+        title: 'Public video',
+        author: 'A channel',
+        isListed: true,
+        filtered: true,
+        lengthSeconds: 148);
+    await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+        value: player,
+        child: tightCard(video,
+            onSelect: (_, video) => selected.add(video.videoId),
+            playbackInstanceVideo: (_, video) => video)));
+    await settle(tester);
+    expect(find.text('Hold Select for playback options'), findsNothing);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(selected, isEmpty);
+    expect(find.text('Hold Select for playback options'), findsOneWidget);
+    final focus = Focus.of(cardContext(tester, video.videoId));
+
+    await tester.sendKeyDownEvent(LogicalKeyboardKey.select);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.select);
+    await tester.sendKeyRepeatEvent(LogicalKeyboardKey.select);
+    expect(player.instanceRequests, isEmpty);
+    await tester.sendKeyUpEvent(LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(player.instanceRequests, [video.videoId]);
+    expect(selected, isEmpty);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(focus.hasFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(selected, [video.videoId]);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('TV card hides the chooser for an account-bound recording',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    final selected = <String>[];
+    final video = WatchVideoSelection.bind(
+        const Video(
+            videoId: 'private-card',
+            title: 'Account recording',
+            isListed: true),
+        const Server(url: 'https://instance.example'));
+    await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+        value: player,
+        child: tightCard(video,
+            onSelect: (_, video) => selected.add(video.videoId),
+            playbackInstanceVideo: (_, video) => video)));
+    await settle(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await settle(tester);
+    expect(find.text('Hold Select for playback options'), findsNothing);
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(player.instanceRequests, isEmpty);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await settle(tester);
+    expect(selected, [video.videoId]);
+  });
+
+  testWidgets('TV picker accepts rebuilt metadata for the same public song',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    const video =
+        Video(videoId: 'public-song', title: 'Public song', isListed: true);
+    await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+        value: player,
+        child: tightCard(video,
+            onSelect: (_, __) {},
+            playbackInstanceVideo: (_, row) => row.copyWith(
+                musicMetadata:
+                    MusicMetadata(title: 'Song', artist: 'Artist')))));
+    await settle(tester);
+    await tester.sendKeyEvent(LogicalKeyboardKey.contextMenu);
+    await settle(tester);
+    expect(find.byType(AlertDialog), findsOneWidget);
+    expect(player.instanceRequests, [video.videoId]);
+    expect(tester.takeException(), isNull);
+  });
 
   testWidgets('TV card fits mixed-script metadata when line metrics run tall',
       (tester) async {

@@ -27,6 +27,25 @@ import '../test_app_cubit.dart';
 import '../test_settings_cubit.dart';
 
 class _GuestService extends Service {
+  final playbackChoices = <(String, String)>[];
+
+  @override
+  Future<Video> getVideoForBackend(String videoId, BackendPlayback request,
+      {void Function(BackendPlayback request)? onBackendRequest,
+      bool Function()? isCurrent,
+      bool playbackOnly = false}) async {
+    playbackChoices.add((videoId, request.server.url));
+    onBackendRequest?.call(request);
+    if (videoId == 'unavailable') throw StateError('Video unavailable');
+    return Video(
+        videoId: videoId,
+        isListed: true,
+        formatStreams: const [],
+        adaptiveFormats: const [],
+        backendPlayback: request,
+        playbackConnection: request);
+  }
+
   @override
   Future<List<SponsorSegment>> getSponsorSegments(
           String videoId, List<SponsorSegmentType> categories) async =>
@@ -45,7 +64,7 @@ class _StartupPlayer extends PlayerCubit {
   int metricsChanges = 0;
 
   _StartupPlayer(super.initialState, super.settings,
-      {super.resume, super.fromMusic});
+      {super.resume, super.fromMusic, super.initialPlaybackInstance});
 
   // Record the real initialization future without replacing its native awaits.
   @override
@@ -203,6 +222,33 @@ void main() {
       expect(stale.state.mediaEvent.state, MediaState.error);
       await stale.close();
     }
+
+    const primary = Server(url: 'https://primary.test', inUse: true);
+    const chosen = Server(url: 'https://alternate.test');
+    await db.upsertServer(primary);
+    await db.upsertServer(chosen);
+    app.setServer(primary);
+    final selectedInstance = player = _StartupPlayer(
+        PlayerState.init([first.copyWith(isListed: true)]), settings,
+        initialPlaybackInstance: chosen);
+    await selectedInstance.ready;
+    final requestedRoutes = (service as _GuestService).playbackChoices;
+    expect(requestedRoutes, [(first.videoId, chosen.url)]);
+    expect(selectedInstance.state.currentlyPlaying?.videoId, first.videoId);
+    expect(selectedInstance.state.currentlyPlaying?.playbackConnection?.server,
+        chosen);
+    expect((await db.getCurrentlySelectedServer()).url, primary.url);
+    await selectedInstance.close();
+
+    final failedChoice = player = _StartupPlayer(
+        PlayerState.init([const Video(videoId: 'unavailable', isListed: true)]),
+        settings,
+        initialPlaybackInstance: chosen);
+    await failedChoice.ready;
+    expect(requestedRoutes.last, ('unavailable', chosen.url));
+    expect(failedChoice.state.hasVideo, isFalse);
+    expect(failedChoice.state.mediaEvent.state, MediaState.error);
+    await failedChoice.close();
 
     // Even a cached AudioSession.instance yields at the real native await.
     // Closing before it resumes must not register an observer afterward.

@@ -310,6 +310,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     }
     final local = isAlternate ||
             instanceFallback ||
+            playback?.activityRoute?.isPlaybackChoice == true ||
             skipDownload ||
             (refreshCompanionMedia && !video.downloadPlaybackOnly) ||
             qualityPreference != null

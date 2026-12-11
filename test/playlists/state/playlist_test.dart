@@ -224,6 +224,33 @@ void main() {
     expect(saved.canRoutePublicly, isFalse);
   });
 
+  test('playlist instance picker rechecks the refreshed occurrence', () async {
+    final captured = cubit.state.playlist.videos.single;
+    final renamed = video.copyWith(title: 'Renamed');
+    final cases = [
+      (renamed, 'Renamed'),
+      (renamed.copyWith(filtered: true), null),
+      (renamed.copyWith(filterHide: true), null),
+      (renamed.copyWith(isUpcoming: true), null),
+    ];
+    for (final (index, (updated, title)) in cases.indexed) {
+      final refresh = cubit.refreshPlaylist(userPlaylist: true);
+      await waitForPages(index + 1);
+      playlists.pages[index].complete(playlist.copyWith(videoCount: 2, videos: [
+        const Video(videoId: 'neighbor', indexId: 'other'),
+        updated,
+      ]));
+      await refresh;
+      final current = cubit.playbackInstanceEntry(captured);
+      if (title == null) {
+        expect(current, isNull);
+      } else {
+        expect(current?.title, title);
+        expect(current?.queueEntryId, captured.queueEntryId);
+      }
+    }
+  });
+
   test('remote public bookmarks delete only their captured account bookmark',
       () async {
     final account = await db.getCurrentlySelectedServer();

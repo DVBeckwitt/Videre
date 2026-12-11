@@ -30,6 +30,9 @@ class _QueuePlayer extends Cubit<PlayerState> implements PlayerCubit {
   @override
   bool get isPlaylistLoading => false;
 
+  @override
+  bool get canChangePlaybackInstance => false;
+
   void advanceTo(Video video) => emit(state.copyWith(
         currentlyPlaying: video,
         playedVideos: [state.currentQueueId!],

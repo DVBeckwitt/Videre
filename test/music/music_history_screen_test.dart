@@ -11,6 +11,7 @@ import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/views/screens/music_history.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
@@ -43,6 +44,27 @@ class _Player extends Cubit<PlayerState>
 
   final queues = <List<String>>[];
   final chronologicalQueues = <({List<String> ids, int? startIndex})>[];
+  final instancePlays = <({String id, Server choice, bool audio})>[];
+  static const instance = Server(url: 'https://other.example');
+
+  @override
+  int get playbackInstanceChoiceGeneration => 0;
+
+  @override
+  bool canPlayVideoOnInstance(Video video) => video.canRoutePublicly;
+
+  @override
+  Future<List<Server>> playbackInstanceChoicesForVideo(Video video) async =>
+      [instance];
+
+  @override
+  Future<void> playVideoOnInstance(Video video, Server choice,
+      {required int expectedGeneration,
+      bool audio = false,
+      bool Function()? isCurrent}) async {
+    expect(isCurrent?.call(), isTrue);
+    instancePlays.add((id: video.videoId, choice: choice, audio: audio));
+  }
 
   @override
   Future<void> playMusicCollectionQueue(List<Video> tracks,
@@ -333,6 +355,71 @@ void main() {
       await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     }
   }
+
+  testWidgets('instance choice uses the exact public Music listening event',
+      (tester) async {
+    const id = 'music000001';
+    const music = MusicMetadata(title: 'Song', artist: 'Artist');
+    await tester.runAsync(() async {
+      await seed(db, id, 'Song');
+      for (final (order, downloaded) in [(1, true), (2, false)]) {
+        final entry = HistoryVideoCache(id, 'Song', 'Artist', '',
+            musicMetadata: music, playedFromDownload: downloaded)
+          ..created = DateTime.utc(2025, 1, 1, 0, order)
+          ..rememberPlaybackSource(const Video(videoId: id, isListed: true),
+              profileId: db.profileId);
+        await db.beginMusicListening(id)!.record(entry);
+      }
+    });
+    final history = MusicListeningHistory.forProfile(db, db.profileId);
+    final events = history.events();
+    final option = find.text('Play on another instance…');
+    final choice = find.byKey(const ValueKey(('playback-instance-choice', 0)));
+    Future<void> openMenu(String key) async {
+      final menu = find.descendant(
+          of: find.byKey(ValueKey(key)),
+          matching:
+              find.byWidgetPredicate((widget) => widget is PopupMenuButton));
+      await tester.ensureVisible(menu);
+      await tester.tap(menu);
+      await tester.pumpAndSettle();
+    }
+
+    await show(tester);
+    await openMenu(id);
+    expect(option, findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    await tester.tap(find.text('Every listen'));
+    await tester.pumpAndSettle();
+    for (final event in events.skip(1)) {
+      await openMenu(event.id);
+      expect(option, findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    }
+
+    await openMenu(events.first.id);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    await tester
+        .runAsync(() => seed(db, 'other000001', 'Another song', order: 3));
+    await tester.pumpAndSettle();
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    expect(player.instancePlays,
+        [(id: id, choice: _Player.instance, audio: true)]);
+
+    await openMenu(events.first.id);
+    await tester.tap(option);
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => history.removeEvents([events.first]));
+    await tester.pumpAndSettle();
+    await tester.tap(choice);
+    await tester.pumpAndSettle();
+    expect(player.instancePlays, hasLength(1));
+  });
 
   testWidgets('Every listen groups repeats by local day and replays either A',
       (tester) async {

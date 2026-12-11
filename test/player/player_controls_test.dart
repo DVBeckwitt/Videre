@@ -38,6 +38,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -2187,6 +2188,98 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets('Watch cycles display modes inline and in narrow fullscreen',
+      (tester) async {
+    tester.view.physicalSize = const Size(300, 540);
+    tester.view.devicePixelRatio = 1;
+    tester.view.padding = const FakeViewPadding(left: 24, right: 32);
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPadding);
+    final semantics = tester.ensureSemantics();
+    final videoPlayer = await createPlayingVideo(tester);
+    player.seek(const Duration(seconds: 17));
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 300,
+      height: 210,
+      child: PlayerControls(mediaPlayerCubit: videoPlayer),
+    )));
+    await tester.pumpAndSettle();
+
+    final cycle = find.byKey(const ValueKey('player-video-display-cycle'));
+    Finder modeLabel(String label) =>
+        find.descendant(of: cycle, matching: find.text(label));
+    expect(modeLabel('Fit'), findsOneWidget);
+    for (final (mode, label) in [
+      (VideoDisplayMode.crop, 'Crop'),
+      (VideoDisplayMode.stretch, 'Stretch'),
+      (VideoDisplayMode.ratio4x3, '4:3'),
+      (VideoDisplayMode.ratio3x2, '3:2'),
+      (VideoDisplayMode.ratio16x9, '16:9'),
+      (VideoDisplayMode.ratio21x9, '21:9'),
+      (VideoDisplayMode.fit, 'Fit'),
+    ]) {
+      await tester.tap(cycle);
+      expect(settings.state.videoDisplayMode, mode);
+      await tester.pump();
+      expect(modeLabel(label), findsOneWidget);
+    }
+
+    player.setFullScreen(FullScreenState.fullScreen);
+    await tester.pumpAndSettle();
+    await tester.tap(cycle);
+    await tester.tap(cycle);
+    expect(settings.state.videoDisplayMode, VideoDisplayMode.stretch);
+    await tester.pumpAndSettle();
+    expect(modeLabel('Stretch'), findsOneWidget);
+    final buttonSemantics = tester.getSemantics(cycle).getSemanticsData();
+    expect(buttonSemantics.label, 'Cycle video display mode');
+    expect(buttonSemantics.value, 'Stretch');
+    expect(buttonSemantics.hasAction(SemanticsAction.tap), isTrue);
+    semantics.dispose();
+    expect(player.state.position, const Duration(seconds: 17));
+    expect(player.state.isPlaying, isTrue);
+    expect(player.reloads, 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV D-pad reaches and cycles video display during playback',
+      (tester) async {
+    tester.view.physicalSize = const Size(720, 360);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await createPlayingVideo(tester);
+    await tester.pumpWidget(hostControls(const Shortcuts(
+      shortcuts: {
+        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+      },
+      child: SizedBox.expand(child: TvPlayerControls()),
+    )));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    final cycle = find.byKey(const ValueKey('player-video-display-cycle'));
+    Finder modeLabel(String label) =>
+        find.descendant(of: cycle, matching: find.text(label));
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(modeLabel('Fit'))).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    expect(settings.state.videoDisplayMode, VideoDisplayMode.stretch);
+    await tester.pumpAndSettle();
+    expect(
+        Focus.of(tester.element(modeLabel('Stretch'))).hasPrimaryFocus, isTrue);
+    expect(player.state.isPlaying, isTrue);
+    expect(player.reloads, 0);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(controlFadeOut);
+  });
+
   const defaultInstance = Server(url: 'https://default.example');
   const otherInstance = Server(url: 'https://other.example', name: 'Other');
 
@@ -2212,7 +2305,7 @@ void main() {
 
     await tester.tap(menu);
     await tester.pumpAndSettle();
-    await tester.tap(find.text(locals.chooseInstance));
+    await tester.tap(find.text(locals.switchPlaybackInstance));
     await tester.pumpAndSettle();
     expect(find.text(locals.playbackChooseInstanceHelp), findsOneWidget);
     await tester.tap(find.text('Other · https://other.example'));
@@ -2236,7 +2329,8 @@ void main() {
         AppLocalizations.of(tester.element(find.byType(TvPlayerSettings)))!;
 
     Future<void> openPicker() async {
-      Focus.of(tester.element(find.text(locals.chooseInstance))).requestFocus();
+      Focus.of(tester.element(find.text(locals.switchPlaybackInstance)))
+          .requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await tester.pumpAndSettle();
@@ -2903,8 +2997,8 @@ void main() {
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
     final videoPlayer = await createPlayingVideo(tester);
-    await tester.runAsync(
-        () => settings.setVideoDisplayMode(VideoDisplayMode.ratio4x3));
+    await tester.runAsync(() => settings.saveSetting(SettingsValue(
+        videoDisplayModeSettingName, VideoDisplayMode.ratio4x3.name)));
     await tester.pumpWidget(hostControls(
       BlocProvider<VideoPlayerCubit>.value(
         value: videoPlayer,

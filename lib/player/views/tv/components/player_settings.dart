@@ -338,7 +338,7 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                                     context,
                                     player: player),
                                 icon: const Icon(Icons.language),
-                                label: Text(locals.chooseInstance),
+                                label: Text(locals.switchPlaybackInstance),
                               ),
                             ),
                           if (context.select((PlayerCubit player) =>

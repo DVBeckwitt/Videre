@@ -8,6 +8,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../models/video_display_mode.dart';
 import 'player_modal_back_handler.dart';
+import 'video_display_mode_controls.dart';
 
 Future<void> showVideoDisplayModePicker(BuildContext context) async {
   final settings = context.read<SettingsCubit>();
@@ -26,15 +27,13 @@ Future<void> showVideoDisplayModePicker(BuildContext context) async {
       child: _VideoDisplayModePicker(selected: selected),
     ),
   );
-  if (mode == null || mode == selected || !isCurrentSession()) return;
-  try {
-    await settings.setVideoDisplayMode(mode);
-  } catch (_) {
-    if (!context.mounted || !isCurrentSession()) return;
-    ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-      content: Text(AppLocalizations.of(context)!.videoDisplaySaveFailed),
-    ));
+  if (mode == null ||
+      mode == settings.state.videoDisplayMode ||
+      !context.mounted ||
+      !isCurrentSession()) {
+    return;
   }
+  await savePlayerVideoDisplayMode(context, settings, mode);
 }
 
 class _VideoDisplayModePicker extends StatelessWidget {
@@ -42,7 +41,7 @@ class _VideoDisplayModePicker extends StatelessWidget {
 
   const _VideoDisplayModePicker({required this.selected});
 
-  Widget _choice(VideoDisplayMode mode, String label, {String? description}) {
+  Widget _choice(VideoDisplayMode mode, {String? description}) {
     final isSelected = mode == selected;
     return MergeSemantics(
       child: Semantics(
@@ -69,7 +68,8 @@ class _VideoDisplayModePicker extends StatelessWidget {
                   ? Icons.radio_button_checked
                   : Icons.radio_button_unchecked),
             ),
-            title: Text(label),
+            title: Text(
+                videoDisplayModeLabel(mode, AppLocalizations.of(context)!)),
             subtitle: description == null ? null : Text(description),
             onTap: () => Navigator.of(context).pop(mode),
           ),
@@ -95,21 +95,21 @@ class _VideoDisplayModePicker extends StatelessWidget {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.stretch,
             children: [
-              _choice(VideoDisplayMode.fit, locals.videoDisplayFit,
+              _choice(VideoDisplayMode.fit,
                   description: locals.videoDisplayFitDescription),
-              _choice(VideoDisplayMode.crop, locals.videoDisplayCrop,
+              _choice(VideoDisplayMode.crop,
                   description: locals.videoDisplayCropDescription),
-              _choice(VideoDisplayMode.stretch, locals.videoDisplayStretch,
+              _choice(VideoDisplayMode.stretch,
                   description: locals.videoDisplayStretchDescription),
               const Divider(),
               Padding(
                 padding: const EdgeInsets.symmetric(horizontal: 16),
                 child: Text(locals.videoDisplayFixedRatioDescription),
               ),
-              _choice(VideoDisplayMode.ratio4x3, '4:3'),
-              _choice(VideoDisplayMode.ratio3x2, '3:2'),
-              _choice(VideoDisplayMode.ratio16x9, '16:9'),
-              _choice(VideoDisplayMode.ratio21x9, '21:9'),
+              _choice(VideoDisplayMode.ratio4x3),
+              _choice(VideoDisplayMode.ratio3x2),
+              _choice(VideoDisplayMode.ratio16x9),
+              _choice(VideoDisplayMode.ratio21x9),
             ],
           ),
         ),

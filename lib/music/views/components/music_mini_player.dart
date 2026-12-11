@@ -16,7 +16,6 @@ import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
-import 'package:clipious/settings/models/theme_palette.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils.dart' show DeviceType, getDeviceType;
 import 'package:clipious/utils/motion.dart';
@@ -30,6 +29,7 @@ import 'music_library_actions.dart';
 import 'music_player.dart' show MusicPlaybackLabels, MusicPlaybackTitles;
 import 'music_playback_artwork.dart';
 import 'music_playback_toggles.dart';
+import 'music_player_colors.dart';
 import 'music_playing_source.dart';
 import 'music_selection_feedback.dart';
 import 'music_track_swipe.dart';
@@ -85,10 +85,7 @@ class MusicMiniPlayer extends StatelessWidget {
     if (music == null) return const MusicSelectionNotice(compact: true);
     final displayTitle = labels.savedTitle(entry) ?? music.title;
     final locals = AppLocalizations.of(context)!;
-    final palette =
-        context.select((SettingsCubit cubit) => cubit.state.themePalette);
-    final colors =
-        palette == ThemePalette.classicPurple ? ThemePalette.classicDark : null;
+    final colors = musicPlayerColors(context);
     final surface = colors?.primaryContainer ?? const Color(0xff232323);
     final foreground = colors?.onPrimaryContainer ?? const Color(0xfff0f0f0);
     final supporting = colors?.onPrimaryContainer ?? const Color(0xffc2c2c2);
@@ -164,8 +161,12 @@ class MusicMiniPlayer extends StatelessWidget {
     final largeText = MediaQuery.textScalerOf(context).scale(14) > 22;
     final visibleLyric = pending == null && !largeText ? lyric : null;
     final subtitle = statusLabel ?? visibleLyric ?? artist;
-    const errorIcon = Icon(Icons.error_outline,
-        key: ValueKey('music-mini-error'), size: _errorIconSize, color: error);
+    Icon errorIcon(Color color) => Icon(Icons.error_outline,
+        key: const ValueKey('music-mini-error'),
+        size: _errorIconSize,
+        color: color);
+    final inlineError =
+        colors?.brightness == Brightness.light ? colors!.error : error;
     final supportingStyle =
         text.bodySmall?.copyWith(fontSize: 12, color: supporting);
     final title = Text(
@@ -289,7 +290,8 @@ class MusicMiniPlayer extends StatelessWidget {
                                               ColoredBox(
                                                 color: Colors.black
                                                     .withValues(alpha: 0.6),
-                                                child: Center(child: errorIcon),
+                                                child: Center(
+                                                    child: errorIcon(error)),
                                               ),
                                           ],
                                         ),
@@ -333,7 +335,7 @@ class MusicMiniPlayer extends StatelessWidget {
                                               _errorIconPadding.horizontal)
                                     Padding(
                                       padding: _errorIconPadding,
-                                      child: errorIcon,
+                                      child: errorIcon(inlineError),
                                     ),
                                 ]),
                               );

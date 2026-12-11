@@ -42,7 +42,6 @@ import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/views/components/playlist_loading_notice.dart';
 import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/settings/states/settings.dart';
-import 'package:clipious/settings/models/theme_palette.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/motion.dart';
@@ -64,6 +63,7 @@ import 'music_library_actions.dart';
 import 'music_lyrics_button.dart';
 import 'music_player_artwork.dart';
 import 'music_player_background.dart';
+import 'music_player_colors.dart';
 import 'music_player_scrubber.dart';
 import 'music_playback_artwork.dart';
 import 'music_playback_backup_button.dart';
@@ -207,14 +207,10 @@ class _MusicPlayerSurface extends StatelessWidget {
 
   Widget _buildPlayerSurface(BuildContext context) {
     final appTheme = Theme.of(context);
-    final palette =
-        context.select((SettingsCubit cubit) => cubit.state.themePalette);
-    final colors = palette == ThemePalette.classicPurple
-        ? ThemePalette.classicDark
-        : _playerColors;
+    final colors = musicPlayerColors(context) ?? _playerColors;
     return Theme(
       data: appTheme.copyWith(
-        brightness: Brightness.dark,
+        brightness: colors.brightness,
         colorScheme: colors,
         iconTheme: IconThemeData(color: colors.onSurface),
         textTheme: appTheme.textTheme.apply(
@@ -940,7 +936,8 @@ class _MusicPlayerState extends State<MusicPlayer>
                                               showPlayerInstancePicker(context,
                                                   player: player),
                                           icon: const Icon(Icons.language),
-                                          label: Text(locals.chooseInstance),
+                                          label: Text(
+                                              locals.switchPlaybackInstance),
                                         ),
                                       if (!onDevice)
                                         MusicAlternateUploadButton(
@@ -2030,7 +2027,7 @@ class _MusicPlayerState extends State<MusicPlayer>
           if (canUseRecoveryActions && player.canChangePlaybackInstance)
             IconButton(
               key: const ValueKey('player-instance-open'),
-              tooltip: locals.chooseInstance,
+              tooltip: locals.switchPlaybackInstance,
               onPressed: () =>
                   showPlayerInstancePicker(context, player: player),
               icon: const Icon(Icons.language),
@@ -2637,6 +2634,7 @@ enum _QueueRowAction {
   retryPreparation,
   select,
   play,
+  switchInstance,
   retry,
   pause,
   next,
@@ -3236,7 +3234,8 @@ class _MusicQueueState extends State<MusicQueue> {
     }
 
     Future<void> rowAction(
-        _QueueRowAction action, String id, MusicLibrarySession? library) async {
+        _QueueRowAction action, String id, MusicLibrarySession? library,
+        {Future<void> Function()? switchInstance}) async {
       final latest = _entries(player);
       final index = latest.indexWhere((entry) => playbackQueueId(entry) == id);
       if (index < 0 || library?.isCurrent == false) return;
@@ -3266,6 +3265,8 @@ class _MusicQueueState extends State<MusicQueue> {
               !player.state.isPlaying) {
             player.play();
           }
+        case _QueueRowAction.switchInstance:
+          await switchInstance?.call();
         case _QueueRowAction.retry:
           await retryOccurrence(id);
         case _QueueRowAction.pause:
@@ -3584,6 +3585,12 @@ class _MusicQueueState extends State<MusicQueue> {
                           final pause = isActive &&
                               player.openingMusicEntry == null &&
                               state.isPlaying;
+                          final instance = player.state.currentQueueId == id
+                              ? activePlaybackInstanceAction(context, player,
+                                  isCurrent: () =>
+                                      current() &&
+                                      player.state.currentQueueId == id)
+                              : null;
                           return _menuItems(
                               {
                                 if (upcoming.contains(id) &&
@@ -3601,6 +3608,9 @@ class _MusicQueueState extends State<MusicQueue> {
                                   _QueueRowAction.pause: locals.musicPause
                                 else if (!missing)
                                   _QueueRowAction.play: locals.musicPlay,
+                                if (instance != null)
+                                  _QueueRowAction.switchInstance:
+                                      locals.switchPlaybackInstance,
                                 if (canEnqueue) ...{
                                   _QueueRowAction.next: locals.playNext,
                                   _QueueRowAction.append: locals.addToQueueList,
@@ -3638,8 +3648,9 @@ class _MusicQueueState extends State<MusicQueue> {
                                   _QueueRowAction.remove:
                                       locals.musicQueueRemove,
                               },
-                              (action) => perform(
-                                  () => rowAction(action, id, library)));
+                              (action) => perform(() => rowAction(
+                                  action, id, library,
+                                  switchInstance: instance)));
                         },
                       ),
                     ]),

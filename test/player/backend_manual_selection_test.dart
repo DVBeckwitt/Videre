@@ -30,6 +30,7 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -732,6 +733,171 @@ void main() {
     final command = nextState.mediaCommand!.value as SwitchVideoValue;
     expect(command.video.hlsUrl, '${watchFirst.url}/stream-3.m3u8');
     expect(requests, [choice.url, choice.url, watchFirst.url]);
+  });
+
+  for (final audio in [false, true]) {
+    test('a browsed ${audio ? 'song' : 'video'} starts on the chosen instance',
+        () async {
+      const choice = Server(id: 'one-off', url: 'https://one-off.example');
+      await db.upsertServer(choice);
+      await watchHandoff();
+      const labels = MusicMetadata(title: 'Catalog song', artist: 'Artist');
+      final original = player.state.currentlyPlaying!;
+      final row = original.copyWith(
+          title: 'Public listing',
+          musicMetadata: audio ? labels : null,
+          isListed: null,
+          description: null);
+      final video = WatchVideoSelection.fromPublicListing(row);
+      final activity = audio ? InstanceActivity.music : InstanceActivity.video;
+      final preference = InstanceActivityPreferences.preference(db, activity);
+      final requests = <String>[];
+      final client = MockClient((request) async {
+        const headers = {'content-type': 'application/json'};
+        if (request.url.path != '/api/v1/videos/${video.videoId}') {
+          return http.Response('[]', 200, request: request, headers: headers);
+        }
+        final origin = request.url.origin;
+        requests.add(origin);
+        final metadata = Video(
+            videoId: video.videoId,
+            title: 'Chosen instance',
+            description: 'Fresh description',
+            lengthSeconds: 180,
+            hlsUrl: '$origin/index.m3u8');
+        return http.Response(jsonEncode(metadata.toJson()), 200,
+            request: request, headers: headers);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client);
+
+      expect(player.canPlayVideoOnInstance(row), isFalse);
+      expect(await player.playbackInstanceChoicesForVideo(video),
+          contains(choice));
+      await player.playVideoOnInstance(video, choice,
+          expectedGeneration: player.playbackInstanceChoiceGeneration,
+          audio: audio);
+
+      expect(requests, [choice.url]);
+      expect(player.state.isAudio, audio);
+      final current = player.state.currentlyPlaying!;
+      expect(current.canRoutePublicly, isTrue);
+      expect(current.hlsUrl, '${choice.url}/index.m3u8');
+      expect(current.description, 'Fresh description');
+      expect(current.title, audio ? labels.title : 'Chosen instance');
+      expect(current.playbackConnection?.activityRoute?.activity, activity);
+      expect(current.playbackConnection?.activityRoute?.isPlaybackChoice, true);
+      expect((await db.getCurrentlySelectedServer()).accountId,
+          preferred.accountId);
+      final latest = InstanceActivityPreferences.preference(db, activity);
+      expect(latest.primaryChoice, preference.primaryChoice);
+      expect(latest.backups, preference.backups);
+
+      await player.reloadCurrentVideo();
+      expect(requests, [choice.url, choice.url]);
+    });
+  }
+
+  test('restricted rows and stale pickers never dispatch a chosen request',
+      () async {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    await db.upsertServer(choice);
+    const public = Video(videoId: 'recording01', isListed: true);
+    for (final video in [
+      public.copyWith(isListed: null),
+      public.copyWith(isListed: false),
+      public.copyWith(paid: true),
+      public.copyWith(premium: true),
+      public.copyWith(title: Video.privatePlaceholderTitle),
+      WatchVideoSelection.bind(public, preferred),
+      public.copyWith(videoId: 'device:track'),
+      public.copyWith(downloadPlaybackOnly: true),
+      public.copyWith(explicitMusicDownload: 'saved-download'),
+    ]) {
+      expect(player.canPlayVideoOnInstance(video), isFalse);
+      expect(await player.playbackInstanceChoicesForVideo(video), isEmpty);
+      await player.playVideoOnInstance(video, choice,
+          expectedGeneration: player.playbackInstanceChoiceGeneration);
+    }
+    final stale = player.playbackInstanceChoiceGeneration;
+    player.prepareForInstanceSwitch();
+    await player.playVideoOnInstance(public, choice, expectedGeneration: stale);
+    expect(manualService.requested, isEmpty);
+    expect(player.state.currentQueueId, 'entry-1');
+  });
+
+  test('failure on the chosen instance leaves the mounted queue intact',
+      () async {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    await db.upsertServer(choice);
+    const row = Video(videoId: 'recording01', isListed: true);
+    final mounted = player.state;
+    manualService.failure =
+        InvidiousServiceError('Fixture upstream error', statusCode: 500);
+
+    await expectLater(
+        player.playVideoOnInstance(row, choice,
+            expectedGeneration: player.playbackInstanceChoiceGeneration),
+        throwsA(same(manualService.failure)));
+
+    expect(manualService.requested.single.server, choice);
+    expect(manualService.activityRequests, isEmpty);
+    expect(manualService.metadataCalls, 0);
+    expect(player.state, same(mounted));
+  });
+
+  test('a chosen response that becomes restricted cannot replace the queue',
+      () async {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    await db.upsertServer(choice);
+    const row = Video(videoId: 'recording01', isListed: true);
+    final mounted = player.state;
+    manualService.response = row.copyWith(isListed: false);
+
+    await expectLater(
+        player.playVideoOnInstance(row, choice,
+            expectedGeneration: player.playbackInstanceChoiceGeneration),
+        throwsStateError);
+
+    expect(manualService.requested.single.server, choice);
+    expect(player.state, same(mounted));
+  });
+
+  test('an instance switch fences a late response for a browsed row', () async {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    await db.upsertServer(choice);
+    const row = Video(videoId: 'recording01', isListed: true);
+    final mounted = player.state.currentlyPlaying;
+    manualService.hold = Completer<void>();
+    final opening = player.playVideoOnInstance(row, choice,
+        expectedGeneration: player.playbackInstanceChoiceGeneration);
+    await manualService.started.future;
+
+    player.prepareForInstanceSwitch();
+    manualService.hold!.complete();
+    await opening;
+
+    expect(manualService.requested.single.server, choice);
+    expect(player.state.currentlyPlaying, same(mounted));
+    expect(player.state.currentQueueId, 'entry-1');
+  });
+
+  test('reload cannot fall through to default after chosen account deletion',
+      () async {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    await db.upsertServer(choice);
+    const row = Video(videoId: 'recording01', isListed: true);
+    await player.playVideoOnInstance(row, choice,
+        expectedGeneration: player.playbackInstanceChoiceGeneration);
+    final mounted = player.state.currentlyPlaying;
+    await db.deleteServer(choice);
+
+    await player.reloadCurrentVideo();
+
+    expect(manualService.requested.single.server, choice);
+    expect(manualService.activityRequests, isEmpty);
+    expect(manualService.metadataCalls, 0);
+    expect(player.state.currentlyPlaying, same(mounted));
   });
 
   test('Reload on the saved ChocolateMoo instance requests fresh media',

@@ -30,6 +30,7 @@ import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/player/views/components/subtitle_failure_notice.dart';
 import 'package:clipious/player/views/components/subtitle_size_picker.dart';
 import 'package:clipious/player/views/components/subtitle_timing_picker.dart';
+import 'package:clipious/player/views/components/video_display_mode_controls.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
 import 'package:clipious/player/views/components/watch_local_subtitle_actions.dart';
 import 'package:clipious/settings/models/video_left_hold.dart';
@@ -245,7 +246,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                 ListTile(
                   key: const ValueKey('player-instance-open'),
                   leading: const Icon(Icons.language),
-                  title: Text(locals.chooseInstance),
+                  title: Text(locals.switchPlaybackInstance),
                   onTap: () {
                     Navigator.of(ctx).pop();
                     if (current()) {
@@ -567,6 +568,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                 context.select((PlayerCubit cubit) => cubit.state.isPlaying);
             Video? currentlyPlaying = context
                 .select((PlayerCubit cubit) => cubit.state.currentlyPlaying);
+            final canCycleVideoDisplay = context.select((PlayerCubit cubit) =>
+                cubit.state.hasVideo && !cubit.state.isAudio);
             final flowWatch = !isTv &&
                 currentlyPlaying != null &&
                 !context.select((PlayerCubit cubit) => cubit.state.isAudio) &&
@@ -956,91 +959,136 @@ class _PlayerControlsState extends State<PlayerControls> {
                                               color: Color(0x66000000)),
                                       child: Column(
                                         children: [
-                                          Row(
-                                            mainAxisAlignment:
-                                                MainAxisAlignment.end,
-                                            children: [
-                                              if (flowWatch) ...[
-                                                IconButton(
-                                                  key: const ValueKey(
-                                                      'watch-minimize'),
-                                                  tooltip:
-                                                      MaterialLocalizations.of(
-                                                              context)
-                                                          .backButtonTooltip,
-                                                  onPressed:
-                                                      player.showMiniPlayer,
-                                                  icon: const Icon(Icons
-                                                      .keyboard_arrow_down_rounded),
-                                                ),
-                                                const Spacer(),
-                                              ],
-                                              if (playerState.fullScreenState ==
-                                                  FullScreenState.fullScreen)
-                                                Expanded(
-                                                    child: Padding(
-                                                  padding:
-                                                      const EdgeInsets.only(
-                                                          left: 8.0),
-                                                  child: Text(
-                                                    videoTitle,
-                                                    maxLines: 1,
-                                                    overflow:
-                                                        TextOverflow.ellipsis,
-                                                    style: textTheme.bodyMedium
-                                                        ?.copyWith(
-                                                            color: Colors.white
-                                                                .withValues(
-                                                                    alpha:
-                                                                        0.8)),
+                                          LayoutBuilder(
+                                            builder: (_, header) => Row(
+                                              mainAxisAlignment:
+                                                  MainAxisAlignment.end,
+                                              crossAxisAlignment:
+                                                  CrossAxisAlignment.start,
+                                              children: [
+                                                if (flowWatch) ...[
+                                                  IconButton(
+                                                    key: const ValueKey(
+                                                        'watch-minimize'),
+                                                    tooltip:
+                                                        MaterialLocalizations
+                                                                .of(context)
+                                                            .backButtonTooltip,
+                                                    onPressed:
+                                                        player.showMiniPlayer,
+                                                    icon: const Icon(Icons
+                                                        .keyboard_arrow_down_rounded),
                                                   ),
-                                                )),
-                                              if (canLockTouch)
-                                                IconButton(
-                                                  tooltip: locals
-                                                      .playerLockTouchControls,
-                                                  onPressed: playerState
-                                                          .draggingPositionSlider
-                                                      ? null
-                                                      : () =>
-                                                          _lockTouchControls(
-                                                              player, cubit),
-                                                  icon: const Icon(Icons.lock),
+                                                  const Spacer(),
+                                                ],
+                                                if (playerState
+                                                        .fullScreenState ==
+                                                    FullScreenState.fullScreen)
+                                                  Expanded(
+                                                      child: Container(
+                                                    height:
+                                                        kMinInteractiveDimension,
+                                                    alignment:
+                                                        AlignmentDirectional
+                                                            .centerStart,
+                                                    padding:
+                                                        const EdgeInsetsDirectional
+                                                            .only(start: 8.0),
+                                                    child: Text(
+                                                      videoTitle,
+                                                      maxLines: 1,
+                                                      overflow:
+                                                          TextOverflow.ellipsis,
+                                                      style: textTheme
+                                                          .bodyMedium
+                                                          ?.copyWith(
+                                                              color: Colors
+                                                                  .white
+                                                                  .withValues(
+                                                                      alpha:
+                                                                          0.8)),
+                                                    ),
+                                                  )),
+                                                ConstrainedBox(
+                                                  constraints: BoxConstraints(
+                                                    maxWidth: max(
+                                                        0,
+                                                        header.maxWidth -
+                                                            (flowWatch
+                                                                ? kMinInteractiveDimension
+                                                                : 0)),
+                                                  ),
+                                                  child: Wrap(
+                                                    alignment:
+                                                        WrapAlignment.end,
+                                                    crossAxisAlignment:
+                                                        WrapCrossAlignment
+                                                            .center,
+                                                    children: [
+                                                      if (canCycleVideoDisplay)
+                                                        VideoDisplayModeCycleButton(
+                                                          key: const ValueKey(
+                                                              'player-video-display-cycle'),
+                                                          settings:
+                                                              player.settings,
+                                                          onInteract: cubit
+                                                              .hideControlsDebounce,
+                                                        ),
+                                                      if (canLockTouch)
+                                                        IconButton(
+                                                          tooltip: locals
+                                                              .playerLockTouchControls,
+                                                          onPressed: playerState
+                                                                  .draggingPositionSlider
+                                                              ? null
+                                                              : () =>
+                                                                  _lockTouchControls(
+                                                                      player,
+                                                                      cubit),
+                                                          icon: const Icon(
+                                                              Icons.lock),
+                                                        ),
+                                                      RemoteControlButton(
+                                                          player: player),
+                                                      if (zoom != null)
+                                                        ListenableBuilder(
+                                                          listenable: zoom,
+                                                          builder: (context,
+                                                                  child) =>
+                                                              zoom.scale > 1
+                                                                  ? IconButton(
+                                                                      tooltip:
+                                                                          locals
+                                                                              .resetVideoZoom,
+                                                                      onPressed:
+                                                                          zoom.reset,
+                                                                      icon: const Icon(
+                                                                          Icons
+                                                                              .zoom_out_map),
+                                                                    )
+                                                                  : const SizedBox
+                                                                      .shrink(),
+                                                        ),
+                                                      IconButton(
+                                                          onPressed: () =>
+                                                              player.enterPip(),
+                                                          icon: const Icon(Icons
+                                                              .picture_in_picture)),
+                                                      IconButton(
+                                                          tooltip: MaterialLocalizations
+                                                                  .of(context)
+                                                              .showMenuTooltip,
+                                                          onPressed: () =>
+                                                              showOptionMenu(
+                                                                  context,
+                                                                  playerState),
+                                                          icon: const Icon(
+                                                              Icons.more_vert)),
+                                                    ],
+                                                  ),
                                                 ),
-                                              RemoteControlButton(
-                                                  player: player),
-                                              if (zoom != null)
-                                                ListenableBuilder(
-                                                  listenable: zoom,
-                                                  builder: (context, child) =>
-                                                      zoom.scale > 1
-                                                          ? IconButton(
-                                                              tooltip: locals
-                                                                  .resetVideoZoom,
-                                                              onPressed:
-                                                                  zoom.reset,
-                                                              icon: const Icon(Icons
-                                                                  .zoom_out_map),
-                                                            )
-                                                          : const SizedBox
-                                                              .shrink(),
-                                                ),
-                                              IconButton(
-                                                  onPressed: () =>
-                                                      player.enterPip(),
-                                                  icon: const Icon(Icons
-                                                      .picture_in_picture)),
-                                              IconButton(
-                                                  tooltip:
-                                                      MaterialLocalizations.of(
-                                                              context)
-                                                          .showMenuTooltip,
-                                                  onPressed: () =>
-                                                      showOptionMenu(
-                                                          context, playerState),
-                                                  icon: const Icon(
-                                                      Icons.more_vert))
-                                            ],
+                                              ],
+                                            ),
                                           ),
                                           Expanded(child: Container()),
                                           if (!flowWatch) ...[
@@ -1483,8 +1531,8 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                           player: player),
                                                   icon: const Icon(
                                                       Icons.language),
-                                                  label: Text(
-                                                      locals.chooseInstance),
+                                                  label: Text(locals
+                                                      .switchPlaybackInstance),
                                                 ),
                                               if (recordingFailure != null) ...[
                                                 if (recordingFailure.watchBackup

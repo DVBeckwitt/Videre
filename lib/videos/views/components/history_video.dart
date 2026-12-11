@@ -6,6 +6,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -16,6 +17,23 @@ import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import '../../../utils/views/components/placeholders.dart';
 import '../../states/history.dart';
 import '../../models/watch_video_selection.dart';
+
+Video? historyPlaybackInstanceVideo(HistorySource source, Video video) {
+  if (source == HistorySource.server || !video.canRoutePublicly) return null;
+  final cached = source.cached(video.videoId);
+  if (cached == null || !cached.publicRecording || cached.playedFromDownload) {
+    return null;
+  }
+  if (source.opensMusic(video, cached)) {
+    return cached.musicMetadata == null || video.musicMetadata == null
+        ? null
+        : video;
+  }
+  // A music video watched as Watch history still uses the video route.
+  return video.musicMetadata == null
+      ? video
+      : video.copyWith(musicMetadata: null);
+}
 
 Future<void> openHistoryEntry(
     BuildContext context, HistorySource source, Video video,
@@ -84,6 +102,11 @@ class HistoryVideoView extends StatelessWidget {
         final video = cached == null || source != HistorySource.server
             ? cached
             : WatchVideoSelection.bind(cached, historyAccount);
+        final instanceVideo =
+            video == null ? null : historyPlaybackInstanceVideo(source, video);
+        final showInstanceAction = instanceVideo != null &&
+            context.select((PlayerCubit? player) =>
+                player?.canPlayVideoOnInstance(instanceVideo) == true);
         return GestureDetector(
           behavior: HitTestBehavior.opaque,
           onLongPress:
@@ -104,6 +127,23 @@ class HistoryVideoView extends StatelessWidget {
                         openHistoryEntry(context, source, video,
                             television: false);
                       },
+                      trailing: showInstanceAction && instanceVideo != null
+                          ? [
+                              IconButton(
+                                tooltip: locals.playOnAnotherInstance,
+                                icon: const Icon(Icons.language),
+                                onPressed: () {
+                                  playbackInstanceAction(context, instanceVideo,
+                                      audio:
+                                          instanceVideo.musicMetadata != null,
+                                      isCurrent: () =>
+                                          historyPlaybackInstanceVideo(
+                                              source, video) ==
+                                          instanceVideo)?.call();
+                                },
+                              ),
+                            ]
+                          : null,
                       video: video,
                     ),
                   )

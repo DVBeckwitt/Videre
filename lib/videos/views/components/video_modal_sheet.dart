@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils.dart';
@@ -10,6 +11,7 @@ import 'package:clipious/videos/views/components/add_to_playlist_button.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
 
 import '../../../main.dart';
+import '../../models/watch_video_selection.dart';
 import 'add_to_queue_button.dart';
 import 'video_menu_transcript_action.dart';
 import 'watch_status_button.dart';
@@ -25,7 +27,15 @@ class VideoModalSheet extends StatelessWidget {
       {WidgetBuilder? recommendationActions,
       bool inPlayer = false,
       bool publicRecordingSource = false,
-      Server? originatingAccount}) {
+      Server? originatingAccount,
+      bool Function()? isCurrent}) {
+    final locals = AppLocalizations.of(context)!;
+    final playbackAction = playbackInstanceAction(
+        context,
+        publicRecordingSource
+            ? WatchVideoSelection.fromPublicListing(video)
+            : video,
+        isCurrent: isCurrent);
     final transcriptAction = VideoMenuTranscriptAction.supportsVideo(video)
         ? VideoMenuTranscriptAction.online(context, video,
             publicRecordingSource: publicRecordingSource,
@@ -45,6 +55,16 @@ class VideoModalSheet extends StatelessWidget {
                     child: recommendationActions(context),
                   ),
                 VideoModalSheet(video: video, inPlayer: inPlayer),
+                if (playbackAction != null)
+                  ListTile(
+                    key: const ValueKey('video-play-on-another-instance'),
+                    leading: const Icon(Icons.language),
+                    title: Text(locals.playOnAnotherInstance),
+                    onTap: () async {
+                      Navigator.of(context).pop();
+                      await playbackAction();
+                    },
+                  ),
                 if (transcriptAction != null) transcriptAction,
               ],
             ),

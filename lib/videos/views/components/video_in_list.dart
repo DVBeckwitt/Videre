@@ -100,8 +100,17 @@ class VideoListItem extends StatelessWidget {
     if (callback != null) {
       callback(context, current);
     } else {
+      final cubit = context.read<VideoInListCubit>();
+      bool isCurrent() {
+        final card = context.findAncestorWidgetOfExactType<VideoListItem>();
+        return !cubit.isClosed &&
+            cubit.state.video == current &&
+            card?.video == video &&
+            card?.publicRecordingSource == publicRecordingSource;
+      }
+
       VideoModalSheet.showVideoModalSheet(context, current,
-          publicRecordingSource: publicRecordingSource);
+          publicRecordingSource: publicRecordingSource, isCurrent: isCurrent);
     }
   }
 

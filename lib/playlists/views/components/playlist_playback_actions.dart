@@ -1,7 +1,9 @@
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/views/components/music_alternate_upload_button.dart';
+import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/motion.dart';
@@ -342,6 +344,26 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
           ? VideoMenuTranscriptAction.online(context, video,
               prepare: () => playlist.prepareWatchEntry(video))
           : null;
+  final instanceEntry = playlist.playbackInstanceEntry(video);
+  final reference = playlist.reference;
+  bool activeOccurrence() =>
+      canQueue &&
+      playlist.canPlayEntries &&
+      reference != null &&
+      playlist.reference == reference &&
+      player.playlistReference == reference &&
+      player.state.currentQueueId == playbackQueueId(video) &&
+      player.state.currentlyPlaying?.videoId == video.videoId;
+  final active = activeOccurrence();
+  final chooseInstance = active
+      ? activePlaybackInstanceAction(context, player,
+          isCurrent: activeOccurrence)
+      : (instanceEntry == null
+          ? null
+          : playbackInstanceAction(context, instanceEntry,
+              isCurrent: () =>
+                  playlist.playbackInstanceEntry(video)?.canRoutePublicly ==
+                  true));
   await showSafeModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
@@ -382,6 +404,17 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
               if (entry != null && context.mounted) player.queueVideos([entry]);
             },
           ),
+          if (chooseInstance != null)
+            ListTile(
+              leading: const Icon(Icons.dns_outlined),
+              title: Text(active
+                  ? locals.switchPlaybackInstance
+                  : locals.playOnAnotherInstance),
+              onTap: () async {
+                Navigator.of(sheetContext).pop();
+                await chooseInstance();
+              },
+            ),
           if (transcriptAction != null) transcriptAction,
           if (onRemove != null)
             ListTile(

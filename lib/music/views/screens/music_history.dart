@@ -21,6 +21,7 @@ import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/motion.dart';
@@ -559,6 +560,52 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
     return track == null ? null : devicePlaylistVideo(track);
   }
 
+  Video? _publicHistorySong(_HistoryRow? row) {
+    if (row == null ||
+        row.isDevice ||
+        row.event.source != MusicListeningSource.catalog) {
+      return null;
+    }
+    final entry = row.event.entry;
+    if (!entry.publicRecording || entry.playedFromDownload) return null;
+    final song = entry.toVideo();
+    return song.musicMetadata != null && song.canRoutePublicly ? song : null;
+  }
+
+  Future<void> Function()? _chooseHistoryInstance(_HistoryRow row) {
+    final song = _publicHistorySong(row);
+    if (song == null) return null;
+    final everyListen = _everyListen;
+    final request = _replayRequest;
+    final route = ModalRoute.of(context);
+    bool current() {
+      if (!mounted ||
+          route?.isActive == false ||
+          !_sameSession(_app.state) ||
+          _selection.active ||
+          everyListen != _everyListen ||
+          request != _replayRequest) {
+        return false;
+      }
+      final latest = everyListen ? _listens[row.event.id] : _rows[row.id];
+      if (latest == null ||
+          latest.event.id != row.event.id ||
+          latest.event.source != row.event.source) {
+        return false;
+      }
+      return _publicHistorySong(latest)?.videoId == song.videoId;
+    }
+
+    return playbackInstanceAction(context, song,
+        audio: true,
+        isCurrent: current,
+        onSelect: isTv
+            ? (choice) => MusicScreen.playSongOnTvInstance(
+                context, song, choice,
+                isCurrent: current)
+            : null);
+  }
+
   Widget _row(_HistoryRow row, AppLocalizations locals,
       {List<_HistoryRow>? replayRows}) {
     final id = _rowId(row);
@@ -625,6 +672,10 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
                 }
               },
               itemBuilder: (_) => [
+                if (_chooseHistoryInstance(row) case final chooseInstance?)
+                  PopupMenuItem(
+                      onTap: () => unawaited(chooseInstance()),
+                      child: Text(locals.playOnAnotherInstance)),
                 PopupMenuItem(
                     value: _HistoryAction.select,
                     child: Text(locals.musicSelectSong)),

@@ -420,6 +420,71 @@ Future<void> main() async {
     }
   });
 
+  test('Gruvbox round-trips with the independent appearance settings',
+      () async {
+    final other = await db.createProfile('Other viewer');
+    await settingsCubit.setThemePalette(ThemePalette.gruvbox);
+    await settingsCubit.setThemeMode(ThemeMode.light);
+    await settingsCubit.toggleBlackBackground(true);
+    expect(db.getSettings(themePaletteSettingName)?.value, 'gruvbox');
+
+    final backup = UserBackup.parse((await db.exportBackup()).encode());
+    await db.useProfile(other.id);
+    expect(SettingsState.init().themePalette, ThemePalette.classicPurple);
+    await db.restoreBackup(backup, replace: true);
+
+    final restored = SettingsState.init();
+    expect(restored.themePalette, ThemePalette.gruvbox);
+    expect(restored.themeMode, ThemeMode.light);
+    expect(restored.blackBackground, isTrue);
+  });
+
+  test('Gruvbox maintains contrast for text and controls in both modes', () {
+    for (final (brightness, canvas, ink) in const [
+      (Brightness.light, Color(0xfffbf1c7), Color(0xff282828)),
+      (Brightness.dark, Color(0xff282828), Color(0xfffbf1c7)),
+    ]) {
+      final colors = ThemePalette.gruvbox.seededScheme(brightness);
+      expect(colors.brightness, brightness);
+      expect(colors.surface, canvas);
+      expect(colors.onSurface, ink);
+
+      for (final (label, foreground, background) in [
+        ('body', colors.onSurface, colors.surface),
+        (
+          'supporting text',
+          colors.onSurfaceVariant,
+          colors.surfaceContainerHighest
+        ),
+        ('accent text', colors.primary, colors.surfaceContainerHighest),
+        ('supporting accent', colors.secondary, colors.surfaceContainerHighest),
+        ('accent button', colors.onPrimary, colors.primary),
+        ('tonal button', colors.onPrimaryContainer, colors.primaryContainer),
+        (
+          'selected item',
+          colors.onSecondaryContainer,
+          colors.secondaryContainer
+        ),
+        ('secondary button', colors.onSecondary, colors.secondary),
+        ('tertiary button', colors.onTertiary, colors.tertiary),
+        (
+          'tertiary tonal button',
+          colors.onTertiaryContainer,
+          colors.tertiaryContainer
+        ),
+        ('error', colors.onError, colors.error),
+        ('error message', colors.onErrorContainer, colors.errorContainer),
+        ('snackbar', colors.onInverseSurface, colors.inverseSurface),
+        ('snackbar action', colors.inversePrimary, colors.inverseSurface),
+      ]) {
+        final a = foreground.computeLuminance();
+        final b = background.computeLuminance();
+        final ratio = a > b ? (a + 0.05) / (b + 0.05) : (b + 0.05) / (a + 0.05);
+        expect(ratio, greaterThanOrEqualTo(4.5), reason: '$brightness $label');
+      }
+    }
+  });
+
   testWidgets('Appearance shows the default palette and preserves brightness',
       (tester) async {
     await tester.pumpWidget(BlocProvider<SettingsCubit>.value(
@@ -435,11 +500,11 @@ Future<void> main() async {
     await tester.pumpAndSettle();
     final selectedPalette = find.widgetWithText(ListTile, 'Classic purple');
     expect(tester.widget<ListTile>(selectedPalette).selected, isTrue);
-    await tester.tap(find.text('Neutral'));
+    await tester.tap(find.text('Gruvbox'));
     await tester.pumpAndSettle();
-    expect(settingsCubit.state.themePalette, ThemePalette.neutral);
+    expect(settingsCubit.state.themePalette, ThemePalette.gruvbox);
     expect(settingsCubit.state.themeMode, ThemeMode.system);
-    expect(find.text('Neutral'), findsOneWidget);
+    expect(find.text('Gruvbox'), findsOneWidget);
   });
 
   test('motion follows Android by default and persists each choice', () async {
@@ -2194,13 +2259,18 @@ Future<void> main() async {
     final started = Completer<void>();
     db = _DelayedSettingsDb(database, pending, started);
     final saving = settingsCubit.setVideoDisplayMode(VideoDisplayMode.crop);
+    expect(settingsCubit.state.videoDisplayMode, VideoDisplayMode.crop);
     await started.future;
+    final savingNext =
+        settingsCubit.setVideoDisplayMode(VideoDisplayMode.ratio3x2);
+    expect(settingsCubit.state.videoDisplayMode, VideoDisplayMode.ratio3x2);
+    expect(database.getSettings(videoDisplayModeSettingName), isNull);
     db = database;
     await db.useProfile(other.id);
     await fileDb.useProfile(other.id);
     await settingsCubit.reloadForProfile();
     pending.complete();
-    await saving;
+    await Future.wait([saving, savingNext]);
 
     expect(settingsCubit.state.videoDisplayMode, VideoDisplayMode.fit);
     expect(db.getSettings(videoDisplayModeSettingName), isNull);
@@ -2209,7 +2279,7 @@ Future<void> main() async {
             .forProfile('default')
             .getSettings(videoDisplayModeSettingName)
             ?.value,
-        VideoDisplayMode.crop.name);
+        VideoDisplayMode.ratio3x2.name);
   });
 
   test('hiding comments defaults off and persists each choice', () async {
