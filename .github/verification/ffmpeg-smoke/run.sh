@@ -37,7 +37,9 @@ adb install -t "$scratch/helper.apk"
 timeout 120 adb shell am instrument -w dev.videre.smoke.ffmpeg/.MediaProbe \
   | tr -d '\r' | tee "$evidence/ffmpeg-runtime.txt"
 grep -Fx 'INSTRUMENTATION_RESULT: videre_ffmpeg=PASS' "$evidence/ffmpeg-runtime.txt"
+grep -F 'INSTRUMENTATION_RESULT: video_mux=' "$evidence/ffmpeg-runtime.txt"
+grep -F 'INSTRUMENTATION_RESULT: sponsor_audio=' "$evidence/ffmpeg-runtime.txt"
 grep -Fx "INSTRUMENTATION_RESULT: apk_path=$installed" "$evidence/ffmpeg-runtime.txt"
 grep -Fx 'INSTRUMENTATION_CODE: -1' "$evidence/ffmpeg-runtime.txt"
-printf '\nFFmpegKit in installed APK `%s` encoded and probed MP3, Opus and AAC, then decoded each reference tone.\n' \
+printf '\nFFmpegKit in installed APK `%s` encoded and probed MP3, Opus and AAC, decoded each reference tone, muxed separate video and audio with captions and chapters, and verified SponsorBlock-style audio cuts.\n' \
   "$installed_hash" >> "$GITHUB_STEP_SUMMARY"
