@@ -48,7 +48,7 @@ fi
 flutter=submodules/flutter/bin/flutter
 
 {
-  printf 'environment=%s\n' "$REPRO_ENVIRONMENT"
+  printf 'source_sha=%s\nabi=%s\nenvironment=%s\n' "$SOURCE_SHA" "$ABI" "$REPRO_ENVIRONMENT"
   if [[ "$REPRO_ENVIRONMENT" == fdroid ]]; then printf 'image=%s\n' "$FDROID_IMAGE"; fi
   cat /etc/os-release
   git rev-parse HEAD
@@ -96,8 +96,10 @@ verify_identity() {
   done
 }
 
-verify_signing "$upstream_apk" "$evidence_dir/upstream-signer.txt"
-verify_identity "$upstream_apk" "$evidence_dir/upstream-badging.txt"
+if [[ -n "${ARTIFACT_ID:-}" ]]; then
+  verify_signing "$upstream_apk" "$evidence_dir/upstream-signer.txt"
+  verify_identity "$upstream_apk" "$evidence_dir/upstream-badging.txt"
+fi
 
 bash tools/build_ffmpeg_android.sh fetch
 "$flutter" config --no-analytics
@@ -116,6 +118,25 @@ if apksigner verify "$unsigned_apk" >/dev/null 2>&1; then
   echo "Expected the independent build to be unsigned" >&2
   exit 1
 fi
+
+if [[ -z "${ARTIFACT_ID:-}" ]]; then
+  # Failed verification may also mean a bad signature. Check for the actual
+  # absence of both JAR signing records and an APK signing block.
+  python3 - "$unsigned_apk" <<'PY'
+import sys
+from apksigcopier import extract_meta, extract_v2_sig
+
+apk = sys.argv[1]
+if next(extract_meta(apk), None) is not None or extract_v2_sig(apk, expected=False) is not None:
+    sys.exit("Expected no signature metadata in the independent build")
+PY
+  cp "$unsigned_apk" "$evidence_dir/$apk"
+  (cd "$evidence_dir" && sha256sum "$apk") | tee "$evidence_dir/sha256.txt"
+  printf '%s (%s) for %s rebuilt unsigned from %s.\n' \
+    "$name" "$code" "$ABI" "$SOURCE_SHA" | tee "$evidence_dir/result.txt"
+  exit 0
+fi
+
 sha256sum "$upstream_apk" "$unsigned_apk" | tee "$evidence_dir/sha256.txt"
 
 if ! apksigcopier copy "$upstream_apk" "$unsigned_apk" "$copied_apk" \

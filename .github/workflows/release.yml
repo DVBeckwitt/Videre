@@ -4,13 +4,14 @@ on:
   workflow_dispatch:
     inputs:
       source_sha:
-        description: Full commit SHA used by the signed candidate
+        description: Full application source commit SHA
         required: true
         type: string
       artifact_id:
-        description: Verified videre-apks artifact ID from Release
-        required: true
+        description: Verified videre-apks artifact ID from Release (leave empty to retain unsigned APKs)
+        required: false
         type: string
+        default: ''
       environment:
         description: Clean build environment
         required: true
@@ -54,7 +55,13 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Prepare reproducibility directories
+        shell: bash
+        run: |
+          [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          mkdir -p "$RUNNER_TEMP/repro-input" "$RUNNER_TEMP/repro-evidence"
       - name: Fetch signed release artifact and check exact provenance
+        if: inputs.artifact_id != ''
         env:
           GH_TOKEN: ${{ github.token }}
         run: bash .github/verification/read-candidate.sh
