@@ -24,4 +24,10 @@ plugins {
 }
 
 include ":app"
-include ":ffmpeg_kit_audio"
+
+def sourceFfmpegPath = providers.environmentVariable('VIDERE_FFMPEG_DIR')
+def ffmpegDirectory = file(sourceFfmpegPath.getOrElse('../build/ffmpeg-android'))
+if (sourceFfmpegPath.isPresent() || new File(ffmpegDirectory, 'sources.lock').isFile() ||
+    System.getProperty('os.name') == 'Linux') {
+    include ":ffmpeg_kit_audio"
+}

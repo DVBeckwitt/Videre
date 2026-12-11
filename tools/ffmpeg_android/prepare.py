@@ -18,6 +18,7 @@ android_function = root / "scripts/function-android.sh"
 ffmpeg = root / "scripts/android/ffmpeg.sh"
 ilbc = root / "scripts/android/libilbc.sh"
 iconv = root / "scripts/android/libiconv.sh"
+twolame = root / "scripts/android/twolame.sh"
 ilbc_cmake = root / "src/libilbc/CMakeLists.txt"
 speex_configure = root / "src/speex/configure.ac"
 
@@ -57,6 +58,9 @@ replace(
 # would also replace PATH and hide the Android target compiler.
 for command in ("make distclean", "make -j$(get_cpu_count)", "make install"):
     replace(iconv, f"sudo {command}", command)
+
+# TwoLAME's bootstrap misreads GNU Libtool versions with a Debian suffix.
+replace(twolame, "NOCONFIGURE=1 ./autogen.sh", "autoreconf -fi")
 
 # Remove a stray diff marker from the pinned Speex configure macro.
 replace(speex_configure, "\n+AC_COMPILE_IFELSE(", "\nAC_COMPILE_IFELSE(")
