@@ -19,6 +19,7 @@ ffmpeg = root / "scripts/android/ffmpeg.sh"
 ilbc = root / "scripts/android/libilbc.sh"
 iconv = root / "scripts/android/libiconv.sh"
 ilbc_cmake = root / "src/libilbc/CMakeLists.txt"
+speex_configure = root / "src/speex/configure.ac"
 
 # The archive determines the revision. The checksum-verified fetch step
 # supplies every source archive, including the iLBC Abseil submodule.
@@ -29,6 +30,11 @@ replace(
 )
 replace(android, "\ndownload_gnu_config\n", "\n")
 replace(android, '\ndownloaded_library_sources "${ENABLED_LIBRARIES[@]}"\n', "\n")
+replace(
+    android,
+    r'''export DETECTED_NDK_VERSION=$(grep -Eo "Revision.*" "${ANDROID_NDK_ROOT}"/source.properties | sed 's/Revision//g;s/=//g;s/ //g')''',
+    r'''export DETECTED_NDK_VERSION=$(sed -n 's/^Pkg\.Revision = //p' "${ANDROID_NDK_ROOT}"/source.properties)''',
+)
 replace(
     ilbc,
     '# INIT SUBMODULES\n'
@@ -51,6 +57,9 @@ replace(
 # would also replace PATH and hide the Android target compiler.
 for command in ("make distclean", "make -j$(get_cpu_count)", "make install"):
     replace(iconv, f"sudo {command}", command)
+
+# Remove a stray diff marker from the pinned Speex configure macro.
+replace(speex_configure, "\n+AC_COMPILE_IFELSE(", "\nAC_COMPILE_IFELSE(")
 
 # Upstream resets the patched FFmpeg files between ABI builds using git.
 # Restore the same files from the checked archive instead.

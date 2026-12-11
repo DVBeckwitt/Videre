@@ -11,6 +11,7 @@ d390e1754c4e5e702f7ee5a77e849a3c963758cfe5dacc1c64350c68196a29dd lame.tar.gz htt
 2408369f41cf564a8c5995491e8e6414b6494c257b642123b6684eac56975d00 libilbc.tar.gz https://codeload.github.com/arthenica/libilbc/tar.gz/cd064edf2c6c104a4e1fd87b34fd24cfa6dbe401
 6bb5efd152cbd3ac6d02eaa7a40ca5ff7a7fa4ef3b9e034381ac782c2a67b3da abseil-cpp.tar.gz https://codeload.github.com/arthenica/abseil-cpp/tar.gz/1bae23e32ba1f1af7c7d1488a69a351ec96dc98d
 f6f1b04cfa4e98b70ffe775d5e302d9c6b98541f05159af6de2d6617817ed7d6 libogg.tar.gz https://codeload.github.com/arthenica/ogg/tar.gz/refs/tags/v1.3.5
+62dc4e2bcd45f6f0e89cbc3522cc90eb174dca0eef0a0d19ead289833b390cd7 libsndfile.tar.gz https://codeload.github.com/arthenica/libsndfile/tar.gz/refs/tags/1.2.0
 270c76933d0934e42c5ee0a54a36280e2d87af1de3cc3e584806357e237afd13 libvorbis.tar.gz https://codeload.github.com/arthenica/vorbis/tar.gz/refs/tags/v1.3.7
 1f2601c6cd9d47d3ddb2911db832bdc6f5e36c53f5e78937cdc5241ae02cb426 opencore-amr.tar.gz https://codeload.github.com/arthenica/opencore-amr/tar.gz/refs/tags/v0.1.6
 659e6b223e42a51b0a898632b9a5f406ccd5c2e00aa526ddd1264789774b94e5 opus.tar.gz https://codeload.github.com/arthenica/opus/tar.gz/refs/tags/v1.4

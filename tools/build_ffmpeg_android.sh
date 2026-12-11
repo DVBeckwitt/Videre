@@ -117,7 +117,7 @@ build() {
     mkdir -p -- "$kit/src"
     cp -a -- "$work_dir/ffmpeg" "$kit/src/ffmpeg"
     local library
-    for library in cpu-features lame libiconv libilbc libogg libvorbis \
+    for library in cpu-features lame libiconv libilbc libogg libsndfile libvorbis \
         opencore-amr opus shine soxr speex twolame vo-amrwbenc; do
         extract "$library.tar.gz" "$kit/src/$library"
     done
