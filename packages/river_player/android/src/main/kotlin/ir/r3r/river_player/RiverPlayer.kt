@@ -135,6 +135,7 @@ import androidx.media3.exoplayer.drm.DrmSessionManagerProvider
 import androidx.media3.session.MediaSession
 
 import androidx.media3.common.TrackSelectionOverride
+import androidx.media3.common.TrackSelectionParameters
 
 // import com.google.android.exoplayer2.upstream.DataSource
 import androidx.media3.datasource.DataSource
@@ -150,6 +151,20 @@ import java.lang.IllegalStateException
 import java.util.*
 import kotlin.math.max
 import kotlin.math.min
+
+internal fun TrackSelectionParameters.withDashVideoHeight(
+    height: Int?, supportedHeights: List<Int>?
+): TrackSelectionParameters? {
+    if (supportedHeights == null || height == null ||
+        (height != 0 && height !in supportedHeights)) return null
+    // Limit adaptive selection just as at startup. Pinning one representation
+    // would prevent Media3 from dropping to a lower bitrate as bandwidth falls.
+    return buildUpon()
+        .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
+        .setMaxVideoSize(Int.MAX_VALUE, if (height == 0) Int.MAX_VALUE else height)
+        .setMaxVideoBitrate(Int.MAX_VALUE)
+        .build()
+}
 
 internal class RiverPlayer(
     private val context: Context,
@@ -968,24 +983,11 @@ internal class RiverPlayer(
         }?.distinct()?.sortedDescending()
 
     fun selectDashVideoHeight(expectedKey: String?, height: Int?): Boolean {
-        val groups = dashVideoGroups(expectedKey) ?: return false
-        if (height == 0) {
-            setTrackParameters(0, 0, 0)
-            return true
-        }
-        if (height == null || height !in 1..16384) return false
-        // Stay in the selected codec group when it provides the requested size.
-        for (group in groups.sortedByDescending { it.isSelected }) {
-            val index = (0 until group.length)
-                .filter { group.isTrackSupported(it) && group.getTrackFormat(it).height == height }
-                .maxByOrNull { group.getTrackFormat(it).bitrate } ?: continue
-            trackSelector.setParameters(trackSelector.buildUponParameters()
-                .clearVideoSizeConstraints()
-                .setMaxVideoBitrate(Int.MAX_VALUE)
-                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)))
-            return true
-        }
-        return false
+        val parameters = trackSelector.parameters.withDashVideoHeight(
+            height, getDashVideoHeights(expectedKey)
+        ) ?: return false
+        trackSelector.setParameters(parameters)
+        return true
     }
 
     fun seekTo(location: Int) {

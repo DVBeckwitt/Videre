@@ -416,7 +416,8 @@ void main() {
     expect(commentsPanel, findsOneWidget);
   });
 
-  testWidgets('mounted comment avatars use the Watch frontend', (tester) async {
+  testWidgets('preview and panel comment avatars use the Watch frontend',
+      (tester) async {
     await tester.runAsync(() async {
       await db.upsertServer(firstAccount);
       await db.upsertServer(secondAccount);
@@ -427,7 +428,7 @@ void main() {
         _video.copyWith(playbackConnection: BackendPlayback(secondAccount));
     await _pumpComments(
       tester,
-      CommentsContainer(video: playing),
+      FlowWatchBody(video: playing, inPlayer: true, showRelated: false),
       playingVideo: playing,
     );
     fakeService.responses.single.complete(VideoComments(
@@ -441,11 +442,17 @@ void main() {
       ],
     ));
     await tester.pumpAndSettle();
-    final avatars = tester
-        .widgetList<CachedNetworkImage>(find.byType(CachedNetworkImage))
+    Iterable<String> avatarUrls(Finder parent) => tester
+        .widgetList<CachedNetworkImage>(find.descendant(
+            of: parent, matching: find.byType(CachedNetworkImage)))
         .map((image) => image.imageUrl);
     expect(
-        avatars,
+        avatarUrls(openComments), ['https://second.example/ggpht/author=s88']);
+    await tester.ensureVisible(openComments);
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    expect(
+        avatarUrls(commentsPanel),
         unorderedEquals([
           'https://second.example/ggpht/author=s88',
           'https://second.example/ggpht/creator=s88',

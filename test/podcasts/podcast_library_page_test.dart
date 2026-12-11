@@ -11,6 +11,7 @@ import 'package:clipious/podcasts/services/podcast_feed_service.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/podcasts/services/podcast_player.dart';
 import 'package:clipious/podcasts/views/podcast_library.dart';
+import 'package:clipious/podcasts/views/podcast_transcript_action.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -470,16 +471,20 @@ void main() {
   testWidgets('downloaded episodes remain playable after unsubscribing',
       (tester) async {
     await tester.runAsync(() => library.subscribe(_feed.feedUrl));
-    await downloads.download(_feed, _episode);
+    await downloads.download(
+        _feed, _episode.withTranscripts(_transcriptSources));
     await tester.runAsync(() => library.remove(_feed.id));
     feeds.calls.clear();
     await show(tester);
     await tester.tap(find.text('Downloaded episodes'));
     await tester.pumpAndSettle();
+    expect(find.text('Copy transcript'), findsOneWidget);
     await tester.tap(find.text('Local episode'));
     await tester.pumpAndSettle();
     expect(player.podcasts.calls,
         [(_episode.id, '/private/podcast.audio', db.profileId)]);
+    expect(player.podcasts.lastPlayed?.transcripts.single.url,
+        _transcriptSources.single.url);
     expect(feeds.calls, isEmpty);
   });
 
@@ -557,6 +562,53 @@ void main() {
     expect(player.podcasts.lastPlayed?.transcripts.single.url,
         _transcriptSources.single.url);
     expect(feeds.calls, isEmpty);
+  });
+
+  testWidgets(
+      'downloaded episodes follow replaced and withdrawn transcript links',
+      (tester) async {
+    final saved = PodcastEpisode(
+      id: _episode.id,
+      title: _episode.title,
+      mediaUrl: _episode.mediaUrl,
+      mimeType: _episode.mimeType,
+      description: 'Saved notes',
+      transcripts: _transcriptSources,
+    );
+    var published = saved;
+    feeds.result = () async => PodcastFeed(
+          id: _feed.id,
+          feedUrl: _feed.feedUrl,
+          title: _feed.title,
+          episodes: [published],
+        );
+    await tester.runAsync(() => library.subscribe(_feed.feedUrl));
+    await downloads.download(_feed, saved);
+    await show(tester);
+    await tester.tap(find.text('Downloaded episodes'));
+    await tester.pumpAndSettle();
+
+    final replacement = PodcastTranscriptSource(
+        url: Uri.parse('https://publisher.example/new-transcript.vtt'),
+        mimeType: 'text/vtt');
+    published = saved.withTranscripts([replacement]);
+    await tester.runAsync(() => library.refresh(_feed.id));
+    await tester.pumpAndSettle();
+    final action = tester
+        .widget<PodcastTranscriptAction>(find.byType(PodcastTranscriptAction));
+    expect(action.episode.transcripts.single.url, replacement.url);
+    await tester.tap(find.text(saved.title));
+    await tester.pumpAndSettle();
+    expect(player.podcasts.lastPlayed?.transcripts.single.url, replacement.url);
+
+    published = saved.withTranscripts(const []);
+    await tester.runAsync(() => library.refresh(_feed.id));
+    await tester.pumpAndSettle();
+    expect(find.byType(PodcastTranscriptAction), findsNothing);
+    await tester.tap(find.text(saved.title));
+    await tester.pumpAndSettle();
+    expect(player.podcasts.lastPlayed?.transcripts, isEmpty);
+    expect(downloads.entries.single.episode, same(saved));
   });
 
   testWidgets('missing offline file never falls back to streaming',

@@ -724,7 +724,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       final entry = wanted[id];
       if (entry != null && slot.matches(entry)) continue;
       if (identical(_transition.incoming, slot)) {
-        _transition.stop(release: true);
+        _transition._fallBackToHandoff(slot, release: true);
       }
       _standbys.remove(id);
       if (!slot.failed) _retire(slot.decoder.dispose());
@@ -2797,7 +2797,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         _seekAwayFromEofRevision =
             position < duration ? _sourceLoadRevision : null;
       }
-      current?.seek(position);
+      // The active decoder reports source failures through its error stream.
+      unawaited(current?.seek(position).onError<PlayerException>((_, __) {}));
     }
     player.setEvent(
         const MediaEvent(state: MediaState.playing, type: MediaEventType.seek));

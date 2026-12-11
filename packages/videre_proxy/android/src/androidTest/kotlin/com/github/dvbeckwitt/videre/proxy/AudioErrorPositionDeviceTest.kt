@@ -13,6 +13,7 @@ import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.StandardMethodCodec
 import java.io.IOException
 import java.nio.ByteBuffer
+import java.util.concurrent.CompletableFuture
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import org.junit.Assert.assertEquals
@@ -70,10 +71,50 @@ class AudioErrorPositionDeviceTest {
         }
     }
 
-    private class Result : MethodChannel.Result {
+    @Test(timeout = 20000)
+    fun seekToAnUnreadableItemReturnsTheMedia3Error() {
+        val instrumentation = InstrumentationRegistry.getInstrumentation()
+        val events = PlaybackEvents()
+        val ready = CountDownLatch(1)
+        val seek = CompletableFuture<Pair<String, Any?>>()
+        lateinit var audio: AudioPlayer
+        instrumentation.runOnMainSync {
+            audio = AudioPlayer(instrumentation.targetContext, events, "test", null, emptyList(), null, false, true, null)
+        }
+        try {
+            instrumentation.runOnMainSync {
+                events.listen()
+                val first = mapOf("id" to "pcm", "type" to "silence", "duration" to 180_000_000L)
+                val missing = mapOf("id" to "missing", "type" to "progressive", "uri" to "file:///missing-seek-fixture.webm")
+                val queue = mapOf("children" to listOf(first, missing), "shuffleOrder" to listOf(0, 1))
+                audio.onMethodCall(MethodCall("load", mapOf("audioSource" to queue)), object : Result() {
+                    override fun success(result: Any?) = ready.countDown()
+                })
+            }
+            assertTrue("first item prepared", ready.await(5, TimeUnit.SECONDS))
+            instrumentation.runOnMainSync {
+                audio.seek(1000, 1, object : Result() {
+                    override fun success(result: Any?) { seek.complete("success" to result) }
+                    override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
+                        seek.complete(errorCode to errorDetails)
+                    }
+                })
+            }
+            val (code, details) = seek.get(10, TimeUnit.SECONDS)
+            assertEquals(ExoPlaybackException.TYPE_SOURCE.toString(), code)
+            assertEquals(1, (details as Map<*, *>)["index"])
+            assertEquals(false, details["backendRetryable"])
+            assertEquals(ExoPlaybackException.TYPE_SOURCE, events.latest?.get("errorCode"))
+        } finally {
+            instrumentation.runOnMainSync { audio.dispose() }
+        }
+    }
+
+    private open class Result : MethodChannel.Result {
         override fun success(result: Any?) {}
-        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) =
+        override fun error(errorCode: String, errorMessage: String?, errorDetails: Any?) {
             throw AssertionError("Unexpected method error $errorCode")
+        }
         override fun notImplemented() = throw AssertionError("Unimplemented audio method")
     }
 

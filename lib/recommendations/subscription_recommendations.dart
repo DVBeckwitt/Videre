@@ -20,6 +20,7 @@ import '../videos/models/video.dart';
 import 'subscription_revision.dart';
 
 const _maximumChannels = 200;
+const _maximumCacheLength = 160000;
 const _cacheAge = Duration(minutes: 5);
 final _channelId = RegExp(r'^UC[A-Za-z0-9_-]{22}$');
 final _videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
@@ -194,10 +195,13 @@ class SubscriptionRecommendationSource {
             final fetched = <String, String>{};
             for (final subscription in subscriptions) {
               _add(fetched, subscription.authorId, subscription.author);
-              if (includeUploads && fetched.length >= _maximumChannels) break;
             }
-            followed.addAll(fetched);
-            await _writeCache(account, fetched, complete: !includeUploads);
+            // Enrich only the ranking sample. For You needs all account follows
+            // from this same response when a later membership request fails.
+            followed.addEntries(includeUploads
+                ? fetched.entries.take(_maximumChannels)
+                : fetched.entries);
+            await _writeCache(account, fetched);
             await checkAccount();
             if (includeUploads && !_sameChannels(initial, channels())) {
               yield batch();
@@ -333,7 +337,7 @@ class SubscriptionRecommendationSource {
       {required bool requireComplete, bool asFallback = false}) {
     final text =
         _database.getSettings(subscriptionRecommendationCacheSetting)?.value;
-    if (text == null || text.length > 160000) return null;
+    if (text == null || text.length > _maximumCacheLength) return null;
     try {
       final data = jsonDecode(text);
       final now = _clock().millisecondsSinceEpoch;
@@ -372,18 +376,19 @@ class SubscriptionRecommendationSource {
     }
   }
 
-  Future<void> _writeCache(Server server, Map<String, String> channels,
-      {required bool complete}) async {
+  Future<void> _writeCache(Server server, Map<String, String> channels) async {
     try {
-      await writeSubscriptionRecommendationCache(
-          _database,
-          jsonEncode({
-            'account': server.accountId,
-            'origin': Uri.parse(server.url).origin,
-            'at': _clock().millisecondsSinceEpoch,
-            'channels': channels,
-            'complete': complete,
-          }));
+      final text = jsonEncode({
+        'account': server.accountId,
+        'origin': Uri.parse(server.url).origin,
+        'at': _clock().millisecondsSinceEpoch,
+        'channels': channels,
+        'complete': true,
+      });
+      // Preserve the last readable membership if this snapshot cannot fit.
+      if (text.length <= _maximumCacheLength) {
+        await writeSubscriptionRecommendationCache(_database, text);
+      }
     } on Object {
       // A storage failure cannot hide this session's successfully read follows.
     }

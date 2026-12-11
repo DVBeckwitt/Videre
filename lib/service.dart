@@ -3708,16 +3708,20 @@ class Service {
         throw StateError('The recording account changed.');
       }
       if (route != null) {
-        if (route.activityRoute != null || route.isInstanceFallback) {
+        if (route.isInstanceFallback) {
           if (!route.isAdmitted(owner)) {
             throw StateError('The recording account changed.');
           }
           if (route.server.profileId == profile) return;
         } else {
-          // An already mounted recording keeps its frontend when browsing
-          // moves to a different account. Validate its exact saved connection.
-          final saved = owner.getAccount(route.preferredServer.accountId);
+          // Comments use the mounted frontend even when browsing moves or
+          // the account's allowed media hosts change.
+          final activity = route.activityRoute;
+          final saved = activity == null
+              ? owner.getAccount(route.preferredServer.accountId)
+              : activity.liveAccount(route.preferredServer);
           if (saved == null ||
+              saved.profileId != profile ||
               saved.gatewayEnabled != route.preferredServer.gatewayEnabled ||
               !route.matchesConnection(saved)) {
             throw StateError('The recording account changed.');

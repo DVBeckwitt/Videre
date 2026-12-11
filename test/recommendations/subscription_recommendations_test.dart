@@ -265,6 +265,71 @@ void main() {
     expect(api.fetched, isEmpty);
   });
 
+  test('Music refresh preserves all follows for offline For You membership',
+      () async {
+    server = server.copyWith(sidCookie: 'fixture-a');
+    await db.upsertServer(server);
+    var now = DateTime.utc(2026, 12, 10);
+    final catalog = _VerifiedCatalog();
+    final source = SubscriptionRecommendationSource(db,
+        api: api, catalog: catalog, clock: () => now);
+    Future<Map<String, String>> membership() async => (await source
+            .warm(server: server, isCurrent: () => true, includeUploads: false)
+            .single)
+        .channels;
+    api.follows = [
+      Subscription('First', first),
+      for (var i = 1; i < 200; i++)
+        Subscription('Follow $i', 'UC${i.toString().padLeft(22, '0')}'),
+      Subscription('Beyond the enrichment limit', second),
+    ];
+    expect((await membership())[second], 'Beyond the enrichment limit');
+
+    now = now.add(const Duration(minutes: 6));
+    api.follows.last.author = 'Renamed';
+    api.uploads[null] = [
+      Video(videoId: 'recording01', title: 'Music', authorId: first),
+      Video(videoId: 'recording02', title: 'Music', authorId: second),
+    ];
+    await source
+        .warm(server: server, isCurrent: () => true, music: true)
+        .drain();
+    expect(catalog.examined, ['recording01']);
+    expect(api.fetched, [null]);
+
+    now = now.add(const Duration(minutes: 6));
+    api.failure = InvidiousServiceError('Unavailable', statusCode: 503);
+    final offline = await membership();
+    expect(offline[second], 'Renamed');
+    expect(offline, hasLength(201));
+    expect(api.subscriptions, hasLength(3));
+  });
+
+  test('an oversized live membership preserves the last readable cache',
+      () async {
+    server = server.copyWith(sidCookie: 'fixture-a');
+    await db.upsertServer(server);
+    var now = DateTime.utc(2026, 12, 10);
+    final source =
+        SubscriptionRecommendationSource(db, api: api, clock: () => now);
+    Future<Map<String, String>> membership() async => (await source
+            .warm(server: server, isCurrent: () => true, includeUploads: false)
+            .single)
+        .channels;
+    api.follows = [Subscription('Known', first)];
+    expect(await membership(), {first: 'Known'});
+
+    now = now.add(const Duration(minutes: 6));
+    api.follows.addAll([
+      for (var i = 0; i < 1000; i++)
+        Subscription('x' * 150, 'UC${i.toString().padLeft(22, '0')}'),
+    ]);
+    expect(await membership(), hasLength(1001));
+    api.failure = InvidiousServiceError('Unavailable', statusCode: 503);
+    expect(await membership(), {first: 'Known'});
+    expect(api.subscriptions, hasLength(3));
+  });
+
   test('uses the pinned account for the feed and playback for local follows',
       () async {
     const subscription = Server(

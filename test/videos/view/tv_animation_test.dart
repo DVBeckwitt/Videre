@@ -22,9 +22,11 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils.dart';
@@ -357,6 +359,61 @@ void main() {
     expect(
         find.byKey(const ValueKey('video-item-related0002')), findsOneWidget);
     expect(router.playback, isNull);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV reveals masked related videos without ranking them',
+      (tester) async {
+    const masked = Video(videoId: 'related0001', title: 'Masked recording');
+    const hidden = Video(videoId: 'related0002', title: 'Hidden recording');
+    const dismissed = Video(videoId: 'related0003', title: 'Masked dismissal');
+    const visible = Video(videoId: 'related0004', title: 'Visible recording');
+    await tester.runAsync(() async {
+      await db.saveFilter(VideoFilter(value: 'Masked'));
+      await db.saveFilter(VideoFilter(value: 'Hidden')..hideFromFeed = true);
+      await RecommendationService.forCurrentProfile().feedback(dismissed,
+          RecommendationDomain.video, RecommendationFeedback.notInterested);
+      service = _Service(
+          recommendations: await VideoFilter.filterVideos(
+              const [masked, hidden, dismissed, visible]));
+    });
+    const channel = MethodChannel('videre/recommendations');
+    final messenger = tester.binding.defaultBinaryMessenger;
+    final received = <String>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final args = call.arguments as Map;
+      final ids = (args['candidates'] as List).cast<Map>().map((c) => c['id']);
+      received.addAll(ids.cast<String>());
+      expect(args['events'], isEmpty);
+      return {
+        'state': <String, Object?>{},
+        'ranked': [
+          for (final id in ids) {'id': id, 'score': 1.0, 'reason': 'Related'},
+        ],
+      };
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    await mount(
+        tester, const TvVideoScreen(videoId: 'video'), const Size(1280, 900));
+
+    final card = find.byKey(const ValueKey('video-item-related0001'));
+    expect(card, findsOneWidget);
+    expect(find.text(masked.title!), findsNothing);
+    expect(find.text(visible.title!), findsOneWidget);
+    expect(find.byKey(const ValueKey('video-item-related0002')), findsNothing);
+    expect(find.byKey(const ValueKey('video-item-related0003')), findsNothing);
+    expect(find.byKey(const ValueKey('video-not-interested-related0001')),
+        findsNothing);
+    await tester.ensureVisible(card);
+    final mask = find.descendant(of: card, matching: find.text('**********'));
+    Focus.of(tester.element(mask)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(find.text(masked.title!), findsOneWidget);
+    expect(received, isNotEmpty);
+    expect(received.toSet(), {visible.videoId});
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
   });

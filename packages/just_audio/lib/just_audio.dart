@@ -1603,6 +1603,9 @@ class AudioPlayer {
           if (playing && !_active) {
             _setPlatformActive(true)?.catchError((dynamic e) async => null);
           }
+        } on PlatformException catch (e, st) {
+          if (int.tryParse(e.code) == null) rethrow;
+          Error.throwWithStackTrace(_convertException(e), st);
         } finally {
           _seeking = false;
         }

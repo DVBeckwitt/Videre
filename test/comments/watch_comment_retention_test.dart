@@ -5,11 +5,13 @@ import 'dart:io';
 import 'package:clipious/comments/models/comment.dart';
 import 'package:clipious/comments/models/video_comments.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
@@ -17,6 +19,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:sembast/sembast_io.dart';
+
+import '../support/media_companion_transport.dart';
 
 const _first = 'aaaaaaaaaaa';
 const _second = 'bbbbbbbbbbb';
@@ -215,6 +219,51 @@ void main() {
     await expectLater(api.getPlaybackComments(mounted), throwsA(isStateError));
     expect(requests, hasLength(2));
   });
+
+  for (final approve in [true, false]) {
+    test(
+        'pinned comments survive companion ${approve ? 'approval' : 'revocation'}',
+        () async {
+      mockMediaCompanionTransport();
+      const pinned = Server(url: 'https://eu.yt.chocolatemoo53.com', id: 'eu');
+      const host = 'https://eu.yt-comp1.chocolatemoo53.com';
+      await db.upsertServer(pinned);
+      await db.useServer(_account);
+      if (!approve) {
+        await db.setMediaCompanionOrigins(pinned, {host}, enabled: true);
+      }
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(pinned)));
+      final activity = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.video,
+          publicContent: true);
+      final route = BackendPlayback(activity.primary, activityRoute: activity);
+      final video = Video(videoId: _first, playbackConnection: route);
+      final requests = <(String, String?)>[];
+      final api = _api((uri) {
+        final cursor = uri.queryParameters['continuation'];
+        requests.add((uri.origin, cursor));
+        return cursor == null
+            ? _page(uri, text: 'First', next: 'more')
+            : _page(uri, text: 'Second');
+      });
+      final first = await api.getPlaybackComments(video);
+      final saved =
+          await db.setMediaCompanionOrigins(pinned, {host}, enabled: approve);
+      expect(route.isAdmitted(db), isFalse);
+      expect(
+          _texts(await api.getPlaybackComments(video,
+              continuation: first.continuation)),
+          ['Second']);
+      expect(_texts(await api.getPlaybackComments(video)), ['First', 'Second']);
+      await db.upsertServer(saved.copyWith(customHeaders: {'X-Test': 'new'}));
+      await expectLater(api.getPlaybackComments(video), throwsA(isStateError));
+      expect(requests, [(pinned.url, null), (pinned.url, 'more')]);
+    });
+  }
 
   test('temporary companion routes retain separate comment visits', () async {
     final selector = BackendSelector(

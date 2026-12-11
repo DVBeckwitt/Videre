@@ -293,7 +293,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                       ));
                     },
                   )),
-                  _actions(item),
+                  if (!item.filtered) _actions(item),
                 ],
               ),
             );
@@ -309,16 +309,19 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
     final locals = AppLocalizations.of(context)!;
     final visible =
         _engine.eligibleVideos(_ranked ?? widget.video.recommendedVideos);
-    // Keep the existing reveal-hidden control for already-loaded related
-    // results. Hidden metadata is never sent through the ranker.
-    final hidden = _engine
+    // TV masked cards and community-hidden rows retain their reveal controls.
+    // They come from the loaded response and never enter the ranker.
+    final revealable = _engine
         .eligibleVideos(widget.video.recommendedVideos,
-            includeCommunityHidden: true)
-        .where((item) => videoCommunityMatches(item)
-            .any((match) => match.action == CommunityAction.hide));
+            includeCommunityHidden: true, includeMasked: widget.television)
+        .where((item) =>
+            item.filtered ||
+            videoCommunityMatches(item)
+                .any((match) => match.action == CommunityAction.hide));
+    final excludedIds = {..._pendingDismissals};
     return CommunityBrowse<Video>(
-      items: [...visible, ...hidden]
-          .where((item) => !_pendingDismissals.contains(item.videoId))
+      items: [...visible, ...revealable]
+          .where((item) => excludedIds.add(item.videoId))
           .toList(),
       match: videoCommunityMatches,
       builder: (context, items, hiddenNotice) => Column(

@@ -299,16 +299,13 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
 
   Map<(String, String), PodcastEpisode> _downloadMetadata(
       List<PodcastFeed> feeds, List<PodcastDownload> downloads) {
-    final missing = <String, Set<String>>{};
+    final downloadedIds = <String, Set<String>>{};
     for (final download in downloads) {
-      if (download.episode.description.isEmpty ||
-          download.episode.transcripts.isEmpty) {
-        (missing[download.feedId] ??= {}).add(download.episode.id);
-      }
+      (downloadedIds[download.feedId] ??= {}).add(download.episode.id);
     }
     return {
       for (final feed in feeds)
-        if (missing[feed.id] case final ids?)
+        if (downloadedIds[feed.id] case final ids?)
           for (final episode in feed.episodes)
             if (ids.contains(episode.id)) (feed.id, episode.id): episode,
     };
@@ -418,12 +415,10 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
                                       download.feedId,
                                       saved.id
                                     )];
-                                    final episode = saved.transcripts.isEmpty &&
-                                            metadata != null &&
-                                            metadata.transcripts.isNotEmpty
-                                        ? saved.withTranscripts(
-                                            metadata.transcripts)
-                                        : saved;
+                                    final episode = metadata == null
+                                        ? saved
+                                        : saved.withTranscripts(
+                                            metadata.transcripts);
                                     return _episode(episode, download.feedTitle,
                                         requireOffline: true,
                                         fallbackDescription:

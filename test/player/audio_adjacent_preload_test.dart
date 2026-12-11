@@ -25,6 +25,7 @@ import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
@@ -1454,24 +1455,27 @@ void main() {
         greaterThanOrEqualTo(const Duration(milliseconds: 520)));
   });
 
-  for (final rollsBack in [false, true]) {
-    test(
-        'cached crossfade rechecks the native position after a delayed EOF (rewound: $rollsBack)',
+  for (final scenario in [
+    'delayed EOF',
+    'rewind during delayed EOF',
+    'Music instance preference change',
+    'cache eviction at EOF',
+  ]) {
+    test('cached crossfade preserves the audible opening after $scenario',
         () async {
       final queue = TestPlayerCubit(PlayerState.init(null), settings);
       queue.audioSession = await AudioSession.instance;
       app_main.mediaHandler = MediaHandler(queue);
       final a = _song('overlap-a').copyWith(formatStreams: []);
       final b = _song('overlap-b').copyWith(
-          adaptiveFormats: null,
-          playbackSourceId: null,
-          playbackConnection: null);
+          formatStreams: [], playbackSourceId: null, playbackConnection: null);
       final digest = 'd' * 64;
+      var cacheAvailable = true;
       const channel = MethodChannel('videre/proxy');
       messenger.setMockMethodCallHandler(channel, (call) async {
         switch (call.method) {
           case 'musicOpening':
-            return call.arguments['contentId'] == b.videoId
+            return cacheAvailable && call.arguments['contentId'] == b.videoId
                 ? 'complete'
                 : 'missing';
           case 'cachedMusicSongs':
@@ -1521,30 +1525,54 @@ void main() {
         await _until(() => incoming.lastNativePositionMs >= 6000,
             'Native progress confirms six seconds of the successor');
         final previousSeeks = incoming.seeks.length;
-        // Dart's timers stop running, while native playback and its clock continue.
-        sleep(const Duration(milliseconds: 400));
-        if (rollsBack) {
-          await incoming.report(ProcessingStateMessage.ready, Duration.zero);
+        final instanceChanged = scenario == 'Music instance preference change';
+        final cacheExpired = scenario == 'cache eviction at EOF';
+        final rewound = scenario == 'rewind during delayed EOF';
+        if (instanceChanged) {
+          // Pinning the current instance repopulates the speculative window
+          // even though the same cached recording is still available.
+          await InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.music,
+              InstanceActivityPreference(
+                  primaryChoice:
+                      InstanceActivityPreferences.choiceId(_server)));
+          await _until(() => incoming.disposed && loaded(digest).length > 1,
+              'The Music instance edit replaces the standby decoder');
+        } else if (cacheExpired) {
+          cacheAvailable = false;
+        } else {
+          // Dart's timers stop running while native playback continues.
+          sleep(const Duration(milliseconds: 400));
+          if (rewound) {
+            await incoming.report(ProcessingStateMessage.ready, Duration.zero);
+          }
         }
         await outgoing.report(
             ProcessingStateMessage.completed, const Duration(seconds: 120));
+        final selectedSource = cacheExpired ? b.videoId : digest;
         await _until(
             () =>
                 queue.state.currentQueueId == playbackQueueId(b) &&
                 !mounted!.state.loading &&
-                incoming.playing &&
-                incoming.volume == 1,
-            'The queue selected the cached successor');
-        expect(CachedMusicPlayback.of(queue.state.currentlyPlaying), isNotNull);
-        if (rollsBack) {
-          expect(incoming.playedTracks, [digest, digest]);
-          expect(incoming.playPositions.last,
+                loaded(selectedSource)
+                    .any((d) => !d.disposed && d.playing && d.volume == 1),
+            'The queue selected the admitted successor');
+        expect(CachedMusicPlayback.of(queue.state.currentlyPlaying),
+            cacheExpired ? isNull : isNotNull);
+        final active =
+            loaded(selectedSource).singleWhere((d) => !d.disposed && d.playing);
+        expect(identical(active, incoming), !instanceChanged && !cacheExpired);
+        expect(active.playedTracks.where((track) => track == selectedSource),
+            hasLength(rewound ? 2 : 1));
+        if (rewound || instanceChanged || cacheExpired) {
+          expect(active.playPositions.last,
               greaterThanOrEqualTo(const Duration(seconds: 6)));
+          expect(
+              active.playPositions.last, lessThan(const Duration(seconds: 7)));
         } else {
           expect(incoming.seeks.skip(previousSeeks), isEmpty);
-          expect(incoming.playedTracks, [digest]);
         }
-        expect(loaded(digest).where((d) => d.playing), [incoming]);
       } finally {
         await commands.cancel();
         await mounted?.close();

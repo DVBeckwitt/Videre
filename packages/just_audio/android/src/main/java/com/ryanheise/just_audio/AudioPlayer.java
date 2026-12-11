@@ -409,9 +409,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                     pendingAudioAttributes = null;
                 }
             }
-            if (seekResult != null) {
-                completeSeek();
-            }
+            completeSeek();
             break;
         case Player.STATE_BUFFERING:
             updatePositionIfChanged();
@@ -424,6 +422,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             startWatchingBuffer();
             break;
         case Player.STATE_ENDED:
+            // The decoder can clamp a seek beyond the end of the item.
+            seekPos = null;
             if (processingState != ProcessingState.completed) {
                 updatePosition();
                 processingState = ProcessingState.completed;
@@ -445,6 +445,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 playResult.success(new HashMap<String, Object>());
                 playResult = null;
             }
+            completeSeek();
             break;
         }
     }
@@ -453,6 +454,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     public void onPlayerError(PlaybackException error) {
         // Dart deactivates the failed decoder on the idle event. Capture its
         // final playhead now so recovery resumes where playback stopped.
+        final Result failedSeek = takeSeekResult();
         updatePosition();
         int code = error.errorCode;
         if (error instanceof ExoPlaybackException) {
@@ -478,20 +480,28 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             Log.e(TAG, "default PlaybackException: " + error.getMessage());
         }
         final Long retryAfterMillis = NativeHttpRetryPolicy.retryAfterMillis(error);
-        sendError(code, error.getMessage(), mapOf(
+        final Map<String, Object> details = mapOf(
                 "index", currentIndex,
                 "mediaOriginBlocked", MediaOriginFailure.isBlocked(error),
                 "retryAfterMillis", retryAfterMillis,
                 "hasInstanceCooldown", retryAfterMillis != null,
                 "renditionUnplayable", BackendRetryability.isRenditionUnplayable(error, player.getCurrentMediaItem()),
                 "uploadUnavailable", BackendRetryability.isMissingUpload(error, player.getCurrentMediaItem()),
-                "backendRetryable", BackendRetryability.isRetryable(error)));
+                "backendRetryable", BackendRetryability.isRetryable(error));
+        sendError(code, error.getMessage(), details);
+        if (failedSeek != null) failedSeek.error(String.valueOf(code), error.getMessage(), details);
+    }
+
+    private Result takeSeekResult() {
+        final Result result = seekResult;
+        seekPos = null;
+        seekResult = null;
+        return result;
     }
 
     private void completeSeek() {
-        seekPos = null;
-        seekResult.success(new HashMap<String, Object>());
-        seekResult = null;
+        final Result result = takeSeekResult();
+        if (result != null) result.success(Collections.emptyMap());
     }
 
     @Override
@@ -877,6 +887,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     }
 
     private void load(final List<MediaSource> mediaSources, ShuffleOrder shuffleOrder, final long initialPosition, final Integer initialIndex, final Result result) {
+        completeSeek();
         sourceRevision++;
         currentIndex = initialIndex != null ? initialIndex : 0;
         switch (processingState) {
@@ -1373,20 +1384,23 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             result.success(new HashMap<String, Object>());
             return;
         }
-        abortSeek();
+        completeSeek();
         seekPos = position;
         seekResult = result;
         try {
             int windowIndex = index != null ? index : player.getCurrentMediaItemIndex();
             player.seekTo(windowIndex, position);
+            // Media3 can ignore a seek without changing its playback state.
+            final int state = player.getPlaybackState();
+            if (state == Player.STATE_READY || state == Player.STATE_ENDED) completeSeek();
         } catch (RuntimeException e) {
-            seekResult = null;
-            seekPos = null;
+            takeSeekResult();
             throw e;
         }
     }
 
     public void dispose() {
+        completeSeek();
         if (processingState == ProcessingState.loading) {
             abortExistingConnection(true);
         }
@@ -1404,18 +1418,6 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         }
         eventChannel.endOfStream();
         dataEventChannel.endOfStream();
-    }
-
-    private void abortSeek() {
-        if (seekResult != null) {
-            try {
-                seekResult.success(new HashMap<String, Object>());
-            } catch (RuntimeException e) {
-                // Result already sent
-            }
-            seekResult = null;
-            seekPos = null;
-        }
     }
 
     private void abortExistingConnection(boolean switchToIdle) {

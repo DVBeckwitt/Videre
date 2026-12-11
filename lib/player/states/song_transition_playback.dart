@@ -304,11 +304,10 @@ class _SongTransitionPlayback {
       incoming = null;
       _started = false;
     }
-    if (!continuing &&
-        automatic &&
-        identical(standby, incoming) &&
-        standby != null) {
-      _fallBackToHandoff(standby, keepPausedDecoder: true);
+    if (automatic && incoming != null) {
+      // Fresh admission can select another source for the same recording.
+      _fallBackToHandoff(incoming,
+          keepPausedDecoder: identical(standby, incoming));
     } else {
       stop();
     }

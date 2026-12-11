@@ -512,10 +512,13 @@ class _FlowCommentsPreview extends StatelessWidget {
                           ),
                         ),
                         child: Row(children: [
-                          ChannelAvatar(
-                            name: first.author,
-                            images: first.authorThumbnails,
-                            size: 24,
+                          WatchArtworkScope(
+                            video: video,
+                            child: ChannelAvatar(
+                              name: first.author,
+                              images: first.authorThumbnails,
+                              size: 24,
+                            ),
                           ),
                           const SizedBox(width: 10),
                           Expanded(

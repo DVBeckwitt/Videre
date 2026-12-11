@@ -34,6 +34,7 @@ class _AudioPlatform extends JustAudioPlatform {
 
 class _Player extends AudioPlayerPlatform {
   final PlatformException? loadError;
+  PlatformException? seekError;
   Map<dynamic, dynamic>? loadPayload;
   final events = StreamController<PlaybackEventMessage>.broadcast();
 
@@ -68,6 +69,12 @@ class _Player extends AudioPlayerPlatform {
     if (loadError != null) throw loadError!;
     events.add(event());
     return LoadResponse(duration: const Duration(seconds: 30));
+  }
+
+  @override
+  Future<SeekResponse> seek(SeekRequest request) async {
+    if (seekError != null) throw seekError!;
+    return SeekResponse();
   }
 
   @override
@@ -122,6 +129,24 @@ void main() {
     expect(error.uploadUnavailable, isFalse);
     expect(error.renditionUnplayable, isFalse);
     expect(error.hasInstanceCooldown, isFalse);
+  });
+
+  test('a failed seek carries the native source error to the waiting caller',
+      () async {
+    await player.setUrl('https://instance.example/audio.webm');
+    final native = platform.player!;
+    native.seekError = PlatformException(
+        code: '0',
+        message: 'Source error',
+        details: {'index': 0, 'backendRetryable': true});
+    await expectLater(
+        player.seek(const Duration(seconds: 12)),
+        throwsA(isA<PlayerException>()
+            .having((e) => e.code, 'code', 0)
+            .having((e) => e.index, 'index', 0)
+            .having((e) => e.backendRetryable, 'backendRetryable', isTrue)));
+    native.seekError = null;
+    await player.seek(Duration.zero);
   });
 
   for (final classification in [

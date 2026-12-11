@@ -234,24 +234,28 @@ class RecommendationService extends ChangeNotifier {
   }
 
   bool _allowed(Video video,
-          {required bool music,
-          List<VideoFilter>? filters,
-          bool includeCommunityHidden = false}) =>
-      !video.filtered &&
-      !video.filterHide &&
-      !(filters ?? _database.getAllFilters())
-          .any((f) => f.filterVideo(video)) &&
-      (includeCommunityHidden ||
-          !communityFilters
-              .match(
-                  authorId: video.authorId,
-                  authorUrl: video.authorUrl,
-                  music: music)
-              .any((match) => match.action == CommunityAction.hide));
+      {required bool music,
+      List<VideoFilter>? filters,
+      bool includeMasked = false,
+      bool includeCommunityHidden = false}) {
+    final showMask = includeMasked && video.filtered;
+    return !video.filterHide &&
+        (!video.filtered || showMask) &&
+        !(filters ?? _database.getAllFilters()).any((filter) =>
+            (!showMask || filter.hideFromFeed) && filter.filterVideo(video)) &&
+        (includeCommunityHidden ||
+            !communityFilters
+                .match(
+                    authorId: video.authorId,
+                    authorUrl: video.authorUrl,
+                    music: music)
+                .any((match) => match.action == CommunityAction.hide));
+  }
 
   List<T> _eligible<T>(RecommendationDomain domain, Iterable<T> values,
       RecommendationCandidate Function(T) metadata, Video Function(T) toVideo,
       {bool includeCommunityHidden = false,
+      bool includeMasked = false,
       int limit = recommendationMaximumCandidates}) {
     if (!_current || limit <= 0) return const [];
     final snapshot = _read(domain);
@@ -272,6 +276,7 @@ class RecommendationService extends ChangeNotifier {
           !_allowed(toVideo(value),
               music: domain == RecommendationDomain.music,
               filters: filters,
+              includeMasked: includeMasked,
               includeCommunityHidden: includeCommunityHidden) ||
           !ids.add(candidate.id)) {
         continue;
@@ -286,10 +291,13 @@ class RecommendationService extends ChangeNotifier {
   /// show an honestly labeled unranked shelf without restoring excluded items.
   List<Video> eligibleVideos(Iterable<Video> videos,
           {bool includeCommunityHidden = false,
+          bool includeMasked = false,
           int limit = recommendationMaximumCandidates}) =>
       _eligible(RecommendationDomain.video, videos,
           RecommendationCandidate.video, (video) => video,
-          includeCommunityHidden: includeCommunityHidden, limit: limit);
+          includeCommunityHidden: includeCommunityHidden,
+          includeMasked: includeMasked,
+          limit: limit);
 
   List<MusicTrack> eligibleMusic(Iterable<MusicTrack> tracks,
           {bool includeCommunityHidden = false}) =>
