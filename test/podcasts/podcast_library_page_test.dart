@@ -23,6 +23,12 @@ const _episode = PodcastEpisode(
     mediaUrl: 'https://publisher.example/episode.mp3',
     mimeType: 'audio/mpeg',
     durationSeconds: 123);
+final _transcriptSources = [
+  PodcastTranscriptSource(
+    url: Uri.parse('https://publisher.example/transcript.vtt'),
+    mimeType: 'text/vtt',
+  ),
+];
 const _feed = PodcastFeed(
     id: 'bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb',
     feedUrl: 'https://publisher.example/feed.xml',
@@ -96,6 +102,7 @@ class _Downloads extends ChangeNotifier implements PodcastDownloads {
 
 class _Podcasts extends ChangeNotifier implements PodcastPlayer {
   final calls = <(String, String?, String)>[];
+  PodcastEpisode? lastPlayed;
   @override
   bool get active => false;
   @override
@@ -104,6 +111,7 @@ class _Podcasts extends ChangeNotifier implements PodcastPlayer {
       required String feedTitle,
       required String profileId,
       String? localPath}) async {
+    lastPlayed = episode;
     calls.add((episode.id, localPath, profileId));
   }
 
@@ -370,7 +378,8 @@ void main() {
                   id: _episode.id,
                   title: title,
                   mediaUrl: 'https://publisher.example/episode.mp4',
-                  mimeType: 'video/mp4')
+                  mimeType: 'video/mp4',
+                  transcripts: _transcriptSources)
             ]);
     await tester.runAsync(() => library.subscribe(_feed.feedUrl));
     await show(tester);
@@ -380,6 +389,11 @@ void main() {
     await tester.pump();
     await tester.pump(const Duration(milliseconds: 400));
     expect(find.descendant(of: find.byType(AppBar), matching: find.text(title)),
+        findsOneWidget);
+    expect(
+        find.descendant(
+            of: find.byType(AppBar),
+            matching: find.byTooltip('Copy transcript')),
         findsOneWidget);
     expect(player.closeVideo, isNotNull);
     expect(player.podcasts.calls, isEmpty);
@@ -500,7 +514,7 @@ void main() {
     expect(player.podcasts.calls, [(second.id, null, db.profileId)]);
   });
 
-  testWidgets('an older download shows newly cached notes without fetching',
+  testWidgets('an older download gets refreshed notes and transcript links',
       (tester) async {
     await tester.runAsync(() => library.subscribe(_feed.feedUrl));
     await downloads.download(_feed, _episode);
@@ -515,7 +529,8 @@ void main() {
                 title: 'Updated publisher title',
                 mediaUrl: 'https://publisher.example/updated.mp3',
                 mimeType: _episode.mimeType,
-                description: description),
+                description: description,
+                transcripts: _transcriptSources),
           ],
         );
     await tester.runAsync(() => library.refresh(_feed.id));
@@ -526,6 +541,7 @@ void main() {
 
     expect(find.text(description), findsOneWidget);
     expect(find.text('Updated publisher title'), findsNothing);
+    expect(find.text('Copy transcript'), findsOneWidget);
     await tester.tap(find.byTooltip('Description'));
     await tester.pumpAndSettle();
     final dialog = find.byType(AlertDialog);
@@ -538,6 +554,8 @@ void main() {
     expect(player.podcasts.calls,
         [(_episode.id, '/private/podcast.audio', db.profileId)]);
     expect(downloads.entries.single.episode, same(_episode));
+    expect(player.podcasts.lastPlayed?.transcripts.single.url,
+        _transcriptSources.single.url);
     expect(feeds.calls, isEmpty);
   });
 

@@ -16,6 +16,7 @@ import '../../player/states/player.dart';
 import '../models/podcast.dart';
 import '../services/podcast_progress_store.dart';
 import '../services/podcast_url.dart';
+import 'podcast_transcript_action.dart';
 
 Future<void> showPodcastVideo(BuildContext context,
     {required PodcastEpisode episode,
@@ -163,7 +164,13 @@ class _PodcastVideoPageState extends State<_PodcastVideoPage> {
   Widget build(BuildContext context) {
     final controller = _controller;
     return Scaffold(
-        appBar: AppBar(title: Text(widget.episode.title)),
+        appBar: AppBar(title: Text(widget.episode.title), actions: [
+          if (widget.episode.transcripts.isNotEmpty)
+            PodcastTranscriptAction(
+                episode: widget.episode,
+                profileId: widget.app.state.profileId,
+                isCurrent: () => !_retired && widget.isCurrent()),
+        ]),
         body: SafeArea(
             child: _failed
                 ? _error(context)

@@ -9,6 +9,7 @@ import '../../settings/states/settings.dart';
 import '../services/podcast_library_service.dart';
 import '../services/podcast_progress_store.dart';
 import 'play_podcast_episode.dart';
+import 'podcast_transcript_action.dart';
 
 export '../services/podcast_library_service.dart' show PodcastFeedEntry;
 
@@ -114,6 +115,10 @@ class PodcastFeedEpisodeTile extends StatelessWidget {
       leading: Icon(episode.isVideo ? Icons.ondemand_video : Icons.podcasts),
       title: Text(episode.title, maxLines: 2, overflow: TextOverflow.ellipsis),
       subtitle: Text(subtitle, maxLines: 1, overflow: TextOverflow.ellipsis),
+      trailing: episode.transcripts.isEmpty
+          ? null
+          : PodcastTranscriptAction(
+              episode: episode, profileId: entry.profileId),
       onTap: () => playPodcastEpisode(context,
           episode: episode,
           feedTitle: entry.feed.title,

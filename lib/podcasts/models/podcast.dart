@@ -3,6 +3,74 @@ import '../services/podcast_url.dart';
 const podcastRefreshIntervals = [0, 15, 30, 60, 180, 360, 720, 1440];
 const defaultPodcastRefreshMinutes = 60;
 
+class PodcastTranscriptSource {
+  static const maximumSources = 8;
+
+  final Uri url;
+  final String mimeType;
+  final String? language;
+
+  const PodcastTranscriptSource({
+    required this.url,
+    required this.mimeType,
+    this.language,
+  });
+
+  Map<String, dynamic> toJson() => {
+        'url': url.toString(),
+        'mimeType': mimeType,
+        if (language != null) 'language': language,
+      };
+
+  static List<PodcastTranscriptSource> parseList(Iterable<Object?> rows,
+      {Uri? base}) {
+    final sources = <Uri, PodcastTranscriptSource>{};
+    for (final row in rows) {
+      final source = _tryParse(row, base: base);
+      if (source == null) continue;
+      sources.putIfAbsent(source.url, () => source);
+      if (sources.length == maximumSources) break;
+    }
+    return List.unmodifiable(sources.values);
+  }
+
+  static PodcastTranscriptSource? _tryParse(Object? value, {Uri? base}) {
+    if (value is! Map ||
+        value['url'] is! String ||
+        value['mimeType'] is! String) {
+      return null;
+    }
+    final link = (value['url'] as String).trim();
+    final type = value['mimeType'] as String;
+    if (link.isEmpty || link.length > 4096 || type.length > 255) return null;
+    final mimeType = type.split(';').first.trim().toLowerCase();
+    if (!const {
+      'text/plain',
+      'text/html',
+      'text/vtt',
+      'application/x-subrip',
+      'application/srt',
+      'application/json',
+    }.contains(mimeType)) {
+      return null;
+    }
+
+    final Uri url;
+    try {
+      url = base == null
+          ? PodcastUrlPolicy.parse(link)
+          : PodcastUrlPolicy.validate(base.resolve(link));
+    } on FormatException {
+      return null;
+    }
+    final language = podcastText(value['language'], limit: 64);
+    return PodcastTranscriptSource(
+        url: url,
+        mimeType: mimeType,
+        language: language.isEmpty ? null : language);
+  }
+}
+
 class PodcastEpisode {
   final String id;
   final String title;
@@ -12,6 +80,7 @@ class PodcastEpisode {
   final int? durationSeconds;
   final int? lengthBytes;
   final DateTime? publishedAt;
+  final List<PodcastTranscriptSource> transcripts;
 
   const PodcastEpisode({
     required this.id,
@@ -22,9 +91,23 @@ class PodcastEpisode {
     this.durationSeconds,
     this.lengthBytes,
     this.publishedAt,
+    this.transcripts = const [],
   });
 
   bool get isVideo => isVideoMime(mimeType);
+
+  PodcastEpisode withTranscripts(List<PodcastTranscriptSource> sources) =>
+      PodcastEpisode(
+        id: id,
+        title: title,
+        mediaUrl: mediaUrl,
+        mimeType: mimeType,
+        description: description,
+        durationSeconds: durationSeconds,
+        lengthBytes: lengthBytes,
+        publishedAt: publishedAt,
+        transcripts: sources,
+      );
 
   Map<String, dynamic> toJson() => {
         'id': id,
@@ -35,6 +118,8 @@ class PodcastEpisode {
         if (durationSeconds != null) 'durationSeconds': durationSeconds,
         if (lengthBytes != null) 'lengthBytes': lengthBytes,
         if (publishedAt != null) 'publishedAt': publishedAt!.toIso8601String(),
+        if (transcripts.isNotEmpty)
+          'transcripts': transcripts.map((source) => source.toJson()).toList(),
       };
 
   static PodcastEpisode? tryParse(Object? value) {
@@ -47,6 +132,7 @@ class PodcastEpisode {
     if (!isAudioMime(mime) && !isVideoMime(mime)) {
       return null;
     }
+    final transcriptRows = value['transcripts'];
     return PodcastEpisode(
         id: value['id'] as String,
         title: title,
@@ -55,7 +141,10 @@ class PodcastEpisode {
         description: podcastText(value['description'], limit: 4096),
         durationSeconds: _positive(value['durationSeconds'], 7 * 86400),
         lengthBytes: _positive(value['lengthBytes'], 2 * 1024 * 1024 * 1024),
-        publishedAt: _date(value['publishedAt']));
+        publishedAt: _date(value['publishedAt']),
+        transcripts: transcriptRows is List
+            ? PodcastTranscriptSource.parseList(transcriptRows)
+            : const []);
   }
 
   static String _baseMime(String value) =>

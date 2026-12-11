@@ -25,6 +25,11 @@ from **Downloaded episodes**. Videre shows the text without loading embedded
 media. If an older subscription used a description field Videre did not read,
 use **Refresh** to save the notes from the feed.
 
+When an RSS feed provides a transcript for an audio or video episode, choose
+**Copy transcript** next to the episode or in the full player. Videre fetches
+the publisher's transcript on demand and copies it as text. Refresh an older
+feed to pick up its transcript links.
+
 Video episodes open in a video player. Audio episodes use Videre's Android
 media controls. The compact audio player remains available while browsing.
 Open it for seeking, playback speed, back 15 seconds, and forward 30 seconds.

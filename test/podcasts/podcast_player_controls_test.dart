@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/mini_player_aware.dart';
+import 'package:clipious/podcasts/models/podcast.dart';
 import 'package:clipious/podcasts/views/podcast_player_controls.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -83,6 +84,26 @@ void main() {
       expect(tester.takeException(), isNull);
     });
   }
+
+  testWidgets('expanded audio player offers copy for an advertised transcript',
+      (tester) async {
+    podcasts.start();
+    podcasts.episode = FakePodcastPlayer.sample.withTranscripts([
+      PodcastTranscriptSource(
+        url: Uri.parse('https://publisher.example/transcript.txt'),
+        mimeType: 'text/plain',
+      ),
+    ]);
+    await show(tester);
+    expect(find.text('Copy transcript'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('podcast-player-expand')));
+    await tester.pumpAndSettle();
+    expect(find.text('Copy transcript'), findsOneWidget);
+
+    podcasts.start();
+    await tester.pumpAndSettle();
+    expect(find.text('Copy transcript'), findsNothing);
+  });
 
   testWidgets('bar follows playback and stops without leaving empty space',
       (tester) async {

@@ -180,6 +180,7 @@ class PodcastFeedParser {
       throw const FormatException('The podcast feed is missing its title.');
     }
     final feedId = _hash(feedUrl.toString());
+    final language = _child(channel, 'language')?.innerText;
     final episodes = <String, PodcastEpisode>{};
     for (final item
         in channel.childElements.where((node) => node.name.local == 'item')) {
@@ -216,7 +217,19 @@ class PodcastFeedParser {
               description: _episodeDescription(item),
               durationSeconds: _duration(_child(item, 'duration')?.innerText),
               lengthBytes: media.length,
-              publishedAt: _published(_child(item, 'pubDate')?.innerText)));
+              publishedAt: _published(_child(item, 'pubDate')?.innerText),
+              transcripts: PodcastTranscriptSource.parseList(
+                  item.childElements
+                      .where((node) =>
+                          node.name.local == 'transcript' &&
+                          _podcastNamespaces.contains(node.namespaceUri))
+                      .map((node) => {
+                            'url': node.getAttribute('url'),
+                            'mimeType': node.getAttribute('type'),
+                            'language':
+                                node.getAttribute('language') ?? language,
+                          }),
+                  base: base)));
     }
     return PodcastFeed(
         id: feedId,

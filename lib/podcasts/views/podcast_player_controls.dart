@@ -9,6 +9,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import 'podcast_transcript_action.dart';
+
 const podcastBarHeight = 72.0;
 
 /// Uses the existing audio session; navigating away never owns its lifetime.
@@ -328,6 +330,13 @@ class _PodcastPlayerSheetState extends State<_PodcastPlayerSheet> {
                               icon: const Icon(Icons.stop)),
                         ],
                       ),
+                      if (player.episode!.transcripts.isNotEmpty)
+                        PodcastTranscriptAction(
+                          key: ValueKey(('podcast-transcript', generation)),
+                          episode: player.episode!,
+                          isCurrent: current,
+                          showLabel: true,
+                        ),
                     ],
                   ]),
                 ),

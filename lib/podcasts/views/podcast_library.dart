@@ -12,6 +12,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
 import 'play_podcast_episode.dart';
+import 'podcast_transcript_action.dart';
 
 /// Local subscriptions, cached episodes, and each feed's update interval.
 class PodcastLibraryPage extends StatefulWidget {
@@ -270,6 +271,19 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
                 downloadButton,
               ]),
       ),
+      if (episode.transcripts.isNotEmpty)
+        Align(
+          alignment: AlignmentDirectional.centerStart,
+          child: Padding(
+            padding: const EdgeInsetsDirectional.only(start: 16, end: 16),
+            child: PodcastTranscriptAction(
+              episode: episode,
+              profileId: _profileId,
+              isCurrent: () => _current,
+              showLabel: true,
+            ),
+          ),
+        ),
       if (busy)
         LinearProgressIndicator(
             value: progress == null || progress.total <= 0
@@ -283,11 +297,12 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
     ]);
   }
 
-  Map<(String, String), String> _missingDownloadNotes(
+  Map<(String, String), PodcastEpisode> _downloadMetadata(
       List<PodcastFeed> feeds, List<PodcastDownload> downloads) {
     final missing = <String, Set<String>>{};
     for (final download in downloads) {
-      if (download.episode.description.isEmpty) {
+      if (download.episode.description.isEmpty ||
+          download.episode.transcripts.isEmpty) {
         (missing[download.feedId] ??= {}).add(download.episode.id);
       }
     }
@@ -295,8 +310,7 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
       for (final feed in feeds)
         if (missing[feed.id] case final ids?)
           for (final episode in feed.episodes)
-            if (episode.description.isNotEmpty && ids.contains(episode.id))
-              (feed.id, episode.id): episode.description,
+            if (ids.contains(episode.id)) (feed.id, episode.id): episode,
     };
   }
 
@@ -314,9 +328,9 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
           final feeds = _library.feeds;
           final feed = feeds.where((item) => item.id == _feedId).firstOrNull;
           final downloads = _downloads.entries;
-          final downloadNotes = feed == null && _downloaded
-              ? _missingDownloadNotes(feeds, downloads)
-              : const <(String, String), String>{};
+          final downloadMetadata = feed == null && _downloaded
+              ? _downloadMetadata(feeds, downloads)
+              : const <(String, String), PodcastEpisode>{};
           return PopScope(
             canPop: feed == null || !TickerMode.of(context),
             onPopInvokedWithResult: (didPop, _) {
@@ -399,13 +413,21 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
                                   itemCount: downloads.length,
                                   itemBuilder: (_, index) {
                                     final download = downloads[index];
-                                    return _episode(
-                                        download.episode, download.feedTitle,
+                                    final saved = download.episode;
+                                    final metadata = downloadMetadata[(
+                                      download.feedId,
+                                      saved.id
+                                    )];
+                                    final episode = saved.transcripts.isEmpty &&
+                                            metadata != null &&
+                                            metadata.transcripts.isNotEmpty
+                                        ? saved.withTranscripts(
+                                            metadata.transcripts)
+                                        : saved;
+                                    return _episode(episode, download.feedTitle,
                                         requireOffline: true,
-                                        fallbackDescription: downloadNotes[(
-                                          download.feedId,
-                                          download.episode.id
-                                        )]);
+                                        fallbackDescription:
+                                            metadata?.description);
                                   })
                           : feeds.isEmpty
                               ? _empty(locals.podcastEmpty)

@@ -47,6 +47,91 @@ void main() {
     expect(feed.toJson(), isNot(contains('artwork')));
   });
 
+  test('publisher transcripts load from audio and video episode metadata', () {
+    final body = _feed(
+      _episode(
+            extra:
+                '<pod:transcript url="notes/one.txt" type="TEXT/PLAIN; charset=utf-8"/>'
+                '<pod:transcript url="https://words.example/one.json" '
+                'type="application/json" language="en-US"/>',
+          ) +
+          _episode(
+            guid: 'video-one',
+            url: '/video.mp4',
+            type: 'video/mp4',
+            extra: '<legacy:transcript '
+                'xmlns:legacy="https://github.com/Podcastindex-org/podcast-namespace/blob/main/docs/1.0.md" '
+                'url="/captions/one.vtt" type="text/vtt" rel="captions"/>'
+                '<pod:transcript url="/captions/one.srt" type="application/x-subrip"/>',
+          ),
+    ).replaceFirst('<channel>', '<channel><language>fr-CA</language>');
+    final feed = PodcastFeedParser.parse(body,
+        feedUrl: source,
+        documentUrl: Uri.parse('https://cdn.example/shows/rss.xml'));
+    final audio = feed.episodes.first;
+    final video = feed.episodes.last;
+    expect(audio.isVideo, isFalse);
+    expect(video.isVideo, isTrue);
+    expect(
+      audio.transcripts.map(
+          (track) => (track.url.toString(), track.mimeType, track.language)),
+      [
+        ('https://cdn.example/shows/notes/one.txt', 'text/plain', 'fr-CA'),
+        ('https://words.example/one.json', 'application/json', 'en-US'),
+      ],
+    );
+    expect(
+      video.transcripts.map((track) => (track.url.toString(), track.mimeType)),
+      [
+        ('https://cdn.example/captions/one.vtt', 'text/vtt'),
+        ('https://cdn.example/captions/one.srt', 'application/x-subrip'),
+      ],
+    );
+    final restored = PodcastFeed.tryParse(jsonDecode(jsonEncode(feed)));
+    expect(restored?.toJson(), feed.toJson());
+  });
+
+  test('transcript references reject invalid sources and limit alternatives',
+      () {
+    final alternatives = [
+      '<other:transcript url="/other.txt" type="text/plain"/>',
+      '<transcript url="/unnamespaced.txt" type="text/plain"/>',
+      '<pod:transcript url="  " type="text/plain"/>',
+      '<pod:transcript url="/untyped.txt"/>',
+      '<pod:transcript url="/document.pdf" type="application/pdf"/>',
+      '<pod:transcript url="https://www.youtube.com/captions" type="text/plain"/>',
+      '<pod:transcript url="file:///notes.txt" type="text/plain"/>',
+      '<pod:transcript url="https://user:pass@publisher.example/notes.txt" type="text/plain"/>',
+      '<pod:transcript url="/captions.html" type="text/html"/>',
+      '<pod:transcript url="/captions.html" type="text/plain"/>',
+      for (var i = 0; i < PodcastTranscriptSource.maximumSources; i++)
+        '<pod:transcript url="/caption-$i.srt" type="application/srt"/>',
+    ];
+    final episode =
+        parse(_feed(_episode(extra: alternatives.join()))).episodes.single;
+    expect(
+        episode.transcripts, hasLength(PodcastTranscriptSource.maximumSources));
+    expect(episode.transcripts.first.url.path, '/captions.html');
+    expect(episode.transcripts.first.mimeType, 'text/html');
+    expect(episode.transcripts.last.url.path, '/caption-6.srt');
+
+    final stored = episode.toJson();
+    stored['transcripts'] = [
+      true,
+      {'url': '/relative.txt', 'mimeType': 'text/plain'},
+      {'url': 'https://youtu.be/blocked', 'mimeType': 'text/plain'},
+      episode.transcripts.first.toJson(),
+    ];
+    final restored = PodcastEpisode.tryParse(stored);
+    expect(restored?.transcripts.single.url, episode.transcripts.first.url);
+
+    final legacy = PodcastEpisode.tryParse(stored..remove('transcripts'));
+    expect(legacy?.transcripts, isEmpty);
+    expect(legacy?.withTranscripts(episode.transcripts).id, episode.id);
+    expect(legacy?.withTranscripts(episode.transcripts).transcripts,
+        episode.transcripts);
+  });
+
   test('episode notes prefer RSS description and fall back by namespace', () {
     final feed = parse(_feed(_episode(
             extra: '<description>RSS notes</description>'
