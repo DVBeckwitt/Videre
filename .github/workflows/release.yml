@@ -16,7 +16,7 @@ env:
 jobs:
   build:
     name: flutter release
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v3
         with:
@@ -34,7 +34,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch
-          sdkmanager 'ndk;28.2.13676358'
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
       - run: cp -R ./ /tmp/build
       - name: Build FFmpeg from source
         working-directory: /tmp/build
