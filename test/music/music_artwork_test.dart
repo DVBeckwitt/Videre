@@ -5,9 +5,11 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/invidious_image.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -122,6 +124,15 @@ void main() {
         ),
       );
 
+  Future<void> pumpArtwork(WidgetTester tester) async {
+    for (var attempt = 0; attempt < 20; attempt++) {
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+      await tester.pump(const Duration(milliseconds: 50));
+    }
+    expect(tester.takeException(), isNull);
+  }
+
   Future<void> show(WidgetTester tester, Widget child) async {
     await tester.pumpWidget(RepositoryProvider<MusicArtworkCache>.value(
         value: musicCache,
@@ -137,12 +148,7 @@ void main() {
             ),
           ),
         )));
-    for (var attempt = 0; attempt < 20; attempt++) {
-      await tester.runAsync(
-          () => Future<void>.delayed(const Duration(milliseconds: 10)));
-      await tester.pump(const Duration(milliseconds: 50));
-    }
-    expect(tester.takeException(), isNull);
+    await pumpArtwork(tester);
   }
 
   Future<void> expectArtworkPixels(WidgetTester tester) async {
@@ -320,6 +326,65 @@ void main() {
     await tester.runAsync(
         () => db.setMediaCompanionOrigins(owner, {companion}, enabled: false));
     await show(tester, watch());
+    expectAvatarInitial();
+    expect(imageCache.requests.where((request) => request.url == url),
+        hasLength(1));
+  });
+
+  testWidgets('mounted pinned Watch uses the latest companion approval',
+      (tester) async {
+    mockMediaCompanionTransport();
+    await selectServer(tester);
+    const companion = 'https://eu.yt-comp1.chocolatemoo53.com';
+    const path = '/ggpht/ytc/channel=s88';
+    const url = '$companion$path';
+    const pinned = Server(
+      url: 'https://eu.yt.chocolatemoo53.com',
+      id: 'pinned-video',
+      customHeaders: {'X-Test': 'only-frontend'},
+    );
+    final activity = (await tester.runAsync(() async {
+      await db.upsertServer(pinned);
+      await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(pinned)),
+      );
+      return ActivityInstanceRoute.resolve(
+        db,
+        InstanceActivity.video,
+        publicContent: true,
+      );
+    }))!;
+    final connection =
+        BackendPlayback(activity.primary, activityRoute: activity);
+    expect(activity.primary.inUse, isFalse);
+    expect(connection.isAdmitted(db), isTrue);
+    imageCache.failUrls.add('${pinned.url}$path');
+    await show(
+      tester,
+      WatchArtworkScope(
+        video: Video(videoId: 'public', playbackConnection: connection),
+        child: avatar([ImageObject(null, url, 88, 88)]),
+      ),
+    );
+    expectAvatarInitial();
+    expect(imageCache.requests.single.url, '${pinned.url}$path');
+
+    await tester.runAsync(
+        () => db.setMediaCompanionOrigins(pinned, {companion}, enabled: true));
+    // Leave the Watch page and its captured playback route mounted.
+    await pumpArtwork(tester);
+    expect(connection.isAdmitted(db), isFalse);
+    expect(imageCache.requests, hasLength(2));
+    expect(imageCache.requests.last.url, url);
+    expect(imageCache.requests.last.headers, {instanceOriginHeader: companion});
+    await expectArtworkPixels(tester);
+
+    await tester.runAsync(
+        () => db.setMediaCompanionOrigins(pinned, {companion}, enabled: false));
+    await pumpArtwork(tester);
     expectAvatarInitial();
     expect(imageCache.requests.where((request) => request.url == url),
         hasLength(1));

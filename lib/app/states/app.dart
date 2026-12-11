@@ -828,9 +828,9 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
       final saved = owner.getAccount(target.accountId);
       if (saved == null) return null;
       beforeInstanceSwitch?.call();
-      // Retire old catalog requests while keeping the mounted source and its
-      // native cache readers alive.
-      service.clearSessionCaches();
+      // Retire old catalog requests while keeping the mounted source, its
+      // native cache readers, and its still-admitted comments alive.
+      service.clearSessionCaches(keepMountedComments: true);
       await owner.useServer(saved);
       _requireOpen();
       selected = await _mirrorCurrentSession(owner, clearNotifications: false);

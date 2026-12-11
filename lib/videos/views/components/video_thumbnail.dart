@@ -1,4 +1,5 @@
 import 'package:clipious/globals.dart';
+import 'package:clipious/network/media_companion.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/player/models/backend_playback.dart';
@@ -37,14 +38,26 @@ class WatchArtworkScope extends StatelessWidget {
     final route = video?.playbackConnection ?? video?.backendPlayback;
     final binding = video?.watchSource;
     if (route == null && binding == null) return child;
-    final owner = route == null ? binding?.resolve(db) : _playbackOwner(route);
-    return ServerScope(server: owner, requireExactEndpoint: true, child: child);
+    return ListenableBuilder(
+      listenable: mediaCompanionApprovalRevision,
+      child: child,
+      builder: (context, child) {
+        final owner =
+            route == null ? binding?.resolve(db) : _playbackOwner(route);
+        return ServerScope(
+            server: owner, requireExactEndpoint: true, child: child!);
+      },
+    );
   }
 
   Server? _playbackOwner(BackendPlayback route) {
-    if (route.activityRoute == null && !route.isInstanceFallback) {
-      // Mounted Watch artwork keeps its frontend after a browsing switch.
-      final saved = db.getAccount(route.preferredServer.accountId);
+    if (!route.isInstanceFallback) {
+      // This frontend connection serves metadata independently of a media
+      // attempt. Avatar resolution evaluates its latest companion approval.
+      final activity = route.activityRoute;
+      final saved = activity == null
+          ? db.getAccount(route.preferredServer.accountId)
+          : activity.liveAccount(route.preferredServer);
       return saved != null &&
               !NetworkProxy.instance.isChanging &&
               saved.gatewayEnabled == route.preferredServer.gatewayEnabled &&

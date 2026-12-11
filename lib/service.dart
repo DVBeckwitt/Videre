@@ -191,8 +191,9 @@ class Service {
   final _shortPreviewRequests = <Future<void>>{};
   final _recordingCooldowns = <String, ({DateTime started, Duration delay})>{};
   int _sessionRevision = 0;
-  (IDbClient, String, String, WatchVideoAccount?)? _commentSelection;
+  (IDbClient, String, String, WatchVideoAccount?, String?)? _commentSelection;
   int _commentVisit = 0;
+  int _mountedCommentsRevision = 0;
 
   /// Changes when instance-scoped requests and caches are retired.
   int get sessionRevision => _sessionRevision;
@@ -249,9 +250,12 @@ class Service {
     return result;
   }
 
-  void clearSessionCaches() {
+  void clearSessionCaches({bool keepMountedComments = false}) {
     _sessionRevision++;
-    _commentSelection = null;
+    if (!keepMountedComments) {
+      _mountedCommentsRevision++;
+      _commentSelection = null;
+    }
     _backendHealth.retire();
     _backendHealth = BackendHealth(now: _now);
     _getRequests.clear();
@@ -3645,9 +3649,13 @@ class Service {
       Video? playback}) async {
     final owner = db;
     final profile = owner.profileId;
-    final revision = _sessionRevision;
     final proxy = NetworkProxy.instance.config;
     final route = playback?.playbackConnection ?? playback?.backendPlayback;
+    final followsMountedAccount = route?.server.profileId == profile &&
+        route?.preferredServer.profileId == profile;
+    int revision() =>
+        followsMountedAccount ? _mountedCommentsRevision : _sessionRevision;
+    final startingRevision = revision();
     // A shared playback grant does not grant access to another profile's comments.
     final server = route == null
         ? playback?.watchSource?.resolve(owner)
@@ -3668,7 +3676,8 @@ class Service {
         owner,
         profile,
         videoId,
-        server == null ? null : WatchVideoAccount.fromServer(server)
+        server == null ? null : WatchVideoAccount.fromServer(server),
+        server == null ? null : WatchCommentPages.connectionKey(server),
       );
       if (selection != _commentSelection) {
         _commentSelection = selection;
@@ -3693,7 +3702,7 @@ class Service {
     void check() {
       if (!identical(db, owner) ||
           owner.profileId != profile ||
-          revision != _sessionRevision ||
+          startingRevision != revision() ||
           NetworkProxy.instance.isChanging ||
           !identical(proxy, NetworkProxy.instance.config)) {
         throw StateError('The recording account changed.');
@@ -3734,10 +3743,11 @@ class Service {
     check();
     final sort = sortBy ?? 'top';
     String? generation;
-    if (pages != null) {
+    final savedAccount = owner.getAccount(account.accountId);
+    if (pages != null && savedAccount != null) {
       try {
-        generation =
-            await pages.open(account, videoId, isCurrent: currentVisit);
+        generation = await pages.open(savedAccount, account, videoId,
+            isCurrent: currentVisit);
         if (generation != null && currentVisit()) {
           final saved = pages.read(generation, sort, continuation);
           if (saved != null) return saved;

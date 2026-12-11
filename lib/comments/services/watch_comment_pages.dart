@@ -18,11 +18,14 @@ class WatchCommentPages {
 
   final SembastSqfDb _owner;
 
-  Future<String?> open(Server server, String videoId,
+  Future<String?> open(
+      Server savedAccount, Server requestAccount, String videoId,
       {required bool Function() isCurrent}) async {
     if (!_owner.isProfileAvailable || !isCurrent()) return null;
-    final account = WatchVideoAccount.fromServer(server);
-    final access = _accessKey(server);
+    final account = WatchVideoAccount.fromServer(savedAccount);
+    if (WatchVideoAccount.fromServer(requestAccount) != account) return null;
+    final access = connectionKey(savedAccount);
+    final request = connectionKey(requestAccount);
     final store = _owner.watchCommentPagesStore;
     try {
       return await _owner.db.transaction((txn) async {
@@ -37,7 +40,8 @@ class WatchCommentPages {
             generation.isNotEmpty &&
             header?['videoId'] == videoId &&
             WatchVideoAccount.tryParse(header?['account']) == account &&
-            header?['access'] == access) {
+            header?['access'] == access &&
+            (header?['request'] ?? header?['access']) == request) {
           return generation;
         }
         final next = const Uuid().v4();
@@ -45,6 +49,7 @@ class WatchCommentPages {
         await store.record('active').put(txn, {
           'account': account.toJson(),
           'access': access,
+          'request': request,
           'videoId': videoId,
           'generation': next,
         });
@@ -56,9 +61,9 @@ class WatchCommentPages {
     }
   }
 
-  // An account may keep its ID and endpoint when its access settings change.
-  // Retain a fingerprint of those settings, without storing the credentials.
-  String _accessKey(Server server) => sha256
+  // Keep a fingerprint of access settings and routing cookies. A temporary
+  // backend choice belongs to the request; the saved account grants retention.
+  static String connectionKey(Server server) => sha256
       .convert(utf8.encode(jsonEncode([
         server.gatewayEnabled,
         server.authToken,
@@ -69,7 +74,7 @@ class WatchCommentPages {
 
   bool _hasAccess(WatchVideoAccount? account, Object? expected) {
     final server = account?.resolve(_owner);
-    return server != null && _accessKey(server) == expected;
+    return server != null && connectionKey(server) == expected;
   }
 
   // A reply's initial continuation and subsequent page tokens use the same

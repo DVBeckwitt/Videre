@@ -7,6 +7,7 @@ import 'package:clipious/comments/models/video_comments.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -213,6 +214,105 @@ void main() {
     await db.deleteServerById(_account);
     await expectLater(api.getPlaybackComments(mounted), throwsA(isStateError));
     expect(requests, hasLength(2));
+  });
+
+  test('temporary companion routes retain separate comment visits', () async {
+    final selector = BackendSelector(
+        'PREFS',
+        const [
+          BackendOption('0', 'Saved backend'),
+          BackendOption('1', 'First temporary backend'),
+          BackendOption('2', 'Second temporary backend'),
+        ],
+        preferenceField: 'current_companion');
+    await db.upsertServer(selector.withSelection(
+        _account.copyWith(url: 'https://yt.chocolatemoo53.com'), '0'));
+
+    Video onBackend(String value) => Video(
+          videoId: _first,
+          playbackConnection:
+              BackendPlayback.manual(db.getAccount(_account.accountId)!, value),
+        );
+
+    final requests = <(String?, String?)>[];
+    final client = MockClient((request) async {
+      final companion = selector
+          .selectedValue(_account.copyWith(customHeaders: request.headers));
+      final cursor = request.url.queryParameters['continuation'];
+      requests.add((companion, cursor));
+      return _page(request.url,
+          text: cursor == null ? 'Top on $companion' : 'More on $companion',
+          next: cursor == null ? 'next-on-$companion' : null);
+    });
+    addTearDown(client.close);
+    final first = onBackend('1');
+    final online = Service(httpClient: client);
+    final top = await online.getPlaybackComments(first);
+    expect(top.continuation, 'next-on-1');
+    await online.getPlaybackComments(first, continuation: top.continuation);
+
+    await db.close();
+    await openDatabase();
+    final reopened = Service(httpClient: client);
+    expect(_texts(await reopened.getPlaybackComments(onBackend('1'))),
+        ['Top on 1', 'More on 1']);
+    expect(requests, [('1', null), ('1', 'next-on-1')]);
+
+    final second = onBackend('2');
+    final secondTop = await reopened.getPlaybackComments(second);
+    expect(secondTop.continuation, 'next-on-2');
+    expect(_texts(secondTop), ['Top on 2']);
+    expect(requests.last, ('2', null));
+    expect(_texts(await reopened.getPlaybackComments(second)), ['Top on 2']);
+    expect(requests, hasLength(3));
+    expect(selector.selectedValue(db.getAccount(_account.accountId)!), '0');
+
+    final saved = db.getAccount(_account.accountId)!;
+    await db.upsertServer(saved
+        .copyWith(customHeaders: {...saved.customHeaders, 'X-Test': 'new'}));
+    await expectLater(
+        reopened.getPlaybackComments(second), throwsA(isStateError));
+    expect(requests, hasLength(3));
+    expect(_texts(await reopened.getPlaybackComments(onBackend('2'))),
+        ['Top on 2']);
+    expect(requests, hasLength(4));
+  });
+
+  test('only a normal browsing switch preserves an in-flight mounted page',
+      () async {
+    const other = Server(url: 'https://other.example', id: 'other');
+    await db.upsertServer(other);
+    final mounted = Video(
+        videoId: _first,
+        playbackConnection:
+            BackendPlayback(db.getAccount(_account.accountId)!));
+    final firstRequest = Completer<Uri>();
+    final lateFirst = Completer<http.Response>();
+    final secondRequest = Completer<Uri>();
+    final lateSecond = Completer<http.Response>();
+    final api = _api((uri) {
+      if (!firstRequest.isCompleted) {
+        firstRequest.complete(uri);
+        return lateFirst.future;
+      }
+      secondRequest.complete(uri);
+      return lateSecond.future;
+    });
+
+    final first = api.getPlaybackComments(mounted);
+    final firstUri = await firstRequest.future;
+    api.clearSessionCaches(keepMountedComments: true);
+    await db.useServer(other);
+    lateFirst.complete(_page(firstUri, text: 'Top on A', next: 'page-two'));
+    expect(_texts(await first), ['Top on A']);
+
+    final pending = api.getPlaybackComments(mounted, continuation: 'page-two');
+    final secondUri = await secondRequest.future;
+    expect(firstUri.host, 'instance.example');
+    expect(secondUri.host, 'instance.example');
+    api.clearSessionCaches();
+    lateSecond.complete(_page(secondUri, text: 'Obsolete after reset'));
+    await expectLater(pending, throwsA(isStateError));
   });
 
   test('changing account access invalidates the saved comment thread',

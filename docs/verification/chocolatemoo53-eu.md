@@ -205,3 +205,27 @@ for Rick Astley and AAC for Big Buck Bunny. Each recording retained more
 than 41 seconds of audible output after its seek. The original Music loop
 report supplied no recording ID or audio sample, so these public controls
 and the controlled recovery failure bound the result.
+
+## US and EU Music regression pass
+
+On December 10, 2026, Android API 36 ran Dart `4fe54be4` with the installed
+Videre `1.22.66-beta.3+61020` native player. Each isolated guest session used
+the selected US or EU frontend, its Companion 1, and no backup instance.
+Repeat was off and the existing playback cache was enabled. Each trial
+started at zero and sought from about 24 seconds back to 4 seconds once.
+Two waveform matchers compared the captured Android audio with the
+retained 26-second references. Both detected the known 10- and 20-second
+replays in the earlier published-DASH control.
+
+| Frontend | Recording | Android source | Initial 10 s and 20 s | After seek 10 s and 20 s |
+| --- | --- | --- | --- | --- |
+| US | Rick Astley | Opus 251 | Passed | Passed |
+| US | Big Buck Bunny | Opus 251 | Passed | Passed |
+| EU | Rick Astley | Opus 251 | Passed | Passed |
+| EU | Big Buck Bunny | AAC 140 | Passed | Passed |
+
+The two matchers found the expected passages at all 16 crossings and no
+unintended jump back to earlier audio in the matched portions. This pass
+exercised the Music player. The Watch follow-up used Flutter regression
+tests for same-instance comment pagination, comment avatar routing, and
+artwork approval changes while a pinned Watch remained open.

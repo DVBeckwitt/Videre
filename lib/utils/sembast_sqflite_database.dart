@@ -2377,9 +2377,9 @@ class SembastSqfDb extends IDbClient {
 
   @override
   Future<Server> setMediaCompanionOrigins(Server expected, Set<String> changes,
-      {required bool enabled}) {
+      {required bool enabled}) async {
     _checkServerOwner(expected);
-    return _writeProfile((owner, txn) async {
+    final saved = await _writeProfile((owner, txn) async {
       final row = await owner.serversStore.record(expected.accountId).get(txn);
       if (row == null) throw StateError('Account no longer exists');
       final saved = Server.fromJson(row);
@@ -2413,6 +2413,8 @@ class SembastSqfDb extends IDbClient {
           {for (final account in accounts) account: origins});
       return saved.copyWith(mediaCompanionOrigins: origins.toList()..sort());
     });
+    mediaCompanionApprovalRevision.value++;
+    return saved;
   }
 
   @override

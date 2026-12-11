@@ -1,8 +1,10 @@
 import 'dart:async';
 
+import 'package:cached_network_image/cached_network_image.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/comments/models/comment.dart';
 import 'package:clipious/comments/models/comment_replies.dart';
+import 'package:clipious/comments/models/creator_heart.dart';
 import 'package:clipious/comments/models/video_comments.dart';
 import 'package:clipious/comments/states/comments.dart';
 import 'package:clipious/comments/views/components/comment.dart';
@@ -22,10 +24,12 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/flow_watch_body.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 import '../test_app_cubit.dart';
@@ -57,6 +61,15 @@ class _CommentsService extends Service {
     responses.add(response);
     return response.future;
   }
+}
+
+class _CommentAvatarCache extends Fake implements BaseCacheManager {
+  @override
+  Stream<FileResponse> getFileStream(String url,
+          {String? key,
+          Map<String, String>? headers,
+          bool withProgress = false}) =>
+      const Stream.empty();
 }
 
 class _CommentsPlayer extends TestPlayerCubit {
@@ -141,6 +154,11 @@ Future<_CommentsPlayer> _pumpComments(
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
   late _CommentsService fakeService;
+
+  setUpAll(() {
+    // Assign before reading the lazy, plugin-backed default in this isolate.
+    CachedNetworkImageProvider.defaultCacheManager = _CommentAvatarCache();
+  });
 
   setUp(() async {
     db = await createPlayerTestDatabase();
@@ -396,6 +414,42 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('Second thread'), findsOneWidget);
     expect(commentsPanel, findsOneWidget);
+  });
+
+  testWidgets('mounted comment avatars use the Watch frontend', (tester) async {
+    await tester.runAsync(() async {
+      await db.upsertServer(firstAccount);
+      await db.upsertServer(secondAccount);
+      await db.useServer(firstAccount);
+    });
+
+    final playing =
+        _video.copyWith(playbackConnection: BackendPlayback(secondAccount));
+    await _pumpComments(
+      tester,
+      CommentsContainer(video: playing),
+      playingVideo: playing,
+    );
+    fakeService.responses.single.complete(VideoComments(
+      1,
+      _video.videoId,
+      null,
+      [
+        _comment('Watch thread')
+          ..authorThumbnails = [ImageObject(null, '/ggpht/author=s88', 88, 88)]
+          ..creatorHeart = CreatorHeart('/ggpht/creator=s88', 'Creator'),
+      ],
+    ));
+    await tester.pumpAndSettle();
+    final avatars = tester
+        .widgetList<CachedNetworkImage>(find.byType(CachedNetworkImage))
+        .map((image) => image.imageUrl);
+    expect(
+        avatars,
+        unorderedEquals([
+          'https://second.example/ggpht/author=s88',
+          'https://second.example/ggpht/creator=s88',
+        ]));
   });
 
   testWidgets('reopening Watch comments retains the loaded Top pages',

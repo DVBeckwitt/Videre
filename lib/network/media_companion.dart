@@ -7,6 +7,10 @@ import 'youtube_privacy.dart';
 
 const maxMediaCompanionOrigins = 8;
 const chocolateMooInstanceUrl = 'https://yt.chocolatemoo53.com';
+
+/// Refreshes mounted artwork after a saved media host decision commits.
+final mediaCompanionApprovalRevision = ValueNotifier(0);
+
 final _originPattern = RegExp(r'^https://([a-z0-9.-]+)(?::([0-9]{1,5}))?/?$',
     caseSensitive: false);
 final _dnsLabel = RegExp(r'^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$');
