@@ -106,6 +106,7 @@ build() {
     extract ffmpeg-kit.tar.gz "$kit"
     extract config.tar.gz "$kit/.tmp/source/config"
     extract ffmpeg.tar.gz "$work_dir/ffmpeg"
+    mkdir -p -- "$kit/src"
     cp -a -- "$work_dir/ffmpeg" "$kit/src/ffmpeg"
     local library
     for library in cpu-features lame libiconv libilbc libogg libvorbis \

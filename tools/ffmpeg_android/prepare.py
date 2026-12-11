@@ -68,6 +68,14 @@ replace(
   fi""",
     "  local cmake=$(command -v cmake)",
 )
+# Only the CPU Features runtime is packaged. Its cross-compiled host tests
+# would fetch GoogleTest during CMake configuration.
+replace(
+    android_function,
+    '    -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}"/build/cmake/android.toolchain.cmake',
+    '    -DBUILD_TESTING=OFF \\\n'
+    '    -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}"/build/cmake/android.toolchain.cmake',
+)
 replace(
     android_function,
     '$(date +%Y%m%d 2>>"${BASEDIR}"/build.log)',
