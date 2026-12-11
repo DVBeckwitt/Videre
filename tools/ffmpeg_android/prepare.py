@@ -18,6 +18,7 @@ android_function = root / "scripts/function-android.sh"
 ffmpeg = root / "scripts/android/ffmpeg.sh"
 ilbc = root / "scripts/android/libilbc.sh"
 iconv = root / "scripts/android/libiconv.sh"
+ilbc_cmake = root / "src/libilbc/CMakeLists.txt"
 
 # The archive determines the revision. The checksum-verified fetch step
 # supplies every source archive, including the iLBC Abseil submodule.
@@ -37,6 +38,14 @@ replace(
     "# Abseil was extracted from its pinned source archive.\n",
 )
 replace(ilbc, "  -DENABLE_STATIC=1", "  -DBUILD_SHARED_LIBS=OFF \\\n  -DENABLE_STATIC=1")
+# iLBC overrides CMAKE_C_FLAGS and CMAKE_CXX_FLAGS. Set the prefix mapping
+# as a compile option so RTC_CHECK diagnostics cannot embed the scratch path.
+replace(
+    ilbc_cmake,
+    "set(CMAKE_CXX_STANDARD 14)\n",
+    'set(CMAKE_CXX_STANDARD 14)\n'
+    'add_compile_options("-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/ffmpeg-kit/src/libilbc")\n',
+)
 
 # All libraries build inside the current user's scratch tree. Using sudo
 # would also replace PATH and hide the Android target compiler.
