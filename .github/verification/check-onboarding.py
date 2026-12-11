@@ -68,7 +68,7 @@ def main():
     if phase == "old":
         nodes = wait_for_screen("old-profiles", ["Add profile", "Rename profile"])
         tap_label(nodes, "Rename profile")
-        wait_for_screen("old-rename", ["Profile name", "Save"])
+        wait_for_screen("old-rename", ["Rename profile", "Default", "Save"])
         adb("shell", "input", "keyevent", "KEYCODE_MOVE_END")
         adb("shell", "input", "text", marker)
         nodes = wait_for_screen("old-rename-edited", [marker, "Save"])
