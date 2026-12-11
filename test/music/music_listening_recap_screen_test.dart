@@ -62,7 +62,8 @@ class _Player extends Cubit<PlayerState>
 }
 
 void main() {
-  testWidgets('song ranking selects rows and clears on a ranking change',
+  testWidgets(
+      'holding a ranked song opens actions and selection uses the checkbox',
       (tester) async {
     await tester.runAsync(() async {
       db = await SembastSqfDb.createInMemory();
@@ -86,6 +87,14 @@ void main() {
     ));
     await tester.pumpAndSettle();
     await tester.longPress(find.text('charlie'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-song-play')), findsOneWidget);
+    expect(find.text('1 selected'), findsNothing);
+    await tester.tapAt(const Offset(4, 4));
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+        of: find.widgetWithText(ListTile, 'charlie'),
+        matching: find.byTooltip('Select song')));
     await tester.pumpAndSettle();
     await tester.tap(find.text('alpha'));
     await tester.pumpAndSettle();

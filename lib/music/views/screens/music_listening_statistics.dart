@@ -16,6 +16,7 @@ import 'package:clipious/playlists/views/tv/screens/playlist.dart';
 import 'package:clipious/utils.dart' show selectKeys;
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -25,10 +26,13 @@ import '../../models/music_listening_rankings.dart';
 import '../../models/on_device_music_entry.dart';
 import '../../services/local_music_library.dart';
 import '../../services/music_listening_history.dart';
+import '../components/device_music_song_actions.dart';
 import '../components/local_music_folder.dart' show supportsLocalMusicFolders;
 import '../components/music_derived_song_selection.dart';
+import '../components/music_library_actions.dart';
 import '../components/music_screen_privacy.dart';
 import '../components/music_selection_row.dart';
+import '../components/music_song_hold.dart';
 import '../components/music_song_selection_bar.dart';
 import 'music_listening_recap.dart';
 
@@ -224,6 +228,54 @@ class _MusicListeningStatisticsPageState
           MusicListeningEvent event, String title) =>
       MusicSelectionOccurrence(
           source: 'listening-statistics', id: event.id, title: title);
+
+  Future<void> _showRecordingActions(
+      BuildContext rowContext,
+      MusicListeningRank rank,
+      ListeningRecording target,
+      AppLocalizations locals) async {
+    final event = target.event;
+    final revision = _actionRevision;
+    bool current() =>
+        rowContext.mounted &&
+        _isCurrent &&
+        _actionRevision == revision &&
+        _history.events(trackId: event.trackId).any((e) => e.id == event.id);
+    if (!current()) return;
+    Future<void> play() async {
+      if (current()) await _openRank(rank, target, locals);
+    }
+
+    if (event.source == MusicListeningSource.device) {
+      final track = _deviceLibrary.visibleTrackById(event.trackId);
+      if (track != null) {
+        await showOnDeviceSongMenu(rowContext, OnDeviceMusicEntry.device(track),
+            library: _deviceLibrary, isCurrent: current, onPlay: play);
+      }
+      return;
+    }
+    final owner = db.forProfile(_session.profileId);
+    final offline = event.source == MusicListeningSource.download;
+    final download = offline ? event.entry.replayDownload(owner) : null;
+    if (offline && download == null) return;
+    final video = event.entry.toVideo();
+    final song = video.copyWith(
+        musicMetadata: video.musicMetadata ??
+            video.resolveMusicMetadata(
+                MusicMetadata(title: video.videoId, artist: '')),
+        explicitMusicDownload:
+            download == null ? null : musicDownloadFingerprint(download));
+    await MusicLibraryActions.showSongMenu(rowContext, song,
+        onPlay: play,
+        isCurrent: current,
+        downloads: download == null ? null : [download],
+        resolveDownload: download == null
+            ? null
+            : () => current()
+                ? readyMusicDownload(owner, event.trackId,
+                    fingerprint: song.explicitMusicDownload)
+                : null);
+  }
 
   Widget? _playlistPage(PlaylistReference source, String title) {
     if (source.profileId != _session.profileId) return null;
@@ -449,9 +501,12 @@ class _MusicListeningStatisticsPageState
                 final canSelect = id != null && selectable.containsKey(id);
                 final position = Text(
                     MaterialLocalizations.of(context).formatDecimal(index + 1));
+                final hold = target is ListeningRecording && !selection.active
+                    ? () => _showRecordingActions(context, rank, target, locals)
+                    : null;
                 final tile = ListTile(
                   selected: canSelect && selection.selected(id) == true,
-                  onLongPress: canSelect ? () => selection.start(id) : null,
+                  onLongPress: hold,
                   onTap: selection.active
                       ? canSelect
                           ? () => selection.toggle(id)
@@ -499,7 +554,7 @@ class _MusicListeningStatisticsPageState
                         color: Focus.of(context).hasFocus
                             ? theme.colorScheme.secondaryContainer
                             : Colors.transparent,
-                        child: tile,
+                        child: MusicSongHold(onHold: hold, child: tile),
                       ),
                     ),
                   ),

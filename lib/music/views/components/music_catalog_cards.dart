@@ -2,6 +2,7 @@ import 'package:clipious/music/models/music_card_origin.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/views/components/music_card_playback.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
+import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/community_music_artwork.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
@@ -90,7 +91,7 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
             size: 22),
       ),
     );
-    final card = Semantics(
+    final content = Semantics(
       button: true,
       selected: widget.selected,
       onTapHint: musicCardPlaybackHint(context, playing),
@@ -103,7 +104,7 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
               : origin == null
                   ? widget.onOpen
                   : () => activateMusicCard(context, origin, widget.onOpen),
-          onLongPress: widget.onSelect ?? widget.onLongPress,
+          onLongPress: widget.onLongPress,
           onFocusChange: (focused) {
             setState(() => _focused = focused);
             if (focused) {
@@ -173,6 +174,7 @@ class _MusicCatalogCardState extends State<MusicCatalogCard> {
         ),
       ),
     );
+    final card = MusicSongHold(onHold: widget.onLongPress, child: content);
     if (widget.badge case final badge?) {
       return Stack(
         children: [

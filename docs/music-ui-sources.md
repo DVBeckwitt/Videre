@@ -111,11 +111,11 @@ backups exclude it.
 - The expanded transport translates the previous/next tap and long-press
   combination. A long press seeks by Videre's existing skip interval. The same
   seek remains available as a separate accessible action. [Player.kt](https://github.com/Maloy-Android/Muzza/blob/9e6cdc6be158e9699cf689970f30f279dddc2895/app/src/main/java/com/maloy/muzza/ui/player/Player.kt#L774).
-- `MusicQueue` translates long-press selection, checkbox changes, selected
-  tracks' command menu, queue edit locking, and the active row's play/pause
-  toggle. At the user's request, swipe removal is replaced by holding a row
-  and choosing Remove selected. Videre uses stable local occurrence IDs where
-  Muzza uses Media3 window UIDs. Copies inserted next or at the tail get new
+- `MusicQueue` supports checkbox selection, a command menu for selected
+  tracks, queue edit locking, and the active row's play/pause toggle.
+  Holding a song opens its row actions. Use the selection tool to choose
+  several songs and remove them together. Videre uses stable local occurrence
+  IDs where Muzza uses Media3 window UIDs. Copies inserted next or at the tail get new
   occurrence IDs. Queue removal retains the item currently playing. Saving
   and audio downloading use Videre's profile-scoped library and Invidious
   download paths. [Queue.kt](https://github.com/Maloy-Android/Muzza/blob/9e6cdc6be158e9699cf689970f30f279dddc2895/app/src/main/java/com/maloy/muzza/ui/player/Queue.kt#L552), [SwipeToSongBox.kt](https://github.com/Maloy-Android/Muzza/blob/9e6cdc6be158e9699cf689970f30f279dddc2895/app/src/main/java/com/maloy/muzza/ui/component/SwipeToSongBox.kt#L126), and [QueueSelectionMenu.kt](https://github.com/Maloy-Android/Muzza/blob/9e6cdc6be158e9699cf689970f30f279dddc2895/app/src/main/java/com/maloy/muzza/ui/menu/QueueSelectionMenu.kt#L112).

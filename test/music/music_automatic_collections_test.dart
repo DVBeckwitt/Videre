@@ -65,6 +65,9 @@ void main() {
         find.byKey(ValueKey('music-automatic-track-${song.id}'));
     await tester.longPress(row(first));
     await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    await tester.tap(find.text('Select song'));
+    await tester.pumpAndSettle();
     expect(tester.widget<ListTile>(row(first)).selected, isTrue);
     expect(find.text('1 selected'), findsOneWidget);
     await tester.tap(row(third));

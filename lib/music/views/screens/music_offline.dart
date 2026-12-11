@@ -23,9 +23,12 @@ import '../../../videos/models/video.dart';
 import '../../models/music_song_selection.dart';
 import '../../models/on_device_music_entry.dart';
 import '../../services/cached_music.dart';
+import '../../services/local_music_library.dart';
 import '../components/cached_music_library.dart';
+import '../components/device_music_song_actions.dart';
 import '../components/music_download_removal.dart';
 import '../components/music_selection_row.dart';
+import '../components/music_song_hold.dart';
 import '../components/music_song_selection_bar.dart';
 import 'music.dart';
 
@@ -406,7 +409,32 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
                           void select() => setState(() => selecting
                               ? _selection.toggle(id)
                               : _selection.start(id));
-                          return ListTile(
+                          Future<void> play() => selectMusicRow(
+                              this.context,
+                              occurrence,
+                              (current) =>
+                                  _open(file, selectionCurrent: current),
+                              isCurrent: _captureOwner());
+                          void openSongMenu() {
+                            final ownerCurrent = _captureOwner();
+                            showOnDeviceSongMenu(
+                                context,
+                                OnDeviceMusicEntry.download(
+                                    file.download, file.identity,
+                                    sizeBytes: file.byteLength),
+                                library: LocalMusicLibrary.instance,
+                                isCurrent: () =>
+                                    ownerCurrent() &&
+                                    widget.manager.state.videos
+                                        .contains(file.download),
+                                onPlay: play,
+                                onSelectSong: select);
+                          }
+
+                          final hold = _openingSelection || selecting
+                              ? null
+                              : openSongMenu;
+                          final tile = ListTile(
                             key: ValueKey(id),
                             selected: selected,
                             leading: MusicSelectionRowIndicator(
@@ -432,15 +460,13 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
                                 ? null
                                 : selecting
                                     ? select
-                                    : () => selectMusicRow(
-                                        this.context,
-                                        occurrence,
-                                        (current) => _open(file,
-                                            selectionCurrent: current),
-                                        isCurrent: _captureOwner()),
-                            onLongPress:
-                                _openingSelection || selecting ? null : select,
+                                    : play,
+                            onLongPress: hold,
                           );
+                          return MusicSongHold(
+                              key: ValueKey(('hold', id)),
+                              onHold: hold,
+                              child: tile);
                         },
                       ),
               ),

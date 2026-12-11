@@ -6,12 +6,14 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/states/app.dart';
 import '../../../downloads/services/explicit_music_download.dart';
+import '../../../downloads/models/downloaded_video.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../player/models/local_music_playback.dart';
 import '../../../utils/views/components/thumbnail.dart';
 import '../../../videos/models/video.dart';
+import '../../../videos/models/music_metadata.dart';
 import '../../../videos/states/history.dart';
 import '../../../videos/views/components/history_video.dart';
 import '../../models/device_playlist_track.dart';
@@ -24,6 +26,8 @@ import '../components/local_music_folder.dart' show supportsLocalMusicFolders;
 import '../components/music_collection_panes.dart';
 import '../components/music_derived_song_selection.dart';
 import '../components/music_selection_row.dart';
+import '../components/music_song_hold.dart';
+import '../components/device_music_song_actions.dart';
 import '../components/music_library_actions.dart';
 import '../components/music_song_selection_bar.dart';
 import 'music.dart';
@@ -218,8 +222,9 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
     final index =
         from == null ? 0 : queue.indexWhere((entry) => entry.id == from);
     if (index < 0 || queue.isEmpty) {
-      if (from != null)
+      if (from != null) {
         throw StateError('Selected device recording is unavailable');
+      }
       return;
     }
     // A TV player pushes its own route before it opens the device queue.
@@ -306,6 +311,7 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
         : const <MusicLibraryEntry>[];
     final tracks = <({Video video, bool legacyDownload})>[];
     final deviceSongs = <MusicLibraryEntry>[];
+    final history = <String, MusicListeningEvent>{};
     if (_liked) {
       for (final song in liked) {
         if (isLocalMusicPlaybackId(song.id)) {
@@ -316,6 +322,7 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
       }
     } else {
       for (final event in _historyTracks()) {
+        history[event.trackId] = event;
         final row = event.entry;
         if (event.source == MusicListeningSource.device) {
           deviceSongs.add(MusicLibraryEntry(
@@ -345,6 +352,16 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
         }
       }
     }
+    bool current(String id) {
+      if (!mounted || !widget.session.isCurrent) return false;
+      if (_liked) return widget.session.library.isLiked(id);
+      return _historyTracks()
+              .where((event) => event.trackId == id)
+              .firstOrNull
+              ?.id ==
+          history[id]?.id;
+    }
+
     final songs = [
       for (final track in tracks)
         if (!track.legacyDownload) track.video,
@@ -410,8 +427,15 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
               itemBuilder: (context, index) {
                 final track = tracks[index];
                 final song = track.video;
+                final event = history[song.videoId];
                 return _songRow(
+                  context,
                   song,
+                  isCurrent: () => current(song.videoId),
+                  resolveDownload:
+                      event?.source == MusicListeningSource.download
+                          ? () => event!.entry.replayDownload(_database)
+                          : null,
                   selection: selection,
                   play: track.legacyDownload
                       ? () => openHistoryEntry(
@@ -449,31 +473,43 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                   final device = _deviceEntry(song);
                   final occurrence =
                       _occurrence(song.id, device?.title ?? song.title);
-                  return ListTile(
-                    key: ValueKey('music-automatic-track-${song.id}'),
-                    leading: MusicSelectionRowIndicator(
-                        occurrence: occurrence,
-                        child: const Icon(Icons.audio_file_outlined)),
-                    title: Text(device?.title ?? song.title),
-                    subtitle: Text(device == null
-                        ? locals.localMusicHiddenFileUnavailable
-                        : device.artist ?? song.subtitle),
-                    selected: selection.selected(song.id) ?? false,
-                    onTap: selection.active
-                        ? () => selection.toggle(song.id)
-                        : device == null
-                            ? null
-                            : () => selectMusicRow(
-                                this.context,
-                                occurrence,
-                                (_) => _playDevice(deviceSongs, title,
-                                    from: song.id),
-                                isCurrent: () =>
-                                    mounted && widget.session.isCurrent),
-                    onLongPress: () => selection.start(song.id),
-                    trailing: _selectionActions(
-                        selection, song.id, _liked ? song : null),
-                  );
+                  final hold = selection.active || device == null
+                      ? null
+                      : () => showOnDeviceSongMenu(context, device,
+                          library: _deviceLibrary,
+                          isCurrent: () => current(song.id),
+                          resolveEntry: () => _deviceEntry(song),
+                          onSelectSong: () => selection.start(song.id),
+                          onPlay: () =>
+                              _playDevice(deviceSongs, title, from: song.id));
+                  return MusicSongHold(
+                      key: ValueKey((widget.collection, song.id)),
+                      onHold: hold,
+                      child: ListTile(
+                        key: ValueKey('music-automatic-track-${song.id}'),
+                        leading: MusicSelectionRowIndicator(
+                            occurrence: occurrence,
+                            child: const Icon(Icons.audio_file_outlined)),
+                        title: Text(device?.title ?? song.title),
+                        subtitle: Text(device == null
+                            ? locals.localMusicHiddenFileUnavailable
+                            : device.artist ?? song.subtitle),
+                        selected: selection.selected(song.id) ?? false,
+                        onTap: selection.active
+                            ? () => selection.toggle(song.id)
+                            : device == null
+                                ? null
+                                : () => selectMusicRow(
+                                    this.context,
+                                    occurrence,
+                                    (_) => _playDevice(deviceSongs, title,
+                                        from: song.id),
+                                    isCurrent: () =>
+                                        mounted && widget.session.isCurrent),
+                        onLongPress: hold,
+                        trailing: _selectionActions(
+                            selection, song.id, _liked ? song : null),
+                      ));
                 },
               ),
             ],
@@ -513,8 +549,10 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
         ),
       );
 
-  Widget _songRow(Video song,
+  Widget _songRow(BuildContext rowContext, Video song,
       {required Future<void> Function() play,
+      required bool Function() isCurrent,
+      DownloadedVideo? Function()? resolveDownload,
       required MusicDerivedSongSelectionState selection,
       MusicLibraryEntry? liked}) {
     final music = song.musicMetadata;
@@ -524,38 +562,67 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
     final images = displaySongThumbnails(
         song.videoId, music?.thumbnails ?? const [], song.videoThumbnails,
         artTrack: music?.isArtTrack == true);
-    return ListTile(
-      key: ValueKey('music-automatic-track-${song.videoId}'),
-      selected: selection.selected(song.videoId) ?? false,
-      onTap: selection.active
-          ? () => selection.toggle(song.videoId)
-          : () => selectMusicRow(context, occurrence, (_) => play(),
-              isCurrent: () => mounted && widget.session.isCurrent),
-      onLongPress: () => selection.start(song.videoId),
-      leading: ExcludeSemantics(
-        child: SizedBox.square(
-          dimension: 48,
-          child: images.isEmpty
-              ? const Icon(Icons.music_note)
-              : Thumbnail(
-                  musicArtwork: true,
-                  images: images,
-                  instanceOnly: true,
-                  decoration:
-                      BoxDecoration(borderRadius: BorderRadius.circular(6)),
-                  fallback: const Icon(Icons.music_note),
-                ),
-        ),
-      ),
-      title: MusicSelectionRowIndicator(
-          occurrence: occurrence,
-          preserveChild: true,
-          child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis)),
-      subtitle: artist.isEmpty
-          ? null
-          : Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis),
-      trailing: _selectionActions(selection, song.videoId, liked),
-    );
+    final hold = selection.active
+        ? null
+        : () {
+            final file = resolveDownload?.call();
+            final metadata = song.musicMetadata ??
+                song.resolveMusicMetadata(
+                    MusicMetadata(title: title, artist: artist));
+            final pinned = file == null ? null : musicDownloadFingerprint(file);
+            bool current() {
+              if (!isCurrent()) return false;
+              final live = resolveDownload?.call();
+              return pinned ==
+                  (live == null ? null : musicDownloadFingerprint(live));
+            }
+
+            return MusicLibraryActions.showSongMenu(
+                rowContext,
+                song.copyWith(
+                    musicMetadata: metadata, explicitMusicDownload: pinned),
+                isCurrent: current,
+                downloads:
+                    resolveDownload == null ? null : [if (file != null) file],
+                resolveDownload: resolveDownload,
+                onPlay: play,
+                onSelectSong: () => selection.start(song.videoId));
+          };
+    return MusicSongHold(
+        key: ValueKey((widget.collection, song.videoId)),
+        onHold: hold,
+        child: ListTile(
+          key: ValueKey('music-automatic-track-${song.videoId}'),
+          selected: selection.selected(song.videoId) ?? false,
+          onTap: selection.active
+              ? () => selection.toggle(song.videoId)
+              : () => selectMusicRow(context, occurrence, (_) => play(),
+                  isCurrent: () => mounted && widget.session.isCurrent),
+          onLongPress: hold,
+          leading: ExcludeSemantics(
+            child: SizedBox.square(
+              dimension: 48,
+              child: images.isEmpty
+                  ? const Icon(Icons.music_note)
+                  : Thumbnail(
+                      musicArtwork: true,
+                      images: images,
+                      instanceOnly: true,
+                      decoration:
+                          BoxDecoration(borderRadius: BorderRadius.circular(6)),
+                      fallback: const Icon(Icons.music_note),
+                    ),
+            ),
+          ),
+          title: MusicSelectionRowIndicator(
+              occurrence: occurrence,
+              preserveChild: true,
+              child: Text(title, maxLines: 2, overflow: TextOverflow.ellipsis)),
+          subtitle: artist.isEmpty
+              ? null
+              : Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis),
+          trailing: _selectionActions(selection, song.videoId, liked),
+        ));
   }
 
   Widget _selectionActions(MusicDerivedSongSelectionState selection, String id,

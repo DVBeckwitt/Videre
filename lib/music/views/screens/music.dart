@@ -46,6 +46,7 @@ import 'package:clipious/music/views/components/music_fast_scroll.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_home_playlists.dart';
 import 'package:clipious/music/views/components/music_song_row_swipe.dart';
+import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_saved_song_removal.dart';
 import 'package:clipious/music/views/components/music_artist_alias_dialog.dart';
@@ -867,6 +868,7 @@ class MusicScreen extends StatefulWidget {
         unavailableLabel: locals.musicMixUnavailable,
         tvPreview: [seed],
         play: (player, current) => player.playMusicMix(seed,
+            keepMountedSeed: inPlayer,
             queueTitle: locals.musicSeededMixTitle(seed.musicMetadata!.title),
             loadCandidates: (isCurrent) => musicCatalogService
                 .getRelatedToSong(seed, isCurrent: isCurrent),
@@ -3196,72 +3198,86 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             isCurrent: () =>
                 generation == _generation && intent == _searchIntentRevision);
 
-    final tile = ListTile(
-      selected: selected,
-      minTileHeight: layout.compactRows ? kMinInteractiveDimension : null,
-      minVerticalPadding: layout.compactRows ? 4 : null,
-      leading: MusicSelectionRowIndicator(
-        occurrence: occurrence,
-        child: !numbered
-            ? SizedBox.square(
-                dimension: layout.compactRows ? 40 : 56,
-                child: CommunityMusicArtwork(
-                    videoId: track.videoId,
-                    music: track.musicMetadata,
-                    durationSeconds: track.durationSeconds,
-                    fallback: _artwork(track.displayThumbnails)),
-              )
-            : SizedBox.square(
-                dimension: 36,
-                child: Stack(fit: StackFit.expand, children: [
-                  Center(child: Text('$displayPosition')),
-                  VideoWatchProgress(videoId: track.videoId),
-                ])),
-      ),
-      title: MusicStatusTitle.song(
-          video: video,
-          child: Text(track.title,
-              maxLines: layout.titleLines(2), overflow: TextOverflow.ellipsis)),
-      subtitle: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          _artistByline(track.artists, track.artistCredits,
-              interactive: !selecting),
-          if (!numbered && track.albumTitle != null)
-            Text(track.albumTitle!,
-                maxLines: 1, overflow: TextOverflow.ellipsis),
-          if (matches.isNotEmpty) CommunityMatchLabels(matches: matches),
-          if (collectionDetail &&
-              !selecting &&
-              offlineSong == null &&
-              reference != null &&
-              selectionId is String)
-            SkippedMusicVersionButton(
-                occurrenceId: selectionId,
-                videoId: track.videoId,
-                playlist: reference),
-        ],
-      ),
-      trailing: selecting
-          ? MusicSongSelectButton(
-              selected: selected, onPressed: toggleSelection)
-          : MusicLibraryActions(
-              videos: [video],
-              onPlay: resultSong
-                  ? playRow
-                  : collectionDetail &&
-                          offlineSong == null &&
-                          reference != null &&
-                          selectionId is String
-                      ? () => MusicScreen.playPlaylistRowFromMenu(
-                          context, reference, selectionId, track.videoId, play)
-                      : play,
-              onSelectSong: select,
-              recommendationSource: reference,
-              playlistVisibility: reference),
-      onLongPress: select,
-      onTap: selecting ? toggleSelection : playRow,
+    final actions = MusicLibraryActions(
+      videos: [video],
+      onPlay: resultSong
+          ? playRow
+          : collectionDetail &&
+                  offlineSong == null &&
+                  reference != null &&
+                  selectionId is String
+              ? () => MusicScreen.playPlaylistRowFromMenu(
+                  context, reference, selectionId, track.videoId, play)
+              : play,
+      onSelectSong: select,
+      recommendationSource: reference,
+      playlistVisibility: reference,
     );
+
+    final tile = Builder(builder: (rowContext) {
+      final hold = selecting
+          ? null
+          : () => actions.openSongMenu(rowContext,
+              isCurrent: () =>
+                  generation == _generation && intent == _searchIntentRevision);
+      return MusicSongHold(
+          key: ValueKey((generation, intent, selectionId)),
+          onHold: hold,
+          child: ListTile(
+            selected: selected,
+            minTileHeight: layout.compactRows ? kMinInteractiveDimension : null,
+            minVerticalPadding: layout.compactRows ? 4 : null,
+            leading: MusicSelectionRowIndicator(
+              occurrence: occurrence,
+              child: !numbered
+                  ? SizedBox.square(
+                      dimension: layout.compactRows ? 40 : 56,
+                      child: CommunityMusicArtwork(
+                          videoId: track.videoId,
+                          music: track.musicMetadata,
+                          durationSeconds: track.durationSeconds,
+                          fallback: _artwork(track.displayThumbnails)),
+                    )
+                  : SizedBox.square(
+                      dimension: 36,
+                      child: Stack(fit: StackFit.expand, children: [
+                        Center(child: Text('$displayPosition')),
+                        VideoWatchProgress(videoId: track.videoId),
+                      ])),
+            ),
+            title: MusicStatusTitle.song(
+                video: video,
+                child: Text(track.title,
+                    maxLines: layout.titleLines(2),
+                    overflow: TextOverflow.ellipsis)),
+            subtitle: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                _artistByline(track.artists, track.artistCredits,
+                    interactive: !selecting),
+                if (!numbered && track.albumTitle != null)
+                  Text(track.albumTitle!,
+                      maxLines: 1, overflow: TextOverflow.ellipsis),
+                if (matches.isNotEmpty) CommunityMatchLabels(matches: matches),
+                if (collectionDetail &&
+                    !selecting &&
+                    offlineSong == null &&
+                    reference != null &&
+                    selectionId is String)
+                  SkippedMusicVersionButton(
+                      occurrenceId: selectionId,
+                      videoId: track.videoId,
+                      playlist: reference),
+              ],
+            ),
+            trailing: selecting
+                ? MusicSongSelectButton(
+                    selected: selected, onPressed: toggleSelection)
+                : actions,
+            onLongPress: hold,
+            onTap: selecting ? toggleSelection : playRow,
+          ));
+    });
     return MusicSongRowSwipe(
       key: ValueKey('music-song-$row-${track.videoId}'),
       onAction: selecting
@@ -5162,7 +5178,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                     ),
                   const SizedBox(height: 8),
                 ]);
-                if (widget.embedded && getDeviceType() == DeviceType.phone) {
+                if (isTv ||
+                    (widget.embedded && getDeviceType() == DeviceType.phone)) {
                   // Reserve room for results whenever the query controls fit.
                   // In a short viewport the remaining controls can scroll.
                   final minimumQueryHeight =

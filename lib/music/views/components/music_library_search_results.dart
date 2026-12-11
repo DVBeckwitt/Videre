@@ -29,12 +29,14 @@ import '../screens/music_device_album.dart';
 import '../screens/music_device_artist.dart';
 import '../screens/music_device_collections.dart';
 import '../screens/music_library.dart';
+import 'device_music_song_actions.dart';
 import 'music_download_removal.dart';
 import 'music_library_actions.dart';
 import 'music_playlist_cover.dart';
 import 'music_saved_song_removal.dart';
 import 'music_selection_row.dart';
 import 'music_song_selection_bar.dart';
+import 'music_song_hold.dart';
 import 'music_status_title.dart';
 
 typedef _SearchOwner = ({
@@ -642,7 +644,32 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
         : _activate(owner, query, types, hit, ownsSearch);
     final catalogSong =
         plays && hit is! MusicLibrarySearchFile ? _selectionVideo(hit) : null;
-    return ListTile(
+    Future<void> openSongMenu() async {
+      if (!_current(owner) || widget.query != query || !widget.active) return;
+      if (hit case MusicLibrarySearchFile(:final entry)) {
+        final track = entry.deviceTrack;
+        bool current() =>
+            _current(owner) &&
+            widget.active &&
+            widget.query == query &&
+            setEquals(widget.types, types) &&
+            (track != null
+                ? _device.enabled &&
+                    !_device.unavailable &&
+                    identical(_device.visibleTrackById(track.playbackId), track)
+                : _completedFiles(context.read<DownloadManagerCubit?>())
+                    .contains(entry.download));
+        await showOnDeviceSongMenu(context, entry,
+            library: _device, isCurrent: current, onPlay: play);
+      } else if (catalogSong != null) {
+        await MusicLibraryActions.showSongMenu(context, catalogSong,
+            onPlay: play);
+      }
+    }
+
+    final hold =
+        plays && widget.active && !selection.active ? openSongMenu : null;
+    final tile = ListTile(
       key: ValueKey(('music-library-search-hit', hit.key)),
       selected: selected,
       leading: hit is MusicLibrarySearchPlaylist
@@ -689,23 +716,25 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
               MusicSongSelectButton(
                   selected: selection.active ? selected : null,
                   onPressed: selection.active ? toggleSelection : select),
-              if (catalogSong != null && !selection.active)
+              if (!selection.active)
                 IconButton(
                   tooltip: locals.musicLibraryActions,
                   icon: const Icon(Icons.more_vert),
-                  onPressed: () => MusicLibraryActions.showSongMenu(
-                      context, catalogSong,
-                      onPlay: play),
+                  onPressed: openSongMenu,
                 ),
             ])
           : const Icon(Icons.chevron_right),
-      onLongPress: plays && widget.active ? select : null,
+      onLongPress: hold,
       onTap: !widget.active
           ? null
           : selection.active
               ? (plays ? toggleSelection : null)
               : play,
     );
+    return plays
+        ? MusicSongHold(
+            key: ValueKey((owner, hit.key)), onHold: hold, child: tile)
+        : tile;
   }
 
   @override

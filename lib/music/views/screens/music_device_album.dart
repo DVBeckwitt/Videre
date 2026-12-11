@@ -23,6 +23,7 @@ import '../components/music_collection_panes.dart';
 import '../components/music_fast_scroll.dart';
 import '../components/music_screen_privacy.dart';
 import '../components/music_selection_row.dart';
+import '../components/music_song_hold.dart';
 import 'music.dart';
 import 'music_device_artist.dart';
 
@@ -447,40 +448,48 @@ class _AlbumTracksState extends State<_AlbumTracks> {
           final trackNumber = track.trackNumber;
           final occurrence = MusicSelectionOccurrence(
               source: widget.source, id: track.playbackId, title: track.title);
-          final tile = ListTile(
-            key: ValueKey(track.playbackId),
-            selected: selected,
-            autofocus: isTv && index == math.max(anchorIndex, 0),
-            leading: MusicSelectionRowIndicator(
-                occurrence: occurrence,
-                child: SizedBox(
-                    width: 40,
-                    child: selection.active
-                        ? Icon(selected
-                            ? Icons.check_box
-                            : Icons.check_box_outline_blank)
-                        : trackNumber == null
+          final openActions = selection.active
+              ? null
+              : () => selection.showActions(
+                  context, index, () => widget.play(track.playbackId));
+          final tile = MusicSongHold(
+              key: ValueKey((widget.source, track.playbackId, track.uri)),
+              onHold: openActions,
+              child: ListTile(
+                key: ValueKey(track.playbackId),
+                selected: selected,
+                autofocus: isTv && index == math.max(anchorIndex, 0),
+                leading: MusicSelectionRowIndicator(
+                    occurrence: occurrence,
+                    child: SizedBox(
+                        width: 40,
+                        child: selection.active
                             ? Icon(selected
-                                ? Icons.music_note
-                                : Icons.audiotrack_outlined)
-                            : Text(
-                                discNumber == null
-                                    ? '$trackNumber'
-                                    : '$discNumber.$trackNumber',
-                                textAlign: TextAlign.center,
-                                maxLines: 1,
-                                overflow: TextOverflow.ellipsis))),
-            title:
-                Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-            subtitle: artist == null
-                ? null
-                : Text(artist, maxLines: 1, overflow: TextOverflow.ellipsis),
-            onTap: selection.active
-                ? () => selection.toggle(index)
-                : () => selectMusicRow(
-                    context, occurrence, (_) => widget.play(track.playbackId)),
-            onLongPress: () => selection.start(index),
-          );
+                                ? Icons.check_box
+                                : Icons.check_box_outline_blank)
+                            : trackNumber == null
+                                ? Icon(selected
+                                    ? Icons.music_note
+                                    : Icons.audiotrack_outlined)
+                                : Text(
+                                    discNumber == null
+                                        ? '$trackNumber'
+                                        : '$discNumber.$trackNumber',
+                                    textAlign: TextAlign.center,
+                                    maxLines: 1,
+                                    overflow: TextOverflow.ellipsis))),
+                title: Text(track.title,
+                    maxLines: 1, overflow: TextOverflow.ellipsis),
+                subtitle: artist == null
+                    ? null
+                    : Text(artist,
+                        maxLines: 1, overflow: TextOverflow.ellipsis),
+                onTap: selection.active
+                    ? () => selection.toggle(index)
+                    : () => selectMusicRow(context, occurrence,
+                        (_) => widget.play(track.playbackId)),
+                onLongPress: openActions,
+              ));
           final heading = headings[index];
           if (heading == null) return tile;
           final number = locals

@@ -1,5 +1,10 @@
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/downloads/services/explicit_music_download.dart';
+import 'package:clipious/music/models/on_device_music_entry.dart';
+import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/views/components/device_music_song_actions.dart';
+import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_recording_rating.dart';
@@ -10,6 +15,7 @@ import 'package:clipious/music/views/components/music_derived_song_selection.dar
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_offline_filter.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
+import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/utils.dart' show selectKeys;
@@ -309,31 +315,83 @@ class _RulePlaylistsPage extends StatelessWidget {
                               source: ('rule-playlist', playlist.id),
                               id: song.id,
                               title: song.title);
-                          return ListTile(
-                            key: ValueKey(
-                                'music-rule-playlist-track-${song.id}'),
-                            title: MusicSelectionRowIndicator(
-                                occurrence: occurrence,
-                                preserveChild: true,
-                                child: Text(song.title)),
-                            subtitle: song.subtitle.isEmpty
+                          final video = visible[index].video;
+                          bool current() {
+                            final live = _playlist;
+                            return context.mounted &&
+                                session.isCurrent &&
+                                (!offline.enabled || offline.isCurrent()) &&
+                                live != null &&
+                                _resolve(live)
+                                    .any((entry) => entry.id == song.id);
+                          }
+
+                          Future<void> openActions() async {
+                            if (!current()) return;
+                            if (isLocalMusicPlaybackId(song.id)) {
+                              final library = LocalMusicLibrary.instance;
+                              final track = library.visibleTrackById(song.id);
+                              if (track != null) {
+                                await showOnDeviceSongMenu(
+                                    context, OnDeviceMusicEntry.device(track),
+                                    library: library,
+                                    isCurrent: current,
+                                    onPlay: () => play(index),
+                                    onSelectSong: () =>
+                                        selection.start(song.id));
+                              }
+                              return;
+                            }
+                            final pinned = video.explicitMusicDownload;
+                            final owner =
+                                db.forProfile(session.library.profileId);
+                            final file = pinned == null
                                 ? null
-                                : Text(song.subtitle),
-                            selected: selection.selected(song.id) ?? false,
-                            onTap: selection.active
-                                ? () => selection.toggle(song.id)
-                                : () => selectMusicRow(
-                                    context, occurrence, (_) => play(index),
-                                    isCurrent: () =>
-                                        session.isCurrent &&
-                                        (!offline.enabled ||
-                                            offline.isCurrent())),
-                            onLongPress: () => selection.start(song.id),
-                            trailing: MusicSongSelectButton(
-                              selected: selection.selected(song.id),
-                              onPressed: () => selection.toggle(song.id),
-                            ),
-                          );
+                                : readyMusicDownload(owner, song.id,
+                                    fingerprint: pinned);
+                            if (pinned != null && file == null) return;
+                            await MusicLibraryActions.showSongMenu(
+                                context, video,
+                                downloads: file == null ? null : [file],
+                                resolveDownload: file == null
+                                    ? null
+                                    : () => readyMusicDownload(owner, song.id,
+                                        fingerprint: pinned),
+                                isCurrent: current,
+                                onPlay: () => play(index),
+                                onSelectSong: () => selection.start(song.id));
+                          }
+
+                          final hold = selection.active ? null : openActions;
+                          return MusicSongHold(
+                              key: ValueKey(
+                                  (playlist.id, offline.enabled, song.id)),
+                              onHold: hold,
+                              child: ListTile(
+                                key: ValueKey(
+                                    'music-rule-playlist-track-${song.id}'),
+                                title: MusicSelectionRowIndicator(
+                                    occurrence: occurrence,
+                                    preserveChild: true,
+                                    child: Text(song.title)),
+                                subtitle: song.subtitle.isEmpty
+                                    ? null
+                                    : Text(song.subtitle),
+                                selected: selection.selected(song.id) ?? false,
+                                onTap: selection.active
+                                    ? () => selection.toggle(song.id)
+                                    : () => selectMusicRow(
+                                        context, occurrence, (_) => play(index),
+                                        isCurrent: () =>
+                                            session.isCurrent &&
+                                            (!offline.enabled ||
+                                                offline.isCurrent())),
+                                onLongPress: hold,
+                                trailing: MusicSongSelectButton(
+                                  selected: selection.selected(song.id),
+                                  onPressed: () => selection.toggle(song.id),
+                                ),
+                              ));
                         },
                       ),
               ),

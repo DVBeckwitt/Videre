@@ -16,6 +16,7 @@ import '../../../utils/motion.dart';
 import '../../models/music_song_selection.dart';
 import '../../services/cached_music.dart';
 import 'music_selection_row.dart';
+import 'music_song_hold.dart';
 import 'music_song_selection_bar.dart';
 
 class CachedMusicLibrary extends StatefulWidget {
@@ -454,8 +455,12 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                     final selected = _selection.contains(id);
                     final actions = MenuController();
                     void toggle() => setState(() => _selection.toggle(id));
-                    return ListTile(
-                      key: ValueKey(id),
+                    final hold = selecting || _checking || _keeping
+                        ? null
+                        : () {
+                            if (viewIsCurrent()) actions.open();
+                          };
+                    final tile = ListTile(
                       selected: selected,
                       leading: selecting
                           ? MusicSongSelectButton(
@@ -487,12 +492,10 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                                       selected: song,
                                       selectionCurrent: current),
                                   isCurrent: viewIsCurrent),
-                      onLongPress: selecting || _checking || _keeping
-                          ? null
-                          : () {
-                              if (viewIsCurrent()) actions.open();
-                            },
+                      onLongPress: hold,
                     );
+                    return MusicSongHold(
+                        key: ValueKey(id), onHold: hold, child: tile);
                   },
                 ),
             },

@@ -300,7 +300,7 @@ void main() {
   }
 
   testWidgets(
-      'Downloads long press selects, Back exits and confirmation '
+      'Holding a downloaded song opens actions, explicit selection exits with Back and confirmation '
       'deletes only the chosen songs in display order', (tester) async {
     final app = _App();
     final player = _Player();
@@ -370,6 +370,10 @@ void main() {
 
     await tester.longPress(find.text(last.title),
         kind: PointerDeviceKind.mouse);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-song-play')), findsOneWidget);
+    expect(find.text(locals.musicQueueSelected(1)), findsNothing);
+    await tester.tap(find.text(locals.musicSelectSong));
     await tester.pumpAndSettle();
     expect(find.text(locals.musicQueueSelected(1)), findsOneWidget);
     await tester.tap(find.text(first.title));

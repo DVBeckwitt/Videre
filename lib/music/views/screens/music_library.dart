@@ -63,6 +63,7 @@ import 'package:clipious/music/views/components/music_playlist_undo.dart';
 import 'package:clipious/music/views/components/music_saved_song_removal.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
+import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_status_title.dart';
 import 'package:clipious/music/views/components/music_tab_header.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
@@ -756,6 +757,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     final selected = _itemSelected(item);
     final enabled = _librarySelection == null || selected != null;
     final artworkSize = layout.compactRows ? 40.0 : 52.0;
+    final hold = _itemLongPress(item, onPlay: onPlay, offlineSong: offlineSong);
     final tile = ListTile(
         enabled: enabled,
         selected: selected ?? false,
@@ -790,8 +792,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 ? _playlistRowActions(movePlaylist,
                     _bookmarkActions(entry, onPlay, offlineSong: offlineSong))
                 : null,
-        onLongPress:
-            _itemLongPress(item, onPlay: onPlay, offlineSong: offlineSong),
+        onLongPress: hold,
         onTap: enabled ? onOpen : null);
     return MusicSongRowSwipe(
       key: _itemKey(item),
@@ -800,7 +801,9 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
               ? (action) => MusicLibraryActions.queueSong(
                   context, offlineSong ?? entry.toVideo(), action)
               : null,
-      child: tile,
+      child: entry.kind == MusicLibraryKind.song
+          ? MusicSongHold(onHold: hold, child: tile)
+          : tile,
     );
   }
 
@@ -1876,6 +1879,15 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                 song.videoId,
                                 () => playSong(index, visible));
                         final onPlay = playable ? playFromMenu : null;
+                        final openSongMenu = _playlistSelecting
+                            ? null
+                            : () => MusicLibraryActions.showSongMenu(
+                                context, song,
+                                localPlaylistId: localPlaylistId,
+                                replacementPlaylist: replacementPlaylist,
+                                playlistVisibility: reference,
+                                recommendationSource: reference,
+                                onPlay: onPlay);
                         final tile = ListTile(
                             selected: picked,
                             minTileHeight: layout.compactRows
@@ -1910,10 +1922,9 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                     video: song,
                                     child: Text(displayTitle(song),
                                         maxLines: layout.explicitTitleLines,
-                                        overflow:
-                                            layout.explicitTitleLines == null
-                                                ? null
-                                                : TextOverflow.ellipsis))),
+                                        overflow: layout.explicitTitleLines == null
+                                            ? null
+                                            : TextOverflow.ellipsis))),
                             subtitle: device
                                 ? Text([
                                     if (music.artist.isNotEmpty) music.artist,
@@ -1946,21 +1957,18 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                     playlistVisibility: reference,
                                     recommendationSource: reference,
                                     onPlay: onPlay),
-                            onLongPress: _playlistSelecting
-                                ? null
-                                : () => MusicLibraryActions.showSongMenu(
-                                    context, song,
-                                    localPlaylistId: localPlaylistId,
-                                    replacementPlaylist: replacementPlaylist,
-                                    playlistVisibility: reference,
-                                    recommendationSource: reference,
-                                    onPlay: onPlay),
+                            onLongPress: openSongMenu,
                             onTap: _playlistSelecting
                                 ? () => setState(
                                     () => _playlistSelection.toggle(id))
                                 : playable
-                                    ? () =>
-                                        selectMusicRow(context, occurrence, (_) => playSong(index, visible, songTap: true), isCurrent: () => mounted && !_playlistSelecting && (widget.source?.playlistId ?? _playlistId) == playlist.playlistId && (!offline.enabled || offline.isCurrent()))
+                                    ? () => selectMusicRow(context, occurrence, (_) => playSong(index, visible, songTap: true),
+                                        isCurrent: () =>
+                                            mounted &&
+                                            !_playlistSelecting &&
+                                            (widget.source?.playlistId ?? _playlistId) ==
+                                                playlist.playlistId &&
+                                            (!offline.enabled || offline.isCurrent()))
                                     : null);
                         return MusicSongRowSwipe(
                           key: keys[index],
@@ -1969,7 +1977,8 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                               : (action) => MusicLibraryActions.queueSong(
                                   context, song, action,
                                   recommendationSource: reference),
-                          child: tile,
+                          child:
+                              MusicSongHold(onHold: openSongMenu, child: tile),
                         );
                       }),
                 if (canSuggest)
@@ -3063,7 +3072,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
       child: Semantics(
           selected: selected,
           child: Builder(builder: (context) {
-            return InkWell(
+            final card = InkWell(
               borderRadius: BorderRadius.circular(8),
               onTap: onOpen,
               onLongPress: onLongPress,
@@ -3143,6 +3152,9 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                 ],
               ),
             );
+            return plays
+                ? MusicSongHold(onHold: onLongPress, child: card)
+                : card;
           })),
     );
   }
@@ -3441,7 +3453,9 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                       download: current);
                 }
               : null,
-          child: tile,
+          child: MusicSongHold(
+              onHold: selected == null && ready ? openSongMenu : null,
+              child: tile),
         ),
         if (selected == null && video.canRetryWithoutSponsorBlock)
           DownloadRetryAvailability(

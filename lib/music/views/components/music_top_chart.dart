@@ -9,6 +9,7 @@ import 'package:flutter/material.dart';
 import 'community_music_artwork.dart';
 import 'music_card_playback.dart';
 import 'music_selection_row.dart';
+import 'music_song_hold.dart';
 
 String musicChartMarketLabel(AppLocalizations locals, MusicChart chart) =>
     chart.countryCode == null
@@ -144,6 +145,7 @@ class MusicTopChartTrack extends StatefulWidget {
   final MusicCardOrigin cardOrigin;
   final VoidCallback onOpen;
   final VoidCallback onSelect;
+  final VoidCallback? onHold;
   final Widget trailing;
   final bool? selected;
 
@@ -153,6 +155,7 @@ class MusicTopChartTrack extends StatefulWidget {
     required this.cardOrigin,
     required this.onOpen,
     required this.onSelect,
+    this.onHold,
     required this.trailing,
     this.selected,
   });
@@ -209,6 +212,8 @@ class _MusicTopChartTrackState extends State<MusicTopChartTrack> {
       child: Row(
         children: [
           Expanded(
+              child: MusicSongHold(
+            onHold: widget.onHold,
             child: Semantics(
               button: true,
               selected: selected,
@@ -220,7 +225,7 @@ class _MusicTopChartTrackState extends State<MusicTopChartTrack> {
                     ? () =>
                         activateMusicCard(context, cardOrigin, widget.onOpen)
                     : widget.onSelect,
-                onLongPress: widget.onSelect,
+                onLongPress: widget.onHold,
                 onFocusChange: (focused) {
                   setState(() => _focused = focused);
                   if (focused) {
@@ -288,7 +293,7 @@ class _MusicTopChartTrackState extends State<MusicTopChartTrack> {
                 ),
               ),
             ),
-          ),
+          )),
           Padding(
             padding: const EdgeInsetsDirectional.only(end: 4),
             child: widget.trailing,

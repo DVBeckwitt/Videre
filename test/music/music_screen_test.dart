@@ -1423,6 +1423,11 @@ void main() {
 
     await tester.longPress(lastSong, kind: PointerDeviceKind.mouse);
     await tester.pumpAndSettle();
+    expect(actions, findsNothing);
+    expect(find.byKey(const ValueKey('music-song-play')), findsOneWidget);
+    expect(player.calls, isEmpty);
+    await tester.tap(find.text('Select song'));
+    await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     await tester.tap(firstSong);
     await tester.pumpAndSettle();
@@ -1481,6 +1486,8 @@ void main() {
     await tester.pumpAndSettle();
     final playing = player.state.currentQueueId;
     await tester.longPress(lastSong);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select song'));
     await tester.pumpAndSettle();
     await tester.tap(firstSong);
     await tester.pumpAndSettle();
@@ -2258,6 +2265,13 @@ void main() {
     await tester.pumpAndSettle();
     await tester.longPress(firstSong);
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-song-play')), findsOneWidget);
+    expect(find.text('1 selected'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+        of: firstSong, matching: find.byTooltip('Select song')));
+    await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     await tester.tap(online);
     await tester.pumpAndSettle();
@@ -2788,6 +2802,43 @@ void main() {
     expect(tester.state<ScrollableState>(scrollable).position, same(position));
     expect(position.pixels, closeTo(offset, 1));
     expect(player.calls.single.videos.map((video) => video.videoId), queued);
+  });
+
+  testWidgets('TV Music Search keeps results reachable above the keyboard',
+      (tester) async {
+    isTv = true;
+    addTearDown(() => isTv = false);
+    tester.view.devicePixelRatio = 1.5;
+    tester.view.physicalSize = const Size(1440, 900);
+    addTearDown(tester.view.reset);
+    await show(tester, screen: const MusicScreen(embedded: true));
+    await search(tester, 'tv recordings');
+    catalog.responses.single.complete([first, second]);
+    await tester.pumpAndSettle();
+
+    final viewport = find.byKey(const ValueKey('music-search-online-viewport'));
+    final fullHeight = tester.getSize(viewport).height;
+    final field =
+        tester.widget<TextField>(find.byKey(const ValueKey('music-search')));
+    field.focusNode!.requestFocus();
+    await tester.pump();
+    // Leave eight fewer logical pixels than the controls occupy at full size.
+    tester.view.viewInsets = FakeViewPadding(
+        bottom: (fullHeight + 8) * tester.view.devicePixelRatio);
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull);
+    expect(field.focusNode!.hasFocus, isTrue);
+    expect(tester.getSize(viewport).height, greaterThanOrEqualTo(48));
+    expect(find.text(first.title).hitTestable(), findsOneWidget);
+
+    tester.view.resetViewInsets();
+    await tester.pumpAndSettle();
+    expect(tester.getSize(viewport).height, fullHeight);
+    Focus.of(tester.element(find.text(first.title))).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowDown);
+    await tester.pumpAndSettle();
+    expect(Focus.of(tester.element(find.text(second.title))).hasFocus, isTrue);
   });
 
   testWidgets('TV global search prefetches as focus moves toward the footer',
@@ -4724,13 +4775,22 @@ void main() {
 
     await tester.longPress(selected);
     await tester.pumpAndSettle();
-    await tester.tap(find.byTooltip('Actions for selected songs'));
-    await tester.pumpAndSettle();
-    await tester.tap(find.text('Play'));
+    expect(find.byTooltip('Actions for selected songs'), findsNothing);
+    await tester.tap(find.byKey(const ValueKey('music-song-play')));
     await tester.pumpAndSettle();
     expect(player.calls, hasLength(2));
     expect(player.calls.last.videos.single.videoId, first.videoId);
     expect(player.calls.last.startIndex, 0);
+
+    await tester.longPress(selected);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select song'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Actions for selected songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Play'));
+    await tester.pumpAndSettle();
+    expect(player.calls.last.videos.single.videoId, first.videoId);
 
     final reveal = find.textContaining('Show hidden results');
     await tester.ensureVisible(reveal);
@@ -4745,8 +4805,8 @@ void main() {
     expect(find.text('Start related radio'), findsOneWidget);
     await tester.tap(find.byKey(const ValueKey('music-song-play')));
     await tester.pumpAndSettle();
-    expect(player.calls, hasLength(3));
-    expect(player.calls.map((call) => call.songTap), [true, false, true]);
+    expect(player.calls, hasLength(4));
+    expect(player.calls.map((call) => call.songTap), [true, true, false, true]);
     expect(player.calls.last.videos.single.videoId, first.videoId);
     expect(player.calls.last.startIndex, 0);
     expect(catalog.searches, ['songs']);
@@ -5084,6 +5144,9 @@ void main() {
             find.descendant(of: row, matching: find.byType(Checkbox)))
         .value!;
     await tester.longPress(later);
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    await tester.tap(find.text('Select song'));
     await tester.pumpAndSettle();
     expect(selected(early), isFalse);
     expect(selected(later), isTrue);

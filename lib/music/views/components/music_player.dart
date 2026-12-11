@@ -9,6 +9,7 @@ import 'package:clipious/globals.dart' show db;
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/models/device_playlist_track.dart';
+import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/models/local_music_artist.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist.dart';
@@ -54,6 +55,7 @@ import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
+import 'device_music_song_actions.dart';
 import 'local_music_folder.dart' show renameLocalMusicTrack;
 import 'music_ab_repeat_control.dart';
 import 'music_alternate_upload_button.dart';
@@ -62,6 +64,8 @@ import 'music_duration_label.dart';
 import 'music_library_actions.dart';
 import 'music_lyrics_button.dart';
 import 'music_player_artwork.dart';
+import 'music_row_action_menu.dart';
+import 'music_song_hold.dart';
 import 'music_player_background.dart';
 import 'music_player_colors.dart';
 import 'music_player_scrubber.dart';
@@ -3406,12 +3410,13 @@ class _MusicQueueState extends State<MusicQueue> {
         final canMoveDown = canMove && index < order.length - 1;
         final found = id == _foundId;
         final colors = Theme.of(context).colorScheme;
-        return ListenableBuilder(
-          key: ValueKey(('music-queue-row', id)),
+        final row = ListenableBuilder(
           listenable: devicePlaylistRow
               ? LocalMusicLibrary.instance
               : const AlwaysStoppedAnimation(false),
           builder: (rowContext, _) {
+            final actions =
+                MusicRowActionMenu.keyOf<_QueueMenuCommand>(rowContext);
             final missingDownload = !isActive &&
                 explicitAudioDownloadFingerprint(item) != null &&
                 rowContext.select((DownloadManagerCubit? _) =>
@@ -3428,6 +3433,69 @@ class _MusicQueueState extends State<MusicQueue> {
             final failed =
                 !missing && player.isMusicQueueOccurrenceUnavailable(id);
             final canRetry = failed && selection == null;
+            Future<void> openMenu() async {
+              bool rowCurrent() =>
+                  rowContext.mounted &&
+                  current() &&
+                  _selection == null &&
+                  _sources(player.state).any((entry) => identical(entry, item));
+              if (!rowCurrent()) return;
+              final playing = player.state.currentlyPlaying ??
+                  player.state.offlineCurrentlyPlaying;
+              if (playing != null &&
+                  player.state.currentQueueId == id &&
+                  music != null &&
+                  !missing &&
+                  !player.state.isMini) {
+                await MusicLibraryActions.showPlayingSongMenu(
+                    rowContext, playing,
+                    television: widget.television);
+                return;
+              }
+              Future<void> play() async {
+                if (rowCurrent()) {
+                  await rowAction(_QueueRowAction.play, id, null);
+                }
+              }
+
+              if (!missing && music != null) {
+                if (isLocalMusicPlaybackId(item.videoId)) {
+                  final track = localMusicTrackForPlayback(item.videoId);
+                  if (track != null) {
+                    await showOnDeviceSongMenu(
+                        rowContext, OnDeviceMusicEntry.device(track),
+                        library: LocalMusicLibrary.instance,
+                        isCurrent: rowCurrent,
+                        onPlay: play);
+                    return;
+                  }
+                } else if (_catalogSong(item) case final song?) {
+                  final fingerprint = explicitAudioDownloadFingerprint(item);
+                  final file = offline ??
+                      (fingerprint == null
+                          ? null
+                          : readyMusicDownload(db, item.videoId,
+                              fingerprint: fingerprint));
+                  if (file != null || fingerprint == null) {
+                    await MusicLibraryActions.showSongMenu(rowContext, song,
+                        inPlayer: true,
+                        onPlay: play,
+                        isCurrent: rowCurrent,
+                        downloads: file == null ? null : [file],
+                        resolveDownload: file == null
+                            ? null
+                            : () => rowCurrent()
+                                ? readyMusicDownload(db, file.videoId,
+                                    fingerprint: musicDownloadFingerprint(file))
+                                : null);
+                    return;
+                  }
+                }
+              }
+              actions.currentState?.showButtonMenu();
+            }
+
+            final hold = selection == null ? openMenu : null;
             final tile = ListTile(
               key: ValueKey('music-queue-$id'),
               selected: selection?.containsKey(id) ?? isActive,
@@ -3532,12 +3600,7 @@ class _MusicQueueState extends State<MusicQueue> {
                         unawaited(player.selectQueueOccurrence(id));
                       }
                     },
-              onLongPress: selection == null
-                  ? () {
-                      HapticFeedback.lightImpact();
-                      toggle(id);
-                    }
-                  : null,
+              onLongPress: hold,
               trailing: selection != null
                   ? Checkbox(
                       key: ValueKey('music-queue-select-$id'),
@@ -3562,113 +3625,118 @@ class _MusicQueueState extends State<MusicQueue> {
                             ),
                           ),
                         ),
-                      PopupMenuButton<_QueueMenuCommand>(
-                        key: ValueKey(
-                            'music-queue-menu-${playbackQueueId(item)}'),
-                        tooltip: locals.musicQueueRowActions(title),
-                        onSelected: (command) => unawaited(command()),
-                        itemBuilder: (_) {
-                          final song = _catalogSong(item);
-                          final library =
-                              song == null ? null : MusicLibrarySession(app);
-                          final bookmark =
-                              song != null && song.musicMetadata != null
-                                  ? MusicLibraryEntry.song(song)
+                      KeyedSubtree(
+                          key: ValueKey('music-queue-menu-$id'),
+                          child: PopupMenuButton<_QueueMenuCommand>(
+                            key: actions,
+                            tooltip: locals.musicQueueRowActions(title),
+                            onSelected: (command) => unawaited(command()),
+                            itemBuilder: (_) {
+                              final song = _catalogSong(item);
+                              final library = song == null
+                                  ? null
+                                  : MusicLibrarySession(app);
+                              final bookmark =
+                                  song != null && song.musicMetadata != null
+                                      ? MusicLibraryEntry.song(song)
+                                      : null;
+                              final saved = bookmark != null &&
+                                  library?.library.contains(
+                                          bookmark.kind, bookmark.id) ==
+                                      true;
+                              final track =
+                                  localMusicTrackForPlayback(item.videoId);
+                              final canEnqueue =
+                                  _canEnqueueCopies(player, [item]);
+                              final pause = isActive &&
+                                  player.openingMusicEntry == null &&
+                                  state.isPlaying;
+                              final instance = player.state.currentQueueId == id
+                                  ? activePlaybackInstanceAction(
+                                      context, player,
+                                      isCurrent: () =>
+                                          current() &&
+                                          player.state.currentQueueId == id)
                                   : null;
-                          final saved = bookmark != null &&
-                              library?.library
-                                      .contains(bookmark.kind, bookmark.id) ==
-                                  true;
-                          final track =
-                              localMusicTrackForPlayback(item.videoId);
-                          final canEnqueue = _canEnqueueCopies(player, [item]);
-                          final pause = isActive &&
-                              player.openingMusicEntry == null &&
-                              state.isPlaying;
-                          final instance = player.state.currentQueueId == id
-                              ? activePlaybackInstanceAction(context, player,
-                                  isCurrent: () =>
-                                      current() &&
-                                      player.state.currentQueueId == id)
-                              : null;
-                          return _menuItems(
-                              {
-                                if (upcoming.contains(id) &&
-                                    settings.state.musicQueuePrefetchCount >
-                                        0 &&
-                                    player.musicQueuePreparationStatuses
-                                            .value[id]?.canRetry ==
-                                        true)
-                                  _QueueRowAction.retryPreparation:
-                                      locals.musicQueuePrepareRetry,
-                                _QueueRowAction.select: locals.musicSelectSong,
-                                if (canRetry)
-                                  _QueueRowAction.retry: locals.retry
-                                else if (pause)
-                                  _QueueRowAction.pause: locals.musicPause
-                                else if (!missing)
-                                  _QueueRowAction.play: locals.musicPlay,
-                                if (instance != null)
-                                  _QueueRowAction.switchInstance:
-                                      locals.switchPlaybackInstance,
-                                if (canEnqueue) ...{
-                                  _QueueRowAction.next: locals.playNext,
-                                  _QueueRowAction.append: locals.addToQueueList,
-                                },
-                                if (player.canAddMusicRequest(item))
-                                  _QueueRowAction.request:
-                                      locals.musicAddToRequests,
-                                if (bookmark != null)
-                                  if (saved)
-                                    _QueueRowAction.removeSavedSong:
-                                        locals.musicRemoveSong
-                                  else
-                                    _QueueRowAction.saveSong:
-                                        locals.musicSaveSong,
-                                if (song != null)
-                                  _QueueRowAction.save:
-                                      locals.musicSaveToPlaylist,
-                                if (video != null &&
-                                    _canDownload(player, video))
-                                  _QueueRowAction.download:
-                                      locals.musicDownloadAudio,
-                                if (track?.canRename == true &&
-                                    track?.fileName != null &&
-                                    !LocalMusicLibrary.instance.busy)
-                                  _QueueRowAction.rename:
-                                      locals.localMusicRename,
-                                if (canMoveUp)
-                                  _QueueRowAction.moveUp:
-                                      locals.musicQueueMoveUp,
-                                if (canMoveDown)
-                                  _QueueRowAction.moveDown:
-                                      locals.musicQueueMoveDown,
-                                if (editing &&
-                                    !_isProtectedFromRemoval(player, id))
-                                  _QueueRowAction.remove:
-                                      locals.musicQueueRemove,
-                              },
-                              (action) => perform(() => rowAction(
-                                  action, id, library,
-                                  switchInstance: instance)));
-                        },
-                      ),
+                              return _menuItems(
+                                  {
+                                    if (upcoming.contains(id) &&
+                                        settings.state.musicQueuePrefetchCount >
+                                            0 &&
+                                        player.musicQueuePreparationStatuses
+                                                .value[id]?.canRetry ==
+                                            true)
+                                      _QueueRowAction.retryPreparation:
+                                          locals.musicQueuePrepareRetry,
+                                    _QueueRowAction.select:
+                                        locals.musicSelectSong,
+                                    if (canRetry)
+                                      _QueueRowAction.retry: locals.retry
+                                    else if (pause)
+                                      _QueueRowAction.pause: locals.musicPause
+                                    else if (!missing)
+                                      _QueueRowAction.play: locals.musicPlay,
+                                    if (instance != null)
+                                      _QueueRowAction.switchInstance:
+                                          locals.switchPlaybackInstance,
+                                    if (canEnqueue) ...{
+                                      _QueueRowAction.next: locals.playNext,
+                                      _QueueRowAction.append:
+                                          locals.addToQueueList,
+                                    },
+                                    if (player.canAddMusicRequest(item))
+                                      _QueueRowAction.request:
+                                          locals.musicAddToRequests,
+                                    if (bookmark != null)
+                                      if (saved)
+                                        _QueueRowAction.removeSavedSong:
+                                            locals.musicRemoveSong
+                                      else
+                                        _QueueRowAction.saveSong:
+                                            locals.musicSaveSong,
+                                    if (song != null)
+                                      _QueueRowAction.save:
+                                          locals.musicSaveToPlaylist,
+                                    if (video != null &&
+                                        _canDownload(player, video))
+                                      _QueueRowAction.download:
+                                          locals.musicDownloadAudio,
+                                    if (track?.canRename == true &&
+                                        track?.fileName != null &&
+                                        !LocalMusicLibrary.instance.busy)
+                                      _QueueRowAction.rename:
+                                          locals.localMusicRename,
+                                    if (canMoveUp)
+                                      _QueueRowAction.moveUp:
+                                          locals.musicQueueMoveUp,
+                                    if (canMoveDown)
+                                      _QueueRowAction.moveDown:
+                                          locals.musicQueueMoveDown,
+                                    if (editing &&
+                                        !_isProtectedFromRemoval(player, id))
+                                      _QueueRowAction.remove:
+                                          locals.musicQueueRemove,
+                                  },
+                                  (action) => perform(() => rowAction(
+                                      action, id, library,
+                                      switchInstance: instance)));
+                            },
+                          )),
                     ]),
             );
-            // Hold a row to select it, then choose Remove selected. Horizontal
-            // navigation must never remove a queue occurrence.
+            final songRow = MusicSongHold(onHold: hold, child: tile);
             final row = expanded.contains(index) && video != null
                 ? Column(
                     crossAxisAlignment: CrossAxisAlignment.start,
                     children: [
-                        Expanded(child: tile),
+                        Expanded(child: songRow),
                         Padding(
                             padding:
                                 const EdgeInsetsDirectional.only(start: 16),
                             child: SkippedMusicVersionButton(
                                 occurrenceId: id, videoId: video.videoId)),
                       ])
-                : tile;
+                : songRow;
             return found
                 ? Semantics(
                     label: locals.musicQueueFoundSong,
@@ -3677,6 +3745,8 @@ class _MusicQueueState extends State<MusicQueue> {
                 : row;
           },
         );
+        return MusicRowActionMenu<_QueueMenuCommand>(
+            key: ValueKey(('music-queue-row', id)), child: row);
       },
     );
     final canSort = current() && player.canSortMusicQueueUpcoming;

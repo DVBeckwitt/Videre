@@ -1265,6 +1265,13 @@ void main() {
     }
   }
 
+  Future<void> startQueueSelection(WidgetTester tester, Finder row) async {
+    await tap(tester, 'music-queue-select-mode');
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await tester.pump();
+  }
+
   Future<void> pressAndroidBack(WidgetTester tester) async {
     await tester.binding.defaultBinaryMessenger.handlePlatformMessage(
       SystemChannels.navigation.name,
@@ -3438,7 +3445,7 @@ void main() {
     final embeddedImage = find.image(FileImage(File(art)));
     expect(find.descendant(of: row, matching: embeddedImage), findsOneWidget);
     expect(find.byType(CommunityMusicArtwork), findsNothing);
-    await tester.longPress(row);
+    await startQueueSelection(tester, row);
     await tester.pump();
     await tap(tester, 'music-queue-selection-menu');
     await tester.pumpAndSettle();
@@ -5855,6 +5862,11 @@ void main() {
     await tester.pump(const Duration(milliseconds: 600));
     await holding.up();
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-song-play')), findsOneWidget);
+    expect(
+        find.byKey(ValueKey('music-queue-select-$duplicateId')), findsNothing);
+    await pressAndroidBack(tester);
+    await startQueueSelection(tester, duplicateRow);
     bool checked(String id) => tester
         .widget<Checkbox>(find.byKey(ValueKey('music-queue-select-$id')))
         .value!;
@@ -5924,7 +5936,7 @@ void main() {
     await tap(tester, 'music-player-queue');
     final selected = songs.last;
     final id = playbackQueueId(selected);
-    await tester.longPress(find.byKey(ValueKey('music-queue-$id')));
+    await startQueueSelection(tester, find.byKey(ValueKey('music-queue-$id')));
     await tester.pumpAndSettle();
     await tap(tester, 'music-queue-selection-menu');
     await tester.pumpAndSettle();
@@ -6209,7 +6221,8 @@ void main() {
     tester,
   ) async {
     await pump(tester, child: const MusicQueue());
-    await tester.longPress(find.byKey(ValueKey('music-queue-${song.videoId}')));
+    await startQueueSelection(
+        tester, find.byKey(ValueKey('music-queue-${song.videoId}')));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
 
@@ -6603,8 +6616,8 @@ void main() {
           Navigator.of(tester.element(find.text('Save to playlist'))).pop();
           await finishMenuAnimation();
         }
-        await tester
-            .longPress(find.byKey(ValueKey('music-queue-${song.videoId}')));
+        await startQueueSelection(
+            tester, find.byKey(ValueKey('music-queue-${song.videoId}')));
         await finishMenuAnimation();
         await tester.tap(find.byKey(ValueKey('music-queue-${next.videoId}')));
         await finishMenuAnimation();
@@ -7124,8 +7137,8 @@ void main() {
     await pump(tester, child: const MusicQueue());
 
     Future<void> selectRows() async {
-      await tester
-          .longPress(find.byKey(ValueKey('music-queue-${last.videoId}')));
+      await startQueueSelection(
+          tester, find.byKey(ValueKey('music-queue-${last.videoId}')));
       await tester.pumpAndSettle();
       await tap(tester, 'music-queue-${first.videoId}');
       expect(find.text('2 selected'), findsOneWidget);
@@ -7187,8 +7200,8 @@ void main() {
     final playing = player.state.offlineCurrentlyPlaying;
     await pump(tester, child: const MusicQueue());
 
-    await tester.longPress(
-        find.byKey(ValueKey('music-queue-${tracks.last.playbackId}')));
+    await startQueueSelection(
+        tester, find.byKey(ValueKey('music-queue-${tracks.last.playbackId}')));
     await tester.pumpAndSettle();
     await tap(tester, 'music-queue-${tracks.first.playbackId}');
     await tap(tester, 'music-queue-selection-menu');
@@ -7252,7 +7265,8 @@ void main() {
     // notification before rendering and selecting the new row.
     await tester.runAsync(() => Future<void>.delayed(Duration.zero));
     await tester.pump();
-    await tester.longPress(find.byKey(ValueKey('music-queue-$firstCopy')));
+    await startQueueSelection(
+        tester, find.byKey(ValueKey('music-queue-$firstCopy')));
     await tester.pumpAndSettle();
     await tap(tester, 'music-queue-${song.videoId}');
     await tap(tester, 'music-queue-selection-menu');
@@ -7328,8 +7342,10 @@ void main() {
           playQueue: ListQueue.of([playbackQueueId(entries.last)])));
       await pump(tester, child: const MusicQueue());
       Future<void> openMenu() async {
-        await tester.longPress(find
-            .byKey(ValueKey('music-queue-${playbackQueueId(entries.last)}')));
+        await startQueueSelection(
+            tester,
+            find.byKey(
+                ValueKey('music-queue-${playbackQueueId(entries.last)}')));
         await tester.pumpAndSettle();
         await tap(tester, 'music-queue-${playbackQueueId(entries.first)}');
         await tap(tester, 'music-queue-selection-menu');
@@ -7392,7 +7408,7 @@ void main() {
           find.byKey(ValueKey('music-queue-${playbackQueueId(video)}'));
       expect(tester.getTopLeft(row(originals.first)).dy,
           lessThan(tester.getTopLeft(row(originals.last)).dy));
-      await tester.longPress(row(originals.last));
+      await startQueueSelection(tester, row(originals.last));
       await tester.pumpAndSettle();
       await tester.tap(row(originals.first));
       await tester.pumpAndSettle();

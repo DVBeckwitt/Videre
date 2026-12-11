@@ -37,6 +37,7 @@ import 'music_dismissal_notice.dart';
 import 'music_library_actions.dart';
 import 'music_recommendation_collection.dart';
 import 'music_selection_row.dart';
+import 'music_song_hold.dart';
 import 'music_song_selection_bar.dart';
 import '../screens/music.dart';
 
@@ -1063,7 +1064,14 @@ class _QuickPickRow extends StatelessWidget {
     final playing = watchMusicCardPlaying(context, origin);
     final playbackIcon = musicCardPlaybackIcon(playing);
     void activate() => activateMusicCard(context, origin, onOpen);
-    return Semantics(
+    final actions = MusicLibraryActions(
+      videos: [track.toVideo()],
+      onPlay: onOpen,
+      recommendation: recommendation,
+      onSelectSong: onSelect,
+    );
+    final hold = selected == null ? () => actions.openSongMenu(context) : null;
+    final row = Semantics(
       onTapHint:
           selected == null ? musicCardPlaybackHint(context, playing) : null,
       child: ListTile(
@@ -1075,7 +1083,7 @@ class _QuickPickRow extends StatelessWidget {
         minLeadingWidth: 0,
         visualDensity: VisualDensity.compact,
         onTap: selected == null ? activate : onSelect,
-        onLongPress: onSelect,
+        onLongPress: hold,
         onFocusChange: (focused) {
           if (focused) Scrollable.ensureVisible(context, alignment: 0.5);
         },
@@ -1112,16 +1120,12 @@ class _QuickPickRow extends StatelessWidget {
         trailing: Row(mainAxisSize: MainAxisSize.min, children: [
           if (selected == null) ...[
             if (playbackIcon != null) playbackIcon,
-            MusicLibraryActions(
-              videos: [track.toVideo()],
-              onPlay: onOpen,
-              recommendation: recommendation,
-              onSelectSong: onSelect,
-            ),
+            actions,
           ] else
             MusicSongSelectButton(selected: selected, onPressed: onSelect),
         ]),
       ),
     );
+    return MusicSongHold(onHold: hold, child: row);
   }
 }

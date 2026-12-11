@@ -8,6 +8,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/utils.dart' show prettyDurationCustom;
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/scheduler.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../services/local_music_library.dart';
@@ -24,7 +25,31 @@ class SuspendedMusicControls extends StatefulWidget {
 
 class _SuspendedMusicControlsState extends State<SuspendedMusicControls> {
   bool _busy = false;
+  Listenable? _revision;
+  bool _refreshScheduled = false;
   (LocalMusicLibrary, String)? _requestedDeviceTrack;
+
+  void _refreshPreview() {
+    // Closing a TV route captures its queue while Flutter unmounts its player.
+    // The checkpoint is already available; rebuild the preview after disposal.
+    if (WidgetsBinding.instance.schedulerPhase ==
+        SchedulerPhase.persistentCallbacks) {
+      if (_refreshScheduled) return;
+      _refreshScheduled = true;
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        _refreshScheduled = false;
+        if (mounted) setState(() {});
+      });
+    } else {
+      setState(() {});
+    }
+  }
+
+  @override
+  void dispose() {
+    _revision?.removeListener(_refreshPreview);
+    super.dispose();
+  }
 
   Future<void> _play(PlayerCubit player) async {
     if (_busy) return;
@@ -44,33 +69,34 @@ class _SuspendedMusicControlsState extends State<SuspendedMusicControls> {
   @override
   Widget build(BuildContext context) {
     final player = context.select((PlayerCubit? player) => player);
+    final revision = player?.suspendedMusicRevision;
+    if (!identical(_revision, revision)) {
+      _revision?.removeListener(_refreshPreview);
+      _revision = revision;
+      revision?.addListener(_refreshPreview);
+    }
     if (player == null) return const SizedBox.shrink();
     final visible = TickerMode.of(context);
-    return ListenableBuilder(
-      listenable: player.suspendedMusicRevision,
-      builder: (context, _) {
-        final session = player.suspendedMusicSession;
-        if (session == null) {
-          _requestedDeviceTrack = null;
-          return const SizedBox.shrink();
-        }
-        if (session.currentDeviceId case final id?) {
-          final library = LocalMusicLibrary.instance;
-          final track = (library, id);
-          if (visible &&
-              _requestedDeviceTrack != track &&
-              player.suspendedMusicEntry == null) {
-            _requestedDeviceTrack = track;
-            unawaited(library.loadForPlayback([localMusicTrackId(id)]));
-          }
-          return ListenableBuilder(
-            listenable: library,
-            builder: (context, _) => _buildRow(context, player),
-          );
-        }
-        return _buildRow(context, player);
-      },
-    );
+    final session = player.suspendedMusicSession;
+    if (session == null) {
+      _requestedDeviceTrack = null;
+      return const SizedBox.shrink();
+    }
+    if (session.currentDeviceId case final id?) {
+      final library = LocalMusicLibrary.instance;
+      final track = (library, id);
+      if (visible &&
+          _requestedDeviceTrack != track &&
+          player.suspendedMusicEntry == null) {
+        _requestedDeviceTrack = track;
+        unawaited(library.loadForPlayback([localMusicTrackId(id)]));
+      }
+      return ListenableBuilder(
+        listenable: library,
+        builder: (context, _) => _buildRow(context, player),
+      );
+    }
+    return _buildRow(context, player);
   }
 
   Widget _buildRow(BuildContext context, PlayerCubit player) {

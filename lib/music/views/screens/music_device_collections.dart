@@ -21,6 +21,7 @@ import '../components/music_collection_panes.dart';
 import '../components/music_fast_scroll.dart';
 import '../components/music_library_actions.dart';
 import '../components/music_selection_row.dart';
+import '../components/music_song_hold.dart';
 import 'music.dart';
 import 'music_device_artist.dart';
 
@@ -289,7 +290,7 @@ class _DeviceCollectionPageState extends State<_DeviceCollectionPage> {
     final songIndexes = {
       if (isGenre)
         for (final (index, track) in tracks.indexed)
-          ValueKey(('song', track.playbackId)): songStart + index,
+          ValueKey(('hold', key, track.playbackId)): songStart + index,
     };
     final playAll = Padding(
       padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
@@ -355,33 +356,41 @@ class _DeviceCollectionPageState extends State<_DeviceCollectionPage> {
                       ? track.playbackId
                       : (songIndex, track.playbackId),
                   title: track.title);
-              return ListTile(
-                key: isGenre
-                    ? ValueKey(('song', track.playbackId))
-                    : ValueKey((track.playbackId, songIndex)),
-                selected: selected,
-                leading: MusicSelectionRowIndicator(
-                    occurrence: occurrence,
-                    child: Icon(selection.active
-                        ? (selected
-                            ? Icons.check_box
-                            : Icons.check_box_outline_blank)
-                        : Icons.music_note_outlined)),
-                title: Text(track.title,
-                    maxLines: 2, overflow: TextOverflow.ellipsis),
-                subtitle: track.artist == null ? null : Text(track.artist!),
-                onTap: selection.active
-                    ? () => selection.toggle(songIndex)
-                    : () => selectMusicRow(
-                        context,
-                        occurrence,
-                        (_) => _play(context, key, title,
-                            index: songIndex,
-                            expectedTrackId: track.playbackId),
-                        isCurrent: () =>
-                            mounted && _active && widget.collectionKey == key),
-                onLongPress: () => selection.start(songIndex),
-              );
+              Future<void> play() => _play(context, key, title,
+                  index: songIndex, expectedTrackId: track.playbackId);
+              final hold = selection.active
+                  ? null
+                  : () => selection.showActions(context, songIndex, play);
+              return MusicSongHold(
+                  key: isGenre
+                      ? ValueKey(('hold', key, track.playbackId))
+                      : ValueKey((key, track.playbackId, songIndex)),
+                  onHold: hold,
+                  child: ListTile(
+                    key: isGenre
+                        ? ValueKey(('song', track.playbackId))
+                        : ValueKey((track.playbackId, songIndex)),
+                    selected: selected,
+                    leading: MusicSelectionRowIndicator(
+                        occurrence: occurrence,
+                        child: Icon(selection.active
+                            ? (selected
+                                ? Icons.check_box
+                                : Icons.check_box_outline_blank)
+                            : Icons.music_note_outlined)),
+                    title: Text(track.title,
+                        maxLines: 2, overflow: TextOverflow.ellipsis),
+                    subtitle: track.artist == null ? null : Text(track.artist!),
+                    onTap: selection.active
+                        ? () => selection.toggle(songIndex)
+                        : () => selectMusicRow(
+                            context, occurrence, (_) => play(),
+                            isCurrent: () =>
+                                mounted &&
+                                _active &&
+                                widget.collectionKey == key),
+                    onLongPress: hold,
+                  ));
             },
           );
     return MusicCollectionPanes(

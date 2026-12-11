@@ -14,6 +14,7 @@ import 'music_discovery_snooze.dart';
 import 'music_discovery_song_selection.dart';
 import 'music_library_actions.dart';
 import 'music_selection_row.dart';
+import 'music_song_hold.dart';
 import 'music_status_title.dart';
 import 'music_song_row_swipe.dart';
 import 'music_song_selection_bar.dart';
@@ -252,6 +253,16 @@ class _MusicRecommendationCollectionState
 
                         final selected = selection.selected(index);
                         final select = selection.toggle(index);
+                        final actions = MusicLibraryActions(
+                          videos: [video],
+                          recommendation: recommendation,
+                          onPlay: tap,
+                          onSelectSong: select,
+                        );
+                        final hold = selected == null
+                            ? () => actions.openSongMenu(context,
+                                isCurrent: () => _current)
+                            : null;
                         final tile = Semantics(
                           onTapHint: selected == null
                               ? musicCardPlaybackHint(context, playing)
@@ -262,7 +273,7 @@ class _MusicRecommendationCollectionState
                                 .colorScheme
                                 .secondaryContainer,
                             onTap: selected == null ? activate : select,
-                            onLongPress: select,
+                            onLongPress: hold,
                             leading: MusicSelectionRowIndicator(
                                 occurrence: occurrence,
                                 child: _art(song, size: 48, songRow: true)),
@@ -280,12 +291,7 @@ class _MusicRecommendationCollectionState
                                 Row(mainAxisSize: MainAxisSize.min, children: [
                               if (selected == null) ...[
                                 if (indicator != null) indicator,
-                                MusicLibraryActions(
-                                  videos: [video],
-                                  recommendation: recommendation,
-                                  onPlay: tap,
-                                  onSelectSong: select,
-                                ),
+                                actions,
                               ] else
                                 MusicSongSelectButton(
                                     selected: selected, onPressed: select),
@@ -300,7 +306,7 @@ class _MusicRecommendationCollectionState
                               ? (action) => MusicLibraryActions.queueSong(
                                   context, video, action)
                               : null,
-                          child: tile,
+                          child: MusicSongHold(onHold: hold, child: tile),
                         );
                       }),
                     );

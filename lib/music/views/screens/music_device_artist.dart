@@ -27,6 +27,8 @@ import '../components/device_music_song_selection.dart';
 import '../components/music_collection_panes.dart';
 import '../components/music_fast_scroll.dart';
 import '../components/music_selection_row.dart';
+import '../components/music_song_hold.dart';
+import '../components/device_music_song_actions.dart';
 import 'music.dart';
 import 'music_artist_search.dart';
 import 'music_device_album.dart';
@@ -441,7 +443,7 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
       DeviceMusicSongSelectionState selection) {
     final indexes = {
       for (final (index, track) in members.indexed)
-        ValueKey(track.playbackId): index,
+        ValueKey(('hold', artist.key, track.playbackId, track.uri)): index,
     };
     final releases = <LocalMusicReleaseKind?, List<LocalMusicAlbum>>{};
     for (final album in _artistAlbums(artist)) {
@@ -521,7 +523,8 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
             play: () => _play(track),
             toggle:
                 selection.active ? () => selection.toggle(trackIndex) : null,
-            onLongPress: () => selection.start(trackIndex),
+            onLongPress: () =>
+                selection.showActions(context, trackIndex, () => _play(track)),
           );
         },
       ),
@@ -546,31 +549,43 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
         source: ('device-artist', widget.selectionId, artist.key, searchQuery),
         id: track.playbackId,
         title: track.title);
-    return ListTile(
-      key: ValueKey(track.playbackId),
-      autofocus: autofocus,
-      selected: selected,
-      leading: MusicSelectionRowIndicator(
-          occurrence: occurrence,
-          child: Icon(checked != null
-              ? (checked ? Icons.check_box : Icons.check_box_outline_blank)
-              : (selected ? Icons.music_note : Icons.audiotrack_outlined))),
-      title: Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis),
-      subtitle: Text(
-        [
-          ...localMusicArtistCredit(track, artist.key)!
-              .roles
-              .map((role) => localMusicArtistRoleLabel(locals, role)),
-          if (track.album case final album?) album,
-        ].join(' · '),
-        maxLines: 2,
-        overflow: TextOverflow.ellipsis,
-      ),
-      onTap: toggle ??
-          () => selectMusicRow(context, occurrence, (_) => play(),
-              isCurrent: isCurrent),
-      onLongPress: onLongPress,
-    );
+    final hold = checked != null
+        ? null
+        : onLongPress ??
+            () => showOnDeviceSongMenu(
+                context, OnDeviceMusicEntry.device(track),
+                library: _library,
+                isCurrent: () => _sourceCurrent && (isCurrent?.call() ?? true),
+                onPlay: play);
+    return MusicSongHold(
+        key: ValueKey(('hold', artist.key, track.playbackId, track.uri)),
+        onHold: hold,
+        child: ListTile(
+          key: ValueKey(track.playbackId),
+          autofocus: autofocus,
+          selected: selected,
+          leading: MusicSelectionRowIndicator(
+              occurrence: occurrence,
+              child: Icon(checked != null
+                  ? (checked ? Icons.check_box : Icons.check_box_outline_blank)
+                  : (selected ? Icons.music_note : Icons.audiotrack_outlined))),
+          title:
+              Text(track.title, maxLines: 1, overflow: TextOverflow.ellipsis),
+          subtitle: Text(
+            [
+              ...localMusicArtistCredit(track, artist.key)!
+                  .roles
+                  .map((role) => localMusicArtistRoleLabel(locals, role)),
+              if (track.album case final album?) album,
+            ].join(' · '),
+            maxLines: 2,
+            overflow: TextOverflow.ellipsis,
+          ),
+          onTap: toggle ??
+              () => selectMusicRow(context, occurrence, (_) => play(),
+                  isCurrent: isCurrent),
+          onLongPress: hold,
+        ));
   }
 
   String _releaseSectionLabel(

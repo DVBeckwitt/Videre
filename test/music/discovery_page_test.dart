@@ -1082,6 +1082,12 @@ void main() {
     expect(tester.getTopLeft(rankedFirst).dy,
         lessThan(tester.getTopLeft(rankedSecond).dy));
     await tester.ensureVisible(rankedSecond);
+    await tester.longPress(rankedSecond);
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-song-play')), findsOneWidget);
+    expect(find.byType(MusicSongSelectionBar), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
     Focus.of(tester.element(rankedSecond)).requestFocus();
     await tester.pumpAndSettle();
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
@@ -1587,7 +1593,7 @@ void main() {
     expectSongQueue(['quickpick02'], 0);
     final actions =
         find.descendant(of: first, matching: find.byTooltip('Music actions'));
-    await tester.tap(actions);
+    await tester.longPress(first);
     await tester.pumpAndSettle();
     final enqueue = find.byKey(const ValueKey('music-song-add-to-queue'));
     expect(tester.getRect(enqueue).right,
@@ -2036,6 +2042,14 @@ void main() {
       }
       expect(catalog.relatedResponses, hasLength(1));
       expect(requests.where((surface) => surface == 'discover'), hasLength(1));
+      await tester.ensureVisible(song);
+      await tester.longPress(song);
+      await tester.pumpAndSettle();
+      expect(find.byKey(const ValueKey('music-song-play')), findsOneWidget);
+      expect(find.byType(MusicSongSelectionBar), findsNothing);
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      await tester.ensureVisible(play);
       await tester.tap(play);
       expect(player.plays.single.ids,
           readyTracks.reversed.map((track) => track.videoId));
@@ -2519,7 +2533,8 @@ void main() {
     expect(catalog.trendingCalls, 0);
   });
 
-  testWidgets('holding Discovery cards selects in displayed order before Back',
+  testWidgets(
+      'holding a Discovery song opens actions before explicit selection',
       (tester) async {
     const firstSong = MusicTrack(videoId: 'priorSong01', title: 'First result');
     const lastSong = MusicTrack(videoId: 'laterSong01', title: 'Last result');
@@ -2536,6 +2551,11 @@ void main() {
         kind: PointerDeviceKind.mouse);
     await tester.pump(kLongPressTimeout + const Duration(milliseconds: 10));
     await mouse.up();
+    await tester.pumpAndSettle();
+    expect(find.byType(MusicSongSelectionBar), findsNothing);
+    expect(find.text('Start related radio'), findsOneWidget);
+    expect(router.pushed, isNull);
+    await tester.tap(find.text('Select song'));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     await tester.ensureVisible(first);
@@ -4047,6 +4067,8 @@ void main() {
     final stale = tester.widget<MusicCatalogCard>(card);
     await tester.ensureVisible(card);
     await tester.longPress(card);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Select song'));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     await switchDiscoveryProfile(tester);

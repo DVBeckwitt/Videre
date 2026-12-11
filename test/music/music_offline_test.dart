@@ -135,6 +135,13 @@ void main() {
         find.byKey(ValueKey(musicDownloadFileFingerprint(download, proof)!));
     await tester.longPress(tile(first, firstProof));
     await tester.pumpAndSettle();
+    expect(find.text('Play'), findsOneWidget);
+    expect(find.text('1 selected'), findsNothing);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.descendant(
+        of: tile(first, firstProof), matching: find.byTooltip('Select song')));
+    await tester.pumpAndSettle();
     await tester.tap(tile(last, 'c' * 64));
     await tester.pumpAndSettle();
     expect(find.text('2 selected'), findsOneWidget);

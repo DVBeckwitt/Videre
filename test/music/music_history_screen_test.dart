@@ -17,6 +17,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/ided_video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -46,6 +47,12 @@ class _Player extends Cubit<PlayerState>
   final chronologicalQueues = <({List<String> ids, int? startIndex})>[];
   final instancePlays = <({String id, Server choice, bool audio})>[];
   static const instance = Server(url: 'https://other.example');
+
+  @override
+  int get playlistGeneration => 0;
+
+  @override
+  bool canAddMusicRequest(IdedVideo entry) => false;
 
   @override
   int get playbackInstanceChoiceGeneration => 0;
@@ -499,6 +506,15 @@ void main() {
     await tester.pumpAndSettle();
     await tester.longPress(tile(0));
     await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-song-play')), findsOneWidget);
+    expect(player.chronologicalQueues, isEmpty);
+    expect(tester.widget<ListTile>(tile(0)).selected, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    await tester.tap(find.byTooltip('Select songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(tile(0));
+    await tester.pumpAndSettle();
     expect(tester.widget<ListTile>(tile(0)).selected, isTrue);
     expect(tester.widget<ListTile>(tile(2)).selected, isFalse);
     await tester.tap(tile(2));
@@ -521,7 +537,9 @@ void main() {
     expect(find.text('1 selected'), findsNothing);
     expect(find.text('Music history'), findsOneWidget);
 
-    await tester.longPress(tile(0));
+    await tester.tap(find.byTooltip('Select songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(tile(0));
     await tester.pumpAndSettle();
     await openSelectionAction(tester, 'Remove listens from Music history');
     await tester.tap(delete);
@@ -641,7 +659,9 @@ void main() {
       return profile;
     }))!;
     await show(tester);
-    await tester.longPress(find.text('Original profile song'));
+    await tester.tap(find.byTooltip('Select songs'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Original profile song'));
     await tester.pumpAndSettle();
     await openSelectionAction(tester, 'Remove from Music history');
     expect(find.byType(AlertDialog), findsOneWidget);

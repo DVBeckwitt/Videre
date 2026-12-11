@@ -400,9 +400,9 @@ title or artist in grid or list view. A matching song plays at its place in
 the full collection, in the current sort order. Back closes search and
 restores your previous browse position.
 
-Hold a saved song or choose **Select songs** to pick several songs in either
-layout. During a search, **Select all** selects the matches. The selection
-menu offers playback, shuffle, queue, playlist and download actions. Playback
+Hold a saved song to open its actions in either layout. Choose **Select songs**
+to pick several songs. During a search, **Select all** selects the matches.
+The selection menu offers playback, shuffle, queue, playlist and download actions. Playback
 and queue additions follow the current sort order unless you choose Shuffle.
 Closing selection returns to the same query and position.
 
@@ -420,8 +420,8 @@ playlist** to find songs by title or artist as you type. Selecting a match
 starts it at its original place in the full Music queue. Back closes the
 search and restores the previous scroll position.
 
-Hold a song or tap **Select songs** to pick several songs. In search,
-**Select all** picks the matches, and **Deselect all** clears the selection
+Hold a song to open its actions. Tap **Select songs** to pick several songs.
+In search, **Select all** picks the matches, and **Deselect all** clears the selection
 without leaving it. Actions for selected songs can start a new queue, shuffle
 it, add the selection to an active Music queue, save the songs to a playlist,
 or download eligible audio. Play and queue actions keep playlist order unless
@@ -468,8 +468,8 @@ Library's Downloads filter shows Music downloads for the active profile, with
 progress, pause, resume, and retry controls. Use **Search downloads** to find
 tracks by title or artist, including jobs that are still downloading. Playing
 a completed match starts at its place in the full completed-download queue.
-Hold a download or choose **Select songs** to select several jobs. **Select
-all** selects the current matches. Play, Shuffle and the queue actions use
+Hold a completed song to open its actions. Choose **Select songs** to select
+several jobs. **Select all** selects the current matches. Play, Shuffle and the queue actions use
 completed files from the selection. **Remove downloads** asks for confirmation
 with the selected job count and applies to completed and incomplete downloads.
 Use **Sort by** to choose Default order, Title, Artist, Album or Duration,

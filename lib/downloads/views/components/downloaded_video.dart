@@ -8,6 +8,7 @@ import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/services/download_mux.dart';
 import 'package:clipious/downloads/services/download_space.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
+import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -303,68 +304,72 @@ class DownloadedVideoView extends StatelessWidget {
     } else {
       status = label(progress.label(locals));
     }
+    final openSongMenu =
+        !selectionMode && video.downloadComplete && video.audioOnly
+            ? () => _openSongMenu(context)
+            : null;
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Semantics(
           selected: selectionMode && onSelect != null ? selected : null,
-          child: CompactVideo(
-            offlineVideo: video,
-            highlighted: selected,
-            onTap: selectionMode
-                ? onSelect
-                : video.downloadComplete
-                    ? () => _play(context)
-                    : () => openVideoSheet(context),
-            onLongPress: selectionMode
-                ? null
-                : onSelect ??
-                    (video.downloadComplete && video.audioOnly
-                        ? () => _openSongMenu(context)
-                        : null),
-            trailing: [
-              if (selectionMode && onSelect != null)
-                Padding(
-                  padding: const EdgeInsetsDirectional.only(end: 12),
-                  child: Icon(
-                    selected ? Icons.check_box : Icons.check_box_outline_blank,
-                  ),
-                )
-              else if (!selectionMode && onSelect != null)
-                IconButton(
-                  tooltip: locals.musicSongActions,
-                  onPressed: () => _openSongMenu(context),
-                  icon: const Icon(Icons.audiotrack),
-                )
-              else if (video.audioOnly)
-                const Icon(Icons.audiotrack),
-              if (pending &&
-                  progress != null &&
-                  progress.retryAt == null &&
-                  !paused &&
-                  !waitingForWifi &&
-                  !waitingForNetwork &&
-                  !waitingForSpace)
-                SizedBox(
-                  width: 20,
-                  height: 20,
-                  child: ExcludeSemantics(
-                    child: MotionLoadingIndicator(
-                      child: CircularProgressIndicator(
-                        strokeWidth: 2,
-                        value: progress.fraction,
+          child: MusicSongHold(
+              key: ValueKey(video),
+              onHold: openSongMenu,
+              child: CompactVideo(
+                offlineVideo: video,
+                highlighted: selected,
+                onTap: selectionMode
+                    ? onSelect
+                    : video.downloadComplete
+                        ? () => _play(context)
+                        : () => openVideoSheet(context),
+                onLongPress: selectionMode ? null : openSongMenu ?? onSelect,
+                trailing: [
+                  if (selectionMode && onSelect != null)
+                    Padding(
+                      padding: const EdgeInsetsDirectional.only(end: 12),
+                      child: Icon(
+                        selected
+                            ? Icons.check_box
+                            : Icons.check_box_outline_blank,
+                      ),
+                    )
+                  else if (!selectionMode && onSelect != null)
+                    IconButton(
+                      tooltip: locals.musicSongActions,
+                      onPressed: () => _openSongMenu(context),
+                      icon: const Icon(Icons.audiotrack),
+                    )
+                  else if (video.audioOnly)
+                    const Icon(Icons.audiotrack),
+                  if (pending &&
+                      progress != null &&
+                      progress.retryAt == null &&
+                      !paused &&
+                      !waitingForWifi &&
+                      !waitingForNetwork &&
+                      !waitingForSpace)
+                    SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: ExcludeSemantics(
+                        child: MotionLoadingIndicator(
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            value: progress.fraction,
+                          ),
+                        ),
                       ),
                     ),
-                  ),
-                ),
-              if (!selectionMode)
-                IconButton(
-                  tooltip: locals.downloads,
-                  onPressed: () => openVideoSheet(context),
-                  icon: const Icon(Icons.more_vert),
-                ),
-            ],
-          ),
+                  if (!selectionMode)
+                    IconButton(
+                      tooltip: locals.downloads,
+                      onPressed: () => openVideoSheet(context),
+                      icon: const Icon(Icons.more_vert),
+                    ),
+                ],
+              )),
         ),
         if (!video.downloadComplete)
           Padding(

@@ -9877,19 +9877,30 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         !canKeepMountedMusicSongRadioSeed(seed) ||
         !canUseOnlineMusicSong(seed) ||
         !canUseOnlineMusicSong(mounted) ||
-        (_sessionOwner != null && _sessionOwner != this) ||
-        activePodcast != null ||
-        _sessionTransitionPending ||
-        _backendSwitchPending ||
-        _preparingSelectedSong ||
-        _manualSelectionPending ||
-        _hasPendingMusicHandoff ||
-        hasOpeningMusicCrossfade?.call() == true ||
-        state.isHidden ||
-        state.isClosing ||
+        !_canRebindMountedMusicQueue ||
         isCurrent?.call() == false) {
       return MusicSongRadioResult.superseded;
     }
+    final radio = _MusicSongRadio(this, seed, session, catalog);
+    _rebindMountedMusicQueue(mounted, queueTitle, () => _songRadio = radio);
+    radio.observe(state);
+    return MusicSongRadioResult.started;
+  }
+
+  bool get _canRebindMountedMusicQueue =>
+      (_sessionOwner == null || _sessionOwner == this) &&
+      activePodcast == null &&
+      !_sessionTransitionPending &&
+      !_backendSwitchPending &&
+      !_preparingSelectedSong &&
+      !_manualSelectionPending &&
+      !_hasPendingMusicHandoff &&
+      hasOpeningMusicCrossfade?.call() != true &&
+      !state.isHidden &&
+      !state.isClosing;
+
+  void _rebindMountedMusicQueue(
+      Video mounted, String queueTitle, VoidCallback installSource) {
     final queued = _queueEntry(playbackQueueId(mounted));
     final entry = queued is Video ? queued : mounted;
     if (_activeNamedMusicQueueId != null) {
@@ -9898,7 +9909,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     _queuedDeviceSelectionId = null;
     _bindPlaylist(null, [], queueTitle: queueTitle, retainSleepFade: true);
-    final radio = _songRadio = _MusicSongRadio(this, seed, session, catalog);
+    installSource();
     _musicHistoryEntries
       ..clear()
       ..add(playbackQueueId(entry));
@@ -9911,14 +9922,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       playQueue: ListQueue(),
       musicQueueShuffled: false,
     ));
-    radio.observe(state);
-    return MusicSongRadioResult.started;
   }
 
   /// Start the selected song, then fill its queue from related recordings.
   /// Returns null for a superseded selection and false if it could not start.
   Future<bool?> playMusicMix(Video seed,
       {required String queueTitle,
+      bool keepMountedSeed = false,
       required Future<List<MusicTrack>> Function(bool Function() isCurrent)
           loadCandidates,
       required bool Function() isCurrent}) async {
@@ -9967,6 +9977,22 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
     var started = false;
     try {
+      void installMix() {
+        _musicMix = MusicMix(seed, const []);
+        _songMixLoad = loading;
+      }
+
+      if (keepMountedSeed && isCurrentMusicSongRadioSeed(seed)) {
+        if (!canKeepMountedMusicSongRadioSeed(seed) ||
+            !_canRebindMountedMusicQueue) {
+          return false;
+        }
+        _rebindMountedMusicQueue(
+            state.currentlyPlaying!, queueTitle, installMix);
+        unawaited(_fillSongMix(seed,
+            loadCandidates: loadCandidates, isCurrent: loading));
+        return true;
+      }
       await _playVideos([seed.copyWith(queueEntryId: null)],
           audio: true,
           fromMusic: true,
@@ -9975,8 +10001,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           canCommit: selecting, bindQueue: () {
         _sessionTransitionPending = true;
         _bindPlaylist(null, [], queueTitle: queueTitle);
-        _musicMix = MusicMix(seed, const []);
-        _songMixLoad = loading;
+        installMix();
         _requestedPlaying = true;
       }, onPlaybackCommitted: () {
         started = true;

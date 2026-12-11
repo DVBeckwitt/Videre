@@ -17,6 +17,11 @@ import 'package:clipious/music/views/components/music_history_privacy.dart';
 import 'package:clipious/music/views/components/music_history_transfer.dart';
 import 'package:clipious/music/views/components/music_listening_timeline.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
+import 'package:clipious/music/views/components/music_row_action_menu.dart';
+import 'package:clipious/music/views/components/device_music_song_actions.dart';
+import 'package:clipious/music/views/components/music_library_actions.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
@@ -608,6 +613,17 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
 
   Widget _row(_HistoryRow row, AppLocalizations locals,
       {List<_HistoryRow>? replayRows}) {
+    return MusicRowActionMenu<_HistoryAction>(
+      key: ValueKey(('history-row-actions', row.event.id)),
+      child: Builder(
+          builder: (rowContext) =>
+              _buildTile(rowContext, row, locals, replayRows)),
+    );
+  }
+
+  Widget _buildTile(BuildContext rowContext, _HistoryRow row,
+      AppLocalizations locals, List<_HistoryRow>? replayRows) {
+    final actions = MusicRowActionMenu.keyOf<_HistoryAction>(rowContext);
     final id = _rowId(row);
     final occurrence = MusicSelectionOccurrence(
         source: 'history', id: row.event.id, title: row.title);
@@ -617,7 +633,62 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
         ? material.formatCompactDate(row.localPlayedAt)
         : material.formatTimeOfDay(TimeOfDay.fromDateTime(row.localPlayedAt),
             alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context));
-    return ListTile(
+    Future<void> openMenu() async {
+      final everyListen = _everyListen;
+      final route = ModalRoute.of(context);
+      bool rowCurrent() =>
+          mounted &&
+          _sameSession(_app.state) &&
+          route?.isActive != false &&
+          !_selection.active &&
+          everyListen == _everyListen &&
+          (everyListen ? _listens[row.event.id] : _rows[row.id])?.event.id ==
+              row.event.id;
+      if (!rowCurrent()) return;
+      Future<void> play() async {
+        if (!rowCurrent()) return;
+        if (replayRows == null) {
+          await _play([row]);
+        } else {
+          await _replayFrom(row, replayRows, rowCurrent);
+        }
+      }
+
+      if (row.isDevice) {
+        final library = LocalMusicLibrary.instance;
+        final track = _visibleDeviceTrack(library, row.id);
+        if (track != null) {
+          await showOnDeviceSongMenu(
+              rowContext, OnDeviceMusicEntry.device(track),
+              library: library, isCurrent: rowCurrent, onPlay: play);
+          return;
+        }
+      } else if (_historyVideo(row) case final video?) {
+        final file = row.event.source == MusicListeningSource.download
+            ? row.event.entry.replayDownload(_owner)
+            : null;
+        final song = video.musicMetadata != null
+            ? video
+            : video.copyWith(
+                musicMetadata:
+                    MusicMetadata(title: row.title, artist: row.artist ?? ''));
+        await MusicLibraryActions.showSongMenu(rowContext, song,
+            onPlay: play,
+            isCurrent: rowCurrent,
+            downloads: file == null ? null : [file],
+            resolveDownload: file == null
+                ? null
+                : () => rowCurrent()
+                    ? readyMusicDownload(_owner, row.id,
+                        fingerprint: musicDownloadFingerprint(file))
+                    : null);
+        return;
+      }
+      actions.currentState?.showButtonMenu();
+    }
+
+    final hold = _selection.active ? null : openMenu;
+    final tile = ListTile(
       key: replayRows == null ? ValueKey(row.id) : null,
       selected: selected,
       leading: _selection.active
@@ -650,10 +721,11 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
                   (replayRows == null
                       ? !_everyListen && _rows[row.id]?.event.id == row.event.id
                       : _everyListen && _listens.containsKey(row.event.id))),
-      onLongPress: _selection.active ? null : () => _startSelection(id),
+      onLongPress: hold,
       trailing: _selection.active
           ? null
           : PopupMenuButton<_HistoryAction>(
+              key: actions,
               onSelected: (action) {
                 if (!_current ||
                     !(_everyListen ? _listens : _rows).containsKey(id)) {
@@ -691,6 +763,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
               ],
             ),
     );
+    return MusicSongHold(onHold: hold, child: tile);
   }
 
   Widget _listenRow(

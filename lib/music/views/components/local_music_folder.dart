@@ -11,7 +11,6 @@ import '../../../downloads/states/download_manager.dart';
 import '../../../globals.dart' show db;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
-import '../../../player/states/player.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../settings/states/settings.dart';
 import '../../../utils.dart' show selectKeys;
@@ -25,7 +24,6 @@ import '../../models/on_device_music_entry.dart';
 import '../../services/local_music_library.dart';
 import '../../services/music_library_search.dart';
 import '../../services/music_library_service.dart';
-import '../../services/local_music_lyrics_authoring.dart';
 import '../../services/on_device_music_downloads.dart';
 import '../screens/music.dart';
 import '../screens/music_device_artist.dart';
@@ -37,7 +35,6 @@ import 'local_music_folder_browser.dart';
 import 'local_music_locations.dart';
 import 'local_music_scan_report.dart';
 import 'local_music_summary.dart';
-import 'local_music_tag_editor.dart';
 import 'music_fast_scroll.dart';
 import 'local_music_repair.dart';
 import 'music_library_actions.dart';
@@ -46,7 +43,8 @@ import 'music_track_details.dart';
 import 'music_file_sharing.dart';
 import 'music_song_selection_bar.dart';
 import 'music_song_row_swipe.dart';
-import 'music_ringtone.dart';
+import 'device_music_song_actions.dart';
+import 'music_song_hold.dart';
 import 'music_selection_row.dart';
 
 bool get supportsLocalMusicFolders =>
@@ -361,81 +359,6 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
                       onToggleSelection: onToggleSelection,
                       onStartSelection: onStartSelection),
             ))));
-  }
-
-  Future<void> _enqueue(OnDeviceMusicEntry requested,
-      {required bool next}) async {
-    final entry = _entriesById()[requested.id];
-    if (entry == null) return;
-    final player = context.read<PlayerCubit?>();
-    if (player == null) {
-      if (isTv) await _play([entry], 0);
-      return;
-    }
-
-    final selection = _library.selectionId;
-    final profile = _library.visibilityProfile;
-    bool currentSource() =>
-        mounted &&
-        !player.isClosed &&
-        identical(context.read<PlayerCubit?>(), player) &&
-        _library.visibilityProfile == profile &&
-        (entry.deviceTrack == null ||
-            _library.acceptsSessionSelection(selection));
-    if (!currentSource()) return;
-    bool hasActiveMusic() =>
-        !player.state.isHidden &&
-        !player.state.isClosing &&
-        player.isMusicAudio;
-    final activeMusic = hasActiveMusic();
-    if (activeMusic ||
-        entry.download != null ||
-        player.state.offlineVideos.isNotEmpty) {
-      final tracks = [entry];
-      if (player.canEnqueueOnDeviceMusic(tracks)) {
-        final queued = await player.enqueueOnDeviceMusic(tracks,
-            next: next, isCurrent: currentSource);
-        if (queued || !currentSource()) return;
-        throw StateError('The active music queue changed.');
-      }
-      if (activeMusic) {
-        throw StateError('The active music queue is unavailable.');
-      }
-    }
-
-    if (player.isOtherPlaybackSession) {
-      final current = player.state.currentQueueId;
-      final locals = AppLocalizations.of(context)!;
-      final confirmed = await showDialog<bool>(
-          context: context,
-          builder: (context) => _withSelectKeys(AlertDialog(
-                title: Text(locals.localMusicStartQueue),
-                content: Text(locals.localMusicReplaceQueue),
-                actions: [
-                  TextButton(
-                      autofocus: isTv,
-                      onPressed: () => Navigator.pop(context, false),
-                      child: Text(locals.cancel)),
-                  FilledButton(
-                      onPressed: () => Navigator.pop(context, true),
-                      child: Text(locals.localMusicStartQueue)),
-                ],
-              )));
-      if (confirmed != true ||
-          !currentSource() ||
-          hasActiveMusic() ||
-          player.state.currentQueueId != current) {
-        return;
-      }
-      await _play([entry], 0);
-      return;
-    }
-
-    if (isTv && !player.isLocalMusicSession || entry.download != null) {
-      await _play([entry], 0);
-    } else if (entry.deviceTrack case final track?) {
-      await player.enqueueLocalMusic(track, playNext: next);
-    }
   }
 
   Object? _preferenceScope() {
@@ -1020,118 +943,28 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
   }) {
     final locals = AppLocalizations.of(context)!;
     final track = entry.deviceTrack;
-    ({PlayerCubit player, int generation, String profile})? requestTarget;
-    final download = entry.download;
-    final canSaveDevice = track != null && devicePlaylistVideo(track) != null;
     bool currentSource() =>
         mounted &&
         _library.visibilityProfile == profile &&
         (track == null || _library.acceptsSessionSelection(selection));
-    MusicRingtoneSource? ringtoneSource() {
-      if (track != null) {
-        return MusicRingtoneSource.local(_library, track,
-            isCurrent: currentSource);
-      }
-      final file = entry.download;
-      return file == null
-          ? null
-          : MusicRingtoneSource.download(file,
-              expectedIdentity: entry.downloadFileProof,
-              isCurrent: currentSource);
-    }
-
-    Future<void> runAction(_TrackAction action) async {
-      if (!currentSource()) return;
+    void openMenu() => showOnDeviceSongMenu(context, entry,
+        library: _library,
+        isCurrent: currentSource,
+        resolveEntry: () => _entriesById()[entry.id],
+        onSelectSong: onStartSelection,
+        onHide: _hide,
+        playSingleSong: () => _play([entry], 0));
+    Future<void> enqueue(bool next) async {
+      final live = _entriesById()[entry.id];
+      if (live == null || !currentSource()) return;
       try {
-        switch (action) {
-          case _TrackAction.select:
-            onStartSelection?.call();
-          case _TrackAction.playNext:
-            await _enqueue(entry, next: true);
-          case _TrackAction.addToQueue:
-            await _enqueue(entry, next: false);
-          case _TrackAction.addToRequests:
-            final target = requestTarget;
-            final current = _entriesById()[entry.id];
-            if (target == null ||
-                current == null ||
-                current.deviceTrack?.uri != track?.uri ||
-                target.profile != db.profileId ||
-                !identical(this.context.read<PlayerCubit?>(), target.player) ||
-                target.player.isClosed ||
-                target.player.playlistGeneration != target.generation ||
-                !target.player.addDeviceMusicRequest(current)) {
-              throw StateError('The active music queue changed.');
-            }
-            ScaffoldMessenger.of(this.context)
-              ..removeCurrentSnackBar()
-              ..showSnackBar(SnackBar(content: Text(locals.musicRequestAdded)));
-          case _TrackAction.saveToPlaylist:
-            if (track != null) {
-              await MusicLibraryActions.saveDeviceTrack(
-                  context, _library, track,
-                  isCurrent: currentSource);
-            }
-          case _TrackAction.managePlaylists:
-            if (track != null) {
-              await MusicLibraryActions.manageDeviceTrackPlaylists(
-                  context, _library, track,
-                  isCurrent: currentSource);
-            } else if (download != null) {
-              await MusicLibraryActions.manageDownloadedTrackPlaylists(
-                  context, download,
-                  isCurrent: currentSource);
-            }
-          case _TrackAction.editTags:
-            if (track != null) {
-              await editLocalMusicTags(
-                this.context,
-                _library,
-                track,
-                isCurrent: currentSource,
-                authoring: LocalMusicLyricsAuthoring.forTrack(
-                  database: db,
-                  track: track,
-                  isCurrent: currentSource,
-                ),
-              );
-            }
-          case _TrackAction.rename:
-            if (track != null) {
-              await renameLocalMusicTrack(context, _library, track);
-            }
-          case _TrackAction.details:
-            final latest = _currentEntries()
-                .where((row) => row.id == entry.id)
-                .firstOrNull;
-            if (latest != null) {
-              await showMusicTrackDetails(context,
-                  onDeviceEntry: latest, library: _library);
-            }
-          case _TrackAction.shareFile:
-            final current = _entriesById()[entry.id];
-            if (current?.deviceTrack case final file?
-                when file.uri == track?.uri) {
-              await shareLocalMusicFile(context, _library, file,
-                  isCurrent: currentSource);
-            } else if (current?.download case final file?) {
-              await shareDownloadedMusicFile(context, file,
-                  expectedIdentity: current?.downloadFileProof,
-                  isCurrent: currentSource);
-            }
-          case _TrackAction.setRingtone:
-            await ringtoneSource()?.set(context);
-          case _TrackAction.hide:
-            if (track != null) await _hide(track);
-          case _TrackAction.removeKeep:
-            if (track != null) {
-              await updateLocalMusicExclusions(this.context, _library, profile,
-                  () => _library.setExclusionOverride(track, false));
-            }
-        }
+        await enqueueDeviceSong(context, live,
+            next: next,
+            isCurrent: currentSource,
+            playSingle: () => _play([live], 0));
       } catch (_) {
-        if (!mounted) return;
-        ScaffoldMessenger.of(this.context).showSnackBar(
+        if (!context.mounted || !currentSource()) return;
+        ScaffoldMessenger.of(context).showSnackBar(
             SnackBar(content: Text(locals.musicLibraryActionError)));
       }
     }
@@ -1176,146 +1009,44 @@ class _LocalMusicFolderState extends State<LocalMusicFolder>
         source: ('device-library', selection, folder?.key),
         id: entry.id,
         title: entry.title);
-    final tile = _TrackMenuRow(
-        builder: (actions) => ListTile(
-              autofocus: autofocus,
-              leading: MusicSelectionRowIndicator(
-                  occurrence: occurrence,
-                  child: SizedBox.square(
-                    dimension: 48,
-                    child: track == null
-                        ? placeholder
-                        : ClipRRect(
-                            borderRadius: BorderRadius.circular(6),
-                            child: DeviceMusicArtwork(
-                                track: track,
-                                placeholder: placeholder,
-                                thumbnail: true),
-                          ),
-                  )),
-              title: title,
-              subtitle: subtitle,
-              onTap: () => selectMusicRow(context, occurrence, (_) => play(),
-                  isCurrent: currentSource),
-              onLongPress: () {
-                if (currentSource()) actions.currentState?.showButtonMenu();
-              },
-              trailing: PopupMenuButton<_TrackAction>(
-                key: actions,
-                tooltip: locals.localMusicSongActions(entry.title),
-                onSelected: runAction,
-                itemBuilder: (context) {
-                  final player = context.read<PlayerCubit?>();
-                  requestTarget = currentSource() &&
-                          player != null &&
-                          !player.isClosed &&
-                          player.canAddDeviceMusicRequest(entry)
-                      ? (
-                          player: player,
-                          generation: player.playlistGeneration,
-                          profile: db.profileId,
-                        )
-                      : null;
-                  return [
-                    PopupMenuItem(
-                        value: _TrackAction.playNext,
-                        child: _withSelectKeys(Text(locals.playNext))),
-                    PopupMenuItem(
-                        value: _TrackAction.addToQueue,
-                        child: _withSelectKeys(Text(locals.addToQueueList))),
-                    if (onStartSelection != null)
-                      PopupMenuItem(
-                          value: _TrackAction.select,
-                          child: _withSelectKeys(Text(locals.musicSelectSong))),
-                    if (requestTarget != null)
-                      PopupMenuItem(
-                          value: _TrackAction.addToRequests,
-                          child:
-                              _withSelectKeys(Text(locals.musicAddToRequests))),
-                    if (canSaveDevice)
-                      PopupMenuItem(
-                          value: _TrackAction.saveToPlaylist,
-                          child: _withSelectKeys(
-                              Text(locals.musicSaveToPlaylist))),
-                    if (canSaveDevice || download != null)
-                      PopupMenuItem(
-                          value: _TrackAction.managePlaylists,
-                          child: _withSelectKeys(
-                              Text(locals.musicManageSongPlaylists))),
-                    PopupMenuItem(
-                        value: _TrackAction.details,
-                        child: _withSelectKeys(
-                            Text(locals.musicTrackFileDetails))),
-                    if (track != null &&
-                        track.canRename &&
-                        track.fileName != null)
-                      PopupMenuItem(
-                          value: _TrackAction.rename,
-                          enabled: !_library.busy,
-                          child:
-                              _withSelectKeys(Text(locals.localMusicRename))),
-                    if (track != null &&
-                        currentSource() &&
-                        _library.canEditTags(track))
-                      PopupMenuItem(
-                          value: _TrackAction.editTags,
-                          enabled: !_library.busy,
-                          child:
-                              _withSelectKeys(Text(locals.localMusicEditTags))),
-                    if (supportsMusicFileSharing && track?.isCueTrack != true)
-                      PopupMenuItem(
-                          value: _TrackAction.shareFile,
-                          enabled: track == null || !_library.busy,
-                          child: _withSelectKeys(
-                              Text(locals.musicShareAudioFile))),
-                    if (ringtoneSource() case final ringtone?)
-                      MusicRingtoneMenuItem(
-                          source: ringtone, value: _TrackAction.setRingtone),
-                    if (track != null &&
-                        currentSource() &&
-                        _library.canHideTrack(track))
-                      PopupMenuItem(
-                          value: _TrackAction.hide,
-                          child:
-                              _withSelectKeys(Text(locals.localMusicHideFile))),
-                    if (track != null &&
-                        currentSource() &&
-                        _library.hasExclusionOverride(track))
-                      PopupMenuItem(
-                          value: _TrackAction.removeKeep,
-                          child: _withSelectKeys(
-                              Text(locals.localMusicRemoveKeepOverride))),
-                  ];
-                },
-              ),
-            ));
+    final tile = MusicSongHold(
+        onHold: openMenu,
+        child: ListTile(
+          autofocus: autofocus,
+          leading: MusicSelectionRowIndicator(
+              occurrence: occurrence,
+              child: SizedBox.square(
+                dimension: 48,
+                child: track == null
+                    ? placeholder
+                    : ClipRRect(
+                        borderRadius: BorderRadius.circular(6),
+                        child: DeviceMusicArtwork(
+                            track: track,
+                            placeholder: placeholder,
+                            thumbnail: true),
+                      ),
+              )),
+          title: title,
+          subtitle: subtitle,
+          onTap: () => selectMusicRow(context, occurrence, (_) => play(),
+              isCurrent: currentSource),
+          onLongPress: openMenu,
+          trailing: IconButton(
+              tooltip: locals.localMusicSongActions(entry.title),
+              icon: const Icon(Icons.more_vert),
+              onPressed: openMenu),
+        ));
     return MusicSongRowSwipe(
       key: ValueKey(entry.id),
       onAction: (action) => switch (action) {
-        MusicSongRowSwipeAction.playNext => runAction(_TrackAction.playNext),
-        MusicSongRowSwipeAction.addToQueue =>
-          runAction(_TrackAction.addToQueue),
+        MusicSongRowSwipeAction.playNext => enqueue(true),
+        MusicSongRowSwipeAction.addToQueue => enqueue(false),
         MusicSongRowSwipeAction.off => Future<void>.value(),
       },
       child: tile,
     );
   }
-}
-
-class _TrackMenuRow extends StatefulWidget {
-  const _TrackMenuRow({required this.builder});
-
-  final Widget Function(GlobalKey<PopupMenuButtonState<_TrackAction>>) builder;
-
-  @override
-  State<_TrackMenuRow> createState() => _TrackMenuRowState();
-}
-
-class _TrackMenuRowState extends State<_TrackMenuRow> {
-  final _actions = GlobalKey<PopupMenuButtonState<_TrackAction>>();
-
-  @override
-  Widget build(BuildContext context) => widget.builder(_actions);
 }
 
 typedef _LocalAlbumFilter = ({String? key, String label, bool exact});
@@ -1936,22 +1667,6 @@ Widget _withSelectKeys(Widget child) => Shortcuts(shortcuts: {
       for (final key in selectKeys)
         SingleActivator(key): const ActivateIntent(),
     }, child: child);
-
-enum _TrackAction {
-  select,
-  playNext,
-  addToQueue,
-  addToRequests,
-  saveToPlaylist,
-  details,
-  shareFile,
-  setRingtone,
-  managePlaylists,
-  rename,
-  editTags,
-  hide,
-  removeKeep
-}
 
 extension on LocalMusicTrackSortField {
   String label(AppLocalizations locals) => switch (this) {

@@ -34,6 +34,9 @@ class _Player extends Cubit<PlayerState>
     implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
+  @override
+  bool canAddDeviceMusicRequest(OnDeviceMusicEntry entry) => false;
+
   List<LocalMusicTrack> queue = [];
   int? start;
   String? source;
@@ -570,7 +573,8 @@ void main() {
     expect(player.start, 0);
   });
 
-  testWidgets('long press selects album rows and Back leaves them playable',
+  testWidgets(
+      'holding an album song opens its actions and explicit selection still works',
       (tester) async {
     rows = [
       editableSong(40, 1),
@@ -581,6 +585,9 @@ void main() {
     Finder tile(int number) => find.widgetWithText(ListTile, 'Track $number');
 
     await tester.longPress(tile(3));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    await tester.tap(find.text('Select song'));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     expect(tester.widget<ListTile>(tile(3)).selected, isTrue);
@@ -628,6 +635,9 @@ void main() {
       ('Play next', true),
     ]) {
       await tester.longPress(tile(3));
+      await tester.pumpAndSettle();
+      expect(find.text('1 selected'), findsNothing);
+      await tester.tap(find.text('Select song'));
       await tester.pumpAndSettle();
       await tester.tap(tile(1));
       await tester.pumpAndSettle();

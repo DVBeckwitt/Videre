@@ -1295,6 +1295,12 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                                 session, artist, batch, song, feedback));
                     final selected = selection.selected(index);
                     final select = selection.toggle(index);
+                    final actions = MusicLibraryActions(
+                      videos: [song.toVideo()],
+                      onPlay: open,
+                      recommendation: recommendation,
+                      onSelectSong: select,
+                    );
                     return MusicCatalogCard(
                       key: ValueKey('music-discovery-${song.videoId}'),
                       title: song.title,
@@ -1308,18 +1314,16 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                               child: CommunityMatchLabels(
                                   matches: matches, compact: true)),
                         if (selected == null)
-                          MusicLibraryActions(
-                            videos: [song.toVideo()],
-                            onPlay: open,
-                            recommendation: recommendation,
-                            onSelectSong: select,
-                          )
+                          actions
                         else
                           MusicSongSelectButton(
                               selected: selected, onPressed: select),
                       ]),
                       selected: selected,
                       onSelect: select,
+                      onLongPress: selected == null
+                          ? () => actions.openSongMenu(context)
+                          : null,
                       onOpen: open,
                     );
                   },
@@ -2386,17 +2390,22 @@ class _FreshSelectionState extends State<_FreshSelection>
 
                 final selected = selection.selected(index);
                 final select = selection.toggle(index);
+                final actions = MusicLibraryActions(
+                  videos: [track.toVideo()],
+                  onPlay: open,
+                  onSelectSong: select,
+                );
                 return MusicTopChartTrack(
+                  key: ValueKey((chart.playlistId, index, track.videoId)),
                   track: track,
                   cardOrigin: cardOrigin,
                   selected: selected,
                   onSelect: select,
+                  onHold: selected == null
+                      ? () => actions.openSongMenu(context)
+                      : null,
                   trailing: selected == null
-                      ? MusicLibraryActions(
-                          videos: [track.toVideo()],
-                          onPlay: open,
-                          onSelectSong: select,
-                        )
+                      ? actions
                       : MusicSongSelectButton(
                           selected: selected, onPressed: select),
                   onOpen: open,

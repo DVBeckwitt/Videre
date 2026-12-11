@@ -37,6 +37,9 @@ class _Player extends Cubit<PlayerState>
     implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
 
+  @override
+  bool canAddDeviceMusicRequest(OnDeviceMusicEntry entry) => false;
+
   final queues = <({List<LocalMusicTrack> tracks, int start, String? title})>[];
   final copies = <({List<String> titles, bool next})>[];
   bool? lastSongTap;
@@ -651,6 +654,9 @@ void main() {
     final beta = find.widgetWithText(ListTile, 'Beta');
     await tester.longPress(beta);
     await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    await tester.tap(find.text('Select song'));
+    await tester.pumpAndSettle();
     await sortBy('Ascending');
     expect(visibleSongs(), ['Alpha', 'Beta', 'Middle', 'Zulu']);
     expect(find.text('1 selected'), findsOneWidget);
@@ -990,6 +996,9 @@ void main() {
     expect(repeated, findsNWidgets(2));
     final occurrences = find.widgetWithText(ListTile, 'Looped song');
     await tester.longPress(occurrences.at(1));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    await tester.tap(find.text('Select song'));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     expect(tester.widget<ListTile>(occurrences.at(0)).selected, isFalse);

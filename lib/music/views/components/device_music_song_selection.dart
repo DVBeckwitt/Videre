@@ -9,6 +9,7 @@ import '../../models/music_song_selection.dart';
 import '../../models/on_device_music_entry.dart';
 import '../../services/local_music_library.dart';
 import 'music_song_selection_bar.dart';
+import 'device_music_song_actions.dart';
 
 typedef _FileId = (String playbackId, String uri);
 typedef _SongId = ({_FileId file, int? occurrence});
@@ -98,6 +99,30 @@ class DeviceMusicSongSelectionState extends State<DeviceMusicSongSelection> {
       if (mounted && active == selecting && TickerMode.of(context)) {
         if (control.context != null) control.requestFocus();
       }
+    });
+  }
+
+  Future<void> showActions(
+      BuildContext rowContext, int index, Future<void> Function() play) {
+    final row = _rows[index];
+    final source = widget.source;
+    final order = row.id.occurrence == null ? null : _ids(_rows);
+    bool current() {
+      if (!mounted || active || widget.source != source) return false;
+      final tracks = widget.currentTracks();
+      if (tracks == null) return false;
+      final live = _identifyRows(tracks);
+      if (order != null) return listEquals(order, _ids(live));
+      return live.any((item) => item.id == row.id);
+    }
+
+    return showOnDeviceSongMenu(
+        rowContext, OnDeviceMusicEntry.device(row.track),
+        library: widget.library,
+        isCurrent: current,
+        onPlay: play, onSelectSong: () {
+      final currentIndex = _rows.indexWhere((item) => item.id == row.id);
+      if (currentIndex >= 0) start(currentIndex);
     });
   }
 

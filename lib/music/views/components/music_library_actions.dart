@@ -1100,6 +1100,23 @@ class MusicLibraryActions extends StatefulWidget {
       this.recommendation,
       this.onSelectSong});
 
+  Future<void> openSongMenu(BuildContext context,
+          {bool Function()? isCurrent}) =>
+      showSongMenu(
+        context,
+        videos.single,
+        onPlay: onPlay,
+        localPlaylistId: localPlaylistId,
+        playlistVisibility: playlistVisibility,
+        replacementPlaylist: replacementPlaylist,
+        inPlayer: inPlayer,
+        recommendationSource: recommendationSource,
+        downloads: downloads,
+        onSelectSong: onSelectSong,
+        recommendation: recommendation,
+        isCurrent: isCurrent,
+      );
+
   static MusicLibraryEntry? _song(List<Video> videos) => videos.length == 1 &&
           videos.single.musicMetadata != null &&
           !isLocalMusicPlaybackId(videos.single.videoId)
@@ -1290,6 +1307,8 @@ class MusicLibraryActions extends StatefulWidget {
       bool showDownload = true}) {
     final locals = AppLocalizations.of(context)!;
     final song = _song(videos);
+    final cachedSong = CachedMusicPlayback.of(videos.singleOrNull) != null;
+    final onlineSongActions = downloads == null && !cachedSong;
     final library = MusicLibraryService.forProfile(db, db.profileId);
     final saved = song != null && library.contains(song.kind, song.id);
     final player = context.read<PlayerCubit?>();
@@ -1321,7 +1340,7 @@ class MusicLibraryActions extends StatefulWidget {
           PopupMenuItem(
               value: _LibraryAction.selectSong,
               child: Text(locals.musicSelectSong)),
-        if (downloads == null &&
+        if (onlineSongActions &&
             context.read<AppCubit>().state.server != null &&
             !videos.single.filtered &&
             !videos.single.filterHide &&
@@ -1349,7 +1368,7 @@ class MusicLibraryActions extends StatefulWidget {
               key: const ValueKey('music-song-add-to-requests'),
               value: _LibraryAction.request,
               child: Text(locals.musicAddToRequests)),
-        if (downloads == null && canUseOnlineMusicSong(videos.single)) ...[
+        if (onlineSongActions && canUseOnlineMusicSong(videos.single)) ...[
           if (!nowPlaying && player != null)
             PopupMenuItem(
                 value: _LibraryAction.preview,
@@ -1381,7 +1400,7 @@ class MusicLibraryActions extends StatefulWidget {
                 : locals.musicTrackDetails,
           ),
         ),
-        if (downloads == null &&
+        if (onlineSongActions &&
             !videos.single.downloadPlaybackOnly &&
             library.canRefreshSongMetadata(song.id))
           PopupMenuItem(
@@ -1426,6 +1445,7 @@ class MusicLibraryActions extends StatefulWidget {
             child: Text(locals.musicHideSongInPlaylist)),
       if (!isTv &&
           showDownload &&
+          !cachedSong &&
           videos.any((v) => !isLocalMusicPlaybackId(v.videoId)))
         PopupMenuItem(
             value: _LibraryAction.download,
@@ -2133,7 +2153,7 @@ class MusicLibraryActions extends StatefulWidget {
       ],
     );
     if (television) {
-      return _showSongPopup<Object>(
+      return showSongPopup<Object>(
           context,
           [
             PopupMenuItem<Object>(
@@ -2207,7 +2227,7 @@ class MusicLibraryActions extends StatefulWidget {
     );
   }
 
-  static Future<T?> _showSongPopup<T>(
+  static Future<T?> showSongPopup<T>(
       BuildContext context, List<PopupMenuEntry<T>> items,
       {BoxConstraints? constraints}) async {
     final overlay = Navigator.of(context).overlay?.context.findRenderObject();
@@ -2251,10 +2271,12 @@ class MusicLibraryActions extends StatefulWidget {
       List<DownloadedVideo>? downloads,
       DownloadedVideo? Function()? resolveDownload,
       VoidCallback? onSelectSong,
-      MusicSongRecommendation? recommendation}) async {
+      MusicSongRecommendation? recommendation,
+      bool Function()? isCurrent}) async {
     final session = MusicLibrarySession(context.read<AppCubit>());
     if (!session.isCurrent ||
         video.musicMetadata == null ||
+        isCurrent?.call() == false ||
         recommendation?.isCurrent() == false) {
       return;
     }
@@ -2267,6 +2289,7 @@ class MusicLibraryActions extends StatefulWidget {
     bool current() =>
         context.mounted &&
         session.isCurrent &&
+        isCurrent?.call() != false &&
         recommendation?.isCurrent() != false;
     final playbackAction = saved == null && resolveDownload == null
         ? _songInstanceAction(context, video, playlistVisibility,
@@ -2299,14 +2322,12 @@ class MusicLibraryActions extends StatefulWidget {
               source: ringtone, value: _LibraryAction.setRingtone),
       ];
       final action = await (recommendation == null
-          ? _showSongPopup(context, items.map(_musicActionRow).toList())
+          ? showSongPopup(context, items.map(_musicActionRow).toList())
           : showDialog<Enum>(
               context: context,
               useRootNavigator: false,
               builder: (_) => _RecommendedSongMenu(items, recommendation)));
-      if (!context.mounted ||
-          !session.isCurrent ||
-          recommendation?.isCurrent() == false) {
+      if (!context.mounted || !current()) {
         return;
       }
       if (action == _LibraryAction.selectSong) {
@@ -2352,7 +2373,7 @@ class MusicLibraryActions extends StatefulWidget {
             inPlayer: inPlayer,
             recommendationSource: recommendationSource,
             replacementPlaylist: replacementPlaylist,
-            isCurrent: recommendation?.isCurrent);
+            isCurrent: isCurrent == null ? recommendation?.isCurrent : current);
       } else if (action is _RecommendationAction && recommendation != null) {
         final reason = recommendation.reason;
         if (action == _RecommendationAction.snooze) {
@@ -2770,19 +2791,7 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
             tooltip: locals.musicLibraryActions,
             style: widget.iconStyle,
             icon: const Icon(Icons.more_vert),
-            onPressed: enabled
-                ? () => MusicLibraryActions.showSongMenu(
-                    context, widget.videos.single,
-                    onPlay: widget.onPlay,
-                    localPlaylistId: widget.localPlaylistId,
-                    playlistVisibility: widget.playlistVisibility,
-                    replacementPlaylist: widget.replacementPlaylist,
-                    recommendationSource: widget.recommendationSource,
-                    downloads: widget.downloads,
-                    inPlayer: widget.inPlayer,
-                    onSelectSong: widget.onSelectSong,
-                    recommendation: recommendation)
-                : null);
+            onPressed: enabled ? () => widget.openSongMenu(context) : null);
       }
       return PopupMenuButton<_LibraryAction>(
         tooltip: locals.musicLibraryActions,

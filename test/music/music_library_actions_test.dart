@@ -5,6 +5,7 @@ import 'dart:io';
 
 import 'package:back_button_interceptor/back_button_interceptor.dart';
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/download_source_plan.dart';
@@ -28,6 +29,7 @@ import 'package:clipious/music/views/components/music_player.dart';
 import 'package:clipious/music/views/components/music_playback_artwork.dart';
 import 'package:clipious/music/views/components/music_recommendation_collection.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
+import 'package:clipious/music/views/components/suspended_music_controls.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
 import 'package:clipious/player/models/media_event.dart';
@@ -75,6 +77,8 @@ class _App extends AppCubit {
   initState() {}
 
   void profileChanged(String id) => emit(state.copyWith(profileId: id));
+
+  void useServer(Server server) => emit(state.copyWith(server: server));
 }
 
 class _PausedLibrary extends Service {
@@ -754,7 +758,11 @@ void main() {
     });
     addTearDown(client.close);
     service = Service(httpClient: client);
-    final origin = await showSongActions(tester, body: (_) => songRow(song));
+    final origin = await showSongActions(tester,
+        body: (_) => Column(children: [
+              songRow(song),
+              const SuspendedMusicControls(),
+            ]));
     origin.instanceChoices = [alternate];
 
     await openSongMenu(tester);
@@ -780,7 +788,12 @@ void main() {
       expect(requests, [alternate.url]);
       expect(origin.browsedInstances, isEmpty);
       navigator.pop();
+      await tester.pump();
       await tester.pump(const Duration(milliseconds: 400));
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(origin.suspendedMusicSession?.currentId, song.videoId);
+      expect(find.byKey(const ValueKey('suspended-music')), findsOneWidget);
       await tester.pumpWidget(const SizedBox.shrink());
       await tester.pump();
       await PlaybackSessionPersistence.pendingWrites
@@ -824,6 +837,27 @@ void main() {
       'text': 'https://selected.example/invidious/watch?v=${first.videoId}',
     });
   });
+
+  for (final cached in [false, true]) {
+    testWidgets('song hold respects pinned offline playback: $cached',
+        (tester) async {
+      app.useServer(const Server(url: 'https://music.example'));
+      final song = cached
+          ? first.copyWith(
+              playbackSourceId: CachedMusicPlayback('a' * 64, 'b' * 64))
+          : first;
+      await showSongActions(tester, body: (_) => songRow(song));
+      await openSongMenu(tester);
+
+      for (final action in ['play', 'play-next', 'add-to-queue']) {
+        expect(find.byKey(ValueKey('music-song-$action')), findsOneWidget);
+      }
+      final available = cached ? findsNothing : findsOneWidget;
+      expect(find.byKey(const ValueKey('music-song-start-mix')), available);
+      expect(find.text('Preview song'), available);
+      expect(find.text('Start related radio'), available);
+    });
+  }
 
   testWidgets('a noncatalog song row cannot share a watch link',
       (tester) async {
@@ -1444,6 +1478,52 @@ void main() {
             'Could not use this instance. Reopen the picker and try again.'),
         findsOneWidget);
   });
+
+  for (final television in [false, true]) {
+    testWidgets(
+        'Now Playing starts a mix from the mounted song on TV=$television',
+        (tester) async {
+      app_globals.isTv = television;
+      app.useServer(const Server(url: 'https://music.example'));
+      final catalog = useSongOperationCatalog();
+      final initial = mountedRadioPlaylist(playing: !television);
+      final mounted = initial.currentlyPlaying!;
+      final current = await showSongActions(tester,
+          initial: initial,
+          body: (_) => Builder(
+              builder: (context) => TextButton(
+                  onPressed: () => MusicLibraryActions.showPlayingSongMenu(
+                      context, mounted,
+                      television: television),
+                  child: const Text('Now Playing actions'))));
+      final occurrence = current.playbackOccurrenceRevision;
+
+      await tester.tap(find.text('Now Playing actions'));
+      await tester.pumpAndSettle();
+      final mix = find.text('Start a mix');
+      await tester.ensureVisible(mix);
+      await tester.tap(mix);
+      await tester.pumpAndSettle();
+      expect(catalog.seeds, [mounted.videoId]);
+      expect(current.hasActiveMusicMix, isTrue);
+      expect(current.musicQueueTitle, 'Mix from First song');
+      expect(current.isPlaylistLoading, isTrue);
+      expect(current.state.videos.map(playbackQueueId),
+          [playbackQueueId(mounted)]);
+
+      const related = MusicTrack(videoId: 'related0001', title: 'Related');
+      catalog.related.complete(const [related]);
+      await tester.pumpAndSettle();
+      expect(current.state.playQueue, [related.videoId]);
+      expect(current.isPlaylistLoading, isFalse);
+      expect(current.state.currentlyPlaying, same(mounted));
+      expect(current.state.currentQueueId, playbackQueueId(mounted));
+      expect(current.playbackOccurrenceRevision, occurrence);
+      expect(current.state.position, initial.position);
+      expect(current.requestedPlaying, initial.isPlaying);
+      expect(current.state.mediaCommand, same(initial.mediaCommand));
+    });
+  }
 
   for (final playing in [true, false]) {
     testWidgets('Now Playing starts radio with playing=$playing at 37 seconds',
@@ -2459,7 +2539,7 @@ void main() {
   }
 
   testWidgets(
-      'recommendation row hold selects and overflow still opens song actions',
+      'holding a recommendation opens song actions and Select song chooses its row',
       (tester) async {
     const tracks = [
       MusicTrack(
@@ -2490,7 +2570,16 @@ void main() {
     await tester.longPress(row);
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    expect(find.text('1 selected'), findsNothing);
+    for (final action in ['play', 'play-next', 'add-to-queue']) {
+      expect(find.byKey(ValueKey('music-song-$action')), findsOneWidget);
+    }
+    await tester.tap(find.text('Select song'));
+    await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
+    final checkbox =
+        find.descendant(of: row, matching: find.byType(MusicSongSelectButton));
+    expect(tester.widget<MusicSongSelectButton>(checkbox).selected, isTrue);
     expect(current.calls, isEmpty);
     expect(current.state.position, position);
     await tester.tap(find.byTooltip('Close'));

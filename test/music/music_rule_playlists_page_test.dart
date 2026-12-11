@@ -16,6 +16,7 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -39,6 +40,15 @@ class _Player extends Cubit<PlayerState>
     with TestMusicRowSelection
     implements PlayerCubit {
   _Player() : super(PlayerState.init(null));
+
+  @override
+  int get playlistGeneration => requests.length;
+
+  @override
+  bool canAddMusicRequest(IdedVideo entry) => false;
+
+  @override
+  bool canPlayVideoOnInstance(Video video) => false;
 
   final requests = <({List<String> ids, int? startIndex, String? title})>[];
 
@@ -207,6 +217,9 @@ void main() {
     expect(track(unrelated), findsNothing);
 
     await tester.longPress(track(gamma));
+    await tester.pumpAndSettle();
+    expect(find.text('1 selected'), findsNothing);
+    await tester.tap(find.text('Select song'));
     await tester.pumpAndSettle();
     expect(find.text('1 selected'), findsOneWidget);
     expect(tester.widget<ListTile>(track(gamma)).selected, isTrue);
