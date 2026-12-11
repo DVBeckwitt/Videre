@@ -35,6 +35,11 @@ export PATH="$JAVA_HOME/bin:$PATH"
 test -s "$ANDROID_NDK_ROOT/source.properties"
 cp -R "$source_dir" /tmp/build
 cd /tmp/build
+# fdroidserver removes Gradle signing configurations before building. The
+# independently signed reference APK supplies the signature after this build.
+signing_line='^[[:space:]]*signingConfig signingConfigs\.release[[:space:]]*$'
+[[ $(grep -Ec "$signing_line" android/app/build.gradle) == 1 ]]
+sed -i "/$signing_line/d" android/app/build.gradle
 export PUB_CACHE=/tmp/build/.pub-cache
 if [[ "$REPRO_ENVIRONMENT" == fdroid ]]; then
   export SOURCE_DATE_EPOCH
