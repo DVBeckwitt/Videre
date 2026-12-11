@@ -26,11 +26,20 @@ class TvPlayerSettings extends StatefulWidget {
 }
 
 class _TvPlayerSettingsState extends State<TvPlayerSettings> {
-  late final Future<bool> _qualityPreparation =
-      context.read<VideoPlayerCubit>().prepareVideoTracks();
+  Future<bool>? _qualityPreparation;
+  Object? _qualitySource;
+
+  Future<bool> _prepareQuality(VideoPlayerCubit video) {
+    final source = video.videoController?.betterPlayerDataSource;
+    if (!identical(source, _qualitySource)) {
+      _qualitySource = source;
+      _qualityPreparation = null;
+    }
+    return _qualityPreparation ??= video.prepareVideoTracks();
+  }
 
   List<Widget> getContent(BuildContext context,
-      {bool qualityUnavailable = false}) {
+      {bool qualityUnavailable = false, bool waitingForDashQuality = false}) {
     var cubit = context.read<TvPlayerSettingsCubit>();
     var player = context.read<PlayerCubit>();
 
@@ -38,14 +47,23 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
 
     switch (cubit.state.selected) {
       case Tabs.video:
+        if (waitingForDashQuality) return [];
+        final source = cubit.player.videoController?.betterPlayerDataSource;
         return cubit.videoTrackNames
             .map((e) => TvSettingButton(
-                  label: e,
+                  label: e == '0p' ? locals.musicAudioQualityAuto : e,
                   onPressed: qualityUnavailable
                       ? null
-                      : (selected) => cubit.player.selectVideoTrack(
-                            cubit.player.getVideoTracks().indexWhere((label) =>
-                                label.split(' - ').first == selected),
+                      : (_) {
+                          if (!identical(
+                              source,
+                              cubit.player.videoController
+                                  ?.betterPlayerDataSource)) {
+                            return;
+                          }
+                          cubit.player.selectVideoTrack(
+                            cubit.player.getVideoTracks().indexWhere(
+                                (label) => label.split(' - ').first == e),
                             onQualityFailure: () {
                               if (context.mounted) {
                                 ScaffoldMessenger.maybeOf(context)
@@ -54,7 +72,8 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                                             Text(locals.couldntLoadVideo)));
                               }
                             },
-                          ),
+                          );
+                        },
                 ))
             .toList();
       case Tabs.audio:
@@ -115,6 +134,15 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
 
   @override
   Widget build(BuildContext context) {
+    final controller =
+        context.select((VideoPlayerCubit video) => video.videoController);
+    return StreamBuilder(
+      stream: controller?.controllerEventStream,
+      builder: (context, _) => _buildSettings(context),
+    );
+  }
+
+  Widget _buildSettings(BuildContext context) {
     var locals = AppLocalizations.of(context)!;
     var textTheme = Theme.of(context).textTheme;
     ColorScheme colors = Theme.of(context).colorScheme;
@@ -124,7 +152,7 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
       create: (context) => TvPlayerSettingsCubit(const TvPlayerSettingsState(),
           context.read<VideoPlayerCubit>(), settings),
       child: FutureBuilder<bool>(
-          future: _qualityPreparation,
+          future: _prepareQuality(context.read<VideoPlayerCubit>()),
           builder: (context, quality) =>
               BlocBuilder<TvPlayerSettingsCubit, TvPlayerSettingsState>(
                   builder: (context, playerState) {
@@ -139,6 +167,9 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                     quality.data == true &&
                     cubit.player.state.video != null &&
                     cubit.videoTrackNames.length < 2;
+                final waitingForDashQuality =
+                    cubit.player.canPrepareDashQuality &&
+                        quality.connectionState != ConnectionState.done;
 
                 return FocusScope(
                   child: Column(
@@ -377,6 +408,8 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                                       shrinkWrap: true,
                                       scrollDirection: Axis.horizontal,
                                       children: getContent(context,
+                                              waitingForDashQuality:
+                                                  waitingForDashQuality,
                                               qualityUnavailable:
                                                   qualityUnavailable)
                                           .map((e) => Center(child: e))

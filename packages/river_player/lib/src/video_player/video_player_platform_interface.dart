@@ -141,6 +141,14 @@ abstract class VideoPlayerPlatform {
     throw UnimplementedError('setTrackParameters() has not been implemented.');
   }
 
+  Future<List<int>?> getDashVideoHeights(
+          int textureId, String sourceKey) async =>
+      null;
+
+  Future<bool> selectDashVideoHeight(
+          int textureId, String sourceKey, int height) async =>
+      false;
+
   /// Sets the video position to a [Duration] from the start.
   Future<void> seekTo(int? textureId, Duration? position) {
     throw UnimplementedError('seekTo() has not been implemented.');

@@ -18,6 +18,7 @@ import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:clipious/videos/views/components/watch_chapter_list.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -196,12 +197,15 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                       child: Row(
                                         mainAxisSize: MainAxisSize.min,
                                         children: [
-                                          ChannelAvatar(
-                                            name:
-                                                currentlyPlaying?.author ?? '',
-                                            images: currentlyPlaying
-                                                ?.authorThumbnails,
-                                            size: 40,
+                                          WatchArtworkScope(
+                                            video: currentlyPlaying,
+                                            child: ChannelAvatar(
+                                              name: currentlyPlaying?.author ??
+                                                  '',
+                                              images: currentlyPlaying
+                                                  ?.authorThumbnails,
+                                              size: 40,
+                                            ),
                                           ),
                                           Padding(
                                             padding: const EdgeInsets.only(

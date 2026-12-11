@@ -29,6 +29,7 @@ class ChannelAvatar extends StatelessWidget {
     return ExcludeSemantics(
       child: Thumbnail(
         images: images ?? const [],
+        channelAvatar: true,
         musicArtwork: musicArtwork,
         instanceOnly: instanceOnly && images?.isNotEmpty == true,
         // Empty optional artwork needs only the local initial, even before an

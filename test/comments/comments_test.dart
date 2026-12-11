@@ -11,6 +11,7 @@ import 'package:clipious/comments/views/components/comments_container.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/states/player.dart';
@@ -18,6 +19,7 @@ import 'package:clipious/player/views/components/flow_watch_side_pane.dart';
 import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -33,6 +35,15 @@ import '../test_settings_cubit.dart';
 class _CommentsService extends Service {
   final requests = <({String? continuation, String? sortBy, String? source})>[];
   final responses = <Completer<VideoComments>>[];
+  final scopedRequests = <String>[];
+
+  @override
+  Future<VideoComments> getPlaybackComments(Video video,
+      {String? continuation, String? sortBy, String? source}) {
+    scopedRequests.add(video.playbackConnection!.server.accountId);
+    return getComments(video.videoId,
+        continuation: continuation, sortBy: sortBy, source: source);
+  }
 
   @override
   Future<List<Playlist>> getUserPlaylists({bool postProcessing = true}) async =>
@@ -319,6 +330,72 @@ void main() {
     await tester.fling(handle, const Offset(0, 62), 1150);
     await tester.pumpAndSettle();
     expect(commentsPanel, findsNothing);
+  });
+
+  const firstAccount = Server(url: 'https://first.example', id: 'first');
+  const secondAccount = Server(url: 'https://second.example', id: 'second');
+
+  testWidgets(
+      'the regular comments tab reloads when the same video changes account',
+      (tester) async {
+    final selection = ValueNotifier(
+        _video.copyWith(playbackConnection: BackendPlayback(firstAccount)));
+    addTearDown(selection.dispose);
+    await _pumpComments(
+        tester,
+        ValueListenableBuilder(
+          valueListenable: selection,
+          builder: (_, video, __) => CommentsContainer(video: video),
+        ));
+    expect(fakeService.scopedRequests, ['first']);
+    // The first request must not paint over the second account's comments.
+    selection.value =
+        _video.copyWith(playbackConnection: BackendPlayback(secondAccount));
+    await tester.pump();
+    expect(fakeService.scopedRequests, ['first', 'second']);
+    fakeService.responses.last.complete(
+        VideoComments(1, _video.videoId, null, [_comment('Second thread')]));
+    fakeService.responses.first.complete(VideoComments(
+        1, _video.videoId, null, [_comment('Obsolete first thread')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Second thread'), findsOneWidget);
+    expect(find.text('Obsolete first thread'), findsNothing);
+  });
+
+  testWidgets('an open Watch sheet reloads comments after a same-video switch',
+      (tester) async {
+    final firstVideo =
+        _video.copyWith(playbackConnection: BackendPlayback(firstAccount));
+    final player = await _pumpComments(
+      tester,
+      FlowWatchBody(video: firstVideo, inPlayer: true, showRelated: false),
+      playingVideo: firstVideo,
+    );
+    fakeService.responses.single.complete(VideoComments(
+        1, _video.videoId, 'first-page-token', [_comment('First thread')]));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(openComments);
+    await tester.tap(openComments);
+    await tester.pumpAndSettle();
+    expect(fakeService.scopedRequests, ['first']);
+    expect(
+        find.descendant(of: commentsPanel, matching: find.text('First thread')),
+        findsOneWidget);
+    player.showVideo(
+        _video.copyWith(playbackConnection: BackendPlayback(secondAccount)),
+        const Duration(seconds: 6));
+    await tester.pump();
+    await tester.pump();
+    expect(fakeService.scopedRequests, ['first', 'second']);
+    expect(fakeService.requests.last.continuation, isNull);
+    expect(
+        find.descendant(of: commentsPanel, matching: find.text('First thread')),
+        findsNothing);
+    fakeService.responses.last.complete(
+        VideoComments(1, _video.videoId, null, [_comment('Second thread')]));
+    await tester.pumpAndSettle();
+    expect(find.text('Second thread'), findsOneWidget);
+    expect(commentsPanel, findsOneWidget);
   });
 
   testWidgets('reopening Watch comments retains the loaded Top pages',

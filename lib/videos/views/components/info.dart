@@ -13,6 +13,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import '../../../subscription_management/view/components/subscribe_button.dart';
 import 'community_browse.dart';
 import 'video_dislike_metrics.dart';
+import 'video_thumbnail.dart';
 
 class VideoInfo extends StatelessWidget {
   final Video video;
@@ -99,10 +100,13 @@ class VideoInfo extends StatelessWidget {
                       InkWell(
                         onTap: () => openChannel(context),
                         borderRadius: BorderRadius.circular(20),
-                        child: ChannelAvatar(
-                          name: video.author ?? '',
-                          images: video.authorThumbnails,
-                          size: 40,
+                        child: WatchArtworkScope(
+                          video: video,
+                          child: ChannelAvatar(
+                            name: video.author ?? '',
+                            images: video.authorThumbnails,
+                            size: 40,
+                          ),
                         ),
                       ),
                       const SizedBox(width: 12),

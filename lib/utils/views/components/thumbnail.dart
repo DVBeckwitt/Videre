@@ -43,6 +43,8 @@ class Thumbnail extends StatelessWidget {
   /// contains an independently supported image provider.
   final bool instanceOnly;
 
+  final bool channelAvatar;
+
   /// Keep on-screen Music artwork in the owning profile's catalog cache.
   final bool musicArtwork;
 
@@ -57,6 +59,7 @@ class Thumbnail extends StatelessWidget {
       this.images,
       this.useInvidiousProxy = true,
       this.instanceOnly = false,
+      this.channelAvatar = false,
       this.musicArtwork = false,
       this.playbackSource,
       required this.decoration,
@@ -96,6 +99,11 @@ class Thumbnail extends StatelessWidget {
             owner.profileId != db.profileId ||
             context.select<AppCubit?, bool>((app) =>
                 app != null && app.state.profileId != owner.profileId));
+    String? resolveUrl(String url) => server == null
+        ? url
+        : channelAvatar && !instanceOnly
+            ? invidiousAvatarUrl(url, server)
+            : invidiousImageUrl(url, server);
     ColorScheme colors = Theme.of(context).colorScheme;
     final artworkFallback = artworkImageBuilder == null ? null : fallback;
     return wrongMusicProfile ||
@@ -132,8 +140,7 @@ class Thumbnail extends StatelessWidget {
                   return false;
                 }
               }
-              final resolved =
-                  server == null ? url : invidiousImageUrl(url, server);
+              final resolved = resolveUrl(url);
               if (resolved == null) return false;
               if (instanceOnly &&
                   Uri.parse(resolved).origin != Uri.parse(server!.url).origin) {
@@ -157,9 +164,7 @@ class Thumbnail extends StatelessWidget {
                 } else {
                   final cubit = context.read<ThumbnailCubit>();
 
-                  final url = server == null
-                      ? state.selected!
-                      : invidiousImageUrl(state.selected!, server)!;
+                  final url = resolveUrl(state.selected!)!;
                   final imageKey = server == null
                       ? url
                       : invidiousImageCacheKey(url, server);
@@ -202,7 +207,9 @@ class Thumbnail extends StatelessWidget {
                                 musicArtworkCache)
                             .catalogManager(owner!.profileId)
                         : null,
-                    httpHeaders: server?.headersForUrl(url),
+                    httpHeaders: server == null
+                        ? null
+                        : invidiousImageHeaders(url, server),
                     memCacheWidth: decodeWidth,
                     memCacheHeight: decodeHeight,
                     imageBuilder: (context, imageProvider) {

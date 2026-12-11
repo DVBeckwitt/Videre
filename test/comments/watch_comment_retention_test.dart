@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:clipious/comments/models/comment.dart';
 import 'package:clipious/comments/models/video_comments.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
@@ -182,6 +183,36 @@ void main() {
     await expectLater(
         api.getPlaybackComments(recording), throwsA(isStateError));
     expect(calls, 2);
+  });
+
+  test('switching the browse instance preserves a mounted comment route',
+      () async {
+    const other = Server(url: 'https://other.example', id: 'other');
+    await db.upsertServer(other);
+    final mounted = Video(
+        videoId: _first,
+        playbackConnection:
+            BackendPlayback(db.getAccount(_account.accountId)!));
+    final requests = <(String, String?)>[];
+    final api = _api((uri) {
+      final continuation = uri.queryParameters['continuation'];
+      requests.add((uri.host, continuation));
+      return _page(uri,
+          text: continuation ?? 'Top',
+          next: continuation == null ? 'next-on-owner' : null);
+    });
+    final first = await api.getPlaybackComments(mounted);
+    await db.useServer(other);
+    api.clearSessionCaches();
+    final next = await api.getPlaybackComments(mounted,
+        continuation: first.continuation);
+    expect(_texts(next), ['next-on-owner']);
+    expect(requests,
+        [('instance.example', null), ('instance.example', 'next-on-owner')]);
+
+    await db.deleteServerById(_account);
+    await expectLater(api.getPlaybackComments(mounted), throwsA(isStateError));
+    expect(requests, hasLength(2));
   });
 
   test('changing account access invalidates the saved comment thread',

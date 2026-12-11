@@ -248,6 +248,23 @@ class MethodChannelVideoPlayer extends VideoPlayerPlatform {
   }
 
   @override
+  Future<List<int>?> getDashVideoHeights(int textureId, String sourceKey) =>
+      _channel.invokeListMethod<int>('getDashVideoHeights', {
+        'textureId': textureId,
+        'key': sourceKey,
+      });
+
+  @override
+  Future<bool> selectDashVideoHeight(
+          int textureId, String sourceKey, int height) async =>
+      await _channel.invokeMethod<bool>('selectDashVideoHeight', {
+        'textureId': textureId,
+        'key': sourceKey,
+        'height': height,
+      }) ??
+      false;
+
+  @override
   Future<void> seekTo(int? textureId, Duration? position) {
     return _channel.invokeMethod<void>(
       'seekTo',

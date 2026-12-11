@@ -6,6 +6,7 @@ import 'package:clipious/comments/states/comments_container.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/comments/models/video_comments.dart';
 import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
+import 'package:clipious/player/states/player.dart';
 
 import 'comments.dart';
 import 'timed_comments.dart';
@@ -34,6 +35,7 @@ class CommentsContainer extends StatelessWidget {
   final VideoComments? topPage;
   final ValueChanged<VideoComments>? onTopPageLoaded;
   final bool watchStyle;
+  final bool followPlayingSource;
 
   const CommentsContainer({
     super.key,
@@ -41,10 +43,25 @@ class CommentsContainer extends StatelessWidget {
     this.topPage,
     this.onTopPageLoaded,
     this.watchStyle = false,
+    this.followPlayingSource = false,
   });
 
   @override
   Widget build(BuildContext context) {
+    final originalKey = CommentsCubit.sourceKey(video);
+    final currentKey = followPlayingSource
+        ? context.select((PlayerCubit player) {
+            final playing = player.state.currentlyPlaying;
+            return playing?.videoId == video.videoId
+                ? CommentsCubit.sourceKey(playing!)
+                : originalKey;
+          })
+        : originalKey;
+    final sameSource = currentKey == originalKey;
+    final sourceVideo = sameSource
+        ? video
+        : context.read<PlayerCubit>().state.currentlyPlaying!;
+    final initialPage = sameSource ? topPage : null;
     return BlocProvider(
       key: ValueKey(video.videoId),
       create: (context) =>
@@ -66,20 +83,20 @@ class CommentsContainer extends StatelessWidget {
                     child: state.sortBy == 'top'
                         ? const CommentsList()
                         : CommentsView(
-                            video: video,
+                            video: sourceVideo,
                             source: state.source,
                             sortBy: state.sortBy,
                           ),
                   );
             return BlocProvider(
-              key: ValueKey(state.source),
+              key: ValueKey((state.source, currentKey)),
               create: (_) => CommentsCubit.forVideo(
-                video,
+                sourceVideo,
                 source: state.source,
                 sortBy: 'top',
-                initialPage: topPage?.videoId == null ||
-                        topPage?.videoId == video.videoId
-                    ? topPage
+                initialPage: initialPage?.videoId == null ||
+                        initialPage?.videoId == sourceVideo.videoId
+                    ? initialPage
                     : null,
               ),
               child: Padding(
@@ -108,8 +125,9 @@ class CommentsContainer extends StatelessWidget {
                       child: BlocListener<CommentsCubit, CommentsState>(
                         listenWhen: (_, next) =>
                             !next.loadingComments && next.error.isEmpty,
-                        listener: (_, next) =>
-                            onTopPageLoaded?.call(next.comments),
+                        listener: (_, next) {
+                          if (sameSource) onTopPageLoaded?.call(next.comments);
+                        },
                         child: dismiss == null
                             ? list
                             : MinimizeOnSwipeDown.scrollablePanel(
@@ -155,10 +173,10 @@ class CommentsContainer extends StatelessWidget {
               ),
               CommentsView(
                 key: ValueKey('comments-${state.sortBy}-${state.source}'),
-                video: video,
+                video: sourceVideo,
                 source: state.source,
                 sortBy: state.sortBy,
-                initialPage: state.sortBy == 'top' ? topPage : null,
+                initialPage: state.sortBy == 'top' ? initialPage : null,
               ),
             ],
           );

@@ -3695,11 +3695,27 @@ class Service {
           owner.profileId != profile ||
           revision != _sessionRevision ||
           NetworkProxy.instance.isChanging ||
-          !identical(proxy, NetworkProxy.instance.config) ||
-          (route != null && !route.isAdmitted(owner))) {
+          !identical(proxy, NetworkProxy.instance.config)) {
         throw StateError('The recording account changed.');
       }
-      if (route?.server.profileId == profile) return;
+      if (route != null) {
+        if (route.activityRoute != null || route.isInstanceFallback) {
+          if (!route.isAdmitted(owner)) {
+            throw StateError('The recording account changed.');
+          }
+          if (route.server.profileId == profile) return;
+        } else {
+          // An already mounted recording keeps its frontend when browsing
+          // moves to a different account. Validate its exact saved connection.
+          final saved = owner.getAccount(route.preferredServer.accountId);
+          if (saved == null ||
+              saved.gatewayEnabled != route.preferredServer.gatewayEnabled ||
+              !route.matchesConnection(saved)) {
+            throw StateError('The recording account changed.');
+          }
+          return;
+        }
+      }
       final saved = owner.getAccount(account.accountId);
       if (saved == null ||
           (playback == null && !saved.inUse) ||

@@ -2,6 +2,8 @@ import 'dart:convert';
 
 import 'package:uuid/uuid.dart';
 
+import '../network/gateway_context.dart';
+import '../network/media_companion.dart';
 import '../network/youtube_privacy.dart';
 import '../settings/models/db/server.dart';
 
@@ -24,6 +26,47 @@ bool isInvidiousThumbnailUrl(String url) {
       RegExp(r'(^|/)sb/i[0-9]?/[^/]+/.+$').hasMatch(image.path);
 }
 
+final _companionAvatarPath =
+    RegExp(r'^/ggpht/[A-Za-z0-9_-]+(?:/[A-Za-z0-9_-]+)*(?:=[A-Za-z0-9_,-]+)?$');
+
+/// ChocolateMoo can advertise an avatar on its companion when the frontend
+/// image path redirects to an unrelated proxy. Use only an approved origin
+/// and the avatar endpoint advertised in the metadata.
+Uri? _approvedCompanionAvatar(String url, Server server) {
+  final image = Uri.tryParse(url);
+  if (!isChocolateMooInstance(server) ||
+      image == null ||
+      image.hasQuery ||
+      image.hasFragment ||
+      !_companionAvatarPath.hasMatch(image.path) ||
+      !allowsMediaCompanion(server, image)) {
+    return null;
+  }
+  // Check the original path too, before Uri normalization could remove
+  // segments from a URL that was not an avatar route.
+  return RegExp(r'^https://[^/?#]+(/.*)$', caseSensitive: false)
+              .firstMatch(url)
+              ?.group(1) ==
+          image.path
+      ? image
+      : null;
+}
+
+String? invidiousAvatarUrl(String url, Server server) =>
+    _approvedCompanionAvatar(url, server) == null
+        ? invidiousImageUrl(url, server)
+        : url;
+
+Map<String, String>? invidiousImageHeaders(String url, Server server) {
+  final companion = _approvedCompanionAvatar(url, server);
+  if (companion != null) {
+    // The HTTP client strips this internal marker and keeps redirects on the
+    // companion. No instance credentials or routing cookies are sent there.
+    return {instanceOriginHeader: companion.origin};
+  }
+  return server.headersForUrl(url);
+}
+
 /// Private instance images must not reuse another person's cached response.
 String invidiousImageCacheKey(String url, Server server) {
   final target = Uri.tryParse(url);
@@ -32,7 +75,8 @@ String invidiousImageCacheKey(String url, Server server) {
       origin == null ||
       !const {'http', 'https'}.contains(target.scheme) ||
       !const {'http', 'https'}.contains(origin.scheme) ||
-      target.origin != origin.origin) {
+      (target.origin != origin.origin &&
+          _approvedCompanionAvatar(url, server) == null)) {
     return url;
   }
   return 'videre-account-image:${const Uuid().v5(Namespace.url.value, jsonEncode([

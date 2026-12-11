@@ -193,6 +193,50 @@ void main() {
     expect(authenticated.headersForUrl(external!), isNull);
   });
 
+  test('ChocolateMoo avatars retain only exact approved companion routes', () {
+    const host = 'https://yt-comp1.chocolatemoo53.com';
+    const path = '/ggpht/ytc/avatar=s88-c-k-c0x00ffffff-no-rj';
+    const avatar = '$host$path';
+    const account = Server(
+      url: 'https://yt.chocolatemoo53.com',
+      id: 'first',
+      mediaCompanionOrigins: [host],
+      customHeaders: {'Authorization': 'Basic example', 'Cookie': 'PREFS=x'},
+    );
+
+    expect(invidiousAvatarUrl(avatar, account), avatar);
+    expect(
+        invidiousImageHeaders(avatar, account), {instanceOriginHeader: host});
+    expect(invidiousImageUrl(avatar, account), '${account.url}$path');
+    expect(
+        invidiousAvatarUrl(avatar, account.copyWith(mediaCompanionOrigins: [])),
+        '${account.url}$path');
+    final key = invidiousImageCacheKey(avatar, account);
+    expect(key, startsWith('videre-account-image:'));
+    expect(invidiousImageCacheKey(avatar, account.copyWith(id: 'second')),
+        isNot(key));
+    expect(invidiousImageCacheKey(avatar, account.copyWith(profileId: 'other')),
+        isNot(key));
+
+    for (final rejected in [
+      'http://yt-comp1.chocolatemoo53.com$path',
+      'https://yt-comp1.chocolatemoo53.com:8443$path',
+      'https://yt-comp1.chocolatemoo53.com.evil.example$path',
+      '$host/ggpht/%2Fapi',
+      '$host/other/../ggpht/ytc/avatar=s88',
+      '$host/ggpht/login/avatar?next=public',
+      '$avatar#fragment',
+      '$host/login',
+    ]) {
+      final resolved = invidiousAvatarUrl(rejected, account);
+      expect(
+          resolved == null || Uri.parse(resolved).origin == account.url, isTrue,
+          reason: rejected);
+      expect(invidiousImageHeaders(rejected, account), isNull,
+          reason: rejected);
+    }
+  });
+
   test('instance image caches are isolated by person and account', () {
     const url = 'https://instance.example/thumbnail.jpg';
     const alice = Server(

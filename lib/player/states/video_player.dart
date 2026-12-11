@@ -470,6 +470,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   Future<bool>? _qualityPreparation;
   Map<String, BetterPlayerDataSource> _onlineQualitySources = const {};
   List<BetterPlayerDataSource> _qualityDashSources = const [];
+  ({BetterPlayerDataSource source, List<int> heights})? _nativeDashQuality;
   BetterPlayerDataSource? _savedQualitySource;
   VoidCallback? _qualityFailureFeedback;
   bool _qualityRollbackRefusedNetwork = false;
@@ -2302,6 +2303,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _qualityMetadata = null;
     _onlineQualitySources = const {};
     _qualityDashSources = const [];
+    _nativeDashQuality = null;
     _savedQualitySource = null;
     _qualityFailureFeedback = null;
     _qualityRollbackRefusedNetwork = false;
@@ -2329,9 +2331,56 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     }
   }
 
-  /// Quality is optional metadata: opening this menu must leave the admitted
-  /// saved rendition playing, including when the instance is unavailable.
+  bool get canPrepareDashQuality =>
+      !kIsWeb &&
+      defaultTargetPlatform == TargetPlatform.android &&
+      videoController?.betterPlayerDataSource?.videoFormat ==
+          BetterPlayerVideoFormat.dash;
+
+  List<int>? get _nativeDashHeights {
+    final quality = _nativeDashQuality;
+    return quality != null &&
+            identical(quality.source, videoController?.betterPlayerDataSource)
+        ? quality.heights
+        : null;
+  }
+
+  Future<bool> _prepareDashQuality() async {
+    final controller = videoController;
+    final source = controller?.betterPlayerDataSource;
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
+    bool current() =>
+        _isCurrentAttempt(generation, sourceIndex) &&
+        identical(source, videoController?.betterPlayerDataSource);
+    if (source == null || !current()) return false;
+    try {
+      if (_controllerSetup case final setup?) {
+        await Future.any([setup, _setupCancellation.future]);
+      }
+      if (!current()) return false;
+      // The native decoder already has the permitted manifest. Reading its
+      // tracks works for a redirected companion without a second HTTP request.
+      final heights =
+          await controller?.videoPlayerController?.getDashVideoHeights();
+      if (!current()) return false;
+      if (heights != null) {
+        final available = heights.where((height) => height > 0).toSet().toList()
+          ..sort((left, right) => right.compareTo(left));
+        _nativeDashQuality = (
+          source: source,
+          heights: [if (available.length > 1) 0, ...available],
+        );
+      }
+      return true;
+    } catch (_) {
+      return current();
+    }
+  }
+
+  /// Leave the mounted rendition playing while the quality list is prepared.
   Future<bool> prepareVideoTracks() {
+    if (canPrepareDashQuality) return _prepareDashQuality();
     if (!_usingSavedRendition) return Future.value(true);
     final pending = _qualityPreparation;
     if (pending != null) return pending;
@@ -2475,6 +2524,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   @override
   List<String> getVideoTracks() {
     if (state.video == null) return [];
+    if (_nativeDashHeights case final heights?) {
+      return heights.map((height) => '${height}p').toList();
+    }
     if (_usingSavedRendition && _qualityMetadata != null) {
       final local = _selectedResolution(_playbackSources[_playbackSourceIndex]);
       return {if (local != null) local, ..._onlineQualitySources.keys}.toList()
@@ -2498,6 +2550,10 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   @override
   int selectedVideoTrack() {
     if (state.video == null) return -1;
+    if (_nativeDashHeights case final heights?) {
+      return preferredVideoQualityIndex(heights, _videoQuality) ??
+          heights.indexOf(0);
+    }
     final tracks = getVideoTracks();
     if (videoController?.betterPlayerAsmsTracks.isNotEmpty ?? false) {
       final track = _videoTrackToString(videoController?.betterPlayerAsmsTrack);
@@ -2810,6 +2866,21 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       {VoidCallback? onQualityFailure}) async {
     final tracks = getVideoTracks();
     if (index < 0 || index >= tracks.length) return;
+    if (_nativeDashHeights case final heights?) {
+      final height = heights[index];
+      final generation = _playbackGeneration;
+      final sourceIndex = _playbackSourceIndex;
+      if (!_isCurrentAttempt(generation, sourceIndex)) return;
+      final applied = await videoController?.videoPlayerController
+          ?.selectDashVideoHeight(height);
+      if (!_isCurrentAttempt(generation, sourceIndex)) return;
+      if (applied == true) {
+        await _rememberVideoQuality(height);
+      } else {
+        onQualityFailure?.call();
+      }
+      return;
+    }
     if (_usingSavedRendition && _qualityMetadata != null) {
       final track = tracks[index];
       final local = _selectedResolution(_playbackSources[_playbackSourceIndex]);

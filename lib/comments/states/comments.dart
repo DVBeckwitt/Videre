@@ -5,6 +5,7 @@ import 'package:clipious/comments/models/video_comments.dart';
 
 import '../../globals.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
+import '../../videos/models/watch_video_selection.dart';
 
 part 'comments.freezed.dart';
 
@@ -40,6 +41,18 @@ class CommentsCubit extends Cubit<CommentsState> {
     );
   }
 
+  static (String, WatchVideoAccount?, WatchVideoAccount?, Object?) sourceKey(
+      Video video) {
+    final route = video.playbackConnection ?? video.backendPlayback;
+    final source = route == null
+        ? null
+        : WatchVideoAccount.fromServer(
+            route.server.profileId == route.preferredServer.profileId
+                ? route.server
+                : route.preferredServer);
+    return (video.videoId, video.watchSource, source, video.playbackSourceId);
+  }
+
   void onReady() {
     getComments();
   }
@@ -67,7 +80,7 @@ class CommentsCubit extends Cubit<CommentsState> {
     try {
       final video = previous.video;
       final route = video.playbackConnection ?? video.backendPlayback;
-      final comments = route?.activityRoute != null || video.watchSource != null
+      final comments = route != null || video.watchSource != null
           ? await service.getPlaybackComments(video,
               continuation: previous.continuation,
               sortBy: previous.sortBy,

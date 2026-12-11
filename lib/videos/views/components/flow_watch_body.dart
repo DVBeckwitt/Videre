@@ -24,6 +24,7 @@ import 'community_browse.dart';
 import 'info.dart';
 import 'recommended_videos.dart';
 import 'video_dislike_metrics.dart';
+import 'video_thumbnail.dart';
 import 'watch_chapters_section.dart';
 import 'watch_video_actions.dart';
 
@@ -249,10 +250,13 @@ class FlowWatchBody extends StatelessWidget {
       child: LayoutBuilder(builder: (_, constraints) {
         return Row(children: [
           if (constraints.maxWidth >= 72) ...[
-            ChannelAvatar(
-              name: channel,
-              images: video.authorThumbnails,
-              size: 40,
+            WatchArtworkScope(
+              video: video,
+              child: ChannelAvatar(
+                name: channel,
+                images: video.authorThumbnails,
+                size: 40,
+              ),
             ),
             const SizedBox(width: 8),
           ],
@@ -411,6 +415,7 @@ class FlowWatchBody extends StatelessWidget {
             _FlowCommentsPreview(
               key: ValueKey(video.videoId),
               video: video,
+              followPlayingSource: inPlayer,
               onOpen: _openComments,
             ),
             if (showRelated) ...[
@@ -433,10 +438,14 @@ class FlowWatchBody extends StatelessWidget {
 /// Reuse a completed top page when opening or switching back to that sort.
 class _FlowCommentsPreview extends StatelessWidget {
   final Video video;
+  final bool followPlayingSource;
   final void Function(BuildContext context, Widget comments) onOpen;
 
   const _FlowCommentsPreview(
-      {super.key, required this.video, required this.onOpen});
+      {super.key,
+      required this.video,
+      required this.followPlayingSource,
+      required this.onOpen});
 
   @override
   Widget build(BuildContext context) {
@@ -445,7 +454,7 @@ class _FlowCommentsPreview extends StatelessWidget {
     final blurPreview = context
         .select((SettingsCubit cubit) => cubit.state.hideCommentsByDefault);
     return BlocProvider(
-      key: ValueKey((video.videoId, video.playbackSourceId, video.watchSource)),
+      key: ValueKey(CommentsCubit.sourceKey(video)),
       create: (_) => CommentsCubit(
         CommentsState.init(video: video, source: 'youtube', sortBy: 'top'),
       ),
@@ -470,7 +479,8 @@ class _FlowCommentsPreview extends StatelessWidget {
                     topPage: page,
                     onTopPageLoaded:
                         context.read<CommentsCubit>().retainTopPage,
-                    watchStyle: true),
+                    watchStyle: true,
+                    followPlayingSource: followPlayingSource),
               ),
               child: Padding(
                 padding: const EdgeInsets.all(12),

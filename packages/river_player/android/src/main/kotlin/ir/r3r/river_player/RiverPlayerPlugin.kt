@@ -246,6 +246,11 @@ class RiverPlayerPlugin : FlutterPlugin, ActivityAware, MethodCallHandler {
                 )
                 result.success(null)
             }
+            "getDashVideoHeights" ->
+                result.success(player.getDashVideoHeights(call.argument(KEY_PARAMETER)))
+            "selectDashVideoHeight" ->
+                result.success(player.selectDashVideoHeight(
+                    call.argument(KEY_PARAMETER), call.argument(HEIGHT_PARAMETER)))
             ENABLE_PICTURE_IN_PICTURE_METHOD -> {
                 enablePictureInPicture(player)
                 result.success(null)

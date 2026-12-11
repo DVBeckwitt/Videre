@@ -136,7 +136,9 @@ class _PlayerControlsState extends State<PlayerControls> {
                 },
           leading:
               selected == i ? const Icon(Icons.check) : const SizedBox.shrink(),
-          title: Text(tracks[i])));
+          title: Text(tracks[i] == '0p'
+              ? AppLocalizations.of(context)!.musicAudioQualityAuto
+              : tracks[i])));
     }
 
     showSafeModalBottomSheet(
@@ -333,15 +335,26 @@ class _PlayerControlsState extends State<PlayerControls> {
                       showSubtitleTimingPicker(context, watchPlayer);
                   },
                 ),
-              if (videoTracks.isNotEmpty)
+              if (videoTracks.isNotEmpty ||
+                  watchPlayer?.canPrepareDashQuality == true)
                 ListTile(
                   onTap: () async {
                     if (preparingQuality) return;
                     preparingQuality = true;
+                    final source =
+                        watchPlayer?.videoController?.betterPlayerDataSource;
+                    bool sourceCurrent() =>
+                        current() &&
+                        identical(
+                            source,
+                            watchPlayer
+                                ?.videoController?.betterPlayerDataSource);
                     final ready = pc is! VideoPlayerCubit ||
                         await pc.prepareVideoTracks();
                     preparingQuality = false;
-                    if (!context.mounted || !ctx.mounted || !current()) return;
+                    if (!context.mounted || !ctx.mounted || !sourceCurrent()) {
+                      return;
+                    }
                     final tracks = pc.getVideoTracks();
                     Navigator.of(ctx).pop();
                     if (!ready) {
@@ -360,7 +373,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                           ? locals.videoQualityUnavailable
                           : null,
                       onSelected: (index) {
-                        if (current()) {
+                        if (sourceCurrent()) {
                           final selected =
                               pc.getVideoTracks().indexOf(tracks[index]);
                           if (pc is VideoPlayerCubit) {

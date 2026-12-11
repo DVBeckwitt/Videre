@@ -96,6 +96,9 @@ void main() {
   late List<Map<dynamic, dynamic>> nativeSources;
   late List<int?> initialDashHeights;
   late List<int> trackHeights;
+  late List<int>? nativeDashHeights;
+  late List<({String key, int height})> nativeDashSelections;
+  late Completer<List<int>>? pendingDashHeights;
   late Set<String> failedSources;
   late Set<String> deniedSources;
   late Set<String> transientSources;
@@ -123,6 +126,9 @@ void main() {
     nativeSources = [];
     initialDashHeights = [];
     trackHeights = [];
+    nativeDashHeights = null;
+    nativeDashSelections = [];
+    pendingDashHeights = null;
     failedSources = {};
     deniedSources = {};
     transientSources = {};
@@ -138,6 +144,17 @@ void main() {
       if (call.method == 'position') return 12000;
       if (call.method == 'setTrackParameters') {
         trackHeights.add(call.arguments['height'] as int);
+      }
+      if (call.method == 'getDashVideoHeights') {
+        expect(call.arguments['key'], nativeSources.last['key']);
+        return pendingDashHeights?.future ?? nativeDashHeights;
+      }
+      if (call.method == 'selectDashVideoHeight') {
+        nativeDashSelections.add((
+          key: call.arguments['key'] as String,
+          height: call.arguments['height'] as int,
+        ));
+        return true;
       }
       if (call.method == 'setDataSource') {
         final source = call.arguments['dataSource'] as Map;
@@ -1496,6 +1513,49 @@ void main() {
         expect(source['playbackCache']['origin'], origin);
       });
 
+      test('quality lists native renditions from the approved redirect',
+          () async {
+        nativeDashHeights = [360, 720, 360];
+        final video = await open([], grant: true, redirectToApproved: true);
+        final sourceKey = nativeSources.single['key'] as String;
+        expect(video.getVideoTracks(), isEmpty);
+        expect(video.canPrepareDashQuality, isTrue);
+        expect(await video.prepareVideoTracks(), isTrue);
+        expect(video.getVideoTracks(), ['0p', '720p', '360p']);
+        expect(video.selectedVideoTrack(), 0);
+
+        await video.selectVideoTrack(2);
+        final tv = TvPlayerSettingsCubit(
+            const TvPlayerSettingsState(), video, settings);
+        addTearDown(tv.close);
+        await tv.changeVideoTrack('720p');
+        expect(video.selectedVideoTrack(), 1);
+        await tv.changeVideoTrack('0p');
+        expect(video.selectedVideoTrack(), 0);
+        expect(nativeDashSelections, [
+          (key: sourceKey, height: 360),
+          (key: sourceKey, height: 720),
+          (key: sourceKey, height: 0),
+        ]);
+        expect(probes, hasLength(1));
+        expect(sources, [signedManifest]);
+      });
+
+      test('late DASH quality results cannot replace a new source list',
+          () async {
+        final video = await open([], grant: true, redirectToApproved: true);
+        final query = Completer<List<int>>();
+        pendingDashHeights = query;
+        final preparing = video.prepareVideoTracks();
+        await _flush();
+        video.switchVideo(_video('new', heights: [480, 360]));
+        await _flush();
+        query.complete([1080, 720]);
+        expect(await preparing, isFalse);
+        expect(video.getVideoTracks(), ['480p', '360p']);
+        expect(nativeDashSelections, isEmpty);
+      });
+
       test('Pause preserves a terminal Watch failure before native setup',
           () async {
         final video = await open([], grant: false);
@@ -1698,6 +1758,23 @@ void main() {
         expect(
             video.videoController!.betterPlayerDataSource!.inlineDashManifest,
             contains(audio.replaceAll('&', '&amp;')));
+      });
+
+      test('indexed DASH only lists renditions supported by the native decoder',
+          () async {
+        nativeDashHeights = [360];
+        final video = await open([
+          adaptive(picture, '134', height: 360),
+          adaptive('$approved/unsupported', '136', height: 720),
+          adaptive(audio, '140'),
+        ], serverDefault: true);
+        final source = video.videoController!.betterPlayerDataSource!;
+        expect(source.inlineDashManifest, contains('height="720"'));
+        expect(video.getVideoTracks(), anyElement(startsWith('720p')));
+        expect(await video.prepareVideoTracks(), isTrue);
+        expect(video.getVideoTracks(), ['360p']);
+        expect(manifestRequests, isEmpty);
+        expect(nativeDashSelections, isEmpty);
       });
 
       test('starts with the saved companion even if the generic MPD can play',

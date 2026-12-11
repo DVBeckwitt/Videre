@@ -851,6 +851,28 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
         _textureId, width, height, bitrate);
   }
 
+  Future<List<int>?> getDashVideoHeights() async {
+    final texture = _textureId;
+    final key = _activeSourceKey;
+    if (_isDisposed || texture == null || key == null) return null;
+    try {
+      final heights =
+          await _videoPlayerPlatform.getDashVideoHeights(texture, key);
+      return !_isDisposed && key == _activeSourceKey ? heights : null;
+    } on MissingPluginException {
+      return null;
+    }
+  }
+
+  Future<bool> selectDashVideoHeight(int height) async {
+    final texture = _textureId;
+    final key = _activeSourceKey;
+    if (_isDisposed || texture == null || key == null) return false;
+    final changed =
+        await _videoPlayerPlatform.selectDashVideoHeight(texture, key, height);
+    return changed && !_isDisposed && key == _activeSourceKey;
+  }
+
   Future<void> enablePictureInPicture(
       {double? top, double? left, double? width, double? height}) async {
     await _videoPlayerPlatform.enablePictureInPicture(

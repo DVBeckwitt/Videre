@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/states/download_manager.dart';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/app/states/app.dart';
@@ -14,8 +16,10 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:clipious/videos/states/video.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:clipious/videos/views/components/offline_video_thumbnail.dart';
 import 'package:clipious/videos/views/components/video_in_list.dart';
@@ -212,6 +216,136 @@ void main() {
       await tester.pumpWidget(const SizedBox.shrink());
     }
   });
+
+  for (final forYou in [false, true]) {
+    final feed = forYou ? 'For You' : 'Subscriptions';
+    testWidgets('$feed opens public uploads on the newly selected instance',
+        (tester) async {
+      const source = Server(
+          url: 'https://subscriptions.example', authToken: 'feed-fixture');
+      const selected = Server(url: 'https://new-playback.example');
+      const author = 'UCabcdefghijklmnopqrstuv';
+      const public = 'abcdefghijk';
+      const unlisted = 'lmnopqrstuv';
+      const members = 'wxyzABCDEFG';
+      const unknown = 'HIJKLMNOPQR';
+      const upload = {
+        'type': 'shortVideo',
+        'authorId': author,
+        'authorUrl': '/channel/$author',
+        'lengthSeconds': 42,
+      };
+      final requests = <(String, String)>[];
+      useHttp(MockClient((request) async {
+        requests.add((request.url.origin, request.url.path));
+        if (request.url.path == '/api/v1/auth/feed') {
+          return http.Response(
+              jsonEncode({
+                'videos': [
+                  {
+                    ...upload,
+                    'type': forYou ? 'video' : 'shortVideo',
+                    'videoId': public,
+                    'title': 'Public upload',
+                  },
+                  {
+                    ...upload,
+                    'videoId': unlisted,
+                    'title': 'Unlisted upload',
+                    'isListed': false,
+                  },
+                  {
+                    ...upload,
+                    'videoId': members,
+                    'title': 'Members only',
+                    'visibility': 'public',
+                    'privacy': 'members-only',
+                  },
+                  {
+                    'videoId': unknown,
+                    'title': 'Unknown upload',
+                    'lengthSeconds': 42,
+                  },
+                ],
+                'notifications': [],
+              }),
+              200);
+        }
+        if (request.url.origin == source.url &&
+            request.url.path == '/api/v1/videos/$public') {
+          return http.Response('{"error":"Unavailable on A"}', 503);
+        }
+        return http.Response(
+            jsonEncode({
+              'videoId': request.url.pathSegments.last,
+              'title': 'Watch result',
+              'isListed': request.url.pathSegments.last == public,
+            }),
+            200);
+      }));
+      final cards = (await tester.runAsync(() async {
+        await db.upsertServer(source);
+        await db.upsertServer(selected);
+        await settings.setUseReturnYoutubeDislike(false);
+        for (final type in SponsorSegmentType.values) {
+          await db.saveSetting(SettingsValue(type.settingsName(), 'false'));
+        }
+        final results = forYou
+            ? await service.getVideoRecommendationCandidates(
+                server: source, beforeRequest: () async {})
+            : (await service.getUserFeed(saveLastSeen: false)).videos!;
+        await db.useServer(selected);
+        return results;
+      }))!;
+
+      final router = _CardRouter();
+      addTearDown(router.dispose);
+      final downloads =
+          DownloadManagerCubit(const DownloadManagerState(), player);
+      addTearDown(downloads.close);
+      for (final card in cards) {
+        final publicUpload = card.videoId == public;
+        await show(
+            tester,
+            StackRouterScope(
+              controller: router,
+              stateHash: 0,
+              child: VideoListItem(
+                video: card,
+                layout: forYou
+                    ? VideoCardLayout.flowFeed
+                    : VideoCardLayout.standard,
+              ),
+            ));
+        await tester.tap(find.text(card.title!));
+        final args = (router.pushed as VideoRoute).args!;
+        expect(args.selection?.publicContent, publicUpload);
+        expect(args.selection?.source?.accountId,
+            publicUpload ? null : source.accountId);
+        await tester.runAsync(() async {
+          final watch = VideoCubit(VideoState.init(videoId: args.videoId),
+              downloads, player, settings,
+              selection: args.selection);
+          try {
+            final loaded = watch.state.loadingVideo
+                ? await watch.stream.firstWhere((state) => !state.loadingVideo)
+                : watch.state;
+            expect(loaded.video?.title, 'Watch result');
+          } finally {
+            await watch.close();
+          }
+        });
+        await tester.pumpWidget(const SizedBox.shrink());
+      }
+      expect(requests, [
+        (source.url, '/api/v1/auth/feed'),
+        (selected.url, '/api/v1/videos/$public'),
+        (source.url, '/api/v1/videos/$unlisted'),
+        (source.url, '/api/v1/videos/$members'),
+        (source.url, '/api/v1/videos/$unknown'),
+      ]);
+    });
+  }
 
   testWidgets('long press copies the preferred transcript from the source',
       (tester) async {

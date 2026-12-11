@@ -5,6 +5,8 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
+import 'package:clipious/network/gateway_context.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/invidious_image.dart';
@@ -12,6 +14,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/views/components/channel_avatar.dart';
 import 'package:clipious/utils/views/components/selected_server.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/video_thumbnail.dart';
 import 'package:file/file.dart';
 import 'package:file/memory.dart';
@@ -20,6 +23,8 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
+
+import '../support/media_companion_transport.dart';
 
 class _ArtworkCache extends Fake implements cache.BaseCacheManager {
   _ArtworkCache(this.file);
@@ -273,6 +278,51 @@ void main() {
     } finally {
       await tester.pumpWidget(const SizedBox.shrink());
     }
+  });
+
+  testWidgets('watch avatar uses its approved ChocolateMoo companion',
+      (tester) async {
+    mockMediaCompanionTransport();
+    await selectServer(tester);
+    const companion = 'https://eu.yt-comp1.chocolatemoo53.com';
+    const path = '/ggpht/ytc/channel=s88-c-k-c0x00ffffff-no-rj';
+    const url = '$companion$path';
+    const owner = Server(
+      url: 'https://eu.yt.chocolatemoo53.com',
+      id: 'video-account',
+      customHeaders: {'X-Test': 'watch-secret'},
+    );
+    await tester.runAsync(() async {
+      await db.upsertServer(owner);
+      await db.useServer(owner);
+    });
+    final playing =
+        Video(videoId: 'public', playbackConnection: BackendPlayback(owner));
+    await tester.runAsync(() => db.useServer(server));
+    imageCache.failUrls.add('${owner.url}$path');
+    WatchArtworkScope watch() => WatchArtworkScope(
+          video: playing,
+          child: avatar([ImageObject(null, url, 88, 88)]),
+        );
+    await show(tester, watch());
+    expectAvatarInitial();
+    expect(imageCache.requests.single.url, '${owner.url}$path');
+
+    await tester.runAsync(
+        () => db.setMediaCompanionOrigins(owner, {companion}, enabled: true));
+    await show(tester, watch());
+    expect(imageCache.requests.last.url, url);
+    expect(imageCache.requests.last.headers, {instanceOriginHeader: companion});
+    expect(imageCache.requests, hasLength(2));
+    expect(find.text('D'), findsNothing);
+    await expectArtworkPixels(tester);
+
+    await tester.runAsync(
+        () => db.setMediaCompanionOrigins(owner, {companion}, enabled: false));
+    await show(tester, watch());
+    expectAvatarInitial();
+    expect(imageCache.requests.where((request) => request.url == url),
+        hasLength(1));
   });
 
   testWidgets('channel avatar tries another private size after a failed image',

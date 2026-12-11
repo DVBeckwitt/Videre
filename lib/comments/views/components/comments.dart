@@ -25,7 +25,8 @@ class CommentsView extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     return BlocProvider(
-      key: ValueKey((video.videoId, continuation, source, sortBy)),
+      key: ValueKey(
+          (CommentsCubit.sourceKey(video), continuation, source, sortBy)),
       create: (_) => CommentsCubit.forVideo(
         video,
         sortBy: sortBy,

@@ -72,7 +72,7 @@ Some Invidious instances use a separate HTTPS server, called a *media companion*
 
 4. When a download needs a separate HTTPS media host, Videre shows its exact address. Choose **Allow once** for that download, **Always allow** to remember the address for this instance and profile, or **Cancel** to pause the download. Forget remembered hosts in the saved account's settings. The separate **Allow downloads from approved media hosts** switch lets this instance use all its approved playback hosts for downloads.
 
-For ChocolateMoo, setup and **Find media hosts** offer the six known hosts unchecked. When you select a ChocolateMoo backend, Videre requests fresh video details from that backend. ChocolateMoo chooses the host that delivers the media.
+For ChocolateMoo, setup and **Find media hosts** offer the six known hosts unchecked. When you select a ChocolateMoo backend, Videre requests fresh video details from that backend. ChocolateMoo chooses the host that delivers the media. If it advertises a channel avatar on an approved companion, Videre can load the image from that companion without sending account headers.
 
 An approved host can see the media it serves and the IP address used to reach it. Account credentials stay with their saved account. Videre requests artwork and browsing through the account that owns the request. Accounts on the same instance share host approvals and the download switch within a Videre profile. Another profile, port, or instance path has its own settings.
 

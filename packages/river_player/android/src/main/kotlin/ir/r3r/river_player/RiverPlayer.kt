@@ -176,6 +176,7 @@ internal class RiverPlayer(
         }
     private var dashStartupRetry: DashStartupLoadErrorPolicy? = null
     private var hadInitialDashHeight = false
+    private var isDashSource = false
     private var surface: Surface? = null
     private var videoOutputEnabled = false
     private var reverseAllowed = false
@@ -359,8 +360,10 @@ internal class RiverPlayer(
         val dashHeight = initialDashHeight?.takeIf { it >= 0 && isHTTP(uri) && formatHint == FORMAT_DASH }
         val preserveDashTrack = dashHeight != null && hadInitialDashHeight &&
             retryDashTrackFromLoadId != null && this.key == "load:$retryDashTrackFromLoadId"
+        val wasDashSource = isDashSource
         this.key = key
         isInitialized = false
+        isDashSource = formatHint == FORMAT_DASH
         if (podcastAudioPolicy != podcast) {
             // Only the dedicated podcast decoder owns native audio focus.
             podcastAudioPolicy = podcast
@@ -374,6 +377,9 @@ internal class RiverPlayer(
                 setTrackParameters(Int.MAX_VALUE, dashHeight, Int.MAX_VALUE)
             } else if (dashHeight != null || hadInitialDashHeight) {
                 setTrackParameters(0, 0, 0)
+            } else if (wasDashSource) {
+                trackSelector.setParameters(trackSelector.buildUponParameters()
+                    .clearOverridesOfType(C.TRACK_TYPE_VIDEO))
             }
         }
         hadInitialDashHeight = dashHeight != null
@@ -933,6 +939,7 @@ internal class RiverPlayer(
 
     fun setTrackParameters(width: Int, height: Int, bitrate: Int) {
         val parametersBuilder = trackSelector.buildUponParameters()
+            .clearOverridesOfType(C.TRACK_TYPE_VIDEO)
         if (width != 0 && height != 0) {
             parametersBuilder.setMaxVideoSize(width, height)
         }
@@ -944,6 +951,41 @@ internal class RiverPlayer(
             parametersBuilder.setMaxVideoBitrate(Int.MAX_VALUE)
         }
         trackSelector.setParameters(parametersBuilder)
+    }
+
+    private fun dashVideoGroups(expectedKey: String?): List<Tracks.Group>? {
+        if (expectedKey == null || expectedKey != key || !isDashSource || !isInitialized) return null
+        return exoPlayer?.currentTracks?.groups?.filter { it.type == C.TRACK_TYPE_VIDEO }
+    }
+
+    fun getDashVideoHeights(expectedKey: String?): List<Int>? =
+        dashVideoGroups(expectedKey)?.flatMap { group ->
+            (0 until group.length).mapNotNull { index ->
+                group.getTrackFormat(index).height.takeIf {
+                    it in 1..16384 && group.isTrackSupported(index)
+                }
+            }
+        }?.distinct()?.sortedDescending()
+
+    fun selectDashVideoHeight(expectedKey: String?, height: Int?): Boolean {
+        val groups = dashVideoGroups(expectedKey) ?: return false
+        if (height == 0) {
+            setTrackParameters(0, 0, 0)
+            return true
+        }
+        if (height == null || height !in 1..16384) return false
+        // Stay in the selected codec group when it provides the requested size.
+        for (group in groups.sortedByDescending { it.isSelected }) {
+            val index = (0 until group.length)
+                .filter { group.isTrackSupported(it) && group.getTrackFormat(it).height == height }
+                .maxByOrNull { group.getTrackFormat(it).bitrate } ?: continue
+            trackSelector.setParameters(trackSelector.buildUponParameters()
+                .clearVideoSizeConstraints()
+                .setMaxVideoBitrate(Int.MAX_VALUE)
+                .setOverrideForType(TrackSelectionOverride(group.mediaTrackGroup, index)))
+            return true
+        }
+        return false
     }
 
     fun seekTo(location: Int) {
