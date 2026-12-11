@@ -96,6 +96,45 @@ verify_identity() {
   done
 }
 
+capture_native_hashes() (
+  cd -- "${VIDERE_FFMPEG_DIR:-$PWD/build/ffmpeg-android}/jniLibs/$ABI" || exit
+  sha256sum -- lib*.so > "$evidence_dir/ffmpeg-native.sha256" || exit
+  strip="$ANDROID_NDK_ROOT/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-strip"
+  "$strip" --version > "$evidence_dir/ffmpeg-strip-tool.txt" || exit
+  stripped=$(mktemp) || exit
+  trap 'rm -f -- "$stripped"' EXIT
+  for library in lib*.so; do
+    # Use the AGP stripping flags on a temporary copy. The NDK tool version
+    # used here is recorded separately, since Gradle can select another one.
+    "$strip" --strip-unneeded -o "$stripped" "$library" || exit
+    digest=$(sha256sum -- "$stripped") || exit
+    printf '%s  %s\n' "${digest%% *}" "$library"
+  done > "$evidence_dir/ffmpeg-stripped.sha256"
+)
+
+build_apk() {
+  local attempt build_status log
+  for attempt in 1 2 3; do
+    log="$evidence_dir/flutter-build-$attempt.log"
+    if "$flutter" build apk --release --split-per-abi --target-platform="$FLUTTER_TARGET" 2>&1 | tee "$log"; then
+      return 0
+    else
+      build_status=$?
+    fi
+    # Flutter may retry Gradle itself. Only the last failure can justify
+    # retrying a command that may have reached a different failure afterward.
+    if (( attempt == 3 )) || ! awk '
+      /^FAILURE: Build failed with an exception\.$/ { rate_limited = 0 }
+      /Could not (GET|HEAD).*https:\/\/repo\.maven\.apache\.org\/maven2\/.*Received status code 429 from server/ { rate_limited = 1 }
+      END { exit !rate_limited }
+    ' "$log"; then
+      return "$build_status"
+    fi
+    printf 'Maven Central returned HTTP 429. Retrying the APK build in %s seconds.\n' "$((attempt * 30))" >&2
+    sleep "$((attempt * 30))"
+  done
+}
+
 if [[ -n "${ARTIFACT_ID:-}" ]]; then
   verify_signing "$upstream_apk" "$evidence_dir/upstream-signer.txt"
   verify_identity "$upstream_apk" "$evidence_dir/upstream-badging.txt"
@@ -110,8 +149,9 @@ if ! bash tools/build_ffmpeg_android.sh build; then
   done
   exit 1
 fi
+capture_native_hashes || printf 'Could not complete FFmpeg native hash diagnostics.\n' >&2
 "$flutter" pub run flutter_native_splash:create
-"$flutter" build apk --release --split-per-abi --target-platform="$FLUTTER_TARGET"
+build_apk
 
 verify_identity "$unsigned_apk" "$evidence_dir/rebuilt-badging.txt"
 if apksigner verify "$unsigned_apk" >/dev/null 2>&1; then
