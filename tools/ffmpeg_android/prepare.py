@@ -19,6 +19,7 @@ ffmpeg = root / "scripts/android/ffmpeg.sh"
 ilbc = root / "scripts/android/libilbc.sh"
 iconv = root / "scripts/android/libiconv.sh"
 twolame = root / "scripts/android/twolame.sh"
+cpu_features_cmake = root / "src/cpu-features/CMakeLists.txt"
 ilbc_cmake = root / "src/libilbc/CMakeLists.txt"
 speex_configure = root / "src/speex/configure.ac"
 
@@ -97,6 +98,17 @@ replace(
     '    -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}"/build/cmake/android.toolchain.cmake',
     '    -DBUILD_TESTING=OFF \\\n'
     '    -DCMAKE_TOOLCHAIN_FILE="${ANDROID_NDK_ROOT}"/build/cmake/android.toolchain.cmake',
+)
+# CPU Features is already compiled when ndk-build links the ABI detector.
+replace(
+    cpu_features_cmake,
+    "project(CpuFeatures VERSION 0.8.0 LANGUAGES C)\n",
+    "project(CpuFeatures VERSION 0.8.0 LANGUAGES C)\n\n"
+    "add_compile_options(\n"
+    '  "-ffile-prefix-map=${CMAKE_SOURCE_DIR}=/ffmpeg-kit/src/cpu-features"\n'
+    '  "-ffile-prefix-map=${CMAKE_BINARY_DIR}=/ffmpeg-kit/build/cpu-features"\n'
+    '  "-ffile-prefix-map=${CMAKE_ANDROID_NDK}=/android-ndk"\n'
+    ")\n",
 )
 replace(
     android_function,
