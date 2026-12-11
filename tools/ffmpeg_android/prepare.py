@@ -109,12 +109,19 @@ replace(
     "APP_LDFLAGS := -Wl,--hash-style=both -Wl,-z,max-page-size=16384",
 )
 
-# Keep the effective FFmpeg configure options in diagnostics with stable paths.
+# pkg-config and pkgconf can emit different trailing whitespace for the same flags.
+replace(
+    ffmpeg,
+    '$(pkg-config --libs --static cpu-features)',
+    "$(pkg-config --libs --static cpu-features | sed 's/[[:blank:]]*$//')",
+)
+
+# Keep the configure diagnostics and preset search fallback free of scratch paths.
 replace(
     ffmpeg,
     "\nif [[ -z ${NO_OUTPUT_REDIRECTION} ]]; then\n",
     """
-sed -i '/^#define FFMPEG_CONFIGURATION /s|'"${BASEDIR}"'|/ffmpeg-kit|g;
+sed -i -E '/^#define FFMPEG_(CONFIGURATION|DATADIR) /s|'"${BASEDIR}"'|/ffmpeg-kit|g;
         /^#define FFMPEG_CONFIGURATION /s|'"${ANDROID_NDK_ROOT}"'|/android-ndk|g;
         /^#define FFMPEG_CONFIGURATION /s|'"${HOST_PKG_CONFIG_PATH}"'|pkg-config|g' config.h || exit 1
 
