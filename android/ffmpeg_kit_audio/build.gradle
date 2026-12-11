@@ -1,0 +1,38 @@
+plugins {
+    id 'com.android.library'
+}
+
+def ffmpegDir = rootProject.ext.videreFfmpegDir
+
+android {
+    namespace 'com.antonkarpenko'
+    compileSdk 36
+
+    defaultConfig {
+        minSdk 24
+        consumerProguardFiles 'consumer-rules.pro'
+    }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_17
+        targetCompatibility JavaVersion.VERSION_17
+    }
+
+    sourceSets {
+        main {
+            java.srcDirs = [new File(ffmpegDir, 'java')]
+            jniLibs.srcDirs = [new File(ffmpegDir, 'jniLibs')]
+            assets.srcDirs = [new File(ffmpegDir, 'assets')]
+        }
+    }
+}
+
+tasks.named('preBuild') {
+    doFirst {
+        def expectedLock = rootProject.file('../tools/ffmpeg_android/sources.lock')
+        def stagedLock = new File(ffmpegDir, 'sources.lock')
+        if (!stagedLock.isFile() || stagedLock.readLines() != expectedLock.readLines()) {
+            throw new GradleException("Build FFmpegKit for Videre with tools/build_ffmpeg_android.sh fetch and build, or point VIDERE_FFMPEG_DIR to its output. Expected: " + ffmpegDir)
+        }
+    }
+}

@@ -19,6 +19,8 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v3
+        with:
+          persist-credentials: false
       - name: Set up JDK
         uses: actions/setup-java@v3
         with:
@@ -27,6 +29,26 @@ jobs:
       - uses: cachix/install-nix-action@v22
         with:
           nix_path: nixpkgs=channel:nixos-23.11
+      - run: git submodule update --init
+      - name: Install FFmpeg build tools
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch
+          sdkmanager 'ndk;28.2.13676358'
+      - run: cp -R ./ /tmp/build
+      - name: Build FFmpeg from source
+        working-directory: /tmp/build
+        run: |
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
+          bash tools/build_ffmpeg_android.sh fetch
+          bash tools/build_ffmpeg_android.sh build
+      - name: Save native build diagnostics
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-build-log
+          path: /tmp/videre-ffmpeg.*/kit/build.log
+          if-no-files-found: ignore
       - name: Configure release signing
         env:
           KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
@@ -42,9 +64,6 @@ jobs:
           printf 'keyAlias=%s\n' "$KEY_ALIAS" >> "$ANDROID_KEY_FILE"
           printf '%s' "$STORE_PASSWORD" > /tmp/store-password.txt
           printf '%s' "$KEY_PASSWORD" > /tmp/key-password.txt
-      - run: git submodule init
-      - run: git submodule update
-      - run: cp -R ./ /tmp/build
       - name: Build app
         working-directory: /tmp/build
         run: |
@@ -53,23 +72,23 @@ jobs:
           export PUB_CACHE=$(pwd)/.pub-cache
           ./submodules/flutter/bin/flutter doctor
           ./submodules/flutter/bin/flutter config --no-analytics
-          ./submodules/flutter/bin/flutter pub get
+          ./submodules/flutter/bin/flutter pub get --enforce-lockfile
           ./submodules/flutter/bin/flutter pub run flutter_native_splash:create
-          ./submodules/flutter/bin/flutter build apk --split-per-abi
-          ./submodules/flutter/bin/flutter build apk
-          ./submodules/flutter/bin/flutter build appbundle
+          mkdir -p /tmp/videre-split-apks
+          for target in android-arm android-arm64 android-x64; do
+            ./submodules/flutter/bin/flutter build apk --release --split-per-abi --target-platform="$target"
+            # Gradle can overwrite Flutter's output directory on the next build.
+            cp build/app/outputs/flutter-apk/*-release.apk /tmp/videre-split-apks/
+          done
+          ./submodules/flutter/bin/flutter build apk --release
+          ./submodules/flutter/bin/flutter build appbundle --release
+          cp /tmp/videre-split-apks/*.apk build/app/outputs/flutter-apk/
       - name: Moving build artifacts
         run: | 
           mkdir -p build/app/outputs/flutter-apk
           mkdir -p build/app/outputs/bundle/release
           cp /tmp/build/build/app/outputs/flutter-apk/* build/app/outputs/flutter-apk/
           cp /tmp/build/build/app/outputs/bundle/release/* build/app/outputs/bundle/release/
-      - name: Save APKs for device testing
-        if: github.event_name == 'workflow_dispatch'
-        uses: actions/upload-artifact@v4
-        with:
-          name: videre-apks
-          path: build/app/outputs/flutter-apk/*.apk
       - name: Create apks file for accrescent
         env:
           BUNDLETOOL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -96,11 +115,19 @@ jobs:
           build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
           version=$(sed -n 's/^version: //p' pubspec.yaml)
           expected_name=${version%+*}
-          expected_code=${version##*+}
+          build_number=${version##*+}
           # Public certificate fingerprint of the existing Videre releases.
           expected_signer=e6f70a6eafad31f11a8d19eaf2458f4dbcbcf1944ea1699ef0598e008af7b3f5
-          [[ "$version" == *+* && "$expected_code" =~ ^[0-9]+$ ]]
+          [[ "$version" == *+* && "$build_number" =~ ^[0-9]+$ ]]
+          base_code=$((build_number * 10))
           for apk in build/release-assets/*.apk; do
+            case "${apk##*/}" in
+              app-release.apk)         expected_code=$base_code;       expected_abis="arm64-v8a armeabi-v7a x86_64" ;;
+              app-armeabi-v7a-release.apk) expected_code=$((base_code + 1)); expected_abis=armeabi-v7a ;;
+              app-arm64-v8a-release.apk)   expected_code=$((base_code + 2)); expected_abis=arm64-v8a ;;
+              app-x86_64-release.apk)      expected_code=$((base_code + 4)); expected_abis=x86_64 ;;
+              *) echo "Unexpected release APK: $apk" >&2; exit 1 ;;
+            esac
             signature=$("$build_tools/apksigner" verify --verbose --print-certs "$apk")
             printf '%s\n' "$signature"
             if ! printf '%s\n' "$signature" | python3 tools/verify_apk_signing.py "$expected_signer"; then
@@ -110,12 +137,35 @@ jobs:
             badging=$("$build_tools/aapt" dump badging "$apk")
             package_line=${badging%%$'\n'*}
             echo "$package_line"
-            if [[ "$package_line" != *"versionName='$expected_name'"* ||
+            if [[ "$package_line" != *"name='com.github.dvbeckwitt.videre'"* ||
+                  "$package_line" != *"versionName='$expected_name'"* ||
                   "$package_line" != *"versionCode='$expected_code'"* ]]; then
-              echo "Unexpected APK version: $apk" >&2
+              echo "Unexpected APK identity or version: $apk" >&2
               exit 1
             fi
+            entries=$(unzip -Z1 "$apk")
+            actual_abis=$(printf '%s\n' "$entries" | awk -F/ '$1 == "lib" && $3 ~ /\.so$/ {print $2}' | LC_ALL=C sort -u | paste -sd' ')
+            if [[ "$actual_abis" != "$expected_abis" ]]; then
+              echo "Unexpected native architectures in $apk: $actual_abis" >&2
+              exit 1
+            fi
+            for abi in $expected_abis; do
+              for library in ffmpegkit ffmpegkit_abidetect avcodec avdevice avfilter avformat avutil swresample swscale; do
+                if ! grep -Fxq "lib/$abi/lib$library.so" <<< "$entries"; then
+                  echo "Missing $library for $abi in $apk" >&2
+                  exit 1
+                fi
+              done
+            done
           done
+      - name: Save verified APKs for device testing
+        if: github.event_name == 'workflow_dispatch'
+        uses: actions/upload-artifact@v4
+        with:
+          name: videre-apks
+          path: |
+            build/release-assets/*.apk
+            build/release-assets/SHA256SUMS
       - name: Publish GitHub release
         if: startsWith(github.ref, 'refs/tags/')
         env:

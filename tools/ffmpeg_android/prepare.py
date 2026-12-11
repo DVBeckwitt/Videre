@@ -1,0 +1,89 @@
+"""Adapt the pinned FFmpegKit Android build to the local source archives."""
+
+import sys
+from pathlib import Path
+
+
+def replace(path, old, new):
+    source = path.read_text(encoding="utf-8")
+    if source.count(old) != 1:
+        raise SystemExit(f"FFmpegKit source layout changed: {path}: {old!r}")
+    path.write_text(source.replace(old, new), encoding="utf-8")
+
+
+root = Path(sys.argv[1])
+android = root / "android.sh"
+function = root / "scripts/function.sh"
+android_function = root / "scripts/function-android.sh"
+ffmpeg = root / "scripts/android/ffmpeg.sh"
+ilbc = root / "scripts/android/libilbc.sh"
+
+# The archive determines the revision. The checksum-verified fetch step
+# supplies every source archive, including the iLBC Abseil submodule.
+replace(
+    android,
+    'BUILD_VERSION=$(git describe --tags --always 2>>"${BASEDIR}"/build.log)',
+    "BUILD_VERSION=984fa2dba93f93cd768dccb3033e6f175c46d3b5",
+)
+replace(android, "\ndownload_gnu_config\n", "\n")
+replace(android, '\ndownloaded_library_sources "${ENABLED_LIBRARIES[@]}"\n', "\n")
+replace(
+    ilbc,
+    '# INIT SUBMODULES\n'
+    '${SED_INLINE} \'s|/abseil/|/arthenica/|g\' '
+    '"${BASEDIR}"/src/"${LIB_NAME}"/.gitmodules || return 1\n'
+    'git submodule update --init || return 1\n',
+    "# Abseil was extracted from its pinned source archive.\n",
+)
+replace(ilbc, "  -DENABLE_STATIC=1", "  -DBUILD_SHARED_LIBS=OFF \\\n  -DENABLE_STATIC=1")
+
+# Upstream resets the patched FFmpeg files between ABI builds using git.
+# Restore the same files from the checked archive instead.
+for old, source in (
+    ('git checkout "${BASEDIR}/src/ffmpeg/ffbuild"', "ffbuild"),
+    ("git checkout libavformat/file.c", "libavformat/file.c"),
+    ("git checkout libavformat/protocols.c", "libavformat/protocols.c"),
+    ("git checkout libavutil", "libavutil"),
+):
+    destination = Path(source).parent.as_posix()
+    replace(
+        ffmpeg,
+        old,
+        f'cp -a "$VIDERE_PRISTINE_FFMPEG/{source}" "$BASEDIR/src/ffmpeg/{destination}/"',
+    )
+
+# Bound the native build's job count and fix the date returned by its JNI API.
+replace(function, "echo $(nproc)", 'echo "$FFMPEG_ANDROID_JOBS"')
+replace(
+    android_function,
+    '$(date +%Y%m%d 2>>"${BASEDIR}"/build.log)',
+    '$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%d)',
+)
+replace(
+    android_function,
+    "APP_LDFLAGS := -Wl,--hash-style=both",
+    "APP_LDFLAGS := -Wl,--hash-style=both -Wl,-z,max-page-size=16384",
+)
+
+# Keep the effective FFmpeg configure options in diagnostics with stable paths.
+replace(
+    ffmpeg,
+    "\nif [[ -z ${NO_OUTPUT_REDIRECTION} ]]; then\n",
+    """
+sed -i '/^#define FFMPEG_CONFIGURATION /s|'"${BASEDIR}"'|/ffmpeg-kit|g;
+        /^#define FFMPEG_CONFIGURATION /s|'"${ANDROID_NDK_ROOT}"'|/android-ndk|g;
+        /^#define FFMPEG_CONFIGURATION /s|'"${HOST_PKG_CONFIG_PATH}"'|pkg-config|g' config.h || exit 1
+
+if [[ -z ${NO_OUTPUT_REDIRECTION} ]]; then
+""",
+)
+replace(
+    ffmpeg,
+    'export CFLAGS="${HIGH_PRIORITY_INCLUDES} ${CFLAGS}"',
+    'export CFLAGS="${HIGH_PRIORITY_INCLUDES} ${CFLAGS} -ffile-prefix-map=${BASEDIR}=/ffmpeg-kit"',
+)
+replace(
+    ffmpeg,
+    'export LDFLAGS+=" -L${ANDROID_NDK_ROOT}',
+    'export LDFLAGS+=" -Wl,-z,max-page-size=16384 -L${ANDROID_NDK_ROOT}',
+)

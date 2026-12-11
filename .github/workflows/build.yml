@@ -63,6 +63,14 @@ jobs:
         run: ./submodules/flutter/bin/dart tools/validate.dart analyze
       - name: Run offline regression tests
         run: ./submodules/flutter/bin/dart tools/validate.dart test
+      - name: Build FFmpeg from source
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch
+          sdkmanager 'ndk;28.2.13676358'
+          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
+          bash tools/build_ffmpeg_android.sh fetch
+          bash tools/build_ffmpeg_android.sh build
       - run: ./submodules/flutter/bin/flutter pub run flutter_native_splash:create
       - run: ./submodules/flutter/bin/flutter build apk --profile --split-per-abi
       - name: Test native transport and local file imports

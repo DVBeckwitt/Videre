@@ -17,7 +17,10 @@ def flutterVersionName = localProperties.getProperty('flutter.versionName', '1.0
 def keyFile = System.getenv().getOrDefault('ANDROID_KEY_FILE', '/home/gz/dev/android/keys/key.properties')
 
 def buildNumber = localProperties.getProperty('flutter.versionCode', '1').toInteger()
-println "${flutterVersionName}:${buildNumber}"
+// Keep every APK from a newer release ahead of all APKs from the previous
+// release. F-Droid uses the APK's version code to identify each ABI build.
+def versionCodeBase = buildNumber * 10
+def abiVersionOffsets = ['armeabi-v7a': 1, 'arm64-v8a': 2, 'x86_64': 4]
 
 def keystoreProperties = new Properties()
 def keystorePropertiesFile = file(keyFile)
@@ -56,7 +59,7 @@ android {
         applicationId "com.github.dvbeckwitt.videre"
         minSdkVersion 24
         targetSdkVersion 36
-        versionCode buildNumber
+        versionCode versionCodeBase
         versionName flutterVersionName
     }
 
@@ -100,9 +103,14 @@ tasks.withType(Copy).configureEach {
     }
 }
 
-// Let users switch between universal and smaller APKs when updating.
+// Use the base code for the universal APK and app bundle. Split codes are
+// higher so an existing universal APK can switch to the matching split.
 android.applicationVariants.all { variant ->
     variant.outputs.each { output ->
-        output.versionCodeOverride = variant.versionCode
+        def abi = output.getFilter(com.android.build.VariantOutput.FilterType.ABI)
+        if (abi != null && !abiVersionOffsets.containsKey(abi)) {
+            throw new GradleException("Missing Android version code offset for ${abi}")
+        }
+        output.versionCodeOverride = variant.versionCode + (abiVersionOffsets[abi] ?: 0)
     }
 }

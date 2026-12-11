@@ -11,6 +11,33 @@ allprojects {
 }
 
 rootProject.buildDir = '../build'
+
+def sourceFfmpegPath = providers.environmentVariable('VIDERE_FFMPEG_DIR')
+ext.videreFfmpegDir = file(sourceFfmpegPath.getOrElse('../build/ffmpeg-android'))
+def useSourceFfmpeg = sourceFfmpegPath.isPresent() ||
+    new File(videreFfmpegDir, 'sources.lock').isFile() ||
+    !System.getProperty('os.name').startsWith('Windows')
+
+// Keep the Flutter bridge and replace its native Maven dependency for Android
+// builds from the pinned sources. Windows debug builds can use the published AAR.
+if (useSourceFfmpeg) {
+    allprojects {
+        configurations.configureEach {
+            resolutionStrategy.dependencySubstitution {
+                substitute module('com.antonkarpenko:ffmpeg-kit-audio:2.2.3') using project(':ffmpeg_kit_audio')
+            }
+        }
+    }
+} else {
+    project(':app').tasks.configureEach {
+        if (name in ['preProfileBuild', 'preReleaseBuild']) {
+            doFirst {
+                throw new GradleException('Set VIDERE_FFMPEG_DIR to the output of tools/build_ffmpeg_android.sh build for Windows profile or release builds.')
+            }
+        }
+    }
+}
+
 subprojects {
     project.buildDir = "${rootProject.buildDir}/${project.name}"
 }

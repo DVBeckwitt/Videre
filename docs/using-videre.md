@@ -99,16 +99,26 @@ In-app submission requires a configured feedback relay. Builds without one can s
 
 ## Build from source
 
-Use JDK 21 and Android SDK Platform 36. From the repository root, run the following commands to install the pinned Flutter version, restore packages, run the offline checks, and build an APK for your device. On Windows, the Flutter and Dart launchers have a `.bat` extension.
+Use JDK 21 and Android SDK Platform 36. Run these commands from the repository root to install the pinned Flutter version, restore packages, and run the offline checks. On Windows, the Flutter and Dart launchers have a `.bat` extension.
 
 ```sh
 git submodule update --init
 ./submodules/flutter/bin/flutter pub get
 ./submodules/flutter/bin/dart tools/validate.dart
-./submodules/flutter/bin/flutter build apk --debug
 ```
 
-The APK is written to `build/app/outputs/flutter-apk/app-debug.apk`. For a signed release on Windows, point `ANDROID_KEY_FILE` at your external Gradle signing properties file and run `pwsh -NoProfile -File ./tools/build_android_release.ps1`. The helper installs its pinned toolchain and expects `storeFile` to be an absolute path. Keep the keystore and passwords outside the checkout. [Release helper](../tools/build_android_release.ps1) · [Repository checks](../AGENTS.md)
+Linux Android builds use FFmpeg libraries built by the repository script. Install `build-essential`, `autoconf`, `automake`, `libtool`, `cmake`, `pkg-config`, `nasm`, `curl`, `xz-utils`, `bzip2`, `unzip`, and `patch`. Then build the native libraries:
+
+```sh
+sdkmanager 'ndk;28.2.13676358'
+export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
+bash tools/build_ffmpeg_android.sh fetch
+bash tools/build_ffmpeg_android.sh build
+```
+
+The script puts its output in `build/ffmpeg-android`. Run `./submodules/flutter/bin/flutter build apk --debug` to create `build/app/outputs/flutter-apk/app-debug.apk`.
+
+For a signed release on Windows, build FFmpeg on Linux or WSL and point `VIDERE_FFMPEG_DIR` at that output directory. Point `ANDROID_KEY_FILE` at your external Gradle signing properties file and run `pwsh -NoProfile -File ./tools/build_android_release.ps1`. The helper installs its pinned Android toolchain and expects `storeFile` to be an absolute path. Keep the keystore and passwords outside the checkout. [Release helper](../tools/build_android_release.ps1) · [Repository checks](../AGENTS.md)
 
 ### Persistent NerdVPN test emulator
 

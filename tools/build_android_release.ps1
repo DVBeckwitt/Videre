@@ -651,6 +651,17 @@ if ($ValidateOnly) {
 }
 
 Initialize-SigningConfiguration
+if (-not $ArtifactsOnly) {
+    $FfmpegDirectory = $env:VIDERE_FFMPEG_DIR
+    if (-not $FfmpegDirectory) {
+        $FfmpegDirectory = Join-Path $SourceRoot "build\ffmpeg-android"
+    }
+    if (-not (Test-Path -LiteralPath (Join-Path $FfmpegDirectory "jniLibs") -PathType Container)) {
+        throw "Build FFmpeg on Linux with tools/build_ffmpeg_android.sh and set VIDERE_FFMPEG_DIR to its output directory before running a signed build."
+    }
+    $env:VIDERE_FFMPEG_DIR = (Resolve-Path -LiteralPath $FfmpegDirectory).Path
+}
+
 New-Directory $OutputDir
 Initialize-ManagedDirectory $ToolDir $ToolDirMarker "ToolDir"
 if (-not $ArtifactsOnly) {

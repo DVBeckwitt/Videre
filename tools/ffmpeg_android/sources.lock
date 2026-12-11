@@ -1,0 +1,21 @@
+# SHA-256, cache filename, source URL
+# The Java sources are the source-only companion release for ffmpeg-kit-audio 2.2.3.
+# The native build uses FFmpegKit 984fa2d and FFmpeg n8.1.2 (38b8833).
+d084949d0b0d209a3237bba94fe91ed1045c2c3914de6749637a3b88b4c8e6f6 ffmpeg-kit.tar.gz https://codeload.github.com/sk3llo/ffmpeg-kit/tar.gz/984fa2dba93f93cd768dccb3033e6f175c46d3b5
+08ac5cb6c97ac299ab0fa4d17e37f0cfe0b7ec88c47f8b49021f3ae9ed9f49fc ffmpeg-kit-audio-sources.jar https://repo.maven.apache.org/maven2/com/antonkarpenko/ffmpeg-kit-audio/2.2.3/ffmpeg-kit-audio-2.2.3-sources.jar
+e7b34eb510ebb76790b2c8e4bfec75393fc5ba121b90f9011a196591f8973228 config.tar.gz https://codeload.github.com/arthenica/gnu-config/tar.gz/refs/tags/v20210814
+7021729f2db97aa34f218d12727314f23e8b11eaa2d5a907e8426bcb41d7eaac cpu-features.tar.gz https://codeload.github.com/arthenica/cpu_features/tar.gz/refs/tags/v0.8.0
+2ae7e42343cfffb811d15cfe98b6d005f082595fcdf034d30a4ff90cfed9f9c6 ffmpeg.tar.gz https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/38b88335f99e76ed89ff3c93f877fdefce736c13
+d390e1754c4e5e702f7ee5a77e849a3c963758cfe5dacc1c64350c68196a29dd lame.tar.gz https://codeload.github.com/arthenica/lame/tar.gz/refs/tags/RELEASE__3_100
+3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8 libiconv.tar.gz https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz
+2408369f41cf564a8c5995491e8e6414b6494c257b642123b6684eac56975d00 libilbc.tar.gz https://codeload.github.com/arthenica/libilbc/tar.gz/cd064edf2c6c104a4e1fd87b34fd24cfa6dbe401
+6bb5efd152cbd3ac6d02eaa7a40ca5ff7a7fa4ef3b9e034381ac782c2a67b3da abseil-cpp.tar.gz https://codeload.github.com/arthenica/abseil-cpp/tar.gz/1bae23e32ba1f1af7c7d1488a69a351ec96dc98d
+f6f1b04cfa4e98b70ffe775d5e302d9c6b98541f05159af6de2d6617817ed7d6 libogg.tar.gz https://codeload.github.com/arthenica/ogg/tar.gz/refs/tags/v1.3.5
+270c76933d0934e42c5ee0a54a36280e2d87af1de3cc3e584806357e237afd13 libvorbis.tar.gz https://codeload.github.com/arthenica/vorbis/tar.gz/refs/tags/v1.3.7
+1f2601c6cd9d47d3ddb2911db832bdc6f5e36c53f5e78937cdc5241ae02cb426 opencore-amr.tar.gz https://codeload.github.com/arthenica/opencore-amr/tar.gz/refs/tags/v0.1.6
+659e6b223e42a51b0a898632b9a5f406ccd5c2e00aa526ddd1264789774b94e5 opus.tar.gz https://codeload.github.com/arthenica/opus/tar.gz/refs/tags/v1.4
+565b87867d6f8e6616a236445d194e36f4daa9b4e7af823fcf5010af7610c49e shine.tar.gz https://codeload.github.com/arthenica/shine/tar.gz/refs/tags/3.1.1
+db6ca1b1e8405c6ef92f8294fc123d910abf0a114003b3f0f13fa57a95fd62d0 soxr.tar.gz https://codeload.github.com/arthenica/soxr/tar.gz/refs/tags/0.1.3
+beaf2642e81a822eaade4d9ebf92e1678f301abfc74a29159c4e721ee70fdce0 speex.tar.gz https://codeload.github.com/arthenica/speex/tar.gz/refs/tags/Speex-1.2.1
+9f3f03bc9e1038d900f86002c7dce4b49109b3a61544800fc62d71dc51829f05 twolame.tar.gz https://codeload.github.com/arthenica/twolame/tar.gz/refs/tags/0.4.0
+85c79997ba7ddb9c95b5ddbe9ea032e27595390f3cbd686ed46a69e485cc053c vo-amrwbenc.tar.gz https://codeload.github.com/arthenica/vo-amrwbenc/tar.gz/refs/tags/v0.1.3
