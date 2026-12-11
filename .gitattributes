@@ -1,0 +1,2 @@
+/tools/build_ffmpeg_android.sh text eol=lf
+/tools/ffmpeg_android/sources.lock text eol=lf

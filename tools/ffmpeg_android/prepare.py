@@ -17,6 +17,7 @@ function = root / "scripts/function.sh"
 android_function = root / "scripts/function-android.sh"
 ffmpeg = root / "scripts/android/ffmpeg.sh"
 ilbc = root / "scripts/android/libilbc.sh"
+iconv = root / "scripts/android/libiconv.sh"
 
 # The archive determines the revision. The checksum-verified fetch step
 # supplies every source archive, including the iLBC Abseil submodule.
@@ -37,6 +38,11 @@ replace(
 )
 replace(ilbc, "  -DENABLE_STATIC=1", "  -DBUILD_SHARED_LIBS=OFF \\\n  -DENABLE_STATIC=1")
 
+# All libraries build inside the current user's scratch tree. Using sudo
+# would also replace PATH and hide the Android target compiler.
+for command in ("make distclean", "make -j$(get_cpu_count)", "make install"):
+    replace(iconv, f"sudo {command}", command)
+
 # Upstream resets the patched FFmpeg files between ABI builds using git.
 # Restore the same files from the checked archive instead.
 for old, source in (
@@ -54,6 +60,14 @@ for old, source in (
 
 # Bound the native build's job count and fix the date returned by its JNI API.
 replace(function, "echo $(nproc)", 'echo "$FFMPEG_ANDROID_JOBS"')
+replace(
+    android_function,
+    r"""  local cmake=$(find "${ANDROID_SDK_ROOT}"/cmake -path \*/bin/cmake -type f -print -quit)
+  if [[ -z ${cmake} ]]; then
+    cmake=$(which cmake)
+  fi""",
+    "  local cmake=$(command -v cmake)",
+)
 replace(
     android_function,
     '$(date +%Y%m%d 2>>"${BASEDIR}"/build.log)',

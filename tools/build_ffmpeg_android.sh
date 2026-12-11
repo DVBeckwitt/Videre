@@ -145,6 +145,7 @@ build() {
     cp -- "$work_dir/ffmpeg/COPYING.LGPLv3" "$notices/ffmpeg-lgpl-3.0.txt"
     cp -- "$work_dir/ffmpeg/COPYING.GPLv3" "$notices/gpl-3.0.txt"
     cp -- "$kit/src/libilbc/abseil-cpp/LICENSE" "$notices/abseil-cpp.txt"
+    cp -- "$kit/src/libiconv/COPYING.LIB" "$notices/libiconv-lgpl.txt"
     cp -- "$ndk_dir/NOTICE" "$notices/android-ndk.txt"
     cp -- "$details/sources.lock" "$stage/assets/ffmpeg/sources.txt"
     cp -- "$details/sources.lock" "$stage/sources.lock"
