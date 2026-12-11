@@ -12,6 +12,11 @@ on:
         required: false
         type: string
         default: ''
+      abi:
+        description: Rebuild all architectures or retry one architecture
+        type: choice
+        options: [all, armeabi-v7a, arm64-v8a, x86_64]
+        default: all
       environment:
         description: Clean build environment
         required: true
@@ -31,23 +36,14 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - abi: armeabi-v7a
-            target: android-arm
-            offset: 1
-          - abi: arm64-v8a
-            target: android-arm64
-            offset: 2
-          - abi: x86_64
-            target: android-x64
-            offset: 4
+        abi: ${{ fromJSON(inputs.abi == 'all' && '["armeabi-v7a","arm64-v8a","x86_64"]' || format('["{0}"]', inputs.abi)) }}
     env:
       SOURCE_SHA: ${{ inputs.source_sha }}
       ARTIFACT_ID: ${{ inputs.artifact_id }}
       REPRO_ENVIRONMENT: ${{ inputs.environment }}
       ABI: ${{ matrix.abi }}
-      FLUTTER_TARGET: ${{ matrix.target }}
-      VERSION_OFFSET: ${{ matrix.offset }}
+      FLUTTER_TARGET: ${{ matrix.abi == 'armeabi-v7a' && 'android-arm' || matrix.abi == 'arm64-v8a' && 'android-arm64' || 'android-x64' }}
+      VERSION_OFFSET: ${{ matrix.abi == 'armeabi-v7a' && '1' || matrix.abi == 'arm64-v8a' && '2' || '4' }}
       FDROID_IMAGE: registry.gitlab.com/fdroid/fdroidserver@sha256:dee12d536b891127ee984a699ce6542486f652b740f9f8ed56a9fa5b9c8a2bf2
 
     steps:
