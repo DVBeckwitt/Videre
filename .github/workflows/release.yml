@@ -65,6 +65,12 @@ jobs:
           path: application-source
           submodules: true
           persist-credentials: false
+      - name: Restore the tag for the pinned Flutter revision
+        working-directory: application-source/submodules/flutter
+        shell: bash
+        run: |
+          git fetch --depth=1 origin refs/tags/3.35.3:refs/tags/3.35.3
+          test "$(git rev-parse '3.35.3^{commit}')" = "$(git rev-parse HEAD)"
       - name: Set up hosted JDK
         uses: actions/setup-java@v3
         with:
