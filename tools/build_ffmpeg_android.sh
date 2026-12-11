@@ -18,21 +18,29 @@ check_checksum() {
 
 fetch() {
     mkdir -p -- "$source_dir"
-    local checksum filename url download
-    while read -r checksum filename url; do
+    local checksum filename locations url download
+    local -a urls
+    while read -r checksum filename locations; do
         [[ -n "$checksum" && "$checksum" != \#* ]] || continue
         if check_checksum "$checksum" "$source_dir/$filename" 2>/dev/null; then
             continue
         fi
         download=$(mktemp -- "$source_dir/$filename.XXXXXXXX")
         echo "Fetching $filename"
-        if ! curl --fail --location --retry 3 --silent --show-error \
-            --proto '=https' --proto-redir '=https' --output "$download" "$url" ||
-            ! check_checksum "$checksum" "$download"; then
+        read -r -a urls <<< "$locations"
+        for url in "${urls[@]}"; do
+            if curl --fail --location --connect-timeout 12 --max-time 120 \
+                --retry 1 --silent --show-error --proto '=https' --proto-redir '=https' \
+                --output "$download" "$url" && check_checksum "$checksum" "$download"; then
+                mv -f -- "$download" "$source_dir/$filename"
+                break
+            fi
+            printf 'Download or checksum failed for %s\n' "$url" >&2
+        done
+        if [[ -f "$download" ]]; then
             rm -f -- "$download"
             fail "Unable to download or verify $filename"
         fi
-        mv -f -- "$download" "$source_dir/$filename"
     done < "$details/sources.lock"
 }
 

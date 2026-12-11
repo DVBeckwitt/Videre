@@ -1,4 +1,4 @@
-# SHA-256, cache filename, source URL
+# SHA-256, cache filename, source URLs in preferred order
 # The Java sources are the source-only companion release for ffmpeg-kit-audio 2.2.3.
 # The native build uses FFmpegKit 984fa2d and FFmpeg n8.1.2 (38b8833).
 d084949d0b0d209a3237bba94fe91ed1045c2c3914de6749637a3b88b4c8e6f6 ffmpeg-kit.tar.gz https://codeload.github.com/sk3llo/ffmpeg-kit/tar.gz/984fa2dba93f93cd768dccb3033e6f175c46d3b5
@@ -7,7 +7,7 @@ e7b34eb510ebb76790b2c8e4bfec75393fc5ba121b90f9011a196591f8973228 config.tar.gz h
 7021729f2db97aa34f218d12727314f23e8b11eaa2d5a907e8426bcb41d7eaac cpu-features.tar.gz https://codeload.github.com/arthenica/cpu_features/tar.gz/refs/tags/v0.8.0
 2ae7e42343cfffb811d15cfe98b6d005f082595fcdf034d30a4ff90cfed9f9c6 ffmpeg.tar.gz https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/38b88335f99e76ed89ff3c93f877fdefce736c13
 d390e1754c4e5e702f7ee5a77e849a3c963758cfe5dacc1c64350c68196a29dd lame.tar.gz https://codeload.github.com/arthenica/lame/tar.gz/refs/tags/RELEASE__3_100
-3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8 libiconv.tar.gz https://ftp.gnu.org/gnu/libiconv/libiconv-1.18.tar.gz
+3b08f5f4f9b4eb82f151a7040bfd6fe6c6fb922efe4b1659c66ea933276965e8 libiconv.tar.gz https://ftpmirror.gnu.org/libiconv/libiconv-1.18.tar.gz https://mirrors.ocf.berkeley.edu/gnu/libiconv/libiconv-1.18.tar.gz https://mirror.csclub.uwaterloo.ca/gnu/libiconv/libiconv-1.18.tar.gz
 2408369f41cf564a8c5995491e8e6414b6494c257b642123b6684eac56975d00 libilbc.tar.gz https://codeload.github.com/arthenica/libilbc/tar.gz/cd064edf2c6c104a4e1fd87b34fd24cfa6dbe401
 6bb5efd152cbd3ac6d02eaa7a40ca5ff7a7fa4ef3b9e034381ac782c2a67b3da abseil-cpp.tar.gz https://codeload.github.com/arthenica/abseil-cpp/tar.gz/1bae23e32ba1f1af7c7d1488a69a351ec96dc98d
 f6f1b04cfa4e98b70ffe775d5e302d9c6b98541f05159af6de2d6617817ed7d6 libogg.tar.gz https://codeload.github.com/arthenica/ogg/tar.gz/refs/tags/v1.3.5
