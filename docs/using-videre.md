@@ -107,7 +107,7 @@ git submodule update --init
 ./submodules/flutter/bin/dart tools/validate.dart
 ```
 
-Linux Android builds use FFmpeg libraries built by the repository script. Install `build-essential`, `autoconf`, `automake`, `libtool`, `cmake`, `pkg-config`, `nasm`, `curl`, `xz-utils`, `bzip2`, `unzip`, and `patch`. Then build the native libraries:
+Linux Android builds use FFmpeg libraries built by the repository script. Install `build-essential`, `autoconf`, `autogen`, `automake`, `libtool`, `cmake`, `pkg-config`, `nasm`, `curl`, `xz-utils`, `bzip2`, `unzip`, and `patch`. Then build the native libraries:
 
 ```sh
 sdkmanager 'ndk;28.2.13676358'

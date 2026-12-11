@@ -33,7 +33,7 @@ jobs:
       - name: Install FFmpeg build tools
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch
+          sudo apt-get install -y --no-install-recommends build-essential autoconf autogen automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch
           "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
       - run: cp -R ./ /tmp/build
       - name: Build FFmpeg from source
