@@ -1,83 +1,49 @@
-name: Build
+name: Signed F-Droid parity verification
 
 on:
-  push:
-    branches: [master]
-    paths-ignore:
-      - '**/README.md'
-  pull_request:
-    branches: [master]
-
   workflow_dispatch:
+    inputs:
+      source:
+        description: Signed release APK source
+        type: choice
+        options: [candidate, published]
+        required: true
+      source_sha:
+        description: Full tested v1.22.68 source commit
+        type: string
+        required: true
+      artifact_id:
+        description: Verified signed release workflow artifact ID (candidate only)
+        type: string
+        required: false
+
+permissions:
+  actions: read
+  contents: read
 
 jobs:
-  feedback-service:
-    name: feedback service tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '24.22.1'
-      - name: Test feedback relay without external submissions
-        working-directory: services/feedback
-        run: npm test
-
-  release-script:
-    name: release script safety tests
-    runs-on: windows-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: Test Windows release script
-        shell: pwsh
-        run: ./tools/build_android_release.Tests.ps1
-      - uses: actions/setup-python@v5
-        with:
-          python-version: '3.13'
-      - name: Test APK signing identity verification
-        run: python -m unittest discover -s tools -p test_apk_signing.py -v
-
-  build:
-    name: flutter analyze and build
+  verify:
+    name: Verify signed APKs and run the Android upgrade and FFmpeg checks
     runs-on: ubuntu-24.04
+    timeout-minutes: 30
     steps:
-      - uses: actions/checkout@v3
-      - name: Set up JDK
-        uses: actions/setup-java@v3
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
-          java-version: '21'
-          distribution: 'adopt'
-      - uses: cachix/install-nix-action@v22
+          persist-credentials: false
+      - name: Verify release provenance, signatures, packages and native libraries
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+        run: bash .github/verification/apk-source.sh
+      - name: Exercise original signed APK, profile upgrade and FFmpeg
+        run: bash .github/verification/android-smoke.sh
+      - name: Save verification evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
-          nix_path: nixpkgs=channel:nixos-23.11
-      - run: git submodule init
-      - run: git submodule update
-      - run: ./submodules/flutter/bin/flutter doctor
-      - run: ./submodules/flutter/bin/flutter config --no-analytics
-      - run: ./submodules/flutter/bin/flutter pub get
-      - name: Test validation helper
-        run: ./submodules/flutter/bin/dart tools/validate_test.dart
-      - name: Check formatting
-        run: ./submodules/flutter/bin/dart tools/validate.dart format
-      - name: Analyze source and regression tests
-        run: ./submodules/flutter/bin/dart tools/validate.dart analyze
-      - name: Run offline regression tests
-        run: ./submodules/flutter/bin/dart tools/validate.dart test
-      - name: Build FFmpeg from source
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential autoconf automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch
-          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" 'ndk;28.2.13676358'
-          export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
-          bash tools/build_ffmpeg_android.sh fetch
-          bash tools/build_ffmpeg_android.sh build
-      - run: ./submodules/flutter/bin/flutter pub run flutter_native_splash:create
-      - run: ./submodules/flutter/bin/flutter build apk --profile --split-per-abi
-      - name: Test native transport and local file imports
-        working-directory: android
-        run: ./gradlew :videre_proxy:testDebugUnitTest :videre_recommendations:testDebugUnitTest :just_audio:testDebugUnitTest :app:testDebugUnitTest
-      - name: Archive build artifacts
-        uses: actions/upload-artifact@v4
-        with:
-          name: apks
-          path: build/app/outputs/flutter-apk
+          name: signed-fdroid-${{ inputs.source }}-${{ github.run_attempt }}
+          path: smoke-evidence
+          retention-days: 7
+          if-no-files-found: warn

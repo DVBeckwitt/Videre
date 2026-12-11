@@ -1,0 +1,10 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    package="dev.videre.smoke.ffmpeg" android:versionCode="1" android:versionName="1">
+    <uses-sdk android:minSdkVersion="24" android:targetSdkVersion="34" />
+    <queries>
+        <package android:name="com.github.dvbeckwitt.videre" />
+    </queries>
+    <application android:label="Videre codec fixture" />
+    <instrumentation android:name=".MediaProbe"
+        android:targetPackage="dev.videre.smoke.ffmpeg" />
+</manifest>

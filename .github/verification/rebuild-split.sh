@@ -1,0 +1,128 @@
+#!/usr/bin/env bash
+set -euo pipefail
+export LC_ALL=C.UTF-8
+export TZ=Etc/UTC
+export DEBIAN_FRONTEND=noninteractive
+
+source_dir=$1
+input_dir=$2
+evidence_dir=$3
+harness_dir=$(cd -- "$(dirname -- "$0")" && pwd)
+sdk_build_tools="$ANDROID_HOME/build-tools/35.0.0"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
+export ANDROID_KEY_FILE=/tmp/videre-repro-no-signing-key.properties
+export PATH="$sdk_build_tools:$ANDROID_HOME/platform-tools:$PATH"
+
+packages=(build-essential autoconf automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch)
+case "$REPRO_ENVIRONMENT" in
+  fdroid)
+    apt-get update
+    apt-get install -y --no-install-recommends "${packages[@]}" openjdk-21-jdk-headless apksigcopier
+    export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-amd64
+    ;;
+  ubuntu)
+    sudo apt-get update
+    sudo apt-get install -y --no-install-recommends "${packages[@]}" apksigcopier
+    ;;
+  *) echo "Invalid reproduction environment $REPRO_ENVIRONMENT" >&2; exit 1 ;;
+esac
+export PATH="$JAVA_HOME/bin:$PATH"
+
+[[ ! -e "$ANDROID_KEY_FILE" ]]
+[[ ! -e /tmp/build ]]
+[[ $(git -c "safe.directory=$source_dir" -C "$source_dir" rev-parse HEAD) == "$SOURCE_SHA" ]]
+test -s "$ANDROID_NDK_ROOT/source.properties"
+cp -R "$source_dir" /tmp/build
+cd /tmp/build
+export PUB_CACHE=/tmp/build/.pub-cache
+if [[ "$REPRO_ENVIRONMENT" == fdroid ]]; then
+  export SOURCE_DATE_EPOCH
+  SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+fi
+flutter=submodules/flutter/bin/flutter
+
+{
+  printf 'environment=%s\n' "$REPRO_ENVIRONMENT"
+  if [[ "$REPRO_ENVIRONMENT" == fdroid ]]; then printf 'image=%s\n' "$FDROID_IMAGE"; fi
+  cat /etc/os-release
+  git rev-parse HEAD
+  git submodule status
+  java -version
+  sha256sum tools/ffmpeg_android/sources.lock
+  cat "$ANDROID_NDK_ROOT/source.properties"
+  cmake --version
+  nasm -v
+  apksigcopier --version
+} >"$evidence_dir/tools.txt" 2>&1
+
+version=$(sed -n 's/^version: //p' pubspec.yaml)
+name="${version%+*}"
+number="${version##*+}"
+[[ "$version" == *+* && "$number" =~ ^[1-9][0-9]*$ ]]
+code=$((number * 10 + VERSION_OFFSET))
+apk="app-$ABI-release.apk"
+upstream_apk="$input_dir/$apk"
+unsigned_apk="build/app/outputs/flutter-apk/$apk"
+copied_apk=/tmp/videre-signature-copied.apk
+certificate=e6f70a6eafad31f11a8d19eaf2458f4dbcbcf1944ea1699ef0598e008af7b3f5
+
+verify_signing() {
+  local apk_path=$1
+  local log=$2
+  apksigner verify --verbose --print-certs "$apk_path" | tee "$log" || return
+  python3 tools/verify_apk_signing.py "$certificate" < "$log"
+}
+
+verify_identity() {
+  local apk_path=$1
+  local log=$2
+  aapt dump badging "$apk_path" > "$log"
+  local package_line
+  IFS= read -r package_line < "$log"
+  [[ "$package_line" == *"name='com.github.dvbeckwitt.videre'"* ]]
+  [[ "$package_line" == *"versionName='$name'"* && "$package_line" == *"versionCode='$code'"* ]]
+  local entries actual_abis
+  entries=$(unzip -Z1 "$apk_path")
+  actual_abis=$(awk -F/ '$1 == "lib" && $3 ~ /\.so$/ {print $2}' <<< "$entries" | LC_ALL=C sort -u)
+  [[ "$actual_abis" == "$ABI" ]]
+  for library in ffmpegkit ffmpegkit_abidetect avcodec avdevice avfilter avformat avutil swresample swscale; do
+    grep -Fxq "lib/$ABI/lib$library.so" <<< "$entries"
+  done
+}
+
+verify_signing "$upstream_apk" "$evidence_dir/upstream-signer.txt"
+verify_identity "$upstream_apk" "$evidence_dir/upstream-badging.txt"
+
+bash tools/build_ffmpeg_android.sh fetch
+"$flutter" config --no-analytics
+"$flutter" pub get --enforce-lockfile
+if ! bash tools/build_ffmpeg_android.sh build; then
+  for log in /tmp/videre-ffmpeg.*/kit/build.log; do
+    if [[ -f "$log" ]]; then cp "$log" "$evidence_dir/ffmpeg-build.log"; fi
+  done
+  exit 1
+fi
+"$flutter" pub run flutter_native_splash:create
+"$flutter" build apk --release --split-per-abi --target-platform="$FLUTTER_TARGET"
+
+verify_identity "$unsigned_apk" "$evidence_dir/rebuilt-badging.txt"
+if apksigner verify "$unsigned_apk" >/dev/null 2>&1; then
+  echo "Expected the independent build to be unsigned" >&2
+  exit 1
+fi
+sha256sum "$upstream_apk" "$unsigned_apk" | tee "$evidence_dir/sha256.txt"
+
+if ! apksigcopier copy "$upstream_apk" "$unsigned_apk" "$copied_apk" \
+    >"$evidence_dir/signature-copy.txt" 2>&1 ||
+   ! verify_signing "$copied_apk" "$evidence_dir/rebuilt-signer.txt" ||
+   ! cmp --silent "$upstream_apk" "$copied_apk"; then
+  python3 "$harness_dir/compare-apk-entries.py" "$upstream_apk" "$unsigned_apk" \
+    | tee "$evidence_dir/entry-differences.txt"
+  echo "$ABI rebuild differs from the signed release artifact" >&2
+  exit 1
+fi
+
+sha256sum "$copied_apk" | tee -a "$evidence_dir/sha256.txt"
+printf '%s (%s) for %s rebuilt from %s and is byte-for-byte identical after copying the release signature.\n' \
+  "$name" "$code" "$ABI" "$SOURCE_SHA" | tee "$evidence_dir/result.txt"
