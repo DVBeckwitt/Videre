@@ -14,7 +14,7 @@ export ANDROID_NDK_ROOT="$ANDROID_HOME/ndk/28.2.13676358"
 export ANDROID_KEY_FILE=/tmp/videre-repro-no-signing-key.properties
 export PATH="$sdk_build_tools:$ANDROID_HOME/platform-tools:$PATH"
 
-packages=(build-essential autoconf automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch)
+packages=(build-essential autoconf autogen automake libtool cmake pkg-config nasm curl xz-utils bzip2 unzip patch)
 case "$REPRO_ENVIRONMENT" in
   fdroid)
     apt-get update
