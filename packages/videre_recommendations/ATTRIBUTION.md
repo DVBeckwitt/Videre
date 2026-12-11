@@ -88,9 +88,10 @@ Implementation adaptations are explicit:
   Videre already received. Missing related lists and categories remain neutral.
   Flow's remote graph backfill and Android full-video metadata store are outside
   this extraction.
-- Permanent manual blocks are bounded, explicit state. Temporary video creator
-  suppression is capped at the latest 100 entries; copied upstream code only
-  removed expired entries when its named cap was exceeded.
+- Permanent manual blocks are bounded, explicit state. Video's **Not interested**
+  excludes the specific upload and keeps Flow's channel affinity and topic
+  rejection signals in the score. Older snapshots retain their channel
+  cooldown timestamps for compatibility.
 - Dart applies existing content-filter decisions before supplying candidates.
   Native rankers still apply their own preference blocks, suppression and seen gates.
 - Music save/search/skip events do not invent upstream preference weights.

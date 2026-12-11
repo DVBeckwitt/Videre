@@ -31,8 +31,6 @@ import kotlin.math.ln
  */
 internal object VideoLearning {
     private const val TOPIC_EVIDENCE_MAX_ENTRIES = 500
-    private const val MAX_SUPPRESSED_CHANNELS = 100
-    private const val CHANNEL_SUPPRESSION_DAYS = 14L
 
     fun learn(
         brain: UserBrain,
@@ -236,23 +234,7 @@ internal object VideoLearning {
                     (currentChScore * NeuroScoring.CHANNEL_EMA_DECAY) +
                         (outcome * NeuroScoring.CHANNEL_EMA_ALPHA)
                 }
-            var newChannelScores =
-                if (video.channelId.isBlank()) {
-                    currentUserBrain.channelScores
-                } else {
-                    currentUserBrain.channelScores + (video.channelId to newChScore)
-                }
-
-            // Channel pruning
-            if (newChannelScores.size > NeuroScoring.MAX_CHANNEL_SCORES) {
-                val sorted = newChannelScores.entries.sortedBy { it.value }
-                val keepLow = sorted.take(NeuroScoring.CHANNEL_KEEP_LOW)
-                val keepHigh = sorted.takeLast(NeuroScoring.CHANNEL_KEEP_HIGH)
-                val keepSet = (keepLow + keepHigh).map { it.key }.toSet()
-                newChannelScores =
-                    newChannelScores
-                        .filter { it.key in keepSet }
-            }
+            val newChannelScores = updateChannelScore(currentUserBrain.channelScores, video.channelId, newChScore)
 
             // 4. Consecutive skips. Boredom is passive skipping; an explicit rejection says what the
             // viewer does not want, which is no reason to make the next feed more random (#907).
@@ -585,35 +567,13 @@ internal object VideoLearning {
 
         run {
 
-            // 1. Hard-suppress this specific video
+            // Exclude this video and keep its creator's other uploads eligible for ranking.
             val newSuppressedVideos = suppressVideo(currentUserBrain.suppressedVideoIds, video.id, now)
 
-            // 2. Channel suppression — rolling, self-healing window. Inferred dislikes
-            // never become a permanent block; only explicit blockChannel() does that,
-            // so two mis-taps can no longer kill a channel forever.
-            val newSuppressedChannels = currentUserBrain.suppressedChannels.toMutableMap()
-            if (video.channelId.isNotBlank()) {
-                newSuppressedChannels[video.channelId] = now
-                if (newSuppressedChannels.size > MAX_SUPPRESSED_CHANNELS) {
-                    val cutoff = now - (CHANNEL_SUPPRESSION_DAYS * 86_400_000L)
-                    newSuppressedChannels.entries.removeAll { it.value < cutoff }
-                    // The stateless bridge persists a bounded snapshot. Flow only
-                    // prunes by age here; keep the newest marks if all are recent.
-                    if (newSuppressedChannels.size > MAX_SUPPRESSED_CHANNELS) {
-                        val newest = newSuppressedChannels.entries
-                            .sortedByDescending { it.value }
-                            .take(MAX_SUPPRESSED_CHANNELS)
-                            .map { it.key }
-                            .toSet()
-                        newSuppressedChannels.keys.retainAll(newest)
-                    }
-                }
-            }
-
-            // 3. Update rejection pattern memory BEFORE vector adjustment
+            // Update rejection pattern memory before adjusting the vectors.
             val updatedPatterns = NeuroScoring.recordRejection(currentUserBrain.rejectionPatterns, videoVector, now)
 
-            // 4. Aggressive vector adjustment — scales with rejection count
+            // Vector adjustments scale with rejection count.
             val aggressionFactor =
                 NeuroScoring.getRejectionAggressionFactor(
                     videoVector,
@@ -623,15 +583,15 @@ internal object VideoLearning {
             val newGlobal = adjustVectorByRejection(currentUserBrain.globalVector, videoVector, aggressionFactor)
             val newRecent = adjustVectorByRejection(currentUserBrain.recentVector, videoVector, aggressionFactor)
 
-            // 5. Channel score — scales with rejection aggression
-            val newChannelScores = currentUserBrain.channelScores.toMutableMap()
-            if (video.channelId.isNotBlank()) {
-                val currentScore = newChannelScores[video.channelId] ?: 0.5
-                newChannelScores[video.channelId] =
-                    (currentScore * aggressionFactor).coerceAtLeast(0.01)
-            }
+            // Apply the same rejection strength to channel affinity.
+            val currentScore = currentUserBrain.channelScores[video.channelId] ?: 0.5
+            val newChannelScores = updateChannelScore(
+                currentUserBrain.channelScores,
+                video.channelId,
+                (currentScore * aggressionFactor).coerceAtLeast(0.01),
+            )
 
-            // 6. Time bucket adjustment
+            // Adjust the vector for the current time bucket.
             val bucket = timeBucketAt(now)
             val currentBucketVec = currentUserBrain.timeVectors[bucket] ?: ContentVector()
             val newBucketVec =
@@ -650,7 +610,6 @@ internal object VideoLearning {
                     channelScores = newChannelScores,
                     totalInteractions = currentUserBrain.totalInteractions + 1,
                     suppressedVideoIds = newSuppressedVideos,
-                    suppressedChannels = newSuppressedChannels,
                     channelMemory = if (video.channelId.isNotBlank()) {
                         ChannelMemory.recordRejection(currentUserBrain.channelMemory, video.channelId, video.channelName, now)
                     } else {
@@ -661,6 +620,20 @@ internal object VideoLearning {
                 )
         }
         return currentUserBrain
+    }
+
+    private fun updateChannelScore(
+        scores: Map<String, Double>,
+        channelId: String,
+        score: Double,
+    ): Map<String, Double> {
+        val updated = if (channelId.isBlank()) scores else scores + (channelId to score)
+        if (updated.size <= NeuroScoring.MAX_CHANNEL_SCORES) return updated
+        val sorted = updated.entries.sortedBy { it.value }
+        val keepLow = sorted.take(NeuroScoring.CHANNEL_KEEP_LOW)
+        val keepHigh = sorted.takeLast(NeuroScoring.CHANNEL_KEEP_HIGH)
+        val keepSet = (keepLow + keepHigh).map { it.key }.toSet()
+        return updated.filterKeys { it in keepSet }
     }
 
     private fun adjustVectorByRejection(

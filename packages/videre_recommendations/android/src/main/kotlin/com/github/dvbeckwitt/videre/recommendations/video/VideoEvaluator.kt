@@ -135,8 +135,7 @@ object VideoEvaluator {
 
         val learned = brain
         val matchers = NeuroScoring.buildBlockedMatchers(brain.blockedTopics, NeuroTopicCatalog.TOPIC_CATEGORIES, tokenizer::keyOf)
-        fun visibleChannel(id: String): Boolean = id !in learned.blockedChannels &&
-            (learned.suppressedChannels[id]?.let { nowMs - it >= 14 * 86_400_000L } ?: true)
+        fun visibleChannel(id: String): Boolean = id !in learned.blockedChannels
         val followed = subscriptionChannels.filter {
             visibleChannel(it.id) && !NeuroScoring.isBlockedByText("", it.name, matchers, tokenizer::keyOf)
         }

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/states/app.dart';
@@ -14,6 +15,7 @@ import '../../../router.dart';
 import '../../models/community_video_filter.dart';
 import '../../models/video.dart';
 import '../../models/watch_video_selection.dart';
+import '../tv/components/video_item.dart';
 import 'community_browse.dart';
 import 'compact_video.dart';
 import 'recommendation_actions.dart';
@@ -27,6 +29,7 @@ class RecommendedVideos extends StatefulWidget {
   final bool watchStyle;
   final bool activeWatch;
   final bool watchGrid;
+  final bool television;
 
   const RecommendedVideos({
     super.key,
@@ -34,6 +37,7 @@ class RecommendedVideos extends StatefulWidget {
     this.watchStyle = false,
     this.activeWatch = false,
     this.watchGrid = false,
+    this.television = false,
   });
 
   @override
@@ -50,6 +54,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
   Map<String, String> _reasons = {};
   bool _available = false;
   int _revision = 0;
+  final _pendingDismissals = <String>{};
 
   bool get _current =>
       mounted &&
@@ -120,24 +125,44 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
     super.dispose();
   }
 
-  Widget? _actions(BuildContext context, Video item, int revision,
-      {bool inPlayer = false}) {
-    if (!_current || !_available || revision != _revision) return null;
+  Widget _actions(Video item,
+      {bool inPlayer = false, VoidCallback? closeMenu}) {
+    final relatedVideoId = widget.video.videoId;
+    final generation = _engine.generation(RecommendationDomain.video);
     final reason = _reasons[item.videoId];
-    if (reason == null) return null;
     return VideoRecommendationActions(
       video: item,
-      reason: reason,
+      reason: reason ?? '',
+      ranked: _available && reason != null,
       inPlayer: inPlayer,
       onFeedback: (feedback) async {
-        if (!_current || revision != _revision) return;
+        if (!_current ||
+            widget.video.videoId != relatedVideoId ||
+            generation != _engine.generation(RecommendationDomain.video)) {
+          return;
+        }
+        final dismissing = feedback == RecommendationFeedback.notInterested;
+        if (dismissing) {
+          if (!_pendingDismissals.add(item.videoId)) return;
+          setState(() {});
+        }
+        if (dismissing || feedback == RecommendationFeedback.block) {
+          closeMenu?.call();
+        }
         try {
-          await _engine.feedback(item, RecommendationDomain.video, feedback);
+          await _engine.feedback(item, RecommendationDomain.video, feedback,
+              expectedGeneration: generation);
         } catch (_) {
-          if (_current && context.mounted) {
+          if (mounted && _current) {
             ScaffoldMessenger.of(context).showSnackBar(SnackBar(
                 content:
-                    Text(AppLocalizations.of(context)!.couldntFetchVideos)));
+                    Text(AppLocalizations.of(context)!.recommendationError)));
+          }
+        } finally {
+          if (dismissing &&
+              _pendingDismissals.remove(item.videoId) &&
+              mounted) {
+            setState(() {});
           }
         }
       },
@@ -146,7 +171,6 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
 
   void _openWatchMenu(BuildContext context, Video item) {
     if (!_current) return;
-    final revision = _revision;
     final player = context.read<PlayerCubit>().state;
     final inPlayer = player.hasVideo && !player.isMini;
     VideoModalSheet.showVideoModalSheet(
@@ -154,11 +178,8 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
       item,
       inPlayer: inPlayer,
       originatingAccount: widget.video.playbackConnection?.server,
-      recommendationActions: _available && _reasons.containsKey(item.videoId)
-          ? (context) =>
-              _actions(context, item, revision, inPlayer: inPlayer) ??
-              const SizedBox.shrink()
-          : null,
+      recommendationActions: (context) => _actions(item,
+          inPlayer: inPlayer, closeMenu: () => Navigator.pop(context)),
     );
   }
 
@@ -232,6 +253,56 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
         },
       );
 
+  Widget _tvRelatedList(List<Video> items) {
+    if (items.isEmpty) return const SizedBox.shrink();
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+      },
+      child: SizedBox(
+        height: 278 + MediaQuery.textScalerOf(context).scale(20),
+        child: ListView.builder(
+          scrollDirection: Axis.horizontal,
+          itemCount: items.length,
+          findChildIndexCallback: (key) {
+            final index =
+                items.indexWhere((item) => ValueKey(item.videoId) == key);
+            return index < 0 ? null : index;
+          },
+          itemBuilder: (context, index) {
+            final item = items[index];
+            return SizedBox(
+              key: ValueKey(item.videoId),
+              width: 300,
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(
+                      child: TvVideoItem(
+                    key: ValueKey('video-item-${item.videoId}'),
+                    video: item,
+                    autoFocus: false,
+                    showCommunityLabels: true,
+                    onSelect: (context, video) {
+                      if (video.isUpcoming == true) return;
+                      AutoRouter.of(context).push(TvVideoRoute(
+                        videoId: video.videoId,
+                        selection: WatchVideoSelection.fromVideo(video,
+                            originatingAccount:
+                                widget.video.playbackConnection?.server),
+                      ));
+                    },
+                  )),
+                  _actions(item),
+                ],
+              ),
+            );
+          },
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     if (!_current) return const SizedBox.shrink();
@@ -246,12 +317,14 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
         .where((item) => videoCommunityMatches(item)
             .any((match) => match.action == CommunityAction.hide));
     return CommunityBrowse<Video>(
-      items: [...visible, ...hidden],
+      items: [...visible, ...hidden]
+          .where((item) => !_pendingDismissals.contains(item.videoId))
+          .toList(),
       match: videoCommunityMatches,
       builder: (context, items, hiddenNotice) => Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          if (!widget.watchStyle)
+          if (!widget.watchStyle && !widget.television)
             Padding(
               padding: const EdgeInsets.symmetric(vertical: 12),
               child: Text(locals.recommended,
@@ -261,7 +334,9 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                       ?.copyWith(fontWeight: FontWeight.w700)),
             ),
           if (hiddenNotice != null) hiddenNotice,
-          if (widget.watchStyle)
+          if (widget.television)
+            _tvRelatedList(items)
+          else if (widget.watchStyle)
             _watchRelatedList(items)
           else
             for (final item in items)
@@ -273,8 +348,7 @@ class _RecommendedVideosState extends State<RecommendedVideos> {
                     video: item,
                     showCommunityLabels: true,
                   ),
-                  if (_actions(context, item, _revision) case final actions?)
-                    actions,
+                  _actions(item),
                 ]),
               ),
         ],

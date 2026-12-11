@@ -59,6 +59,12 @@ carry up to ten existing `relatedChannels` IDs. Flow's strong-signal gate
 and pair confirmation govern whether those relationships affect ranking.
 Co-watch and channel category indexes are private to the local profile.
 
+**For You** leaves out watched videos and uploads from channels you follow.
+Watch history can still guide topic and related-video suggestions. Choose
+**Not interested** on a recommendation in For You or Watch to hide that video
+for the current profile. When learning is enabled, this feedback influences
+future rankings on the device. **Block channel** hides the entire channel.
+
 The channel executes on Flutter's background task queue. The caller serializes
 events per profile, stamps async work with its profile/session generation, saves
 returned state atomically, and discards stale replies. The plugin owns no files,

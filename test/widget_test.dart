@@ -4055,6 +4055,41 @@ void main() {
     expect(player.state.isMini, isTrue);
   });
 
+  testWidgets('Watch Related offers Not interested without native ranking',
+      (tester) async {
+    const first = Video(videoId: 'related0001', title: 'Hide this recording');
+    const other =
+        Video(videoId: 'related0002', title: 'Another recommendation');
+    final service = globals.service as _TestService;
+    service.videos[0] =
+        service.videos[0].copyWith(recommendedVideos: [first, other]);
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('videre/recommendations'),
+            (call) async => throw PlatformException(code: 'fixture-unranked'));
+
+    await _pumpExpandedPlayer(tester, const Size(390, 844), selectedIndex: 0);
+    final player =
+        tester.element(find.byType(ExpandedPlayer)).read<PlayerCubit>();
+    final playingId = player.state.currentlyPlaying?.videoId;
+    final related = find.byKey(const ValueKey('related0001'));
+    final overflow = find.descendant(
+        of: related, matching: find.byIcon(Icons.more_vert_rounded));
+    await tester.ensureVisible(overflow);
+    await tester.tap(overflow);
+    await tester.pumpAndSettle();
+    expect(find.text('Why this?'), findsNothing);
+    await tester
+        .tap(find.byKey(const ValueKey('video-not-interested-related0001')));
+    await tester.pumpAndSettle();
+
+    expect(related, findsNothing);
+    expect(find.byKey(const ValueKey('related0002')), findsOneWidget);
+    expect(find.byType(BottomSheet), findsNothing);
+    expect(player.state.currentlyPlaying?.videoId, playingId);
+    expect(player.state.isMini, isFalse);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('Flow watch adapts between the related grid and supporting pane',
       (tester) async {
     final service = globals.service as _TestService;

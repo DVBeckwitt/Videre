@@ -94,10 +94,16 @@ class WatchRepository {
   WatchStatus status(String videoId) =>
       WatchStatus.fromJson(states.record(videoId).getSync(database.db));
 
-  bool isWatched(String videoId) {
-    final remote = memberships.findFirstSync(database.db,
-            finder: Finder(filter: Filter.equals('videoId', videoId))) !=
-        null;
+  Set<String> serverWatchedIds() => {
+        for (final row in memberships.findSync(database.db))
+          if (row.value['videoId'] case final String id) id,
+      };
+
+  bool isWatched(String videoId, {Set<String>? serverWatchedIds}) {
+    final remote = serverWatchedIds?.contains(videoId) ??
+        memberships.findFirstSync(database.db,
+                finder: Finder(filter: Filter.equals('videoId', videoId))) !=
+            null;
     return status(videoId)
         .isWatched(database.getVideoProgress(videoId), remote);
   }

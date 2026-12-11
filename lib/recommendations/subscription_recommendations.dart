@@ -72,6 +72,7 @@ class SubscriptionRecommendationSource {
     required Server? server,
     required bool Function() isCurrent,
     bool music = false,
+    bool includeUploads = true,
     bool forceRefresh = false,
     List<MusicTrack> localMusic = const [],
   }) async* {
@@ -91,7 +92,7 @@ class SubscriptionRecommendationSource {
       final follows = await _database.getOfflineSubscriptions();
       for (final channel in follows) {
         _add(local, channel.channelId, channel.channelName);
-        if (local.length >= _maximumChannels) break;
+        if (includeUploads && local.length >= _maximumChannels) break;
       }
     } on UnsupportedError {
       // Some storage adapters have no local subscriptions.
@@ -140,19 +141,28 @@ class SubscriptionRecommendationSource {
           (entry) => _allowed(entry.key, entry.value, filters, music: music));
     }
 
-    Map<String, String> channels() => Map.fromEntries(allowedFollows()
-        .where((entry) => !music || knownMusic.contains(entry.key))
-        .take(_maximumChannels));
+    Map<String, String> channels() => includeUploads
+        ? Map.fromEntries(allowedFollows()
+            .where((entry) => !music || knownMusic.contains(entry.key))
+            .take(_maximumChannels))
+        : Map.unmodifiable(followed);
     SubscriptionRecommendationBatch batch(
             {List<Video> videos = const [],
             List<MusicTrack> tracks = const []}) =>
         (channels: channels(), videos: videos, music: tracks);
 
     Map<String, String>? cached;
-    if (account != null && !forceRefresh) {
+    Map<String, String>? lastKnown;
+    if (account != null && (!forceRefresh || !includeUploads)) {
       try {
         await checkAccount();
-        cached = _readCache(account);
+        if (!forceRefresh) {
+          cached = _readCache(account, requireComplete: !includeUploads);
+        }
+        if (!includeUploads && cached == null) {
+          lastKnown =
+              _readCache(account, requireComplete: true, asFallback: true);
+        }
         followed.addAll(cached ?? const {});
       } on _SubscriptionReadCancelled {
         return;
@@ -162,9 +172,10 @@ class SubscriptionRecommendationSource {
     }
     if (!current()) return;
     final initial = channels();
-    if (initial.isNotEmpty) yield batch();
-    if (!current() ||
-        (account == null && (playback == null || local.isEmpty))) {
+    if (includeUploads && initial.isNotEmpty) yield batch();
+    if (!current()) return;
+    if (account == null && (playback == null || local.isEmpty)) {
+      if (!includeUploads) yield batch();
       return;
     }
 
@@ -183,14 +194,16 @@ class SubscriptionRecommendationSource {
             final fetched = <String, String>{};
             for (final subscription in subscriptions) {
               _add(fetched, subscription.authorId, subscription.author);
-              if (fetched.length >= _maximumChannels) break;
+              if (includeUploads && fetched.length >= _maximumChannels) break;
             }
             followed.addAll(fetched);
-            await _writeCache(account, fetched);
+            await _writeCache(account, fetched, complete: !includeUploads);
             await checkAccount();
-            if (!_sameChannels(initial, channels())) yield batch();
+            if (includeUploads && !_sameChannels(initial, channels())) {
+              yield batch();
+            }
           }
-          if (allowedFollows().isNotEmpty) {
+          if (includeUploads && allowedFollows().isNotEmpty) {
             videos.addAll(await api.getVideoRecommendationCandidates(
                 server: account, beforeRequest: checkAccount));
             await checkAccount();
@@ -198,9 +211,22 @@ class SubscriptionRecommendationSource {
           }
         } on _SubscriptionReadCancelled {
           return;
-        } on Exception {
+        } catch (error) {
+          if (error is! Exception &&
+              (includeUploads || error is! InvidiousServiceError)) {
+            rethrow;
+          }
+          if (!includeUploads && current() && lastKnown != null) {
+            await checkAccount();
+            followed.addAll(lastKnown);
+          }
           accountFailed = true;
         }
+      }
+
+      if (!includeUploads) {
+        if (current()) yield batch();
+        return;
       }
 
       // One signed-in feed page and at most two local uploads, with a lower
@@ -303,7 +329,8 @@ class SubscriptionRecommendationSource {
             .any((match) => match.action == CommunityAction.hide);
   }
 
-  Map<String, String>? _readCache(Server server) {
+  Map<String, String>? _readCache(Server server,
+      {required bool requireComplete, bool asFallback = false}) {
     final text =
         _database.getSettings(subscriptionRecommendationCacheSetting)?.value;
     if (text == null || text.length > 160000) return null;
@@ -318,16 +345,26 @@ class SubscriptionRecommendationSource {
         return null;
       }
       final age = now - (data['at'] as int);
-      if (age < 0 || age >= _cacheAge.inMilliseconds) return null;
-      return <String, String>{}..addEntries((data['channels'] as Map)
-          .entries
-          .take(_maximumChannels)
-          .where((row) =>
-              row.key is String &&
-              row.value is String &&
-              _channelId.hasMatch(row.key as String) &&
-              (row.value as String).length <= 320)
-          .map((row) => MapEntry(row.key as String, row.value as String)));
+      if (age < 0 || (!asFallback && age >= _cacheAge.inMilliseconds)) {
+        return null;
+      }
+      final rows = (data['channels'] as Map).entries;
+      // The old ranking cache could stop at 200 channels. Its known matches
+      // remain useful on failure, but it cannot replace an exact lookup.
+      if (requireComplete &&
+          !asFallback &&
+          data['complete'] != true &&
+          rows.length >= _maximumChannels) {
+        return null;
+      }
+      return <String, String>{}..addEntries(
+          (requireComplete ? rows : rows.take(_maximumChannels))
+              .where((row) =>
+                  row.key is String &&
+                  row.value is String &&
+                  _channelId.hasMatch(row.key as String) &&
+                  (row.value as String).length <= 320)
+              .map((row) => MapEntry(row.key as String, row.value as String)));
     } on FormatException {
       return null;
     } on StateError {
@@ -335,7 +372,8 @@ class SubscriptionRecommendationSource {
     }
   }
 
-  Future<void> _writeCache(Server server, Map<String, String> channels) async {
+  Future<void> _writeCache(Server server, Map<String, String> channels,
+      {required bool complete}) async {
     try {
       await writeSubscriptionRecommendationCache(
           _database,
@@ -344,6 +382,7 @@ class SubscriptionRecommendationSource {
             'origin': Uri.parse(server.url).origin,
             'at': _clock().millisecondsSinceEpoch,
             'channels': channels,
+            'complete': complete,
           }));
     } on Object {
       // A storage failure cannot hide this session's successfully read follows.

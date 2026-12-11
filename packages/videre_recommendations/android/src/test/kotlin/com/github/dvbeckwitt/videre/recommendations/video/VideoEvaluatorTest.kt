@@ -97,6 +97,55 @@ class VideoEvaluatorTest {
         assertTrue("physics" in ids(restored))
     }
 
+    @Test fun notInterestedKeepsItsExactExclusionAndLowersRelatedScoresAfterReload() {
+        val otherUpload = mapOf(
+            "id" to "sameCreator",
+            "title" to "Early spring vegetable garden",
+            "author" to physics.getValue("author"),
+            "authorId" to physics.getValue("authorId"),
+            "durationSeconds" to 600,
+            "keywords" to listOf("garden", "vegetables"),
+        )
+        val similarTopic = physics + mapOf(
+            "id" to "similarTopic",
+            "title" to "Quantum physics experiments explained",
+            "author" to "Science Lab",
+            "authorId" to "UCscience",
+        )
+        val legacyState = initial + ("suppressedChannels" to mapOf(physics.getValue("authorId") as String to now))
+        val rejection = evaluate(legacyState, emptyList(), listOf(event("reject", "notInterested")))
+        val savedState = state(rejection) - "session"
+        val neighbors = listOf(otherUpload, similarTopic, cooking)
+        val baseline = evaluate(candidates = neighbors)
+        val ranked = evaluate(savedState, neighbors + physics)
+
+        assertEquals(setOf("sameCreator", "similarTopic", "cooking"), ids(ranked).toSet())
+        fun score(result: Map<String, Any?>, id: String): Double =
+            (result["ranked"] as List<*>)
+                .map(VideoStateCodec::map)
+                .single { it["id"] == id }
+                .getValue("score") as Double
+        assertTrue(score(ranked, "sameCreator") < score(baseline, "sameCreator"))
+        assertTrue(score(ranked, "similarTopic") < score(baseline, "similarTopic"))
+
+        val blocked = evaluate(savedState, neighbors + physics, listOf(event("block", "block")))
+        assertEquals(setOf("similarTopic", "cooking"), ids(blocked).toSet())
+    }
+
+    @Test fun notInterestedStillLearnsWhenChannelScoresAreFull() {
+        val scores = (0 until NeuroScoring.MAX_CHANNEL_SCORES).associate { "creator-$it" to 0.5 }
+        val fullState = initial + ("channelScores" to scores)
+        val result = state(evaluate(fullState, events = listOf(event("reject", "notInterested"))))
+
+        val retainedScores = VideoStateCodec.map(result["channelScores"])
+        val creator = physics.getValue("authorId") as String
+        val dismissed = physics.getValue("id") as String
+        assertTrue(retainedScores.size <= NeuroScoring.MAX_CHANNEL_SCORES)
+        assertTrue((retainedScores.getValue(creator) as Double) < 0.5)
+        assertTrue(VideoStateCodec.map(result["rejectionPatterns"]).isNotEmpty())
+        assertTrue(VideoStateCodec.map(result["suppressedVideoIds"]).containsKey(dismissed))
+    }
+
     @Test fun onlyActualImpressionEventsChangeTheSeenLedger() {
         assertTrue(VideoStateCodec.map(state(evaluate())["feedHistory"]).isEmpty())
         val shown = evaluate(events = listOf(event("shown", "impression")))

@@ -153,8 +153,24 @@ class RecommendationService extends ChangeNotifier {
 
   int blockedCount(RecommendationDomain domain) {
     final snapshot = _read(domain);
-    return snapshot.blockedIds.length + snapshot.blockedCreators.length;
+    return {
+          ...snapshot.blockedIds,
+          if (domain == RecommendationDomain.video)
+            ..._nativeVideoDismissals(snapshot).keys,
+        }.length +
+        snapshot.blockedCreators.length;
   }
+
+  Map<String, dynamic> _nativeVideoDismissals(RecommendationSnapshot snapshot) {
+    final ids = snapshot.state['suppressedVideoIds'];
+    return ids is Map<String, dynamic> ? ids : const {};
+  }
+
+  bool _isBlockedId(RecommendationDomain domain,
+          RecommendationSnapshot snapshot, String id) =>
+      snapshot.blockedIds.contains(id) ||
+      (domain == RecommendationDomain.video &&
+          _nativeVideoDismissals(snapshot).containsKey(id));
 
   String _nativeBlockField(RecommendationDomain domain) =>
       domain == RecommendationDomain.video
@@ -251,7 +267,7 @@ class RecommendationService extends ChangeNotifier {
     for (final value in values) {
       final candidate = metadata(value);
       if (!candidate.valid ||
-          snapshot.blockedIds.contains(candidate.id) ||
+          _isBlockedId(domain, snapshot, candidate.id) ||
           blockedCreators.contains(candidate.creatorKey) ||
           !_allowed(toVideo(value),
               music: domain == RecommendationDomain.music,
@@ -406,7 +422,7 @@ class RecommendationService extends ChangeNotifier {
         final candidate = metadata(item);
         if (!candidate.valid ||
             items.containsKey(id(item)) ||
-            snapshot.blockedIds.contains(candidate.id) ||
+            _isBlockedId(domain, snapshot, candidate.id) ||
             blockedCreators.contains(candidate.creatorKey) ||
             !_allowed(toVideo(item),
                 music: domain == RecommendationDomain.music,
@@ -592,7 +608,7 @@ class RecommendationService extends ChangeNotifier {
       Map<String, Object?> event) {
     final candidate = event['candidate'] as Map<String, Object?>;
     final creator = candidate['artistKey'] ?? candidate['authorId'];
-    return !snapshot.blockedIds.contains(video.videoId) &&
+    return !_isBlockedId(domain, snapshot, video.videoId) &&
         !snapshot.blockedCreators.contains(creator) &&
         !_nativeCreatorBlocks(domain, snapshot).contains(creator) &&
         _allowed(video, music: domain == RecommendationDomain.music);
@@ -840,6 +856,14 @@ class RecommendationService extends ChangeNotifier {
     return _serialized(() async {
       if (!_valid(domain, token) || !searchAllowed()) return;
       var snapshot = _read(domain);
+      final videoDismissal = domain == RecommendationDomain.video &&
+          feedback == RecommendationFeedback.notInterested;
+      if (videoDismissal &&
+          (candidate == null ||
+              !candidate.valid ||
+              _isBlockedId(domain, snapshot, candidate.id))) {
+        return;
+      }
       if (onDismissed != null &&
           (!candidate!.valid ||
               snapshot.blockedIds.contains(candidate.id) ||
@@ -919,12 +943,15 @@ class RecommendationService extends ChangeNotifier {
             break;
         }
       }
-      // Explicit exclusions work even if native ranking is temporarily absent.
-      final exclusionsChanged = !setEquals(ids, snapshot.blockedIds) ||
-          !setEquals(creators, snapshot.blockedCreators);
-      final boundedCreators = creators.take(2000).toSet();
+      // Retain a newly dismissed Video even when its local history is full.
+      final boundedIds = domain == RecommendationDomain.video &&
+              ids.length > recommendationMaximumLocalExclusions
+          ? ids.skip(ids.length - recommendationMaximumLocalExclusions).toSet()
+          : ids.take(recommendationMaximumLocalExclusions).toSet();
+      final boundedCreators =
+          creators.take(recommendationMaximumLocalExclusions).toSet();
       var next = snapshot.copyWith(
-          blockedIds: ids.take(2000).toSet(),
+          blockedIds: boundedIds,
           blockedCreators: boundedCreators,
           blockedCreatorLabels: {
             for (final entry in creatorLabels.entries)
@@ -935,33 +962,54 @@ class RecommendationService extends ChangeNotifier {
           !next.blockedCreators.contains(candidate.creatorKey)) {
         throw const FormatException('Recommendation exclusions are full');
       }
+      final restoredVideo = domain == RecommendationDomain.video &&
+              candidate?.valid == true &&
+              (feedback == RecommendationFeedback.like ||
+                  feedback == RecommendationFeedback.unblock)
+          ? candidate?.id
+          : null;
+      // Manual exclusions work even if native ranking is temporarily absent.
+      final exclusionsChanged = !setEquals(boundedIds, snapshot.blockedIds) ||
+          !setEquals(boundedCreators, snapshot.blockedCreators) ||
+          (restoredVideo != null &&
+              _nativeVideoDismissals(snapshot).containsKey(restoredVideo));
       Map<String, dynamic>? nextSession;
-      try {
-        final result = await _evaluateLearning(domain, snapshot, [
-          {
-            ...event,
-            if (relatedChannels.isNotEmpty)
-              'relatedChannels': relatedChannels.toList(),
-          },
-        ]);
-        if (!_valid(domain, token)) return;
-        nextSession = result.session;
-        next = next.copyWith(state: result.state);
-      } on MissingPluginException {
-        if (!exclusionsChanged) {
-          if (explicit) rethrow;
-          return;
+      if (!videoDismissal || snapshot.enabled) {
+        try {
+          final result = await _evaluateLearning(domain, snapshot, [
+            {
+              ...event,
+              if (relatedChannels.isNotEmpty)
+                'relatedChannels': relatedChannels.toList(),
+            },
+          ]);
+          if (!_valid(domain, token)) return;
+          nextSession = result.session;
+          next = next.copyWith(state: result.state);
+        } on MissingPluginException {
+          if (!exclusionsChanged) {
+            if (explicit) rethrow;
+            return;
+          }
+        } on PlatformException {
+          if (!exclusionsChanged) {
+            if (explicit) rethrow;
+            return;
+          }
+        } on FormatException {
+          if (!exclusionsChanged) {
+            if (explicit) rethrow;
+            return;
+          }
         }
-      } on PlatformException {
-        if (!exclusionsChanged) {
-          if (explicit) rethrow;
-          return;
-        }
-      } on FormatException {
-        if (!exclusionsChanged) {
-          if (explicit) rethrow;
-          return;
-        }
+      }
+      if (restoredVideo != null &&
+          _nativeVideoDismissals(next).containsKey(restoredVideo)) {
+        next = next.copyWith(state: {
+          ...next.state,
+          'suppressedVideoIds': {..._nativeVideoDismissals(next)}
+            ..remove(restoredVideo),
+        });
       }
       if (!_valid(domain, token) || !searchAllowed()) return;
       // An import/restore can replace settings without using this service.

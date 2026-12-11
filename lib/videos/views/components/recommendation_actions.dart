@@ -10,13 +10,15 @@ class VideoRecommendationActions extends StatelessWidget {
   final String reason;
   final ValueChanged<RecommendationFeedback> onFeedback;
   final bool inPlayer;
+  final bool ranked;
 
   const VideoRecommendationActions(
       {super.key,
       required this.video,
       required this.reason,
       required this.onFeedback,
-      this.inPlayer = false});
+      this.inPlayer = false,
+      this.ranked = true});
 
   Widget _withPlayerBack(Widget child) =>
       inPlayer ? PlayerModalBackHandler(child: child) : child;
@@ -24,6 +26,18 @@ class VideoRecommendationActions extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
+    if (!ranked) {
+      return Align(
+        alignment: AlignmentDirectional.centerStart,
+        child: TextButton.icon(
+          key: ValueKey('video-not-interested-${video.videoId}'),
+          onPressed: () => onFeedback(RecommendationFeedback.notInterested),
+          icon: const Icon(Icons.do_not_disturb_on_outlined, size: 18),
+          label: Text(locals.flowNotInterested,
+              maxLines: 1, overflow: TextOverflow.ellipsis),
+        ),
+      );
+    }
     return Row(children: [
       Expanded(
         child: TextButton.icon(
@@ -55,6 +69,7 @@ class VideoRecommendationActions extends StatelessWidget {
               value: RecommendationFeedback.like,
               child: _withPlayerBack(Text(locals.flowMoreLikeThis))),
           PopupMenuItem(
+              key: ValueKey('video-not-interested-${video.videoId}'),
               value: RecommendationFeedback.notInterested,
               child: Text(locals.flowNotInterested)),
           if (video.authorId?.isNotEmpty == true)

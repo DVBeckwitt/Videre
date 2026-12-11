@@ -129,12 +129,12 @@ class VideoLearningTest {
     }
 
     @Test
-    fun notInterestedSuppressesVideoAndTemporarilySuppressesChannelWithoutPermanentBlock() {
+    fun notInterestedSuppressesVideoAndLowersChannelScore() {
         val learned = learn(UserBrain(), InteractionType.WATCHED, 0.9f)
         val first = VideoLearning.notInterested(learned, video, NeuroTokenizer(), now)
         val second = VideoLearning.notInterested(first, video, NeuroTokenizer(), now + 1000)
         assertEquals(now + 1000, second.suppressedVideoIds.getValue(video.id))
-        assertEquals(now + 1000, second.suppressedChannels.getValue(video.channelId))
+        assertTrue(second.suppressedChannels.isEmpty())
         assertTrue(second.blockedChannels.isEmpty())
         assertTrue(second.channelScores.getValue(video.channelId) < learned.channelScores.getValue(video.channelId))
         assertTrue(second.topicEvidence.values.any { it.negativeSignals >= 2 })
@@ -156,14 +156,12 @@ class VideoLearningTest {
     }
 
     @Test
-    fun recentChannelSuppressionRetainsNewestHundredAndCanBeSerialized() {
+    fun legacyChannelSuppressionStillRoundTripsWithoutNewCooldowns() {
         val marks = (0 until 100).associate { "recent-$it" to now - 100 + it }
         val rejected = VideoLearning.notInterested(
             UserBrain(suppressedChannels = marks), video, NeuroTokenizer(), now,
         )
-        assertEquals(100, rejected.suppressedChannels.size)
-        assertFalse(rejected.suppressedChannels.containsKey("recent-0"))
-        assertEquals(now, rejected.suppressedChannels.getValue(video.channelId))
+        assertEquals(marks, rejected.suppressedChannels)
         assertTrue(rejected.blockedChannels.isEmpty())
         assertEquals(rejected.suppressedChannels, VideoStateCodec.decode(VideoStateCodec.encode(rejected)).suppressedChannels)
     }

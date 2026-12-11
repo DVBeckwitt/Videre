@@ -103,7 +103,10 @@ class RecommendationCandidates {
   static final _videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
   static bool canUseRelatedVideoSeed(Video video, Server? server) {
-    if (video.title == Video.privatePlaceholderTitle) return false;
+    if (!_videoId.hasMatch(video.videoId) ||
+        video.title == Video.privatePlaceholderTitle) {
+      return false;
+    }
     final source = WatchVideoSelection.fromVideo(video).source;
     if (source == null) return !video.hasRestrictedDownloadVisibility;
     return server != null && source == WatchVideoAccount.fromServer(server);
@@ -128,7 +131,8 @@ class RecommendationCandidates {
   /// Watched and locally saved videos are metadata, not fabricated events.
   /// Music history stays in the music pool even if the recording is a video.
   /// Supply [ids] to check existing cards against the full local collection.
-  List<Video> localVideos({Set<String>? ids, int? limit}) {
+  List<Video> localVideos(
+      {Set<String>? ids, int? limit, bool Function(Video)? admit}) {
     final maximum = ids?.length ?? maximumLocalCandidates;
     final count = (limit ?? maximum).clamp(0, maximum);
     if (!_current || count == 0) return const [];
@@ -155,7 +159,8 @@ class RecommendationCandidates {
       }
       videos.addAll(_playlistVideos(music: false)
           .where((video) => ids == null || ids.contains(video.videoId)));
-      return _videos(videos, limit: count);
+      return _videos(admit == null ? videos : videos.where(admit),
+          limit: count);
     } on StateError {
       return const [];
     }
@@ -256,8 +261,11 @@ class RecommendationCandidates {
       Video? seed,
       bool includeSubscriptions = false,
       bool forceRefresh = false,
+      bool Function(Video)? admit,
       bool Function()? isCurrent}) async {
     _check();
+    Iterable<Video> admitted(Iterable<Video> rows) =>
+        admit == null ? rows : rows.where(admit);
     final cleanQueries = [if (query != null) query else ...queries]
         .map(_query)
         .where((query) => query.isNotEmpty)
@@ -296,7 +304,7 @@ class RecommendationCandidates {
               : null;
           final saved = cached?.videos;
           if (!forceRefresh && cached?.complete == true && saved != null) {
-            candidates.addAll(_videos(saved, limit: perSearch));
+            candidates.addAll(_videos(admitted(saved), limit: perSearch));
             continue;
           }
           final page = forceRefresh ? cached?.nextPage ?? 1 : 1;
@@ -310,7 +318,7 @@ class RecommendationCandidates {
           // explicit refresh starts over. Never fetch a second page on one pull.
           final exhausted = page > 1 && results.isEmpty;
           final batch = exhausted && saved != null ? saved : results;
-          candidates.addAll(_videos(batch, limit: perSearch));
+          candidates.addAll(_videos(admitted(batch), limit: perSearch));
           final complete = exhausted && cached != null
               ? cached.complete
               : results.length <= maximumVideoDiscoveryCandidates;
@@ -342,7 +350,7 @@ class RecommendationCandidates {
         if (metadata.videoId != selectedSeed.videoId) {
           throw const FormatException('Unexpected discovery recording.');
         }
-        candidates.addAll(metadata.recommendedVideos
+        candidates.addAll(admitted(metadata.recommendedVideos)
             .take(reserveSubscription ? 20 : maximumVideoDiscoveryCandidates));
       }
       if (reserveSubscription) {
@@ -394,7 +402,7 @@ class RecommendationCandidates {
         }
       }
       await check();
-      return _videos(candidates,
+      return _videos(admitted(candidates),
           limit: maximumVideoDiscoveryCandidates,
           excludedId: cleanQueries.isEmpty ? selectedSeed?.videoId : null);
     }, isCurrent: isCurrent);

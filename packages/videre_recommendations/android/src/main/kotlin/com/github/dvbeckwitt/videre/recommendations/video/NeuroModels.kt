@@ -105,10 +105,7 @@ data class UserBrain(
      * only the oldest are dropped past FlowNeuroEngine.MAX_SUPPRESSED_VIDEOS.
      */
     val suppressedVideoIds: Map<String, Long> = emptyMap(),
-    /**
-     * Hard channel suppression: channels the user explicitly marked not-interested on.
-     * Maps channelId → timestamp. Escalates to blockedChannels on second signal.
-     */
+    /** Legacy channel cooldown timestamps retained for existing snapshots. */
     val suppressedChannels: Map<String, Long> = emptyMap(),
     /**
      * Rejection pattern memory. Tracks topic patterns the user

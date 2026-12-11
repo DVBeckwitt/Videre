@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_track.dart';
@@ -203,6 +204,65 @@ void main() {
     await db.useProfile(other.id);
     expect(await restart.warm(server: server, isCurrent: () => true).toList(),
         isEmpty);
+  });
+
+  test('membership-only lookup retains expired follows after a failed refresh',
+      () async {
+    server = server.copyWith(sidCookie: 'fixture-a');
+    await db.upsertServer(server);
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: first, channelName: 'Local'));
+    var now = DateTime.utc(2026, 12, 10);
+    final source =
+        SubscriptionRecommendationSource(db, api: api, clock: () => now);
+    Future<Map<String, String>> membership() async => (await source
+            .warm(server: server, isCurrent: () => true, includeUploads: false)
+            .toList())
+        .single
+        .channels;
+    api.follows = [Subscription('Remote', second)];
+    expect(await membership(), {first: 'Local', second: 'Remote'});
+    now = now.add(const Duration(hours: 1));
+    api.failure = InvidiousServiceError('Unavailable', statusCode: 503);
+    expect(await membership(), {first: 'Local', second: 'Remote'});
+    api.failure = null;
+    api.follows = [];
+    expect(await membership(), {first: 'Local'});
+    expect(api.fetched, isEmpty);
+  });
+
+  test('membership-only lookup refreshes a legacy ranking sample first',
+      () async {
+    server = server.copyWith(sidCookie: 'fixture-a');
+    await db.upsertServer(server);
+    final now = DateTime.utc(2026, 12, 10);
+    final known = {
+      for (var i = 0; i < 200; i++)
+        'UC${i.toString().padLeft(22, '0')}': 'Known follow $i',
+    };
+    await db.saveSetting(SettingsValue(
+        subscriptionRecommendationCacheSetting,
+        jsonEncode({
+          'account': server.accountId,
+          'origin': server.url,
+          'at': now.millisecondsSinceEpoch,
+          'channels': known,
+        })));
+    final source =
+        SubscriptionRecommendationSource(db, api: api, clock: () => now);
+    Future<Map<String, String>> membership() async => (await source
+            .warm(server: server, isCurrent: () => true, includeUploads: false)
+            .toList())
+        .single
+        .channels;
+    api.failure = InvidiousServiceError('Unavailable', statusCode: 503);
+    expect(await membership(), known);
+    expect(api.subscriptions, [server.accountId]);
+    api.failure = null;
+    api.follows = [Subscription('Current follow', first)];
+    expect(await membership(), {first: 'Current follow'});
+    expect(api.subscriptions, [server.accountId, server.accountId]);
+    expect(api.fetched, isEmpty);
   });
 
   test('uses the pinned account for the feed and playback for local follows',

@@ -8,6 +8,7 @@ const recommendationMaximumBytes = 2 * 1024 * 1024;
 const recommendationMaximumCandidates = 100;
 const recommendationMaximumEvents = 2048;
 const recommendationMaximumPending = 4;
+const recommendationMaximumLocalExclusions = 2000;
 
 String recommendationSettingName(RecommendationDomain domain) =>
     'recommendations-${domain.name}-v1';
@@ -124,8 +125,10 @@ class RecommendationSnapshot {
       }
 
       final events = strings('eventIds', recommendationMaximumEvents, 200);
-      final ids = strings('blockedIds', 2000, 128);
-      final creators = strings('blockedCreators', 2000, 400);
+      final ids =
+          strings('blockedIds', recommendationMaximumLocalExclusions, 128);
+      final creators =
+          strings('blockedCreators', recommendationMaximumLocalExclusions, 400);
       if (events == null || ids == null || creators == null) return null;
       final rawLabels = data['blockedCreatorLabels'] ?? const {};
       final creatorKeys = creators.toSet();

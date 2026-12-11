@@ -33,6 +33,7 @@ import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart'
 import 'package:clipious/videos/models/dislike.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/states/tv_video.dart';
+import 'package:clipious/videos/views/components/recommended_videos.dart';
 import 'package:clipious/videos/views/tv/screens/video.dart';
 import 'package:file/local.dart';
 import 'package:flutter/material.dart';
@@ -234,6 +235,7 @@ void main() {
     addTearDown(tester.view.resetDevicePixelRatio);
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
+        BlocProvider<AppCubit>.value(value: app),
         BlocProvider<DownloadManagerCubit>.value(value: downloads),
         BlocProvider<SettingsCubit>.value(
             value: settings ?? _Settings(app, useDislikes: useDislikes)),
@@ -263,7 +265,10 @@ void main() {
     var listBuilds = 0;
     var animationBuilds = 0;
     debugOnRebuildDirtyWidget = (element, builtOnce) {
-      if (element.widget is TvHorizontalVideoList) listBuilds++;
+      if (element.widget is TvHorizontalVideoList ||
+          element.widget is RecommendedVideos) {
+        listBuilds++;
+      }
       if (element.widget is TweenAnimationBuilder<double>) animationBuilds++;
     };
     for (var i = 0; i < 4; i++) {
@@ -311,12 +316,50 @@ void main() {
       expect(router.playback?.startAt, const Duration(seconds: 12));
       expect(router.playback?.videos.map((video) => video.videoId),
           ['video', if (autoplay && !distractionFree) 'next']);
-      expect(find.byType(TvHorizontalVideoList),
+      expect(find.byType(RecommendedVideos),
           distractionFree ? findsNothing : findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.pumpWidget(const SizedBox.shrink());
     });
   }
+
+  testWidgets('TV Recommended dismisses a recording with the D-pad',
+      (tester) async {
+    const first = Video(videoId: 'related0001', title: 'Hide this recording');
+    const other =
+        Video(videoId: 'related0002', title: 'Another recommendation');
+    service = _Service(recommendations: const [first, other]);
+    final router = _Router();
+    addTearDown(router.dispose);
+    await mount(
+      tester,
+      StackRouterScope(
+        controller: router,
+        stateHash: 0,
+        child: const TvVideoScreen(videoId: 'video'),
+      ),
+      const Size(1280, 900),
+    );
+
+    final card = find.byKey(const ValueKey('video-item-related0001'));
+    final action =
+        find.byKey(const ValueKey('video-not-interested-related0001'));
+    expect(card, findsOneWidget);
+    expect(action, findsOneWidget);
+    await tester.ensureVisible(action);
+    final label =
+        find.descendant(of: action, matching: find.text('Not interested'));
+    Focus.of(tester.element(label)).requestFocus();
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    expect(card, findsNothing);
+    expect(
+        find.byKey(const ValueKey('video-item-related0002')), findsOneWidget);
+    expect(router.playback, isNull);
+    expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('TV channel blur preserves its content between animation ticks',
       (tester) async {
@@ -401,7 +444,7 @@ void main() {
       (tester) async {
     await mount(
         tester, const TvVideoScreen(videoId: 'video'), const Size(1280, 900));
-    final context = tester.element(find.byType(TvHorizontalVideoList));
+    final context = tester.element(find.byType(RecommendedVideos));
     final tv = context.read<TvVideoCubit>();
     tv.scrollDown();
     expect(tv.state.showImage, isFalse);

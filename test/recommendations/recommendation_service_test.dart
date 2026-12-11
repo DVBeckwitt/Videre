@@ -476,10 +476,89 @@ void main() {
       () async {
     await service.feedback(sample, RecommendationDomain.video,
         RecommendationFeedback.notInterested);
+    await service.feedback(sample, RecommendationDomain.video,
+        RecommendationFeedback.notInterested);
+    expect(calls, hasLength(1));
+    expect(((calls.single['events'] as List).single as Map)['type'],
+        'notInterested');
     final result = await service.rankVideos([sample]);
     expect(result.items, isEmpty);
     expect(calls.last['candidates'], isEmpty);
     expect(service.blockedCount(RecommendationDomain.video), 1);
+  });
+
+  test('manual video dismissal survives when learning is paused', () async {
+    const video = RecommendationDomain.video;
+    final other = sample.copyWith(videoId: 'zyxwvutsrqp');
+    await service.setLearningEnabled(video, false);
+    await service.feedback(sample, video, RecommendationFeedback.notInterested);
+    expect(calls, isEmpty);
+    expect(snapshot(video).blockedIds, {sample.videoId});
+    expect(snapshot(video).state, isEmpty);
+    expect(service.eligibleVideos([sample, other]), [other]);
+    await service.setLearningEnabled(video, true);
+    expect(
+        (await service.rankVideos([sample, other])).items.single.item, other);
+  });
+
+  test('the newest manual video dismissal survives a full local history',
+      () async {
+    const video = RecommendationDomain.video;
+    final existing = {
+      for (var i = 0; i < recommendationMaximumLocalExclusions; i++)
+        'd${i.toString().padLeft(10, '0')}',
+    };
+    await database.saveSetting(SettingsValue(recommendationSettingName(video),
+        RecommendationSnapshot(blockedIds: existing).encode()));
+    service.dispose();
+    service = RecommendationService.forTesting(database,
+        bridge: (_) async => throw MissingPluginException());
+    await service.feedback(sample, video, RecommendationFeedback.notInterested);
+    expect(snapshot(video).blockedIds, {
+      ...existing.skip(1),
+      sample.videoId,
+    });
+
+    service.dispose();
+    service = RecommendationService.forTesting(database,
+        bridge: (_) async => throw MissingPluginException());
+    final sameChannel = sample.copyWith(videoId: 'zyxwvutsrqp');
+    expect(service.eligibleVideos([sample, sameChannel]), [sameChannel]);
+    final another = await database.createProfile('Other viewer');
+    await database.useProfile(another.id);
+    final otherService = RecommendationService.forTesting(database,
+        bridge: (_) async => throw MissingPluginException());
+    addTearDown(otherService.dispose);
+    expect(otherService.eligibleVideos([sample, sameChannel]),
+        [sample, sameChannel]);
+  });
+
+  test('native dismissal history excludes cached video and supports reversal',
+      () async {
+    const video = RecommendationDomain.video;
+    final sameChannel = sample.copyWith(videoId: 'zyxwvutsrqp');
+    await database.saveSetting(SettingsValue(
+        recommendationSettingName(video),
+        RecommendationSnapshot(state: {
+          'schemaVersion': 1,
+          'domain': 'video',
+          'suppressedVideoIds': {sample.videoId: 1800000000000},
+        }).encode()));
+    expect(service.eligibleVideos([sample, sameChannel]), [sameChannel]);
+    expect((await service.rankVideos([sample, sameChannel])).items.single.item,
+        sameChannel);
+    expect((calls.single['candidates'] as List).single,
+        containsPair('id', sameChannel.videoId));
+    expect(service.blockedCount(video), 1);
+
+    service.dispose();
+    service = RecommendationService.forTesting(database,
+        bridge: (_) async => throw MissingPluginException());
+    expect(service.eligibleVideos([sample, sameChannel]), [sameChannel]);
+    await service.feedback(sample, video, RecommendationFeedback.like);
+    expect(
+        service.eligibleVideos([sample, sameChannel]), [sample, sameChannel]);
+    expect(service.blockedCount(video), 0);
   });
 
   test('blocked creator applies to other videos and supports unblock',

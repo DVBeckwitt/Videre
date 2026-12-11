@@ -11,10 +11,8 @@ import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/subscription_management/view/tv/tv_subscribe_button.dart';
-import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_button.dart';
 import 'package:clipious/utils/views/tv/components/tv_expandable_text.dart';
-import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
 import 'package:clipious/videos/views/components/video_metrics.dart';
 
@@ -24,6 +22,7 @@ import '../../../models/video.dart';
 import '../../../models/watch_video_selection.dart';
 import '../../../states/tv_video.dart';
 import '../../../states/video.dart';
+import '../../components/recommended_videos.dart';
 import '../../components/video_thumbnail.dart';
 import '../../components/community_browse.dart';
 import '../../components/backend_status.dart';
@@ -360,14 +359,9 @@ class TvVideoScreen extends StatelessWidget {
                                                           textTheme.titleLarge!,
                                                     ),
                                                   ),
-                                                  TvHorizontalVideoList(
-                                                    key: ValueKey(videoState
-                                                        .video!
-                                                        .recommendedVideos),
-                                                    paginatedVideoList:
-                                                        FixedItemList<Video>(
-                                                            videoState.video!
-                                                                .recommendedVideos),
+                                                  RecommendedVideos(
+                                                    video: videoState.video!,
+                                                    television: true,
                                                   ),
                                                 ],
                                               ]),
