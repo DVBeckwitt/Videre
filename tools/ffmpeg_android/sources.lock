@@ -2,7 +2,7 @@
 # The Java sources are the source-only companion release for ffmpeg-kit-audio 2.2.3.
 # The native build uses FFmpegKit 984fa2d and FFmpeg n8.1.2 (38b8833).
 d084949d0b0d209a3237bba94fe91ed1045c2c3914de6749637a3b88b4c8e6f6 ffmpeg-kit.tar.gz https://codeload.github.com/sk3llo/ffmpeg-kit/tar.gz/984fa2dba93f93cd768dccb3033e6f175c46d3b5
-08ac5cb6c97ac299ab0fa4d17e37f0cfe0b7ec88c47f8b49021f3ae9ed9f49fc ffmpeg-kit-audio-sources.jar https://repo.maven.apache.org/maven2/com/antonkarpenko/ffmpeg-kit-audio/2.2.3/ffmpeg-kit-audio-2.2.3-sources.jar
+08ac5cb6c97ac299ab0fa4d17e37f0cfe0b7ec88c47f8b49021f3ae9ed9f49fc ffmpeg-kit-audio-sources.jar https://repo.maven.apache.org/maven2/com/antonkarpenko/ffmpeg-kit-audio/2.2.3/ffmpeg-kit-audio-2.2.3-sources.jar https://maven-central.storage-download.googleapis.com/maven2/com/antonkarpenko/ffmpeg-kit-audio/2.2.3/ffmpeg-kit-audio-2.2.3-sources.jar https://repo1.maven.org/maven2/com/antonkarpenko/ffmpeg-kit-audio/2.2.3/ffmpeg-kit-audio-2.2.3-sources.jar
 e7b34eb510ebb76790b2c8e4bfec75393fc5ba121b90f9011a196591f8973228 config.tar.gz https://codeload.github.com/arthenica/gnu-config/tar.gz/refs/tags/v20210814
 7021729f2db97aa34f218d12727314f23e8b11eaa2d5a907e8426bcb41d7eaac cpu-features.tar.gz https://codeload.github.com/arthenica/cpu_features/tar.gz/refs/tags/v0.8.0
 2ae7e42343cfffb811d15cfe98b6d005f082595fcdf034d30a4ff90cfed9f9c6 ffmpeg.tar.gz https://codeload.github.com/FFmpeg/FFmpeg/tar.gz/38b88335f99e76ed89ff3c93f877fdefce736c13
