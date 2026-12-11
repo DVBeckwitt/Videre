@@ -1,0 +1,14 @@
+// Keep the pinned Flutter Gradle build available when Maven Central rate-limits CI.
+gradle.beforeSettings { settings ->
+    if (settings.settingsDir.path.replace(File.separatorChar, '/' as char).endsWith('/submodules/flutter/packages/flutter_tools/gradle')) {
+        settings.pluginManagement.repositories {
+            maven {
+                url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                content {
+                    includeGroup('org.jetbrains.kotlin')
+                }
+            }
+            gradlePluginPortal()
+        }
+    }
+}

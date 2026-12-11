@@ -63,6 +63,9 @@ jobs:
         run: ./submodules/flutter/bin/dart tools/validate.dart analyze
       - name: Run offline regression tests
         run: ./submodules/flutter/bin/dart tools/validate.dart test
+      - name: Configure the Maven Central mirror for Flutter's Kotlin dependencies
+        run: |
+          install -D -m 644 .github/ci/flutter-maven-central.gradle "${GRADLE_USER_HOME:-$HOME/.gradle}/init.d/videre-flutter-maven.gradle"
       - name: Build FFmpeg from source
         run: |
           sudo apt-get update
