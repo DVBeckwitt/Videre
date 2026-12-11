@@ -103,6 +103,14 @@ replace(
     '$(date +%Y%m%d 2>>"${BASEDIR}"/build.log)',
     '$(date -u -d "@$SOURCE_DATE_EPOCH" +%Y%m%d)',
 )
+# The JNI build IDs are computed before NDK strips debug paths.
+replace(
+    android_function,
+    "APP_CFLAGS := -O3 -DANDROID ",
+    "APP_CFLAGS := -O3 -DANDROID "
+    "-ffile-prefix-map=${BASEDIR}=/ffmpeg-kit "
+    "-ffile-prefix-map=${ANDROID_NDK_ROOT}=/android-ndk ",
+)
 replace(
     android_function,
     "APP_LDFLAGS := -Wl,--hash-style=both",
@@ -121,7 +129,7 @@ replace(
     ffmpeg,
     "\nif [[ -z ${NO_OUTPUT_REDIRECTION} ]]; then\n",
     """
-sed -i -E '/^#define FFMPEG_(CONFIGURATION|DATADIR) /s|'"${BASEDIR}"'|/ffmpeg-kit|g;
+sed -i -E '/^#define (FFMPEG_(CONFIGURATION|DATADIR)|AVCONV_DATADIR) /s|'"${BASEDIR}"'|/ffmpeg-kit|g;
         /^#define FFMPEG_CONFIGURATION /s|'"${ANDROID_NDK_ROOT}"'|/android-ndk|g;
         /^#define FFMPEG_CONFIGURATION /s|'"${HOST_PKG_CONFIG_PATH}"'|pkg-config|g' config.h || exit 1
 
