@@ -22,6 +22,12 @@ on:
         description: Verified signed release workflow artifact ID (candidate only)
         type: string
         required: false
+      benchmark_apk:
+        description: APK layout to measure (benchmark only)
+        type: choice
+        options: [x86_64, universal]
+        default: x86_64
+        required: false
 
 permissions:
   actions: read
@@ -66,15 +72,29 @@ jobs:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
-      - name: Compare the pinned v1.22.68 x86_64 APK with native compression
+      - name: Compare the pinned v1.22.68 APK with native compression
         env:
           GH_TOKEN: ${{ github.token }}
           VIDERE_DISPOSABLE_SIZE_AVD: 'yes'
+          BENCHMARK_APK: ${{ inputs.benchmark_apk }}
         run: |
           set -euo pipefail
-          apk="$RUNNER_TEMP/app-x86_64-release.apk"
-          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/867544882" > "$apk"
-          printf '%s  %s\n' c92ee990d6a15b739e0ad8a835ae5cdb2e2a30ae17f323def9b909310ea1b275 "$apk" | sha256sum -c -
+          case "$BENCHMARK_APK" in
+            x86_64)
+              apk="$RUNNER_TEMP/app-x86_64-release.apk"
+              asset=867544882
+              hash=c92ee990d6a15b739e0ad8a835ae5cdb2e2a30ae17f323def9b909310ea1b275
+              ;;
+            universal)
+              apk="$RUNNER_TEMP/app-release.apk"
+              asset=867544632
+              hash=2261dca792fd9b0166a2a4508a1819fd936d798b8585347018ba6f38d4c15674
+              export VIDERE_SIZE_TEST_UPGRADE=yes
+              ;;
+            *) exit 2 ;;
+          esac
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/$asset" > "$apk"
+          printf '%s  %s\n' "$hash" "$apk" | sha256sum -c -
           source .github/verification/start-emulator.sh "$RUNNER_TEMP/size-evidence"
           bash .github/verification/run-apk-compression-benchmark.sh "$apk" "$RUNNER_TEMP/size-evidence" | tee -a "$GITHUB_STEP_SUMMARY"
       - name: Save benchmark samples
@@ -82,6 +102,8 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: native-compression-${{ github.run_attempt }}
-          path: ${{ runner.temp }}/size-evidence
+          path: |
+            ${{ runner.temp }}/size-evidence
+            smoke-evidence
           retention-days: 7
           if-no-files-found: warn

@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-source_apk=$(realpath "${1:?Published Videre x86_64 APK required}")
+source_apk=$(realpath "${1:?Published Videre APK required}")
 result=$(realpath -m "${2:?Evidence directory required}")
 build_tools=${3:-"${ANDROID_SDK_ROOT:-${ANDROID_HOME:?Android SDK not configured}}/build-tools/36.0.0"}
 tools_dir=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
@@ -39,6 +39,16 @@ trap cleanup EXIT
 
 python3 "$tools_dir/apk_compression_fixture.py" "$source_apk" "$temp"
 cp "$temp/archive.json" "$result/archive.json"
+expected_extracted=$(python3 - "$source_apk" <<'PY'
+import sys
+import zipfile
+
+with zipfile.ZipFile(sys.argv[1]) as apk:
+    print(sum(entry.file_size for entry in apk.infolist()
+              if entry.filename.startswith('lib/x86_64/') and entry.filename.endswith('.so')))
+PY
+)
+[[ $(adb shell getprop ro.product.cpu.abi | tr -d '\r') == x86_64 && $expected_extracted -gt 0 ]]
 
 export VIDERE_BENCHMARK_KEY_PASSWORD
 VIDERE_BENCHMARK_KEY_PASSWORD=$(openssl rand -hex 24)
@@ -104,7 +114,7 @@ measure() {
   if [[ $variant == stored ]]; then
     [[ $extracted_bytes == 0 ]]
   else
-    [[ $extracted_bytes -gt 0 ]]
+    [[ $extracted_bytes == "$expected_extracted" ]]
   fi
   first_launch=$(launch "$prefix-first-launch.txt")
   cold_launch=$(launch "$prefix-cold-relaunch.txt")
@@ -140,3 +150,19 @@ for variant in ('stored', 'deflate'):
         values = [int(row[field]) for row in rows if row['pair'] != 'warmup' and row['variant'] == variant]
         print(f'  {field}: {statistics.median(values)} median, {min(values)}–{max(values)} range, n={len(values)}')
 PY
+
+if [[ ${VIDERE_SIZE_TEST_UPGRADE:-} == yes ]]; then
+  mkdir -p smoke-evidence "$result/ffmpeg"
+  adb shell pm install "$device_dir/stored.apk" | tr -d '\r' | tee "$result/upgrade-stored-install.txt"
+  grep -Fxq 'Success' "$result/upgrade-stored-install.txt"
+  fixture_installed=1
+  launch "$result/upgrade-stored-launch.txt"
+  python3 "$tools_dir/check-onboarding.py" old
+  adb shell am force-stop "$package"
+  adb shell pm install -r "$device_dir/deflate.apk" | tr -d '\r' | tee "$result/upgrade-deflate-install.txt"
+  grep -Fxq 'Success' "$result/upgrade-deflate-install.txt"
+  launch "$result/upgrade-deflate-launch.txt"
+  python3 "$tools_dir/check-onboarding.py" updated
+  APK_SHA256=$(awk '$1 == "deflate" { print $3 }' "$result/signed-apks.tsv") \
+    SMOKE_EVIDENCE="$result/ffmpeg" bash "$tools_dir/ffmpeg-smoke/run.sh"
+fi
