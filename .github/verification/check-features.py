@@ -95,6 +95,7 @@ class MediaHandler(fixture.FixtureHandler):
 
 
 def read_window():
+    adb("shell", "rm", "-f", "/sdcard/videre-features.xml")
     adb("shell", "uiautomator", "dump", "/sdcard/videre-features.xml")
     xml = adb("exec-out", "cat", "/sdcard/videre-features.xml")
     (EVIDENCE / "feature-current.xml").write_bytes(xml)
@@ -132,11 +133,15 @@ def find(label, *, exact=True, android=False, seconds=30, actionable=False):
                     seconds)
 
 
-def touch(node, *, hold=False):
+def coordinates(node):
     bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
     if not bounds:
         raise RuntimeError(f"No usable bounds for {labels(node)}")
-    x0, y0, x1, y1 = map(int, bounds.groups())
+    return tuple(map(int, bounds.groups()))
+
+
+def touch(node, *, hold=False):
+    x0, y0, x1, y1 = coordinates(node)
     x, y = str((x0 + x1) // 2), str((y0 + y1) // 2)
     if hold:
         adb("shell", "input", "swipe", x, y, x, y, "850")
@@ -217,12 +222,24 @@ def add_instance(label, port):
     if checkbox is not None:
         touch(checkbox)
     click("Test and add server")
-    outcome = wait_for(f"Expected {label} to finish server setup", lambda: next((
-        text for node in read_window() for text in labels(node) if text in
-        {label, "AI content filters", "Start using Videre", "Settings"} and node.get("package") == PACKAGE
-    ), None), 45)
-    if outcome == "AI content filters":
+
+    def result():
+        nodes = read_window()
+        for node in nodes:
+            if node.get("package") == PACKAGE and any(
+                text in {"AI content filters", "YouTube channel filters"} for text in labels(node)
+            ):
+                return "filters"
+        if any(node.get("class") == "android.widget.EditText" and node.get("package") == PACKAGE for node in nodes):
+            return None
+        return next((text for node in nodes for text in labels(node)
+                     if text in {label, "Start using Videre", "Settings"} and node.get("package") == PACKAGE), None)
+
+    outcome = wait_for(f"Expected {label} to finish server setup", result, 45)
+    if outcome == "filters":
         click("Continue")
+        wait_for(f"Expected {label} to save after confirming the filters", lambda: (
+            state if (state := result()) and state != "filters" else None), 45)
 
 
 def configure_instances():
@@ -246,8 +263,39 @@ def configure_instances():
     click("Add backup")
     click("Smoke Backup", exact=False)
     click("Save")
+    find("Smoke Backup", exact=False)
     capture("music-instances")
     key("KEYCODE_BACK", "KEYCODE_BACK")
+
+
+def music_section(name):
+    def tab():
+        return next((node for node in read_window()
+                     if matches(node, name, True, False)
+                     and any(re.fullmatch(r"Tab \d+ of 3", text) for text in labels(node))), None)
+    touch(wait_for(f"Expected Music navigation tab {name}", tab))
+
+
+def music_category(name):
+    categories = ("Playlists", "Songs", "On this device", "Channels", "Downloads", "Podcasts", "Cached songs")
+    for _ in range(4):
+        nodes = read_window()
+        chips = [node for node in nodes if node.get("clickable") == "true"
+                 and any(matches(node, label, True, False) for label in categories)]
+        if not chips:
+            time.sleep(0.75)
+            continue
+        _, top, _, bottom = min(map(coordinates, chips), key=lambda bounds: bounds[1])
+        target = next((node for node in chips if matches(node, name, True, False)
+                       and coordinates(node)[1] == top), None)
+        if target is not None:
+            if target.get("selected") != "true" and target.get("checked") != "true":
+                touch(target)
+            return
+        width = coordinates(nodes[0])[2]
+        middle = str((top + bottom) // 2)
+        adb("shell", "input", "swipe", str(width * 9 // 10), middle, str(width // 6), middle, "400")
+    raise RuntimeError(f"Expected Music Library category {name}")
 
 
 def open_search(title, *, first=False):
@@ -256,14 +304,16 @@ def open_search(title, *, first=False):
     def text_field():
         return next((node for node in read_window() if node.get("package") == PACKAGE
                      and node.get("class") == "android.widget.EditText"), None)
-    if first and text_field() is None:
-        click("Search")
+    if text_field() is None:
+        music_section("Search")
     field = wait_for("Expected the Music search field", text_field)
     touch(field)
     key("KEYCODE_MOVE_END", *["KEYCODE_DEL"] * len(field.get("text", "")))
     type_text(title)
     click("Search")
-    return find(title)
+    return wait_for(f"Expected a Music result titled {title}", lambda: next((node for node in read_window()
+                    if matches(node, title, True, False) and node.get("class") != "android.widget.EditText"
+                    and node.get("clickable") == "true"), None))
 
 
 def media_state(title):
@@ -271,7 +321,7 @@ def media_state(title):
     for section in re.split(r"(?=\s+package=)", snapshot):
         if f"package={PACKAGE}" not in section or title not in section:
             continue
-        playback = re.search(r"PlaybackState\s*\{state=3, position=(\d+)", section)
+        playback = re.search(r"PlaybackState\s*\{state=(?:PLAYING\(3\)|3), position=(\d+)", section)
         if playback:
             return int(playback.group(1)), section
     return None
@@ -340,33 +390,37 @@ def check_downloads():
     if posted_download(denied):
         raise RuntimeError("Android posted a download notification after permission was denied")
     capture("notification-denied")
+    music_section("Library")
+    music_category("Downloads")
+    touch(find(denied, actionable=True))
+    check_playing(denied, "music-download-without-notifications")
+    key("KEYCODE_MEDIA_PAUSE")
+    music_section("Search")
     adb("shell", "pm", "grant", PACKAGE, PERMISSION)
     allowed = start_download(ALLOWED)
     notification = wait_for("Expected Android's download completion notification", lambda: posted_download(allowed), 50)
     (EVIDENCE / "notification-allowed.txt").write_text(notification, encoding="utf-8")
-    key("KEYCODE_BACK")
-    click("Library")
-    click("Downloads", exact=False)
+    music_section("Library")
+    if not any(matches(node, allowed, True, False) for node in read_window()):
+        music_category("Downloads")
+    find(allowed)
     capture("music-downloads")
-    touch(find(denied))
-    check_playing(denied, "music-download-without-notifications")
-    key("KEYCODE_MEDIA_PAUSE", "KEYCODE_BACK")
 
 
 def check_podcast():
-    click("Podcasts", exact=False)
+    music_category("Podcasts")
     click("Add podcast")
     fill(f"http://127.0.0.1:{PRIMARY}/feed.xml")
     key("KEYCODE_BACK")
     click("Add")
-    click(PODCAST)
+    find(PODCAST)
     find(EPISODE)
     click("Copy transcript")
     find("Transcript copied")
     click("Download")
     find("On this device")
     capture("podcast-downloaded")
-    key("KEYCODE_BACK")
+    click("Back")
     click("Downloaded episodes")
     before = sum(1 for line in RECEIPTS.read_text().splitlines() if '"endpoint": "episode"' in line)
     touch(find(EPISODE))

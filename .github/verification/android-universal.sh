@@ -19,7 +19,10 @@ device_hash=$(adb shell sha256sum "$installed" | awk '{print $1}')
 echo "installed_apk_sha256=$device_hash" >> smoke-evidence/origin.txt
 adb shell dumpsys package "$pkg" | tr -d '\r' > smoke-evidence/universal-package.txt
 grep -Fxq '    primaryCpuAbi=x86_64' smoke-evidence/universal-package.txt
-adb shell du -sk "${installed%/base.apk}" > smoke-evidence/universal-code-storage.txt
+adb shell stat -c 'base_apk_bytes=%s' "$installed" > smoke-evidence/universal-code-storage.txt
+native_dir="${installed%/base.apk}/lib"
+adb shell "if test -d '$native_dir'; then du -sk '$native_dir'; else echo native_library_directory_absent; fi" \
+  >> smoke-evidence/universal-code-storage.txt
 activity=$(sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p" smoke-evidence/app-release-manifest.txt)
 [[ -n $activity ]]
 adb shell am start -W -n "$pkg/$activity" | tee smoke-evidence/universal-launch.txt
