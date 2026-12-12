@@ -119,22 +119,18 @@ extension on InvidiousMusicCatalogService {
             if (detail.videoId != id || !musicVideoAllowed(detail)) continue;
             final match = recording.matchAudio(detail, fullMetadata: true);
             if (match == AudioUploadMatch.rejected) continue;
-            final audio = <AdaptiveFormat>[];
-            for (final format
-                in detail.adaptiveFormats ?? const <AdaptiveFormat>[]) {
-              if (!format.type.toLowerCase().startsWith('audio/')) continue;
-              final url = alternateMusicAudioUrl(format.url, server);
-              if (url == null) {
-                blocked = true;
-              } else {
-                audio.add(
-                  AdaptiveFormat.fromJson({...format.toJson(), 'url': url}),
-                );
-              }
-            }
-            if (audio.isEmpty) continue;
+            final streams = collectAudioStreamSources(detail, (candidate) {
+              final url = alternateMusicAudioUrl(candidate, server);
+              if (url == null) blocked = true;
+              return url;
+            }, music: true, includeCombined: false);
+            if (streams.adaptive.isEmpty) continue;
             final upload = detail.copyWith(
-              adaptiveFormats: audio,
+              adaptiveFormats: [
+                for (final entry in streams.adaptive.entries)
+                  AdaptiveFormat.fromJson(
+                      {...entry.value.toJson(), 'url': entry.key}),
+              ],
               formatStreams: null,
               hlsUrl: null,
               dashUrl: null,

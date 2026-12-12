@@ -320,6 +320,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
             video: video,
             server: server,
             audioOnly: true,
+            music: music,
             sessionId: sessionId,
             requireSelectedAccount: playback?.activityRoute == null,
             isCurrent: isCurrent);

@@ -875,6 +875,8 @@ void main() {
       String id, {
       String channel = _channelId,
       String host = origin,
+      String audioType = 'audio/mp4',
+      List<String> trackIds = const [],
     }) =>
         {
           ..._musicVideo(
@@ -883,14 +885,20 @@ void main() {
             title: 'Test artist - Test song (Official Audio)',
           ),
           'adaptiveFormats': [
-            {
-              'type': 'audio/mp4',
-              'itag': '140',
-              'url': '$host/videoplayback?id=$id',
-              'clen': '90',
-              'lmt': '0',
-              'projectionType': 'RECTANGULAR',
-            },
+            for (final trackId in trackIds.isEmpty ? [null] : trackIds)
+              {
+                'type': audioType,
+                'itag': '140',
+                'url': '$host/videoplayback?id=$id',
+                'clen': '90',
+                'lmt': '0',
+                'projectionType': 'RECTANGULAR',
+                if (trackId != null)
+                  'audioTrack': {
+                    'id': trackId,
+                    'audioIsDefault': trackId == 'en'
+                  },
+              },
           ],
         };
 
@@ -961,6 +969,36 @@ void main() {
         ]);
       });
     }
+
+    test('skips a preferred upload whose audio URL has conflicting tracks',
+        () async {
+      final replacement = _discoveryId(2);
+      final ambiguous = candidate(alternate, trackIds: ['en', 'es']);
+      final playable = candidate(replacement, audioType: '  AUDIO/MP4');
+      respond = (request) async {
+        if (request.url.path.endsWith('/search')) {
+          return _json([ambiguous, playable], request);
+        }
+        return _json(
+            request.url.path.endsWith(alternate) ? ambiguous : playable,
+            request);
+      };
+
+      final result = await catalog.prepareAlternateUpload(
+        await _playingSong(),
+        isCurrent: () => true,
+      );
+
+      expect(result.status, MusicAlternateUploadStatus.ready);
+      expect(result.automatic?.videoId, replacement);
+      expect(result.automatic?.adaptiveFormats?.single.url,
+          '$origin/videoplayback?id=$replacement');
+      expect(requests.map((request) => request.url.path), [
+        '/api/v1/search',
+        '/api/v1/videos/$alternate',
+        '/api/v1/videos/$replacement',
+      ]);
+    });
 
     test('manual search uses sparse playlist labels on their owning account',
         () async {

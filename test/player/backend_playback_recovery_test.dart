@@ -177,7 +177,8 @@ class _RetryService extends Service {
   @override
   Future<Video?> retryVideoBackend(Video video,
       {required bool Function() isCurrent,
-      void Function(BackendPlayback request)? onRetry}) async {
+      void Function(BackendPlayback request)? onRetry,
+      MissingMusicPlaybackRecovery? missingMusic}) async {
     retriedVideos.add(video);
     if (!isCurrent()) return null;
     final next = video.backendPlayback?.next();

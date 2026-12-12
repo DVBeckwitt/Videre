@@ -150,7 +150,8 @@ class _SongLinkBackup extends Service {
 
   @override
   Future<Video?> fetchPlaybackInstanceFallback(Video original,
-      {required bool Function() isCurrent}) async {
+      {required bool Function() isCurrent,
+      MissingMusicPlaybackRecovery? missingMusic}) async {
     requests.add(original);
     if (!isCurrent()) return null;
     return Video(

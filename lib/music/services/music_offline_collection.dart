@@ -1,7 +1,6 @@
 import 'dart:async';
 
 import '../../app/states/app.dart';
-import '../../downloads/models/download_formats.dart';
 import '../../downloads/models/downloaded_video.dart';
 import '../../downloads/services/download_playback_source.dart';
 import '../../downloads/services/download_storage.dart';
@@ -76,18 +75,9 @@ Future<String?> verifyOfflineMusicDownload({
             server: server, contentId: song.videoId, audioOnly: true)) {
           return null;
         }
-        if (song.adaptiveFormats?.isNotEmpty == true) {
-          final audio = DownloadFormats(song.adaptiveFormats)
-              .audioFor(provenance.container);
-          if (audio == null ||
-              !provenance.matchesSelection(
-                  video: song,
-                  server: server,
-                  audioOnly: true,
-                  container: provenance.container,
-                  audio: audio)) {
-            return null;
-          }
+        if (song.adaptiveFormats?.isNotEmpty == true &&
+            matchingMusicDownloadAudio(song, server, provenance) == null) {
+          return null;
         }
         route = BackendPlayback(server);
       } else {

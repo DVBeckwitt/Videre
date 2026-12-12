@@ -2279,6 +2279,58 @@ void main() {
         await File(await completed.effectivePath).readAsBytes(), [1, 2, 3, 4]);
   });
 
+  for (final (music, trackId, expected) in [
+    (true, null, 'original'),
+    (true, 'es.1', 'spanish'),
+    (false, null, 'unlabelled'),
+  ]) {
+    test('audio job selects $expected with Music=$music and track=$trackId',
+        () async {
+      final paths = <String>[];
+      mediaServer!.listen((request) async {
+        paths.add(request.uri.path);
+        request.response.add([1, 2, 3, 4]);
+        await request.response.close();
+      });
+      final origin = 'http://127.0.0.1:${mediaServer!.port}';
+      AdaptiveFormat audio(String path, int bitrate, [AudioTrack? track]) =>
+          AdaptiveFormat(null, '$bitrate', null, '$origin/$path', '251',
+              'audio/webm', '4', '1', '', null, 'opus', null, null,
+              audioTrack: track);
+      service = _DownloadService((id) async => Video(
+            videoId: id,
+            adaptiveFormats: [
+              audio('unlabelled', 192000),
+              audio(
+                  'original',
+                  128000,
+                  const AudioTrack(
+                      id: 'en.1',
+                      displayName: 'English',
+                      audioIsDefault: true)),
+              audio('spanish', 160000,
+                  const AudioTrack(id: 'es.1', displayName: 'Spanish')),
+            ],
+          ));
+      await manager.deleteVideo(video);
+      await openAndroidStorageManager();
+      await manager.usePrivateFolder(audioOnly: true);
+      expect(
+          await manager.addDownload(video.videoId,
+              audioOnly: true,
+              quality: music ? highestAudioDownloadQuality : video.quality,
+              audioTrackId: trackId),
+          isTrue);
+      await manager.setWifiOnly(false);
+      await waitFor((state) =>
+          state.videos.single.downloadComplete ||
+          state.videos.single.downloadFailed);
+
+      expect(manager.state.videos.single.downloadComplete, isTrue);
+      expect(paths, ['/$expected']);
+    });
+  }
+
   for (final (name, outputFormat, opusBitrate, requested, expected) in const [
     (
       'Music automatic picks higher-bitrate AAC for default MP3 output',

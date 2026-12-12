@@ -151,7 +151,8 @@ class ControlledMetadataService extends FakeService {
 
   @override
   Future<Video?> fetchPlaybackInstanceFallback(Video original,
-      {required bool Function() isCurrent}) {
+      {required bool Function() isCurrent,
+      MissingMusicPlaybackRecovery? missingMusic}) {
     backupRequests.add(original);
     backupCurrent = isCurrent;
     if (!backupStarted.isCompleted) backupStarted.complete();

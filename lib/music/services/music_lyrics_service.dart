@@ -386,7 +386,8 @@ final _dashes = RegExp(r'[‐‑–—−]');
 final _releaseVersion = RegExp(
     r'(?:\s*[\[(]\s*|\s+-\s+)(live|acoustic|remix|instrumental|cover|karaoke|demo|sped up|slowed)\b(.*?)\s*[\])]?$');
 final _alternateArtist = RegExp(r'\b(?:tribute|karaoke|cover band)\b');
-final _creditSeparator = RegExp(_creditJoin);
+final _creditSeparator = RegExp('(?:${_featuredByline.pattern}|$_creditJoin)');
+final _creditCloser = RegExp(r'\s*[\])]$');
 final _lyricsWord = RegExp(r'[\p{L}\p{M}\p{N}]+', unicode: true);
 
 String _label(Object? value) => value is String && value.length <= 320
@@ -508,11 +509,24 @@ class _LyricsArtistMatch {
 
   bool conflictsWith(String rawArtist) {
     final key = _key(_artistLabel(rawArtist));
-    return _alternateArtist.hasMatch(key) ||
-        _keys.any((credit) =>
-            key.startsWith(credit) &&
-            (_creditSeparator.matchAsPrefix(key, credit.length) != null ||
-                _featuredByline.matchAsPrefix(key, credit.length) != null));
+    if (_alternateArtist.hasMatch(key)) return true;
+    final separators = _creditSeparator.allMatches(key).toList(growable: false);
+    if (separators.isEmpty) return false;
+    final ends = <int>{};
+    for (final end in [
+      for (final separator in separators) separator.start,
+      key.length
+    ]) {
+      ends.add(end);
+      if (_creditCloser.firstMatch(key.substring(0, end)) case final closer?) {
+        ends.add(closer.start);
+      }
+    }
+    return [
+      0,
+      for (final separator in separators) separator.end
+    ].any((start) => _keys.any((credit) =>
+        key.startsWith(credit, start) && ends.contains(start + credit.length)));
   }
 }
 

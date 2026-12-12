@@ -4151,13 +4151,14 @@ void main() {
         ('same instance', true, 200, true),
         ('native 404', true, 200, true),
         ('native 410 with fallback disabled', false, 200, false),
+        ('native 404 and missing backup', true, 200, false),
+        ('native 404 and unexplained backup', true, 200, false),
         ('disabled', false, 200, false),
         ('exhausted audio', true, 200, false),
         ('exhausted metadata', true, 503, false),
         ('cooldown', true, 429, false),
       ]) {
-        test('a Music tap with no backup handles missing audio ($scenario)',
-            () async {
+        test('a Music tap handles missing audio ($scenario)', () async {
           final previousCatalog = musicCatalogService;
           final catalog = _MatchedUploadCatalog(song('alternate01'))
             ..available = false;
@@ -4174,14 +4175,23 @@ void main() {
           final primary = selector.withSelection(
               const Server(id: 'music-primary', url: 'https://music.example'),
               '0');
+          const backup =
+              Server(id: 'music-backup', url: 'https://backup.example');
+          final backupMissing = scenario == 'native 404 and missing backup';
+          final backupUnexplained =
+              scenario == 'native 404 and unexplained backup';
+          final useBackup = backupMissing || backupUnexplained;
           await db.upsertServer(primary);
+          if (useBackup) await db.upsertServer(backup);
           await PlaybackInstanceFallback.saveBackendRetries(db, 1);
           await InstanceActivityPreferences.save(
               db,
               InstanceActivity.music,
               InstanceActivityPreference(
-                  primaryChoice:
-                      InstanceActivityPreferences.choiceId(primary)));
+                  primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                  backups: [
+                    if (useBackup) InstanceActivityPreferences.choiceId(backup)
+                  ]));
           const id = 'emptysong01';
           final requests = <String?>[];
           final client = MockClient((request) async {
@@ -4189,9 +4199,21 @@ void main() {
             if (request.url.path != '/api/v1/videos/$id') {
               return http.Response('[]', 200, headers: json, request: request);
             }
-            expect(request.url.origin, primary.url);
+            final origin = request.url.origin;
+            expect(origin, anyOf(primary.url, backup.url));
             final choice = requestCookieValue(request.headers, 'ROUTE');
             requests.add(choice);
+            if (origin == backup.url) {
+              return http.Response(
+                  backupMissing ? '{"error":"Video unavailable"}' : '{}',
+                  backupMissing ? 410 : 404,
+                  headers: json,
+                  request: request);
+            }
+            if (choice == '1' && useBackup) {
+              return http.Response('{"error":"Video unavailable"}', 404,
+                  headers: json, request: request);
+            }
             if (choice == '1' && status != 200) {
               return http.Response('{"error":"Metadata unavailable"}', status,
                   headers: {
@@ -4223,8 +4245,11 @@ void main() {
           await until(() => preparer.requests.containsKey(id));
           final first = preparer.requests[id]!;
           final missing = ManualMusicSourceFailure(switch (scenario) {
-            'native 404' => PlayerException(2004, 'Response code: 404', 0,
-                uploadUnavailable: true),
+            'native 404' ||
+            'native 404 and missing backup' ||
+            'native 404 and unexplained backup' =>
+              PlayerException(2004, 'Response code: 404', 0,
+                  uploadUnavailable: true),
             'native 410 with fallback disabled' => PlayerException(
                 2004, 'Response code: 410', 0,
                 uploadUnavailable: true),
@@ -4246,8 +4271,14 @@ void main() {
           }
           await selecting;
 
-          expect(requests, ['0', if (automatic) '1', if (status == 503) '1']);
-          expect(catalog.requests, hasLength(!ready && status == 200 ? 1 : 0));
+          expect(requests, [
+            '0',
+            if (automatic) '1',
+            if (status == 503) '1',
+            if (useBackup) null,
+          ]);
+          expect(catalog.requests,
+              hasLength(!ready && status == 200 && !backupUnexplained ? 1 : 0));
           if (catalog.requests case [(final original, final expected)]) {
             expect(original.videoId, id);
             expect(original.musicMetadata?.artist, 'Band');
@@ -4387,8 +4418,7 @@ void main() {
               expectBackup ? [backup.url] : isEmpty);
           expect(destinations.where((origin) => origin == next.url),
               missingRendition ? [next.url] : isEmpty);
-          expect(catalog.requests.map((request) => request.$2?.accountId),
-              allEmpty ? [primary.accountId] : isEmpty);
+          expect(catalog.requests, isEmpty);
           if (expectBackup && !allEmpty) {
             expect(player.state.currentlyPlaying?.playbackConnection?.server,
                 missingRendition ? next : backup);

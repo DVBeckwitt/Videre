@@ -85,6 +85,11 @@ bool canTryBackupForMissingRendition(Video? video, Object error) =>
             ?.hasBackups ==
         true;
 
+/// Shared by the backend and instance attempts to play one missing source.
+class MissingMusicPlaybackRecovery {
+  bool hasUnconfirmedRoute = false;
+}
+
 enum RecordingFailureStage { metadata, audio, video }
 
 String playbackInstanceLabel(AppLocalizations l10n, Server? instance) {

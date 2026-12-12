@@ -3528,7 +3528,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   Future<Video?> _loadPlaybackInstanceFallback(Video video,
       {required bool Function() isCurrent,
-      required bool Function(Video) reserve}) async {
+      required bool Function(Video) reserve,
+      MissingMusicPlaybackRecovery? missingMusic}) async {
     final database = db;
     final profile = database.profileId;
     final proxy = NetworkProxy.instance.config;
@@ -3561,10 +3562,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     try {
       final fallback = await service.fetchPlaybackInstanceFallback(video,
-          isCurrent: current);
+          isCurrent: current, missingMusic: missingMusic);
       return current() ? fallback : null;
     } catch (error) {
       if (current()) {
+        if (missingMusic?.hasUnconfirmedRoute == false &&
+            isUnavailableMusicVideo(error)) {
+          rethrow;
+        }
         log.fine('Playback instance fallback failed (${error.runtimeType})');
       }
       return null;
@@ -3572,7 +3577,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   Future<Video?> tryPlaybackInstanceFallback(Video original,
-      {required bool Function() isCurrent}) {
+      {required bool Function() isCurrent,
+      MissingMusicPlaybackRecovery? missingMusic}) {
     final audio = state.isAudio;
     final parent = state.currentlyPlaying;
     final route = original.playbackConnection ?? original.backendPlayback;
@@ -3588,7 +3594,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             state.isAudio == audio &&
             _currentPlaybackSource(sameAttempt ? parent : original) &&
             isCurrent(),
-        reserve: _reservePlaybackInstanceFallback);
+        reserve: _reservePlaybackInstanceFallback,
+        missingMusic: missingMusic);
   }
 
   bool commitPlaybackInstanceFallback(Video previous, Video fallback) {
@@ -7127,6 +7134,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
       var skipDownload = false;
       Video? primaryWithoutRendition;
+      MissingMusicPlaybackRecovery? missingMusic;
       void reportAudioFailure(ManualMusicSourceFailure failure) {
         final failed = entry;
         if (tap == null ||
@@ -7214,6 +7222,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           if (canTryBackup && route?.isInstanceFallback != true) {
             primaryWithoutRendition ??= failed;
           }
+          if (canTryBackend || canTryBackup) {
+            missingMusic ??= MissingMusicPlaybackRecovery();
+          }
           if (!uploadExhausted || canTryBackend || canTryBackup) {
             if (failed.playbackSourceId is MusicAlternateUpload) break;
             // A saved-only candidate needs online metadata if its native open
@@ -7227,7 +7238,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               next = failed.downloadPlaybackOnly
                   ? await service.refreshPlaybackVideo(failed,
                       isCurrent: current)
-                  : await service.retryVideoBackend(failed, isCurrent: current);
+                  : await service.retryVideoBackend(failed,
+                      isCurrent: current,
+                      missingMusic: canTryBackend ? missingMusic : null);
             } catch (error) {
               if (!canTryInstanceFallback ||
                   !isPlaybackMetadataRetryable(error)) {
@@ -7235,9 +7248,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               }
               metadataFailure = error;
             }
+            var backupConfirmedMissing = false;
             if (next == null && canTryInstanceFallback && current()) {
-              next = await _loadPlaybackInstanceFallback(failed,
-                  isCurrent: current, reserve: reserveInstanceFallback);
+              try {
+                next = await _loadPlaybackInstanceFallback(failed,
+                    isCurrent: current,
+                    reserve: reserveInstanceFallback,
+                    missingMusic: canTryBackup ? missingMusic : null);
+              } catch (error) {
+                if (!canTryBackup || !isUnavailableMusicVideo(error)) rethrow;
+                backupConfirmedMissing = true;
+              }
             }
             if (!current()) break;
             if (next != null) {
@@ -7247,11 +7268,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             }
             if (metadataFailure != null) throw metadataFailure;
             if (!uploadExhausted ||
-                canTryInstanceFallback ||
-                failed.backendPlayback?.canRetry != false) {
+                (canTryInstanceFallback && !backupConfirmedMissing) ||
+                (canTryBackend && failed.backendPlayback?.canRetry == true)) {
               break;
             }
           }
+          if (missingMusic?.hasUnconfirmedRoute == true) break;
           // When the saved routes all lacked this rendition, the alternate
           // upload still belongs to the original Music connection.
           final original = route?.isInstanceFallback == true &&

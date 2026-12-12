@@ -1759,6 +1759,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     var eligibleBackupFailure = false;
     var triedBackupForMissingPrimaryRendition = false;
     var missingRenditionRecoveryUnavailable = false;
+    MissingMusicPlaybackRecovery? missingMusic;
     if (queueId != null && active()) {
       player.reportMusicContentAdvisory(
           queueId: queueId, generation: parentGeneration, advisory: null);
@@ -1777,6 +1778,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               canTryBackupForMissingRendition(source, failure);
           final missingBackendRendition = canRecoverRoute &&
               canTryBackendForMissingRendition(source, failure);
+          if (missingBackendRendition || missingBackupRendition) {
+            missingMusic ??= MissingMusicPlaybackRecovery();
+          }
           if (_playbackOffline ||
               (!_retryableAudioFailure(failure) &&
                   !missingBackupRendition &&
@@ -1804,15 +1808,23 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 sameRoute = next != null;
               } catch (error) {
                 if (!active()) return false;
-                if (!isPlaybackMetadataRetryable(error)) rethrow;
-                if (!isBackendRetryable(error)) metadataFailure = error;
+                if (!(missingBackendRendition || missingBackupRendition) ||
+                    !isUnavailableMusicVideo(error)) {
+                  if (!isPlaybackMetadataRetryable(error)) rethrow;
+                  if (missingBackendRendition || missingBackupRendition) {
+                    missingMusic?.hasUnconfirmedRoute = true;
+                  }
+                  if (!isBackendRetryable(error)) metadataFailure = error;
+                }
               }
             }
             if (!active() || finishOutgoingSource()) return false;
             if (next == null && source.backendPlayback != null) {
               try {
                 next = await service.retryVideoBackend(source,
-                    isCurrent: active, onRetry: (request) {
+                    isCurrent: active,
+                    missingMusic: missingBackendRendition ? missingMusic : null,
+                    onRetry: (request) {
                   if (active() &&
                       player.setRequestedBackend(source.videoId, request)) {
                     player.setEvent(MediaEvent(
@@ -1836,14 +1848,27 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     failure is _AudioPlaybackStall ||
                     _transientAudioOpenFailure(failure))) {
               eligibleBackupFailure = true;
-              instanceFallback = await player
-                  .tryPlaybackInstanceFallback(source, isCurrent: active);
+              var backupConfirmedMissing = false;
+              try {
+                instanceFallback = await player.tryPlaybackInstanceFallback(
+                    source,
+                    isCurrent: active,
+                    missingMusic: missingBackupRendition ? missingMusic : null);
+              } catch (error) {
+                if (!missingBackupRendition ||
+                    !isUnavailableMusicVideo(error)) {
+                  rethrow;
+                }
+                instanceFallback = null;
+                backupConfirmedMissing = true;
+              }
               if (missingBackupRendition) {
                 triedBackupForMissingPrimaryRendition |=
                     route?.isInstanceFallback != true;
                 // A rejected backup does not establish that this upload lacks
                 // a usable rendition on every admitted route.
-                missingRenditionRecoveryUnavailable = instanceFallback == null;
+                missingRenditionRecoveryUnavailable =
+                    instanceFallback == null && !backupConfirmedMissing;
               }
             }
           } finally {
@@ -2403,6 +2428,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             selectionRoute == null &&
             requestedWatchTrack == null &&
             !missingRenditionRecoveryUnavailable &&
+            missingMusic?.hasUnconfirmedRoute != true &&
             (_playbackOffline && error is UnavailableLocalMusicSource ||
                 classifyMusicAlternateFailure(error) ==
                     MusicAlternateUploadStatus.exhausted);

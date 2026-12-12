@@ -1655,7 +1655,8 @@ class Service {
   /// preference. Instances may still choose a different extraction backend.
   Future<Video?> retryVideoBackend(Video video,
       {required bool Function() isCurrent,
-      void Function(BackendPlayback request)? onRetry}) async {
+      void Function(BackendPlayback request)? onRetry,
+      MissingMusicPlaybackRecovery? missingMusic}) async {
     var playback = video.backendPlayback;
     final database = db;
     final revision = _sessionRevision;
@@ -1685,12 +1686,19 @@ class Service {
                   : _MetadataRetry.sameRoute,
               beforeRequest: () => _requirePlaybackRoute(next, active));
         } catch (error) {
-          if (!isBackendRetryable(error)) rethrow;
+          final missing =
+              missingMusic != null && isUnavailableMusicVideo(error);
+          if (missingMusic != null && !missing) {
+            missingMusic.hasUnconfirmedRoute = true;
+          }
+          if (!missing && !isBackendRetryable(error)) rethrow;
           if (!active() ||
               !await _playbackRouteIsCurrent(next, database) ||
               !active()) {
+            missingMusic?.hasUnconfirmedRoute = true;
             return null;
           }
+          if (missing) continue;
           next.recordFailure(error);
           // An outage on the last Music backend does not establish that the
           // recording is missing there. Preserve the metadata error for the
@@ -1717,6 +1725,7 @@ class Service {
         _recordPlayableBackend(next, processed);
         return _preservePlaybackVisibility(processed, video);
       }
+      missingMusic?.hasUnconfirmedRoute = true;
       return null;
     } finally {
       original.releaseRecovery();
@@ -1805,15 +1814,18 @@ class Service {
   /// Opens a fresh source for this recording on the profile's opted-in backup.
   /// Only the playback caller can authorize one attempt after primary recovery.
   Future<Video?> fetchPlaybackInstanceFallback(Video original,
-          {required bool Function() isCurrent}) =>
-      _fetchPlaybackInstanceFallback(original, isCurrent: isCurrent);
+          {required bool Function() isCurrent,
+          MissingMusicPlaybackRecovery? missingMusic}) =>
+      _fetchPlaybackInstanceFallback(original,
+          isCurrent: isCurrent, missingMusic: missingMusic);
 
   static final _recordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
   Future<Video?> _fetchPlaybackInstanceFallback(Video original,
       {required bool Function() isCurrent,
       Server? expectedPrimary,
-      Server? expectedTarget}) async {
+      Server? expectedTarget,
+      MissingMusicPlaybackRecovery? missingMusic}) async {
     final source = original.playbackConnection ?? original.backendPlayback;
     if (!isKnownPublicRecording(original) ||
         source?.manualSelection == true ||
@@ -1828,7 +1840,7 @@ class Service {
         return null;
       }
       return _fetchNextPlaybackInstance(original, source!, isCurrent,
-          expectedTarget: expectedTarget);
+          expectedTarget: expectedTarget, missingMusic: missingMusic);
     }
     if (source?.isInstanceFallback == true) return null;
     final owner = db;
@@ -1900,6 +1912,7 @@ class Service {
           loadObserver: VideoLoadObserver(isCurrent: admitted, onRetry: () {}),
           metadataRetry: _MetadataRetry.none);
     } catch (error) {
+      if (missingMusic != null && !admitted()) return null;
       if (isBackendRetryable(error) && admitted()) {
         backendHealth.recordInstanceStartupFailure(target);
         route.recordDecoderOutcome(owner, success: false);
@@ -1916,7 +1929,8 @@ class Service {
 
   Future<Video?> _fetchNextPlaybackInstance(
       Video original, BackendPlayback source, bool Function() isCurrent,
-      {Server? expectedTarget}) async {
+      {Server? expectedTarget,
+      MissingMusicPlaybackRecovery? missingMusic}) async {
     final plan = source.activityRoute!;
     final owner = db;
     final revision = _sessionRevision;
@@ -1931,7 +1945,13 @@ class Service {
         !plan.acquireInstanceRecovery()) {
       return null;
     }
-    bool available(Server account) => _recordingCooldown(account) == null;
+    bool available(Server account) {
+      final eligible = _recordingCooldown(account) == null;
+      if (!eligible) missingMusic?.hasUnconfirmedRoute = true;
+      return eligible;
+    }
+
+    Object? missingFailure;
     try {
       while (active()) {
         if (expectedTarget == null) {
@@ -1942,7 +1962,17 @@ class Service {
         final target = expectedTarget == null
             ? plan.takeNextBackup(eligible: available)
             : plan.takeNamedBackup(expectedTarget, eligible: available);
-        if (target == null) return null;
+        if (target == null) {
+          if (missingFailure != null &&
+              missingMusic?.hasUnconfirmedRoute == false &&
+              active() &&
+              source.isAdmitted(owner) &&
+              plan.hasCurrentPreference &&
+              plan.backups.every(plan.accountIsCurrent)) {
+            throw missingFailure;
+          }
+          return null;
+        }
         if (expectedTarget != null &&
             !_sameRecordingConnection(expectedTarget, target)) return null;
         // Shared playback does not authorize editing its saved credentials.
@@ -1953,6 +1983,7 @@ class Service {
         bool admitted() => active() && route.isAdmitted(owner);
         if (!active()) return null;
         if (!admitted()) {
+          missingMusic?.hasUnconfirmedRoute = true;
           if (expectedTarget != null) return null;
           continue;
         }
@@ -1968,14 +1999,21 @@ class Service {
               metadataRetry: _MetadataRetry.none);
         } catch (error) {
           if (expectedTarget == null && error is RecordingRetryCooldown) {
+            missingMusic?.hasUnconfirmedRoute = true;
             plan.releaseUndispatchedBackup();
             continue;
           }
           if (!active()) return null;
           if (!admitted()) {
+            missingMusic?.hasUnconfirmedRoute = true;
             if (expectedTarget != null) return null;
             continue;
           }
+          if (missingMusic != null && isUnavailableMusicVideo(error)) {
+            missingFailure = error;
+            continue;
+          }
+          missingMusic?.hasUnconfirmedRoute = true;
           if (!isPlaybackMetadataRetryable(error)) rethrow;
           backendHealth.recordInstanceStartupFailure(target);
           route.recordDecoderOutcome(owner, success: false);
@@ -1983,6 +2021,7 @@ class Service {
           continue;
         }
         if (!admitted()) {
+          missingMusic?.hasUnconfirmedRoute = true;
           if (expectedTarget != null) return null;
           continue;
         }
@@ -1991,6 +2030,7 @@ class Service {
           return null;
         }
         if (loaded.isUpcoming == true) {
+          missingMusic?.hasUnconfirmedRoute = true;
           // This instance cannot play the known public recording yet.
           if (expectedTarget != null) return null;
           continue;

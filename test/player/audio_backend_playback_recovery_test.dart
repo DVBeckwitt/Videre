@@ -404,7 +404,8 @@ class _RetryService extends Service {
 
   @override
   Future<Video?> fetchPlaybackInstanceFallback(Video original,
-      {required bool Function() isCurrent}) async {
+      {required bool Function() isCurrent,
+      MissingMusicPlaybackRecovery? missingMusic}) async {
     instanceFallbackCalls++;
     return isCurrent() ? instanceFallbackVideo : null;
   }
@@ -417,7 +418,8 @@ class _RetryService extends Service {
   @override
   Future<Video?> retryVideoBackend(Video video,
       {required bool Function() isCurrent,
-      void Function(BackendPlayback request)? onRetry}) async {
+      void Function(BackendPlayback request)? onRetry,
+      MissingMusicPlaybackRecovery? missingMusic}) async {
     retryCalls++;
     retryVideos.add(video);
     if (!requested.isCompleted) requested.complete();
@@ -1294,6 +1296,8 @@ void main() {
     ('same instance', true, 2, false, '2', 200),
     ('native 404', true, 2, false, '2', 200),
     ('native 410 before backup', true, 2, true, null, 200),
+    ('native 404 and missing backup', true, 2, true, null, 200),
+    ('native 404 and next backup', true, 2, true, null, 200),
     ('disabled', false, 2, false, null, 200),
     ('exhausted', true, 1, false, null, 200),
     ('metadata outage', true, 1, false, null, 503),
@@ -1316,16 +1320,23 @@ void main() {
           automaticFallback: automatic);
       final primary = selector.withSelection(preferred, '0');
       const backup = Server(id: 'music-backup', url: 'https://backup.example');
+      const nextBackup = Server(id: 'next-backup', url: 'https://next.example');
+      final secondBackup = scenario == 'native 404 and next backup';
+      final backupMissing =
+          secondBackup || scenario == 'native 404 and missing backup';
       await db.upsertServer(primary);
       await db.useServer(primary);
       await db.upsertServer(backup);
+      if (secondBackup) await db.upsertServer(nextBackup);
       await InstanceActivityPreferences.save(
           db,
           InstanceActivity.music,
           InstanceActivityPreference(
               primaryChoice: InstanceActivityPreferences.choiceId(primary),
               backups: [
-                if (useBackup) InstanceActivityPreferences.choiceId(backup)
+                if (useBackup) InstanceActivityPreferences.choiceId(backup),
+                if (secondBackup)
+                  InstanceActivityPreferences.choiceId(nextBackup),
               ]));
       final route = await ActivityInstanceRoute.resolve(
           db, InstanceActivity.music,
@@ -1340,7 +1351,10 @@ void main() {
       const id = 'emptysong01';
       const music = MusicMetadata(title: 'Original song', artist: 'Artist');
       final missingStatus = switch (scenario) {
-        'native 404' => 404,
+        'native 404' ||
+        'native 404 and missing backup' ||
+        'native 404 and next backup' =>
+          404,
         'native 410 before backup' => 410,
         _ => null,
       };
@@ -1360,6 +1374,11 @@ void main() {
         const json = {'content-type': 'application/json'};
         expect(request.url.path, '/api/v1/videos/$id');
         requests.add((origin, choice));
+        if (backupMissing && origin == backup.url ||
+            secondBackup && origin == primary.url) {
+          return http.Response('{"error":"Video unavailable"}', 404,
+              headers: json, request: request);
+        }
         if (status != 200) {
           return http.Response('{"error":"Metadata unavailable"}', status,
               headers: {...json, if (status == 429) 'retry-after': '30'},
@@ -1368,6 +1387,7 @@ void main() {
         return http.Response(
             jsonEncode(Video(videoId: id, isListed: true, adaptiveFormats: [
               if (origin == backup.url ||
+                  origin == nextBackup.url ||
                   (readyBackend != null && choice == readyBackend))
                 _adaptive('$origin/audio.m4a'),
             ], formatStreams: const []).toJson()),
@@ -1395,8 +1415,10 @@ void main() {
         if (automatic && !busy && retries > 1 && status == 200)
           (primary.url, '2'),
         if (useBackup && status == 200) (backup.url, null),
+        if (secondBackup) (nextBackup.url, null),
       ]);
-      final ready = status == 200 && (readyBackend != null || useBackup);
+      final ready = status == 200 &&
+          (readyBackend != null || useBackup && !backupMissing || secondBackup);
       expect(native.nativePlaying, ready);
       if (ready) {
         expect(native.sourcePositions,

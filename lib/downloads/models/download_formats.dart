@@ -70,14 +70,15 @@ List<String> _declaredCodecs(String type) {
       : value.toLowerCase().split(',').map((codec) => codec.trim()).toList();
 }
 
-/// A progressive MP4 can supply default audio when an instance has no separate
+/// A progressive MP4 can supply the selected audio when there is no separate
 /// audio. Only a completed recording is suitable for local audio extraction.
 ({String url, int? size})? progressiveDownloadAudio(Video video, Server server,
-    {bool Function(Uri)? admitsCompanion}) {
+    {bool Function(Uri)? admitsCompanion, Set<String>? musicTrackUrls}) {
   if (video.liveNow == true || video.isUpcoming == true) return null;
   for (final stream in video.formatStreams ?? const <FormatStream>[]) {
     if (stream.isLegacyHd720 ||
-        stream.audioTrack?.audioIsDefault == false ||
+        (musicTrackUrls == null &&
+            stream.audioTrack?.audioIsDefault == false) ||
         stream.type.split(';').first.trim().toLowerCase() != 'video/mp4') {
       continue;
     }
@@ -89,7 +90,7 @@ List<String> _declaredCodecs(String type) {
     if (!hasAacAudio) continue;
     final url =
         downloadMediaUrl(stream.url, server, admitsCompanion: admitsCompanion);
-    if (url == null) continue;
+    if (url == null || musicTrackUrls?.contains(url) == false) continue;
     final size = int.tryParse(Uri.parse(url).queryParameters['clen'] ?? '');
     return (url: url, size: size != null && size > 0 ? size : null);
   }
@@ -153,20 +154,32 @@ class DownloadFormats {
       {String? audioTrackId,
       MusicOfflineQuality? musicQuality,
       Set<String> unavailableAudioItags = const {}})
-      : _formats = formats ?? const [],
-        _targetAudioBitrate = musicQuality?.targetBitrate {
-    final tracks = audioTracks;
-    final selected = audioTrackId ??
-        (_formats.any((format) =>
-                DownloadContainer.forAudio(format) != null &&
-                format.audioTrack == null)
-            ? null
-            : tracks.where((track) => track.audioIsDefault).firstOrNull?.id ??
-                tracks.firstOrNull?.id);
+      : this._(formats ?? const [],
+            audioTrackId: audioTrackId,
+            musicQuality: musicQuality,
+            unavailableAudioItags: unavailableAudioItags);
+
+  /// Rank download formats after playback has selected one Music track.
+  DownloadFormats.musicTrack(Iterable<AdaptiveFormat> formats,
+      {MusicOfflineQuality? musicQuality,
+      Set<String> unavailableAudioItags = const {}})
+      : this._(formats.toList(),
+            musicTrackSelected: true,
+            musicQuality: musicQuality,
+            unavailableAudioItags: unavailableAudioItags);
+
+  DownloadFormats._(this._formats,
+      {String? audioTrackId,
+      bool musicTrackSelected = false,
+      MusicOfflineQuality? musicQuality,
+      required Set<String> unavailableAudioItags})
+      : _targetAudioBitrate = musicQuality?.targetBitrate {
+    final selected =
+        musicTrackSelected ? null : audioTrackId ?? _defaultTrackId;
     for (final format in _formats) {
       final container = DownloadContainer.forAudio(format);
       if (container == null ||
-          format.audioTrack?.id != selected ||
+          (!musicTrackSelected && format.audioTrack?.id != selected) ||
           unavailableAudioItags.contains(format.itag)) {
         continue;
       }
@@ -175,6 +188,17 @@ class DownloadFormats {
         _audio[container] = format;
       }
     }
+  }
+
+  String? get _defaultTrackId {
+    if (_formats.any((format) =>
+        DownloadContainer.forAudio(format) != null &&
+        format.audioTrack == null)) {
+      return null;
+    }
+    final tracks = audioTracks;
+    return tracks.where((track) => track.audioIsDefault).firstOrNull?.id ??
+        tracks.firstOrNull?.id;
   }
 
   List<AudioTrack> get audioTracks {

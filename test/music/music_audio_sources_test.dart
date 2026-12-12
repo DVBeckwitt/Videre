@@ -228,7 +228,10 @@ void main() {
     expect(await prepare(different.copyWith(adaptiveFormats: null)), isNull);
 
     final labelled = _audio('labelled-audio', track: _original);
-    final labelledVideo = different.copyWith(adaptiveFormats: [labelled]);
+    final labelledVideo =
+        different.copyWith(adaptiveFormats: [ordinary, labelled]);
+    expect(_paths(await resolve(labelledVideo)),
+        ['/labelled-audio', '/original-combined']);
     library.save(labelledVideo, labelled);
     expect(_uris(await resolve(labelledVideo)).first.uri.toString(), _savedUri);
     expect((await prepare(labelledVideo))!.downloadPlaybackOnly, isTrue);

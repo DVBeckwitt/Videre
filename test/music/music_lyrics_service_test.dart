@@ -153,6 +153,44 @@ void main() {
     }
   });
 
+  test('solo lyrics check complete credits at every collaboration position',
+      () async {
+    for (final (byline, isCollaboration) in [
+      ('Example Artist feat. Someone Else', true),
+      ('Someone Else feat. Example Artist', true),
+      ('Someone Else (feat. Example Artist)', true),
+      ('Someone Else, Example Artist & Other Artist', true),
+      ('Someone Else feat. Example Artist Orchestra', false),
+    ]) {
+      final queries = <Map<String, String>>[];
+      final service = LrclibMusicLyricsService(
+          createClient: () => MockClient((request) async {
+                queries.add(request.url.queryParameters);
+                return switch (queries.length) {
+                  1 => _json([]),
+                  2 => _record(changes: {
+                      'id': 22,
+                      'artistName': byline,
+                      'syncedLyrics': '[00:10.00]Song-only match',
+                    }),
+                  _ => _record(),
+                };
+              }));
+      final result = await service.load(_song, 180, isCurrent: () => true);
+      expect(
+          queries,
+          [
+            leadQuery,
+            songOnlyQuery,
+            if (isCollaboration) {...leadQuery, 'album_name': 'Example Album'},
+          ],
+          reason: byline);
+      expect(result.cues.first.text,
+          isCollaboration ? 'Example line' : 'Song-only match',
+          reason: byline);
+    }
+  });
+
   test('an albumless duet checks the full byline before using solo lyrics',
       () async {
     final track = MusicMetadata(

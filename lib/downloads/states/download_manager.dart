@@ -33,6 +33,7 @@ import 'package:clipious/podcasts/services/podcast_downloads.dart';
 
 import '../../music/services/cached_music.dart';
 import '../../music/services/music_prefetch_network_policy.dart';
+import '../../player/models/audio_stream_sources.dart';
 import '../../player/models/backend_playback.dart';
 import '../../player/states/player.dart';
 import '../../network/gateway_http_client.dart';
@@ -1689,12 +1690,24 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             if (url != null) mediaUrls[format] = url;
           }
           final admitted = mediaUrls.keys.toList();
+          final musicTrack = video.storeAsMusic && trackId == null
+              ? collectAudioStreamSources(
+                  vid,
+                  (url) => downloadMediaUrl(url, server,
+                      admitsCompanion: canUseCompanion),
+                  music: true)
+              : null;
           DownloadFormats availableFormats(Set<String> unavailable) =>
-              DownloadFormats(admitted,
-                  audioTrackId: trackId,
-                  musicQuality:
-                      video.storeAsMusic ? video.musicPolicy?.quality : null,
-                  unavailableAudioItags: unavailable);
+              musicTrack == null
+                  ? DownloadFormats(admitted,
+                      audioTrackId: trackId,
+                      musicQuality: video.storeAsMusic
+                          ? video.musicPolicy?.quality
+                          : null,
+                      unavailableAudioItags: unavailable)
+                  : DownloadFormats.musicTrack(musicTrack.adaptive.values,
+                      musicQuality: video.musicPolicy?.quality,
+                      unavailableAudioItags: unavailable);
           final formats = availableFormats(unavailableAudioItags);
           // A saved document already has a container. Old jobs saved WebM.
           final savedContainer = video.container ??
@@ -1713,10 +1726,12 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               trackId == null &&
               (savedContainer == null ||
                   savedContainer == DownloadContainer.mp4);
-          final combinedAudio = acceptsDefaultMp4 && automaticAudio == null
+          final progressive = acceptsDefaultMp4
               ? progressiveDownloadAudio(vid, server,
-                  admitsCompanion: canUseCompanion)
+                  admitsCompanion: canUseCompanion,
+                  musicTrackUrls: musicTrack?.combined)
               : null;
+          final combinedAudio = automaticAudio == null ? progressive : null;
           final container = savedContainer ??
               (selectedVideo == null
                   ? (combinedAudio == null
@@ -1949,12 +1964,10 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                   ? remaining.audioContainer != null
                   : remaining.audioFor(savedContainer) != null;
               return hasAdaptive ||
-                  (acceptsDefaultMp4 &&
-                      audio.audioTrack?.audioIsDefault != false &&
-                      remaining.audioContainer == null &&
-                      progressiveDownloadAudio(vid, server,
-                              admitsCompanion: canUseCompanion) !=
-                          null);
+                  (progressive != null &&
+                      (musicTrack != null ||
+                          audio.audioTrack?.audioIsDefault != false) &&
+                      remaining.audioContainer == null);
             };
           }
           for (var step = 0; step < parts.length; step++) {
