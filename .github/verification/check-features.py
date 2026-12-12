@@ -140,13 +140,10 @@ def coordinates(node):
     return tuple(map(int, bounds.groups()))
 
 
-def touch(node, *, hold=False):
+def touch(node, *, left_side=False):
     x0, y0, x1, y1 = coordinates(node)
-    x, y = str((x0 + x1) // 2), str((y0 + y1) // 2)
-    if hold:
-        adb("shell", "input", "swipe", x, y, x, y, "850")
-    else:
-        adb("shell", "input", "tap", x, y)
+    x = x0 + (x1 - x0) // (8 if left_side else 2)
+    adb("shell", "input", "tap", str(x), str((y0 + y1) // 2))
 
 
 def click(label, **options):
@@ -357,7 +354,7 @@ def request_seen(*, event, **conditions):
 
 def check_failover():
     title = TITLES[FAILED]
-    touch(open_search(title, first=True))
+    touch(open_search(title, first=True), left_side=True)
     check_playing(title, "music-backup-playback")
     if not request_seen(event="details", clip=FAILED, status=503, origin=f"http://127.0.0.1:{PRIMARY}"):
         raise RuntimeError("The configured primary did not fail as designed")
@@ -376,7 +373,8 @@ def posted_download(title):
 
 def start_download(clip):
     title = TITLES[clip]
-    touch(open_search(title), hold=True)
+    open_search(title)
+    click("Music actions")
     click("Download audio")
     action = find("Download", actionable=True)
     choice = next((node for node in read_window() if matches(node, "Remove SponsorBlock segments", True, False)
@@ -398,7 +396,7 @@ def check_downloads():
     capture("notification-denied")
     music_section("Library")
     music_category("Downloads")
-    touch(find(denied, actionable=True))
+    touch(find(denied, actionable=True), left_side=True)
     check_playing(denied, "music-download-without-notifications")
     key("KEYCODE_MEDIA_PAUSE")
     music_section("Search")
@@ -429,7 +427,7 @@ def check_podcast():
     click("Back")
     click("Downloaded episodes")
     before = sum(1 for line in RECEIPTS.read_text().splitlines() if '"endpoint": "episode"' in line)
-    touch(find(EPISODE))
+    touch(find(EPISODE), left_side=True)
     check_playing(EPISODE, "podcast-offline-playback")
     after = sum(1 for line in RECEIPTS.read_text().splitlines() if '"endpoint": "episode"' in line)
     if before != after:

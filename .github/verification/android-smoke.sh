@@ -10,6 +10,7 @@ activity=$(sed -n "s/^launchable-activity: name='\([^']*\)'.*/\1/p" smoke-eviden
 capture_failure() {
   adb shell dumpsys window > smoke-evidence/window.txt || true
   adb shell dumpsys activity activities > smoke-evidence/activities.txt || true
+  adb shell dumpsys media_session > smoke-evidence/media-session-last.txt || true
   adb logcat -d -b crash > smoke-evidence/crash.log || true
   adb logcat -d -s Flutter flutter ActivityTaskManager AndroidRuntime > smoke-evidence/startup.log || true
   adb exec-out screencap -p > smoke-evidence/timeout.png || true
