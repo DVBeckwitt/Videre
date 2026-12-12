@@ -11,12 +11,14 @@ import '../../../utils/motion.dart';
 import '../../../utils/views/components/external_link.dart';
 import '../../../videos/services/watch_history.dart' show hasHistoryAccount;
 import '../../models/db/server.dart';
+import '../../models/errors/instance_connection_probe_failure.dart';
+import 'instance_connection_probe_message.dart';
 import 'nerdvpn_api_key_setup.dart';
 
 class NerdVpnAccessSettings extends StatefulWidget {
   final Server account;
   final bool authenticating;
-  final Future<void> Function() onCheck;
+  final Future<bool> Function() onCheck;
   final Future<void> Function(String key) onSaveKey;
   final Future<void> Function()? onSignIn;
 
@@ -37,7 +39,11 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
   late Future<NerdVpnAccessStatus> _status;
   bool _busy = false;
   bool _failed = false;
+  bool _keyVerified = false;
+  bool _savedCheckFailed = false;
+  int _operation = 0;
   NerdVpnAccessRequired? _checkLimit;
+  ({InstanceConnectionProbeFailure failure, bool checking})? _probeFailure;
 
   @override
   void initState() {
@@ -48,36 +54,67 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
   @override
   void didUpdateWidget(NerdVpnAccessSettings oldWidget) {
     super.didUpdateWidget(oldWidget);
-    if (oldWidget.account != widget.account) _checkLimit = null;
-    if (oldWidget.account != widget.account ||
-        (oldWidget.authenticating && !widget.authenticating)) {
+    final previous = oldWidget.account;
+    final account = widget.account;
+    final changedAccount = previous.profileId != account.profileId ||
+        previous.accountId != account.accountId ||
+        previous.url != account.url;
+    final finishedOtherAction =
+        oldWidget.authenticating && !widget.authenticating && !_busy;
+    if (changedAccount || finishedOtherAction) {
+      _failed = false;
+      _keyVerified = false;
+      _savedCheckFailed = false;
+      _checkLimit = null;
+      _probeFailure = null;
+    }
+    if (changedAccount) {
+      _operation++;
+      _busy = false;
+    }
+    if (oldWidget.account != widget.account || finishedOtherAction) {
       _status = NerdVpnAccess.instance.status(widget.account);
     }
   }
 
-  Future<void> _run(Future<void> Function() action) async {
+  Future<void> _run(Future<bool> Function() action,
+      {bool checking = false}) async {
     if (_busy || widget.authenticating) return;
+    final operation = ++_operation;
+    bool current() => mounted && operation == _operation;
     setState(() {
       _busy = true;
       _failed = false;
+      _keyVerified = false;
       _checkLimit = null;
+      if (!_savedCheckFailed) _probeFailure = null;
     });
     try {
-      await action();
+      final verified = await action();
+      if (current()) {
+        _keyVerified = verified;
+        _savedCheckFailed = false;
+        _probeFailure = null;
+      }
+    } on InstanceConnectionProbeCancelled {
+      // A newer account, credential or connection owns this result.
+    } on InstanceConnectionProbeFailure catch (error) {
+      if (current()) {
+        _probeFailure = (failure: error, checking: checking);
+        if (checking) _savedCheckFailed = true;
+      }
     } on NerdVpnAccessRequired catch (error) {
-      if (mounted) {
-        setState(() {
-          if (error.state == 'rateLimited') {
-            _checkLimit = error;
-          } else {
-            _failed = true;
-          }
-        });
+      if (current()) {
+        if (error.state == 'rateLimited' || error.retryAt != null) {
+          _checkLimit = error;
+        } else if (error.state != 'superseded') {
+          _failed = true;
+        }
       }
     } catch (_) {
-      if (mounted) setState(() => _failed = true);
+      if (current()) _failed = true;
     } finally {
-      if (mounted) {
+      if (current()) {
         setState(() {
           _busy = false;
           _status = NerdVpnAccess.instance.status(widget.account);
@@ -142,7 +179,10 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
               ],
             ));
     if (key != null && mounted && widget.account == account) {
-      await _run(() => saveKey(key));
+      await _run(() async {
+        await saveKey(key);
+        return true;
+      });
     }
   }
 
@@ -203,12 +243,21 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
                 const SizedBox(height: 8),
                 if (snapshot.hasError || _failed)
                   Text(locals.accountActionFailed),
-                if (_checkLimit != null && status?.state != 'rateLimited')
+                if (_probeFailure case final result?)
+                  Text([
+                    if (!result.checking) locals.nerdVpnNewKeyCheckFailed,
+                    instanceConnectionProbeMessage(locals, result.failure),
+                  ].join('\n')),
+                if (_checkLimit?.state == 'rateLimited' &&
+                    status?.state != 'rateLimited')
                   Text(locals.instanceRateLimitedHelp),
-                if (_checkLimit?.retryAt case final deadline?)
+                if (_checkLimit?.retryAt case final deadline?
+                    when deadline != status?.retryAt)
                   Text(locals.nerdVpnAccessRetryAt(_date(deadline))),
-                if (!snapshot.hasError && status != null)
+                if (!snapshot.hasError && status != null && !_savedCheckFailed)
                   Text(_description(status, locals)),
+                if (_keyVerified && status?.ready == true)
+                  Text(locals.nerdVpnKeyVerified),
                 if (status?.retryAt != null)
                   Text(locals.nerdVpnAccessRetryAt(_date(status!.retryAt!))),
                 if (widget.onSignIn case final signIn?) ...[
@@ -232,7 +281,9 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
                   spacing: 8,
                   children: [
                     TextButton(
-                      onPressed: busy ? null : () => _run(widget.onCheck),
+                      onPressed: busy
+                          ? null
+                          : () => _run(widget.onCheck, checking: true),
                       child: Text(status?.state == 'waiting'
                           ? locals.nerdVpnCheckEligibility
                           : locals.nerdVpnCheckAccess),

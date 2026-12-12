@@ -9,6 +9,7 @@ import '../../../player/models/music_selection_feedback.dart';
 import '../../../player/models/playback_recovery.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/backend_recovery_notice.dart';
+import '../../../player/views/components/player_instance_picker.dart';
 import '../../../settings/views/components/profile_picker.dart';
 import '../../../videos/models/video.dart';
 import 'music_alternate_upload_button.dart';
@@ -26,15 +27,44 @@ String musicSelectionStatusLabel(
       : locals.musicSelectionLoading(selection.occurrence.title);
 }
 
+Future<void> Function()? _chooseMusicSelectionInstance(
+    BuildContext context, PlayerCubit player, MusicSelectionStatus selection) {
+  final video = player.musicSelectionInstanceEntry(selection);
+  if (video == null) return null;
+  bool current() =>
+      identical(video, player.musicSelectionInstanceEntry(selection));
+
+  if (identical(video, player.state.currentlyPlaying)) {
+    return activePlaybackInstanceAction(context, player, isCurrent: current);
+  }
+  final generation = player.playbackInstanceChoiceGeneration;
+  return playbackInstanceAction(context, video,
+      audio: true,
+      isCurrent: current,
+      onSelect: (choice) => player.selectMusicSelectionInstance(
+          selection, choice,
+          expectedGeneration: generation));
+}
+
 void showMusicSelectionRecovery(
     BuildContext context, PlayerCubit player, MusicSelectionStatus expected) {
   final locals = AppLocalizations.of(context)!;
+  final chooseInstance =
+      _chooseMusicSelectionInstance(context, player, expected);
   showDialog<void>(
     context: context,
     builder: (context) => AlertDialog(
       title: Text(expected.occurrence.title),
       content: Text(musicSelectionStatusLabel(locals, expected)),
       actions: [
+        if (chooseInstance != null)
+          TextButton(
+            onPressed: () {
+              Navigator.of(context).pop();
+              unawaited(chooseInstance());
+            },
+            child: Text(locals.chooseInstance),
+          ),
         if (expected.failure case final failure?) ...[
           RecordingFailureDetailsButton(failure: failure),
           RecordingMediaHostButton(failure: failure),
@@ -87,6 +117,8 @@ class MusicSelectionNotice extends StatelessWidget {
         final label = musicSelectionStatusLabel(locals, selection);
         final failure = selection.failure;
         final backup = selection.backup;
+        final chooseInstance =
+            _chooseMusicSelectionInstance(context, player, selection);
         if (selection.failed && failure != null) {
           return Material(
             color: Theme.of(context).colorScheme.surfaceContainerHigh,
@@ -105,6 +137,11 @@ class MusicSelectionNotice extends StatelessWidget {
                         onPressed: () => player.retryMusicSelection(selection),
                         child: Text(locals.retry),
                       ),
+                      if (chooseInstance != null)
+                        TextButton(
+                          onPressed: chooseInstance,
+                          child: Text(locals.chooseInstance),
+                        ),
                       if (backup != null)
                         TextButton(
                           onPressed: () =>

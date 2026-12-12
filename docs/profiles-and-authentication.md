@@ -267,6 +267,13 @@ the library later, choose **Sign in to NerdVPN** in the saved account’s
 settings. Canceling that sign-in keeps the saved instance and key. Other
 protected-browser sessions keep page scripts disabled.
 
+For a saved key, **Check again** requests instance statistics and sample video
+metadata through the account’s configured connection. A failure identifies
+the request that failed and shows the HTTP status when available. Videre
+checks a replacement key before saving it. If the check fails, the previous
+key stays in place. These checks cover the video API. Starting playback also
+requires the instance to serve the media.
+
 The supported onion host is
 `nerdvpneaggggfdiurknszkbmhvjndks5z5k3g5yp4nhphflh3n3boad.onion`,
 on HTTP port 80 or HTTPS port 443. Enable Orbot or another Tor-capable SOCKS5

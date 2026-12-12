@@ -25,6 +25,7 @@ import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
 import 'package:clipious/settings/models/errors/cannot_add_server_error.dart';
+import 'package:clipious/settings/models/errors/instance_connection_probe_failure.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/errors/missing_software_key.dart';
 import 'package:clipious/utils/request_cookies.dart';
@@ -65,6 +66,7 @@ import 'network/native_proxy_http_client.dart';
 import 'network/network_proxy.dart';
 import 'network/origin_scoped_http_client.dart';
 import 'network/gateway_context.dart';
+import 'network/gateway_http_client.dart';
 import 'network/gateway_session_bridge.dart';
 import 'network/nerdvpn_access.dart';
 import 'network/youtube_privacy.dart';
@@ -2416,7 +2418,7 @@ class Service {
               (error.retryAfter ?? Duration.zero) > Duration.zero ||
               const {401, 403, 429}.contains(error.statusCode)));
 
-  Future<void> _cancelCaptionRead(Future<void> Function() cancel) async {
+  Future<void> _cancelResponseRead(Future<void> Function() cancel) async {
     try {
       await cancel();
     } catch (_) {
@@ -2446,7 +2448,7 @@ class Service {
       if (expired || refused || sharedPlaybackCurrent?.call() == false) {
         // A refusal or a response whose headers arrived after the deadline
         // never needs its body. Do not wait for stream cleanup to finish.
-        unawaited(_cancelCaptionRead(() => response.stream
+        unawaited(_cancelResponseRead(() => response.stream
             .listen(null, onError: (Object _, StackTrace __) {})
             .cancel()));
         _checkCaptionScope(sharedPlaybackCurrent);
@@ -2473,14 +2475,14 @@ class Service {
             request: response.request, headers: response.headers);
       } finally {
         activeBody = null;
-        unawaited(_cancelCaptionRead(body.cancel));
+        unawaited(_cancelResponseRead(body.cancel));
       }
     }
 
     return read().timeout(timeout, onTimeout: () {
       expired = true;
       final body = activeBody;
-      if (body != null) unawaited(_cancelCaptionRead(body.cancel));
+      if (body != null) unawaited(_cancelResponseRead(body.cancel));
       throw TimeoutException('Caption request expired', timeout);
     });
   }
@@ -3431,6 +3433,175 @@ class Service {
     }
   }
 
+  /// Checks the instance's stats and the requested video's metadata on the
+  /// same account. A probe performs fresh reads without playback side effects.
+  Future<void> probeInstanceConnection(Server server,
+      {required String videoId,
+      required bool Function() isCurrent,
+      String? proposedNerdVpnKey,
+      int? expectedNerdVpnRevision}) async {
+    final database = db;
+    final revision = _sessionRevision;
+    final network = NetworkProxy.instance;
+    final proxyRevision = network.revision;
+    final keyOnly =
+        proposedNerdVpnKey != null || expectedNerdVpnRevision != null;
+    var keyRevision = expectedNerdVpnRevision;
+    void check() {
+      if (!isCurrent() ||
+          !identical(db, database) ||
+          database.profileId != server.profileId ||
+          revision != _sessionRevision ||
+          network.isChanging ||
+          proxyRevision != network.revision) {
+        throw const InstanceConnectionProbeCancelled();
+      }
+    }
+
+    Future<Response> read(
+        Server requestServer, Uri uri, Map<String, String>? headers) async {
+      final request = Request('GET', uri)..followRedirects = false;
+      request.headers.addAll(headers ?? const {});
+      request.headers.putIfAbsent('Accept', () => 'application/json');
+      request.headers['Cache-Control'] = 'no-cache';
+      var expired = false;
+      StreamIterator<List<int>>? activeBody;
+      void checkRequest() {
+        check();
+        if (expired) throw TimeoutException('Request expired.');
+      }
+
+      Future<Response> send() async {
+        const maxBodyBytes = 4 * 1024 * 1024;
+        final response = await httpClient.send(request);
+        try {
+          checkRequest();
+        } catch (_) {
+          unawaited(_cancelResponseRead(() => response.stream
+              .listen(null, onError: (Object _, StackTrace __) {})
+              .cancel()));
+          rethrow;
+        }
+        final body = activeBody = StreamIterator(response.stream);
+        final bytes = BytesBuilder(copy: false);
+        try {
+          while (await body.moveNext()) {
+            checkRequest();
+            if (body.current.length > maxBodyBytes - bytes.length) {
+              throw InvidiousServiceError('The response was too large.',
+                  statusCode: response.statusCode,
+                  retryAfter: _retryAfter(response),
+                  responseWasHtml: response.headers['content-type']
+                          ?.toLowerCase()
+                          .contains('html') ==
+                      true);
+            }
+            bytes.add(body.current);
+          }
+          checkRequest();
+          return Response.bytes(bytes.takeBytes(), response.statusCode,
+              request: request, headers: response.headers);
+        } finally {
+          activeBody = null;
+          unawaited(_cancelResponseRead(body.cancel));
+        }
+      }
+
+      checkRequest();
+      final response = await GatewayHttpClient.withConnectionProbe(
+          requestServer, uri, send,
+          checkCurrent: checkRequest,
+          keyOnly: keyOnly,
+          proposedNerdVpnKey: proposedNerdVpnKey,
+          checkNerdVpnRevision: (revision) {
+        if (keyRevision != null && keyRevision != revision) {
+          throw const InstanceConnectionProbeCancelled();
+        }
+        keyRevision = revision;
+      }).timeout(const Duration(seconds: 15), onTimeout: () {
+        expired = true;
+        final body = activeBody;
+        if (body != null) unawaited(_cancelResponseRead(body.cancel));
+        throw TimeoutException('Request expired.');
+      });
+      checkRequest();
+      return response;
+    }
+
+    var stage = InstanceConnectionProbeStage.stats;
+    Response? lastResponse;
+    try {
+      check();
+      if (proposedNerdVpnKey != null &&
+          !NerdVpnAccess.isValidKey(proposedNerdVpnKey)) {
+        throw ArgumentError('Invalid NerdVPN API key.');
+      }
+      if (isNerdVpnOnionUrl(server.url) && !network.config.enabled) {
+        throw const NerdVpnAccessRequired('proxyRequired');
+      }
+      var requestServer = server;
+      if (keyOnly) {
+        // Test the key independently of any existing WebView or Basic Auth
+        // login. Rebuild the selected backend cookie without its co-cookies.
+        requestServer = server.copyWith(customHeaders: {
+          if (proposedNerdVpnKey == null && expectedNerdVpnRevision == 0)
+            for (final entry in server.customHeaders.entries)
+              if (NerdVpnAccess.isKeyHeader(entry.key) &&
+                  NerdVpnAccess.isValidKey(entry.value))
+                entry.key: entry.value,
+        });
+        final selector = server.backendSelector;
+        final selected = selector?.selectedValue(server);
+        if (selector != null &&
+            (selector.cookieName == 'COMPANION_ID' ||
+                selector.preferenceField == 'current_companion') &&
+            selector.labelFor(selected) != null) {
+          requestServer = selector.withSelection(requestServer, selected);
+        }
+      }
+      final base = server.url.replaceFirst(RegExp(r'/+$'), '');
+      final statsUri = Uri.parse('$base$urlStats');
+      final stats = await read(
+          requestServer, statsUri, requestServer.headersForUrl('$statsUri'));
+      lastResponse = stats;
+      if (!_isInvidiousStatistics(_handleResponse(stats, logRoute: urlStats))) {
+        throw InvidiousServiceError('Invalid Invidious statistics.',
+            statusCode: stats.statusCode);
+      }
+
+      stage = InstanceConnectionProbeStage.videoMetadata;
+      lastResponse = null;
+      final request = await _buildRequest(urlGetVideo,
+          pathParams: {':id': Uri.encodeComponent(videoId)},
+          migrateNerdVpnKey: false,
+          serverOverride: requestServer);
+      final response = await read(requestServer, request.uri, request.headers);
+      lastResponse = response;
+      if (_decodeVideoMetadata(response).video.videoId != videoId) {
+        throw InvidiousServiceError('The instance returned a different video.',
+            statusCode: response.statusCode);
+      }
+    } on InstanceConnectionProbeCancelled {
+      rethrow;
+    } catch (error) {
+      check();
+      if (error is NerdVpnAccessRequired && error.state == 'superseded') {
+        throw const InstanceConnectionProbeCancelled();
+      }
+      throw InstanceConnectionProbeFailure(
+          stage,
+          error is FormatException && lastResponse != null
+              ? InvidiousServiceError('The instance returned invalid data.',
+                  statusCode: lastResponse.statusCode)
+              : error);
+    }
+  }
+
+  bool _isInvidiousStatistics(Object? value) =>
+      value is Map<String, dynamic> &&
+      value['software'] is Map &&
+      value['software']['name'] == 'invidious';
+
   Future<void> validateServer(
       String serverUrl, Map<String, String>? headers) async {
     try {
@@ -3448,7 +3619,7 @@ class Service {
             statusCode: response.statusCode);
       }
 
-      if (json['software'] is Map && json['software']['name'] == 'invidious') {
+      if (_isInvidiousStatistics(json)) {
         return;
       } else {
         throw MissingSoftwareKeyError(jsonEncode(json));
@@ -3561,11 +3732,94 @@ class Service {
     }
   }
 
-  Future<NerdVpnAccessStatus> checkNerdVpnAccess(Server server) async {
+  Future<({NerdVpnAccessStatus status, bool verified})> checkNerdVpnAccess(
+      Server server,
+      {required bool Function() isCurrent}) async {
+    final current = _nerdVpnProbeGuard(isCurrent);
+    _requireCurrentNerdVpnProbe(current);
     server = await _migrateNerdVpnKey(server);
-    final status = await NerdVpnAccess.instance.check(server);
-    if (status.ready) await syncAccountHistory(server, force: true);
-    return status;
+    final access = NerdVpnAccess.instance;
+    var status = await access.status(server);
+    _requireCurrentNerdVpnProbe(current);
+    if (!status.hasKey) {
+      status = await access.check(server);
+      _requireCurrentNerdVpnProbe(current);
+    }
+    var verified = false;
+    if (status.hasKey && status.retryAt?.isAfter(_now()) != true) {
+      await _verifyNerdVpnKey(server, status, current);
+      status = await access.markKeyChecked(server, status);
+      verified = status.ready;
+    }
+    _requireCurrentNerdVpnProbe(current);
+    if (status.ready && hasHistoryAccount(server)) {
+      await syncAccountHistory(server, force: true);
+      _requireCurrentNerdVpnProbe(current);
+    }
+    return (status: status, verified: verified);
+  }
+
+  Future<void> replaceNerdVpnKey(Server server, String key,
+      {required bool Function() isCurrent,
+      required Future<void> Function(Future<void> Function() commit)
+          withAccountChange}) async {
+    if (!NerdVpnAccess.isValidKey(key)) {
+      throw const FormatException('Enter the complete NerdVPN API key.');
+    }
+    final current = _nerdVpnProbeGuard(isCurrent);
+    _requireCurrentNerdVpnProbe(current);
+    final access = NerdVpnAccess.instance;
+    final initial = await access.status(server);
+    _requireCurrentNerdVpnProbe(current);
+    if (initial.retryAt?.isAfter(_now()) == true) {
+      throw NerdVpnAccessRequired(initial.state, retryAt: initial.retryAt);
+    }
+    await _verifyNerdVpnKey(server, initial, current, proposedKey: key.trim());
+    await withAccountChange(() async {
+      _requireCurrentNerdVpnProbe(current);
+      final status = await access.replaceKey(server, key, initial);
+      if (!status.ready) throw NerdVpnAccessRequired(status.state);
+      _requireCurrentNerdVpnProbe(current);
+    });
+  }
+
+  bool Function() _nerdVpnProbeGuard(bool Function() isCurrent) {
+    final database = db;
+    final sessionRevision = _sessionRevision;
+    final proxy = NetworkProxy.instance;
+    final proxyRevision = proxy.revision;
+    return () =>
+        identical(db, database) &&
+        _sessionRevision == sessionRevision &&
+        !proxy.isChanging &&
+        proxy.revision == proxyRevision &&
+        isCurrent();
+  }
+
+  void _requireCurrentNerdVpnProbe(bool Function() isCurrent) {
+    if (!isCurrent()) throw const InstanceConnectionProbeCancelled();
+  }
+
+  Future<void> _verifyNerdVpnKey(
+      Server server, NerdVpnAccessStatus initial, bool Function() isCurrent,
+      {String? proposedKey}) async {
+    try {
+      await probeInstanceConnection(server,
+          videoId: setupSampleVideoId,
+          proposedNerdVpnKey: proposedKey,
+          expectedNerdVpnRevision: initial.revision,
+          isCurrent: isCurrent);
+    } on InstanceConnectionProbeFailure {
+      _requireCurrentNerdVpnProbe(isCurrent);
+      final latest = await NerdVpnAccess.instance.status(server);
+      _requireCurrentNerdVpnProbe(isCurrent);
+      if (latest.revision != initial.revision ||
+          latest.authIntent != initial.authIntent) {
+        throw const InstanceConnectionProbeCancelled();
+      }
+      rethrow;
+    }
+    _requireCurrentNerdVpnProbe(isCurrent);
   }
 
   Future<Server> _migrateNerdVpnKey(Server original) async {

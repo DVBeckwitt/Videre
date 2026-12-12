@@ -92,7 +92,9 @@ internal class NerdVpnAccessManager(
     private fun read(context: GatewayContext) = store.read(context) ?: NerdVpnRecord()
     private fun status(record: NerdVpnRecord): Map<String, Any> = buildMap {
         put("state", record.state)
+        put("hasKey", record.key != null)
         put("revision", record.revision)
+        put("authIntent", record.intent)
         put("apiKeyIntent", record.credentialIntent)
         record.availableAt?.let { put("availableAt", nerdVpnTimestamp(it)) }
         record.retryAt?.let { put("retryAt", nerdVpnTimestamp(it)) }
@@ -128,11 +130,38 @@ internal class NerdVpnAccessManager(
         require(validNerdVpnKey(key)) { "Invalid API key." }
         val old = read(context)
         if (expectedRevision != null && expectedRevision != old.revision) return@synchronized status(old) + ("superseded" to true)
+        writeKey(context, old, key, intentIncrement = if (expectedRevision == null) 1 else 0)
+    }
+
+    fun replaceKey(context: GatewayContext, key: String, expectedRevision: Long,
+        expectedAuthIntent: Long): Map<String, Any> = synchronized(lock(context)) {
+        require(validNerdVpnKey(key)) { "Invalid API key." }
+        val old = read(context)
+        if (expectedRevision != old.revision || expectedAuthIntent != old.intent) {
+            return@synchronized status(old) + ("superseded" to true)
+        }
+        writeKey(context, old, key, intentIncrement = 1)
+    }
+
+    fun markKeyChecked(context: GatewayContext, expectedRevision: Long,
+        expectedAuthIntent: Long): Map<String, Any> = synchronized(lock(context)) {
+        val old = read(context)
+        if (old.key == null || expectedRevision != old.revision || expectedAuthIntent != old.intent) {
+            return@synchronized status(old) + ("superseded" to true)
+        }
+        if (old.state == "ready") return@synchronized status(old)
+        val ready = old.copy(state = "ready", availableAt = null, retryAt = null, revision = old.revision + 1)
+        store.write(context, ready)
+        status(ready)
+    }
+
+    private fun writeKey(context: GatewayContext, old: NerdVpnRecord, key: String,
+        intentIncrement: Int): Map<String, Any> {
         val record = old.copy(key = key, state = "ready", availableAt = null, retryAt = null,
-            revision = old.revision + 1, intent = old.intent + if (expectedRevision == null) 1 else 0,
-            credentialIntent = old.credentialIntent + if (expectedRevision == null) 1 else 0)
+            revision = old.revision + 1, intent = old.intent + intentIncrement,
+            credentialIntent = old.credentialIntent + intentIncrement)
         store.write(context, record)
-        status(record)
+        return status(record)
     }
 
     private fun validBackupToken(token: String): Boolean =
@@ -177,10 +206,17 @@ internal class NerdVpnAccessManager(
         status(record)
     }
 
-    fun resolve(context: GatewayContext, url: HttpUrl, manualKey: String? = null): NerdVpnResolvedAccess {
+    fun resolve(context: GatewayContext, url: HttpUrl, manualKey: String? = null,
+        readOnly: Boolean = false): NerdVpnResolvedAccess {
         if (!isNerdVpnOrigin(context.origin) || !context.allows(url) || isNerdVpnBootstrap(url)) return NerdVpnResolvedAccess()
         return synchronized(lock(context)) {
             var record = read(context)
+            if (readOnly) {
+                // Honor a saved key-service outage without fetching or updating the account.
+                val key = record.key.takeUnless { record.state == "unavailable" && (record.retryAt ?: 0) > now() }
+                return@synchronized NerdVpnResolvedAccess(key, record.revision,
+                    error = record.state.takeIf { key == null }, intent = record.credentialIntent)
+            }
             if (record.state == "missing" && record.revision == 0L && record.key == null &&
                 manualKey != null && validNerdVpnKey(manualKey)) {
                 record = record.copy(key = manualKey, state = "ready", revision = record.revision + 1)

@@ -155,6 +155,7 @@ internal class PolicyCallFactory : Call.Factory {
             .addInterceptor(SelectedOriginRequestGuard())
             .addInterceptor(ReadHeaderEofRecovery())
             .addInterceptor(NerdVpnRecoveryInterceptor())
+            .addInterceptor(NadekoMediaRefusal.interceptor)
             .addNetworkInterceptor(YoutubeRedirectGuard())
             .addNetworkInterceptor(PodcastRedirectGuard())
             .addNetworkInterceptor(SelectedOriginRedirectGuard())

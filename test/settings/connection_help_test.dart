@@ -221,7 +221,7 @@ void main() {
       requests.add(request.url);
       return request.url.path.endsWith('/stats')
           ? http.Response('{"software":{"name":"invidious"}}', 200)
-          : http.Response('{"error":"API disabled"}', 403);
+          : http.Response('{"error":"private response text"}', 403);
     }));
     await pumpHelp(tester);
     await tester.tap(find.text('Test connection'));
@@ -230,8 +230,54 @@ void main() {
       '/invidious/api/v1/stats',
       '/invidious/api/v1/videos/dQw4w9WgXcQ',
     ]);
+    expect(find.textContaining('The statistics check passed.'), findsOneWidget);
+    expect(find.textContaining('The video metadata check failed.'),
+        findsOneWidget);
+    expect(find.textContaining('HTTP status 403'), findsOneWidget);
     expect(find.textContaining('denied API access'), findsOneWidget);
+    expect(find.textContaining('private response text'), findsNothing);
     expect(find.textContaining('video API responded'), findsNothing);
+  });
+
+  testWidgets('statistics failure keeps its status and skips video metadata',
+      (tester) async {
+    final requests = <http.Request>[];
+    service = Service(httpClient: MockClient((request) async {
+      requests.add(request);
+      return http.Response('<html>private response text</html>', 503);
+    }));
+    await pumpHelp(tester);
+    await tester.tap(find.text('Test connection'));
+    await tester.pumpAndSettle();
+    expect(requests.single.url.path, '/invidious/api/v1/stats');
+    expect(requests.single.headers['Cache-Control'], 'no-cache');
+    expect(find.textContaining('The instance statistics check failed.'),
+        findsOneWidget);
+    expect(find.textContaining('HTTP status 503'), findsOneWidget);
+    expect(find.textContaining('browser page instead of Invidious statistics'),
+        findsOneWidget);
+    expect(find.textContaining('private response text'), findsNothing);
+    expect(find.textContaining('video metadata check failed'), findsNothing);
+  });
+
+  testWidgets('a timed out connection probe cancels its HTTP response body',
+      (tester) async {
+    var cancelled = false;
+    final body = StreamController<List<int>>(onCancel: () => cancelled = true);
+    addTearDown(body.close);
+    service = Service(httpClient: MockClient.streaming((request, _) async {
+      return http.StreamedResponse(body.stream, 200, request: request);
+    }));
+    await pumpHelp(tester);
+    await tester.tap(find.text('Test connection'));
+    await tester.pump();
+    expect(cancelled, isFalse);
+    await tester.pump(const Duration(seconds: 16));
+    await tester.pumpAndSettle();
+    expect(cancelled, isTrue);
+    expect(find.textContaining('The instance statistics check failed.'),
+        findsOneWidget);
+    expect(find.textContaining('took too long to respond'), findsOneWidget);
   });
 
   testWidgets('Watch connection help tests the failed playback instance',

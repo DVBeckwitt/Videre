@@ -10,9 +10,11 @@ import 'package:flutter/material.dart';
 import 'package:gap/gap.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/main.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/cannot_add_server_error.dart';
+import 'package:clipious/settings/models/errors/instance_connection_probe_failure.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/errors/missing_software_key.dart';
 import 'package:clipious/settings/models/errors/server_already_exists.dart';
@@ -20,6 +22,7 @@ import 'package:clipious/settings/models/errors/wrong_thumbnail_url.dart';
 import 'package:clipious/settings/states/add_server.dart';
 import 'package:clipious/settings/states/server_list_settings.dart';
 import 'package:clipious/settings/views/components/community_filter_choice.dart';
+import 'package:clipious/settings/views/components/instance_connection_probe_message.dart';
 import 'package:clipious/settings/views/components/media_companion_dialog.dart';
 import 'package:clipious/settings/views/components/public_instances.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
@@ -175,26 +178,32 @@ class AddServerScreen extends StatelessWidget {
                                       result = locals.instancesUnavailable;
                                       return;
                                     }
-                                    await service
-                                        .validateServer(account.url,
-                                            account.headersForUrl(account.url))
-                                        .timeout(const Duration(seconds: 15));
-                                    if (!context.mounted) return;
-                                    final saved = liveAccount();
-                                    if (saved == null) {
-                                      result = locals.instancesUnavailable;
-                                      return;
-                                    }
-                                    await service
-                                        .getVideo(
-                                            videoId == null || videoId.isEmpty
-                                                ? setupSampleVideoId
-                                                : videoId,
-                                            serverOverride: saved)
-                                        .timeout(const Duration(seconds: 15));
+                                    final route = ModalRoute.of(context);
+                                    final connection = BackendPlayback(account);
+                                    await service.probeInstanceConnection(
+                                      account,
+                                      videoId:
+                                          videoId == null || videoId.isEmpty
+                                              ? setupSampleVideoId
+                                              : videoId,
+                                      isCurrent: () {
+                                        if (!context.mounted ||
+                                            route?.isCurrent == false) {
+                                          return false;
+                                        }
+                                        final saved = liveAccount();
+                                        return saved != null &&
+                                            saved.gatewayEnabled ==
+                                                account.gatewayEnabled &&
+                                            connection.matchesConnection(saved);
+                                      },
+                                    );
                                     result = locals.instanceReachable;
-                                  } catch (error) {
-                                    result = connectionAdvice(error, locals);
+                                  } on InstanceConnectionProbeCancelled {
+                                    result = locals.instancesUnavailable;
+                                  } on InstanceConnectionProbeFailure catch (error) {
+                                    result = instanceConnectionProbeMessage(
+                                        locals, error);
                                   } finally {
                                     if (context.mounted) {
                                       update(() => testing = false);

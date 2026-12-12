@@ -42,6 +42,7 @@ class VideoPlayerValue {
     this.instanceRetryable = false,
     this.instanceRetryDisallowed = false,
     this.mediaOriginBlocked = false,
+    this.nadekoMediaRefused = false,
     this.nerdVpnRateLimited = false,
     this.isPip = false,
     this.isLiveStream = false,
@@ -107,6 +108,9 @@ class VideoPlayerValue {
   /// Whether a media redirect or child request left the selected origin.
   final bool mediaOriginBlocked;
 
+  /// The native media response identified Nadeko's disabled endpoint.
+  final bool nadekoMediaRefused;
+
   /// A NerdVPN media request received an explicit rate-limit response.
   final bool nerdVpnRateLimited;
 
@@ -158,6 +162,7 @@ class VideoPlayerValue {
     bool? instanceRetryable,
     bool? instanceRetryDisallowed,
     bool? mediaOriginBlocked,
+    bool? nadekoMediaRefused,
     bool? nerdVpnRateLimited,
     double? speed,
     double? pitch,
@@ -182,6 +187,7 @@ class VideoPlayerValue {
       instanceRetryDisallowed:
           instanceRetryDisallowed ?? this.instanceRetryDisallowed,
       mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
+      nadekoMediaRefused: nadekoMediaRefused ?? this.nadekoMediaRefused,
       nerdVpnRateLimited: nerdVpnRateLimited ?? this.nerdVpnRateLimited,
       isPip: isPip ?? this.isPip,
       isLiveStream: isLiveStream ?? this.isLiveStream,
@@ -363,6 +369,8 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
               details is Map && details['instanceRetryDisallowed'] == true,
           mediaOriginBlocked:
               details is Map && details['mediaOriginBlocked'] == true,
+          nadekoMediaRefused:
+              details is Map && details['nadekoMediaRefused'] == true,
           nerdVpnRateLimited:
               details is Map && details['nerdVpnRateLimited'] == true,
         );
@@ -373,6 +381,7 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
           instanceRetryable: false,
           instanceRetryDisallowed: false,
           mediaOriginBlocked: false,
+          nadekoMediaRefused: false,
           nerdVpnRateLimited: false,
         );
       }

@@ -379,6 +379,7 @@ class AudioPlayer {
               index: event.currentIndex,
               backendRetryable: event.backendRetryable,
               mediaOriginBlocked: event.mediaOriginBlocked,
+              nadekoMediaRefused: event.nadekoMediaRefused,
               uploadUnavailable: event.uploadUnavailable,
               renditionUnplayable: event.renditionUnplayable,
               hasInstanceCooldown: event.hasInstanceCooldown,
@@ -391,6 +392,7 @@ class AudioPlayer {
               error.index,
               backendRetryable: error.backendRetryable,
               mediaOriginBlocked: error.mediaOriginBlocked,
+              nadekoMediaRefused: error.nadekoMediaRefused,
               uploadUnavailable: error.uploadUnavailable,
               renditionUnplayable: error.renditionUnplayable,
               hasInstanceCooldown: error.hasInstanceCooldown,
@@ -1867,6 +1869,7 @@ class AudioPlayer {
           errorMessage: message.errorMessage,
           backendRetryable: matchingError?.backendRetryable ?? false,
           mediaOriginBlocked: matchingError?.mediaOriginBlocked ?? false,
+          nadekoMediaRefused: matchingError?.nadekoMediaRefused ?? false,
           uploadUnavailable: matchingError?.uploadUnavailable ?? false,
           renditionUnplayable: matchingError?.renditionUnplayable ?? false,
           hasInstanceCooldown: matchingError?.hasInstanceCooldown ?? false,
@@ -2117,6 +2120,7 @@ class AudioPlayer {
               : null,
           backendRetryable: details?['backendRetryable'] == true,
           mediaOriginBlocked: details?['mediaOriginBlocked'] == true,
+          nadekoMediaRefused: details?['nadekoMediaRefused'] == true,
           uploadUnavailable: details?['uploadUnavailable'] == true,
           renditionUnplayable: details?['renditionUnplayable'] == true,
           hasInstanceCooldown: details?['hasInstanceCooldown'] == true);
@@ -2147,6 +2151,9 @@ class PlayerException implements Exception {
   /// True when the instance's media request crossed its allowed origin.
   final bool mediaOriginBlocked;
 
+  /// The native media response identified Nadeko's disabled endpoint.
+  final bool nadekoMediaRefused;
+
   /// Server cooldown reported when an Android audio source fails to load.
   final Duration? retryAfter;
 
@@ -2163,6 +2170,7 @@ class PlayerException implements Exception {
   PlayerException(this.code, this.message, this.index,
       {this.backendRetryable = false,
       this.mediaOriginBlocked = false,
+      this.nadekoMediaRefused = false,
       this.uploadUnavailable = false,
       this.renditionUnplayable = false,
       this.hasInstanceCooldown = false,
@@ -2343,6 +2351,7 @@ class PlaybackEvent {
   /// Whether the native transport blocked a different media origin.
   final bool mediaOriginBlocked;
 
+  final bool nadekoMediaRefused;
   final bool uploadUnavailable;
   final bool renditionUnplayable;
   final bool hasInstanceCooldown;
@@ -2360,6 +2369,7 @@ class PlaybackEvent {
     this.errorMessage,
     this.backendRetryable = false,
     this.mediaOriginBlocked = false,
+    this.nadekoMediaRefused = false,
     this.uploadUnavailable = false,
     this.renditionUnplayable = false,
     this.hasInstanceCooldown = false,
@@ -2379,6 +2389,7 @@ class PlaybackEvent {
     String? errorMessage,
     bool? backendRetryable,
     bool? mediaOriginBlocked,
+    bool? nadekoMediaRefused,
     bool? uploadUnavailable,
     bool? renditionUnplayable,
     bool? hasInstanceCooldown,
@@ -2397,6 +2408,7 @@ class PlaybackEvent {
         errorMessage: errorMessage ?? this.errorMessage,
         backendRetryable: backendRetryable ?? this.backendRetryable,
         mediaOriginBlocked: mediaOriginBlocked ?? this.mediaOriginBlocked,
+        nadekoMediaRefused: nadekoMediaRefused ?? this.nadekoMediaRefused,
         uploadUnavailable: uploadUnavailable ?? this.uploadUnavailable,
         renditionUnplayable: renditionUnplayable ?? this.renditionUnplayable,
         hasInstanceCooldown: hasInstanceCooldown ?? this.hasInstanceCooldown,
@@ -2416,6 +2428,7 @@ class PlaybackEvent {
         errorMessage,
         backendRetryable,
         mediaOriginBlocked,
+        nadekoMediaRefused,
         uploadUnavailable,
         renditionUnplayable,
         hasInstanceCooldown,
@@ -2437,6 +2450,7 @@ class PlaybackEvent {
       errorMessage == other.errorMessage &&
       backendRetryable == other.backendRetryable &&
       mediaOriginBlocked == other.mediaOriginBlocked &&
+      nadekoMediaRefused == other.nadekoMediaRefused &&
       uploadUnavailable == other.uploadUnavailable &&
       renditionUnplayable == other.renditionUnplayable &&
       hasInstanceCooldown == other.hasInstanceCooldown;

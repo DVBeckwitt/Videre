@@ -10,6 +10,7 @@ import '../../network/media_companion.dart';
 import '../../utils/interfaces/db.dart';
 import '../models/db/server.dart';
 import '../models/backend_selector.dart';
+import '../models/errors/instance_connection_probe_failure.dart';
 import '../services/backend_discovery.dart';
 
 part 'server_settings.freezed.dart';
@@ -18,6 +19,7 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
   final AppCubit app;
   final IDbClient _profileDb;
   Future<void> _serverUpdates = Future.value();
+  int _nerdVpnAccessGeneration = 0;
 
   ServerSettingsCubit(super.initialState, this.app)
       : _profileDb = db.forProfile(initialState.server.profileId) {
@@ -177,7 +179,7 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
 
   Future<void> addHeader(String key, String value) async {
     if (NerdVpnAccess.supports(state.server) &&
-        key.toLowerCase() == 'x-invidious-token') {
+        NerdVpnAccess.isKeyHeader(key)) {
       await setApiKey(value);
       return;
     }
@@ -190,26 +192,73 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
             })));
   }
 
+  bool Function() _nerdVpnAccessGuard(Server server) {
+    final generation = ++_nerdVpnAccessGeneration;
+    Server connection(Server account) => account.copyWith(
+        name: '',
+        inUse: false,
+        mediaCompanionOrigins: const [],
+        customHeaders: Map<String, String>.from(account.customHeaders)
+          ..removeWhere((name, _) => NerdVpnAccess.isKeyHeader(name)));
+    final expected = connection(server);
+    return () {
+      if (generation != _nerdVpnAccessGeneration || !_matchesAccount(server)) {
+        return false;
+      }
+      return connection(_savedServer()) == expected;
+    };
+  }
+
   Future<void> setApiKey(String value) => _authenticate(() async {
         final server = _savedServer();
-        await PlayerCubit.stopForAccountChange(server);
-        await NerdVpnAccess.instance.setKey(server, value.trim());
-        await _updateServer((saved) => saved.copyWith(
-            customHeaders: Map<String, String>.from(saved.customHeaders)
-              ..removeWhere(
-                  (name, _) => name.toLowerCase() == 'x-invidious-token')));
-        service.clearSessionCaches();
-      }, changeAccount: true);
-
-  Future<void> checkApiAccess() => _authenticate(() async {
-        final access = await service.checkNerdVpnAccess(_savedServer());
-        if (access.state == 'rateLimited') {
-          throw NerdVpnAccessRequired(access.state, retryAt: access.retryAt);
-        }
-        final saved = _savedServer();
-        if (!isClosed) emit(state.copyWith(server: saved));
-        if (!app.isClosed && _isActive(saved)) app.setServer(saved);
+        final current = _nerdVpnAccessGuard(server);
+        await service.replaceNerdVpnKey(server, value,
+            isCurrent: current,
+            withAccountChange: (commit) =>
+                SubscriptionRecommendationSource.duringAccountChange(_profileDb,
+                    () async {
+                  if (!current()) {
+                    throw const InstanceConnectionProbeCancelled();
+                  }
+                  await PlayerCubit.stopForAccountChange(server);
+                  await commit();
+                  if (server.customHeaders.keys
+                      .any(NerdVpnAccess.isKeyHeader)) {
+                    await _updateServer((saved) {
+                      if (!current()) {
+                        throw const InstanceConnectionProbeCancelled();
+                      }
+                      return saved.copyWith(
+                          customHeaders:
+                              Map<String, String>.from(saved.customHeaders)
+                                ..removeWhere((name, value) =>
+                                    NerdVpnAccess.isKeyHeader(name) &&
+                                    server.customHeaders[name] == value));
+                    });
+                  }
+                  if (current()) service.clearSessionCaches();
+                }));
       });
+
+  Future<bool> checkApiAccess() async {
+    var verified = false;
+    await _authenticate(() async {
+      final server = _savedServer();
+      final current = _nerdVpnAccessGuard(server);
+      final result =
+          await service.checkNerdVpnAccess(server, isCurrent: current);
+      if (!current()) return;
+      final access = result.status;
+      if (access.state == 'rateLimited') {
+        throw NerdVpnAccessRequired(access.state, retryAt: access.retryAt);
+      }
+      final saved = _savedServer();
+      emit(state.copyWith(server: saved));
+      if (!app.isClosed && _isActive(saved)) app.setServer(saved);
+      verified = result.verified;
+    });
+    return verified;
+  }
 
   Future<void> removeHeader(String key) async {
     await PlayerCubit.stopForAccountChange(_savedServer());
@@ -224,6 +273,7 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
     // Logout must also invalidate an in-progress sign-in. Do not use the
     // authentication guard, which would ignore logout while that flow is busy.
     if (isClosed) return;
+    _nerdVpnAccessGeneration++;
     emit(state.copyWith(authenticating: true));
     try {
       await PlayerCubit.stopForAccountChange(_savedServer());
@@ -305,6 +355,7 @@ class ServerSettingsCubit extends Cubit<ServerSettingsState> {
 
   Future<void> deleteServer() async {
     if ((await _profileDb.getServers()).length < 2) return;
+    _nerdVpnAccessGeneration++;
     await _deleteGatewaySession(_savedServer());
     await _profileDb.deleteServer(state.server);
 

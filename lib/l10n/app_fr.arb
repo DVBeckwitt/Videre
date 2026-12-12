@@ -20,6 +20,15 @@
   "nerdVpnSignInCooldown": "La connexion à NerdVPN est en attente.",
   "nerdVpnSignInRetryLater": "Réessayez de vous connecter plus tard.",
   "nerdVpnSignInRetryAt": "Réessayez de vous connecter après le {date}.",
+  "nerdVpnKeyVerified": "NerdVPN a accepté la clé API de ce compte.",
+  "nerdVpnNewKeyCheckFailed": "La vérification de la nouvelle clé API a échoué.",
+  "instanceProbeStatsFailed": "La vérification des statistiques de l’instance a échoué.",
+  "instanceProbeMetadataFailed": "Les statistiques ont été vérifiées. La vérification des métadonnées de la vidéo a échoué.",
+  "instanceProbeStatsHtml": "L’instance a renvoyé une page Web à la place des statistiques Invidious.",
+  "instanceProbeInvalidStats": "L’instance n’a pas renvoyé de statistiques Invidious valides.",
+  "instanceProbeNerdVpnKeyRejected": "NerdVPN a rejeté la clé API. Vérifiez l’accès à l’API dans les préférences NerdVPN.",
+  "instanceProbeRedirect": "L’instance a redirigé la requête API. Vérifiez son adresse ou ouvrez-la dans votre navigateur.",
+  "instanceProbeServerError": "L’instance a signalé une erreur de serveur. Réessayez plus tard ou choisissez une autre instance.",
   "subscriptions": "Abonnements",
   "@subscriptions": {
     "description": "User subscriptions"

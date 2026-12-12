@@ -34,6 +34,27 @@ class GatewayHttpClient implements HttpClient {
   static final _manifestProbeKey = Object();
   static final _discoveryKey = Object();
   static final _downloadKey = Object();
+  static final _connectionProbeKey = Object();
+
+  /// Read a single API endpoint with the given account and routing policy.
+  /// A diagnostic response must not change the session or recover a key.
+  static Future<T> withConnectionProbe<T>(
+      Server server, Uri uri, Future<T> Function() send,
+      {required void Function() checkCurrent,
+      required bool keyOnly,
+      String? proposedNerdVpnKey,
+      void Function(int? revision)? checkNerdVpnRevision}) {
+    final context = GatewayRequestContext.forAccount(
+        server.profileId, server.accountId, server.url);
+    if ((keyOnly || proposedNerdVpnKey != null) &&
+        (!NerdVpnAccess.supports(server) || context?.allows(uri) != true)) {
+      throw ArgumentError('Expected an API request on the NerdVPN account.');
+    }
+    return runZoned(send, zoneValues: {
+      _connectionProbeKey: _ConnectionProbeScope(context?.key, uri,
+          checkCurrent, keyOnly, proposedNerdVpnKey, checkNerdVpnRevision),
+    });
+  }
 
   /// Binds a download to this exact initial GET. Companion consent is looked
   /// up again for each connection and while delivering its response body.
@@ -108,6 +129,7 @@ class GatewayHttpClient implements HttpClient {
 
   final HttpClient _delegate;
   final GatewaySessionResolver _resolve;
+  final GatewaySessionResolver _resolveReadOnly;
   final GatewaySessionIngest _ingest;
   final NerdVpnRecovery _recover;
   final bool _updateSessionFromResponse;
@@ -118,6 +140,9 @@ class GatewayHttpClient implements HttpClient {
       NerdVpnRecovery? recover,
       bool updateSessionFromResponse = true})
       : _resolve = resolve ?? GatewaySessionBridge.instance.resolve,
+        _resolveReadOnly = resolve ??
+            ((context, url) => GatewaySessionBridge.instance
+                .resolve(context, url, readOnly: true)),
         _ingest = ingest ?? GatewaySessionBridge.instance.ingest,
         _recover = recover ?? NerdVpnAccess.instance.recover,
         _updateSessionFromResponse = updateSessionFromResponse;
@@ -228,6 +253,18 @@ class GatewayHttpClient implements HttpClient {
   set keyLog(Function(String line)? value) => _delegate.keyLog = value;
   @override
   void close({bool force = false}) => _delegate.close(force: force);
+}
+
+class _ConnectionProbeScope {
+  final String? account;
+  final Uri uri;
+  final void Function() checkCurrent;
+  final bool keyOnly;
+  final String? proposedKey;
+  final void Function(int? revision)? checkNerdVpnRevision;
+
+  const _ConnectionProbeScope(this.account, this.uri, this.checkCurrent,
+      this.keyOnly, this.proposedKey, this.checkNerdVpnRevision);
 }
 
 class _DownloadMediaScope {
@@ -363,11 +400,23 @@ class _GatewayRequest implements HttpClientRequest {
         _delegate.headers.removeAll(instanceOriginHeader);
         final download = _download;
         download?.checkInitial(method, uri);
-        if (markers == null && origins == null && download == null) return;
         final companion = download != null && !download.isInstance(uri);
         final context = markers != null && markers.length == 1
             ? GatewayRequestContext.tryParse(markers.single)
             : null;
+        final probe = Zone.current[GatewayHttpClient._connectionProbeKey]
+            as _ConnectionProbeScope?;
+        if (probe != null &&
+            (context?.key != probe.account ||
+                uri != probe.uri ||
+                method != 'GET' ||
+                followRedirects)) {
+          throw const HttpException('Invalid connection probe request.');
+        }
+        if (markers == null && origins == null && download == null) {
+          probe?.checkCurrent();
+          return;
+        }
         final origin = origins != null && origins.length == 1
             ? Uri.tryParse(origins.single)
             : null;
@@ -400,7 +449,9 @@ class _GatewayRequest implements HttpClientRequest {
         }
         final exchange = _GatewayExchange(_client, companion ? null : context,
             original, followRedirects, maxRedirects, persistentConnection,
-            origin: download?.instance ?? origin, download: download);
+            origin: download?.instance ?? origin,
+            download: download,
+            probe: probe);
         _exchange = exchange;
         _requestedRedirects = _delegate.followRedirects;
         _delegate.followRedirects = false;
@@ -418,6 +469,7 @@ class _GatewayRequest implements HttpClientRequest {
     _writes = _writes.then((_) async {
       await _prepare();
       if (!_aborted) {
+        _exchange?.probe?.checkCurrent();
         // Header mutation during the asynchronous native lookup must never
         // cause internal metadata to reach the wire.
         if (!_startedWriting) {
@@ -552,6 +604,7 @@ class _GatewayExchange {
   final int maxRedirects;
   final bool persistentConnection;
   final _DownloadMediaScope? download;
+  final _ConnectionProbeScope? probe;
   final redirects = <RedirectInfo>[];
   final visited = <Uri>{};
   HttpClientRequest? _downloadRedirect;
@@ -570,7 +623,7 @@ class _GatewayExchange {
 
   _GatewayExchange(this.client, this.context, this.originalHeaders,
       this.followRedirects, this.maxRedirects, this.persistentConnection,
-      {Uri? origin, this.download})
+      {Uri? origin, this.download, this.probe})
       : origin = origin ?? context!.origin;
 
   void abortDownload(Object error, StackTrace? stack) {
@@ -626,9 +679,16 @@ class _GatewayExchange {
       return null;
     }
     if (!context.allows(request.uri)) return null;
-    final session = await client._resolve(context.encoded, request.uri);
-    if (session.needsSignIn) throw const GatewayAuthenticationRequired();
+    probe?.checkCurrent();
+    final resolve = probe == null ? client._resolve : client._resolveReadOnly;
+    final session = await resolve(context.encoded, request.uri);
+    probe?.checkCurrent();
+    final keyOnly = probe?.keyOnly == true;
+    if (session.needsSignIn && !keyOnly) {
+      throw const GatewayAuthenticationRequired();
+    }
     if (_isNerdVpn) {
+      probe?.checkNerdVpnRevision?.call(session.apiKeyRevision);
       if (_recoveredKey &&
           (session.apiKeyIntent == null ||
               session.apiKeyIntent != _apiKeyIntent)) {
@@ -638,23 +698,30 @@ class _GatewayExchange {
       final manualAccess = manualKey?.isNotEmpty == true &&
           session.apiKeyRevision == 0 &&
           const {'missing', 'signInRequired'}.contains(session.accessError);
-      if (session.accessError != null && !manualAccess) {
+      final key = probe?.proposedKey ?? session.apiKey;
+      if (keyOnly && key == null && !manualAccess) {
+        throw NerdVpnAccessRequired(session.accessError ?? 'missing');
+      }
+      if (session.accessError != null &&
+          !manualAccess &&
+          (probe == null || key == null)) {
         throw NerdVpnAccessRequired(session.accessError!);
       }
-      _apiKey = session.apiKey ?? manualKey;
+      _apiKey = key ?? manualKey;
       _apiKeyRevision = session.apiKeyRevision;
       _apiKeyIntent = session.apiKeyIntent;
-      if (session.apiKey != null) {
-        request.headers.set('X-Invidious-Token', session.apiKey!);
+      if (key != null) {
+        request.headers.set('X-Invidious-Token', key);
       }
     }
     final explicitCookies = originalHeaders.entries
         .where((entry) => entry.key.toLowerCase() == HttpHeaders.cookieHeader)
         .expand((entry) => entry.value)
         .join('; ');
-    final headers = mergeRequestCookies(
-        {if (session.cookies?.isNotEmpty == true) 'Cookie': session.cookies!},
-        explicitCookies);
+    final headers = mergeRequestCookies({
+      if (!keyOnly && session.cookies?.isNotEmpty == true)
+        'Cookie': session.cookies!
+    }, explicitCookies);
     request.headers.removeAll(HttpHeaders.cookieHeader);
     final cookies = headers['Cookie'];
     if (cookies != null) request.headers.set(HttpHeaders.cookieHeader, cookies);
@@ -680,7 +747,8 @@ class _GatewayExchange {
         method == 'GET' &&
         !(follow ?? followRedirects) &&
         Zone.current[GatewayHttpClient._discoveryKey] == (context.key, uri);
-    final updateSession = client._updateSessionFromResponse && !discovery;
+    final updateSession =
+        client._updateSessionFromResponse && !discovery && probe == null;
     if (updateSession && context != null && context.allows(uri)) {
       try {
         final location = response.headers.value(HttpHeaders.locationHeader);

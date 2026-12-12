@@ -89,7 +89,8 @@ class GatewaySessionBridge {
     }
   }
 
-  Future<GatewayResolvedSession> resolve(String encodedContext, Uri url) async {
+  Future<GatewayResolvedSession> resolve(String encodedContext, Uri url,
+      {bool readOnly = false}) async {
     final context = GatewayRequestContext.tryParse(encodedContext);
     if (context == null) throw const GatewayTransportUnavailable();
     if (!context.allows(url) ||
@@ -101,6 +102,7 @@ class GatewaySessionBridge {
       final value = await channel.invokeMapMethod<String, dynamic>('resolve', {
         'context': encodedContext,
         'url': url.toString(),
+        if (readOnly) 'readOnly': true,
       });
       if (value == null) throw const GatewayTransportUnavailable();
       try {

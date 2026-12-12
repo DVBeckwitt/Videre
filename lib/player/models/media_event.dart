@@ -16,6 +16,7 @@ class DecoderSeekEvent extends MediaEvent<Duration> {
 }
 
 enum PlaybackFailureReason {
+  nadekoMediaRefused,
   separateMediaHost,
   temporaryStreamFailure,
   uploadUnavailable,

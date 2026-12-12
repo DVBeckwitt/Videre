@@ -10,6 +10,7 @@ import '../../settings/models/errors/invidious_service_error.dart';
 import '../../videos/models/video.dart';
 import 'backend_playback.dart';
 import 'local_music_playback.dart';
+import 'media_event.dart';
 
 /// Invidious also returns 404 for missing endpoints. Only its structured
 /// recording-specific response establishes that this upload is unavailable.
@@ -47,6 +48,20 @@ bool isKnownPublicRecording(Video video) =>
     !isLocalMusicPlaybackId(video.videoId) &&
     video.explicitMusicDownload == null &&
     !video.downloadPlaybackOnly;
+
+bool isNadekoPlaybackOrigin(Server? server) {
+  final uri = Uri.tryParse(server?.url ?? '');
+  return uri != null &&
+      uri.scheme == 'https' &&
+      uri.host == 'inv.nadeko.net' &&
+      uri.port == 443 &&
+      uri.userInfo.isEmpty;
+}
+
+bool isNadekoAudioRefusal(Object error, Server? server) =>
+    error is PlayerException &&
+    error.nadekoMediaRefused &&
+    isNadekoPlaybackOrigin(server);
 
 /// Native upload unavailability identifies the same opened remote progressive
 /// source and excludes missing manifest children or access failures.
@@ -150,7 +165,11 @@ String recordingFailureDetails(
     RecordingFailureStage.audio => l10n.playbackFailureAudio,
     RecordingFailureStage.video => l10n.playbackFailureVideo,
   };
-  final status = error is InvidiousServiceError ? error.statusCode : null;
+  final status = switch (error) {
+    InvidiousServiceError(:final statusCode) => statusCode,
+    PlaybackFailureReason.nadekoMediaRefused => 403,
+    _ => null,
+  };
   return [
     operation,
     if (status != null) l10n.playbackFailureHttpStatus(status),

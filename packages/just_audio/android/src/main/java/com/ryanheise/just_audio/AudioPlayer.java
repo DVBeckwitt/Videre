@@ -60,6 +60,7 @@ import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.HttpDataSource;
 import com.github.dvbeckwitt.videre.proxy.MediaOriginFailure;
+import com.github.dvbeckwitt.videre.proxy.NadekoMediaRefusal;
 import com.github.dvbeckwitt.videre.proxy.NativeHttpRetryPolicy;
 import com.github.dvbeckwitt.videre.proxy.NerdVpnMediaLoadErrorPolicy;
 import com.github.dvbeckwitt.videre.proxy.ProxyDataSource;
@@ -483,6 +484,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         final Map<String, Object> details = mapOf(
                 "index", currentIndex,
                 "mediaOriginBlocked", MediaOriginFailure.isBlocked(error),
+                "nadekoMediaRefused", NadekoMediaRefusal.isPresent(error),
                 "retryAfterMillis", retryAfterMillis,
                 "hasInstanceCooldown", retryAfterMillis != null,
                 "renditionUnplayable", BackendRetryability.isRenditionUnplayable(error, player.getCurrentMediaItem()),

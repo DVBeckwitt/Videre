@@ -250,6 +250,7 @@ void main() {
   late Map<String, bool> failedUrls;
   late Set<String> instanceRetryableUrls;
   late Set<String> blockedInstanceRetryUrls;
+  late Set<String> nadekoRefusedUrls;
   late Map<String, Completer<void>> heldSources;
   late Map<int, Completer<void>> heldSeeks;
   late List<int> seeks;
@@ -265,6 +266,7 @@ void main() {
           bool instanceRetryable = false,
           bool instanceRetryDisallowed = false,
           bool mediaOriginBlocked = false,
+          bool nadekoMediaRefused = false,
           int? errorPositionMs}) =>
       messenger.handlePlatformMessage(
           events.name,
@@ -276,6 +278,7 @@ void main() {
                 'instanceRetryable': instanceRetryable,
                 'instanceRetryDisallowed': instanceRetryDisallowed,
                 'mediaOriginBlocked': mediaOriginBlocked,
+                'nadekoMediaRefused': nadekoMediaRefused,
                 if (errorPositionMs != null) ...{
                   'key': sources.last['key'],
                   'positionMs': errorPositionMs,
@@ -311,6 +314,7 @@ void main() {
     failedUrls = {};
     instanceRetryableUrls = {};
     blockedInstanceRetryUrls = {};
+    nadekoRefusedUrls = {};
     heldSources = {};
     heldSeeks = {};
     seeks = [];
@@ -358,7 +362,8 @@ void main() {
                 instanceRetryable:
                     instanceRetryableUrls.contains(source['uri']),
                 instanceRetryDisallowed:
-                    blockedInstanceRetryUrls.contains(source['uri']));
+                    blockedInstanceRetryUrls.contains(source['uri']),
+                nadekoMediaRefused: nadekoRefusedUrls.contains(source['uri']));
           } else {
             final initialPosition = source['initialPositionMs'] as int?;
             if (initialPosition != null) nativePosition = initialPosition;
@@ -407,6 +412,58 @@ void main() {
             key: GlobalKey()),
         player,
         settings);
+  }
+
+  for (final (duringStartup, listed) in [(true, true), (false, false)]) {
+    test(
+        'Watch Nadeko refusal stops recovery (startup=$duringStartup, listed=$listed)',
+        () async {
+      final nadeko = preferred.copyWith(url: 'https://inv.nadeko.net');
+      await db.upsertServer(nadeko);
+      await db.useServer(nadeko);
+      final recording =
+          _video('video', BackendPlayback(nadeko)).copyWith(isListed: listed);
+      final uri = '${nadeko.url}/videoplayback?itag=18';
+      recording.formatStreams!.single.url = uri;
+      player.emit(player.state.copyWith(
+          currentlyPlaying: recording, videos: [recording], isHidden: false));
+      final video = _VideoWithoutAutostart(
+          VideoPlayerState(
+              video: recording,
+              colors: ColorScheme.fromSeed(seedColor: Colors.blue),
+              overFlowTextColor: Colors.white,
+              key: GlobalKey()),
+          player,
+          settings);
+      try {
+        if (duringStartup) {
+          failedUrls[uri] = false;
+          blockedInstanceRetryUrls.add(uri);
+          nadekoRefusedUrls.add(uri);
+        }
+        await video.playVideo(false);
+        if (!duringStartup) {
+          expect(nativePlaying, isTrue);
+          await error(
+              retryable: false,
+              instanceRetryDisallowed: true,
+              nadekoMediaRefused: true);
+        }
+        await _flush();
+        expect(player.playbackFailureReason,
+            PlaybackFailureReason.nadekoMediaRefused);
+        expect(player.recordingPlaybackFailure?.stage,
+            RecordingFailureStage.video);
+        expect(player.recordingPlaybackFailure?.instance?.url, nadeko.url);
+        expect(player.canChangePlaybackInstance, listed);
+        expect(nativePlaying, isFalse);
+        expect(sources, hasLength(1));
+        expect(player.refreshRequests, isEmpty);
+        expect(retryService.retriedVideos, isEmpty);
+      } finally {
+        await video.close();
+      }
+    });
   }
 
   Future<({Video current, Video remote, String uri})> savedVideo(

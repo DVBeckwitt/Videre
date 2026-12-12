@@ -316,6 +316,37 @@ extension _MusicUploadRecovery on PlayerCubit {
     }
     final tap =
         audio && video.musicMetadata != null ? _originatingMusicTap : null;
+    if (tap?.instanceChoice case final choice?) {
+      final selection = tap!;
+      if (!selection.current ||
+          video.videoId != choice.video.videoId ||
+          video.watchSource != null ||
+          !_isInstanceChoiceCandidate(video)) {
+        return null;
+      }
+      bool current() => active() && selection.current;
+      try {
+        final route = ActivityInstanceRoute.forPlaybackChoice(
+            db, InstanceActivity.music, choice.server);
+        final request = _playbackChoiceRequest(route);
+        // The refused decoder had freshly resolved public metadata. A Music
+        // row may still carry unknown visibility before that resolution.
+        return await _resolveOriginalPlaybackVideo(
+            _withoutPlaybackSource(video.copyWith(isListed: true)),
+            audio: audio,
+            active: current,
+            backendRequest: request,
+            preserveWatchDetails: false);
+      } catch (error) {
+        if (current()) {
+          selection.failure = RecordingPlaybackFailure(
+              error: error,
+              instance: choice.server,
+              stage: RecordingFailureStage.metadata);
+        }
+        rethrow;
+      }
+    }
     if (tap?.backupAttempt case final backup?) {
       if (!tap!.current ||
           video.videoId != backup.videoId ||

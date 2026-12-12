@@ -4175,6 +4175,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (tap != null && tap.openingGeneration == _videoSwitchGeneration) {
       if (event.state == MediaState.error) {
         tap.failure = _recordingFailureFor(event.value);
+        if (tap.failure?.reason == PlaybackFailureReason.nadekoMediaRefused) {
+          tap.refusedInstanceEntry = state.currentlyPlaying;
+        }
         _failMusicTap(tap);
       } else if (event.state == MediaState.ready) {
         _completeMusicTap(tap);
@@ -6993,6 +6996,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       Future<void> Function(bool Function() current) play,
       {bool Function()? isCurrent,
       _MusicRecordingBackup? backupAttempt,
+      ({Video video, Server server})? instanceChoice,
       bool showOpeningPlayer = false,
       Route<dynamic>? openingRoute}) {
     final scope = _playbackSessionScope;
@@ -7007,7 +7011,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _cancelMusicSelection(keepEndWait: true);
     _musicSelectionBackupRevision = null;
     final tap = _musicTap = _MusicTap(this, occurrence, play, isCurrent, scope,
-        backupAttempt, showOpeningPlayer, openingRoute);
+        backupAttempt, instanceChoice, showOpeningPlayer, openingRoute);
     _preparingSelectedSong = true;
     _observeMusicSelectionSession();
     musicSelectionFeedback.value = MusicSelectionStatus(occurrence,
@@ -7027,8 +7031,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       cancelPendingMusicSelection();
       return Future.value();
     }
-    return selectMusicOccurrence(tap.occurrence, tap.play,
+    return _selectMusicOccurrence(tap.occurrence, tap.play,
         isCurrent: tap.isCurrent,
+        instanceChoice: tap.instanceChoice,
         showOpeningPlayer: tap.showOpeningPlayer,
         openingRoute: tap.openingRoute);
   }
@@ -7046,6 +7051,42 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     return _selectMusicOccurrence(tap.occurrence, tap.play,
         isCurrent: tap.isCurrent,
         backupAttempt: backup,
+        showOpeningPlayer: tap.showOpeningPlayer,
+        openingRoute: tap.openingRoute);
+  }
+
+  Video? musicSelectionInstanceEntry(MusicSelectionStatus expected) {
+    final tap = _musicTap;
+    final video = tap?.refusedInstanceEntry;
+    if (tap == null ||
+        !tap.current ||
+        !identical(expected, musicSelectionFeedback.value) ||
+        expected.failure?.reason != PlaybackFailureReason.nadekoMediaRefused ||
+        video == null ||
+        !video.canRoutePublicly ||
+        !canPlayVideoOnInstance(video) ||
+        (tap.committed &&
+            (!identical(video, state.currentlyPlaying) ||
+                !canChangePlaybackInstance))) {
+      return null;
+    }
+    return video;
+  }
+
+  Future<void> selectMusicSelectionInstance(
+      MusicSelectionStatus expected, Server choice,
+      {required int expectedGeneration}) {
+    final video = musicSelectionInstanceEntry(expected);
+    final tap = _musicTap;
+    if (video == null ||
+        tap == null ||
+        tap.committed ||
+        expectedGeneration != playbackInstanceChoiceGeneration) {
+      return Future.value();
+    }
+    return _selectMusicOccurrence(tap.occurrence, tap.play,
+        isCurrent: tap.isCurrent,
+        instanceChoice: (video: video, server: choice),
         showOpeningPlayer: tap.showOpeningPlayer,
         openingRoute: tap.openingRoute);
   }
@@ -7257,11 +7298,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           return;
         }
         final route = failed.playbackConnection ?? failed.backendPlayback;
+        final nadekoRefused =
+            isNadekoAudioRefusal(failure.cause, route?.server);
+        tap.refusedInstanceEntry = nadekoRefused ? failed : null;
         tap.failure = RecordingPlaybackFailure(
-            error: failure.cause,
+            error: nadekoRefused
+                ? PlaybackFailureReason.nadekoMediaRefused
+                : failure.cause,
             instance: route?.server,
             stage: RecordingFailureStage.audio,
-            reason: failure.reason);
+            reason: nadekoRefused
+                ? PlaybackFailureReason.nadekoMediaRefused
+                : failure.reason);
       }
 
       while (current()) {
@@ -7322,7 +7370,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             break;
           }
           reportAudioFailure(failure);
-          if (tap?.backupAttempt != null) break;
+          if (tap?.backupAttempt != null || tap?.instanceChoice != null) break;
           final cause = failure.cause;
           final canTryBackend = canTryBackendForMissingRendition(failed, cause);
           final canTryBackup = canTryBackupForMissingRendition(failed, cause);
@@ -10675,6 +10723,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       state.offlineCurrentlyPlaying == null &&
       activePodcast == null &&
       !_playlistKeepsPlaybackOnOrigin(state.currentQueueId) &&
+      (playbackFailureReason != PlaybackFailureReason.nadekoMediaRefused ||
+          state.currentlyPlaying!.canRoutePublicly) &&
       _canOfferInstanceFor(state.currentlyPlaying!);
 
   /// Any superseding playback, instance, proxy, or profile change expires a

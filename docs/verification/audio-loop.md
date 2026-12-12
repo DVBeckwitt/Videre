@@ -7,33 +7,74 @@ moved when the sound changed.
 
 ## Set up the fixture
 
-Use Python 3, NumPy, FFmpeg (including ffprobe) and scrcpy with Android audio capture. Start the
-persistent test AVD with `tools/start_test_emulator.ps1` and use a separate
-Videre test profile. The scrcpy `output` source captures Android's mixed audio
-with the launcher's default host audio setting.
+Use Python 3, NumPy, FFmpeg (including ffprobe), the Android SDK's adb, and
+scrcpy with Android audio capture. On Windows, start the persistent test AVD
+with `tools/start_test_emulator.ps1`. The scrcpy `output` source captures
+Android's mixed audio with the launcher's default host audio setting. Set
+`$device` to the serial from `adb devices -l` when using a physical Android
+device.
 
 ```powershell
+$device = 'emulator-5596'
 $fixture = Join-Path ([IO.Path]::GetTempPath()) "videre-audio-loop-$([Guid]::NewGuid())"
 python tools/audio_loop_fixture.py generate $fixture
+```
+
+## Qualify the capture path
+
+Copy the generated clip to the test device. The local file keeps the fixture
+server's injected range fault out of the control.
+
+```powershell
+$controlFile = "$(Split-Path -Leaf $fixture)-control.mp4"
+adb -s $device push (Join-Path $fixture 'combined.mp4') "/sdcard/Download/$controlFile"
+```
+
+Open the copy in an independent Android player. Cue it to 0:00 and pause with
+speed 1× and repeat off. Start playback as soon as scrcpy reports that
+recording has started.
+
+```powershell
+$control = Join-Path $fixture 'control.mka'
+scrcpy -s $device --no-window --no-control --no-video --no-playback `
+  --audio-source=output --require-audio --time-limit=65 "--record=$control"
+python tools/check_audio_loop_capture.py $control --minimum-seconds 55
+```
+
+Use the same device, audio route, audio codec, scrcpy settings, and container
+for calibration and the Videre tests. For video comparison, capture MKV in
+both runs and omit `--no-video`. Keep the original control recording and checker
+output together with the device model, Android version, audio route, and scrcpy
+version. The short check lowers only the required coverage duration. If the
+control fails, resolve the capture problem before the full runs. If the AVD
+cannot produce a passing control, qualify a physical Android device and run
+the full scenarios on that same device.
+
+## Set up Videre
+
+In a second PowerShell terminal at the repository root, set `$fixture` to the
+generated directory and start the fixture server.
+
+```powershell
 python tools/audio_loop_fixture.py serve $fixture --port 18864 --stale-range-once
 ```
 
-In another terminal, run `adb -s emulator-5596 reverse tcp:18864 tcp:18864` and
-add `http://127.0.0.1:18864` as the first instance for Video and Music in the
-test profile. Leave **Repeat off** and set speed to 1× with pitch unchanged.
-Search for **Fixture Audio Loop** in each activity. The Watch URL is
-`http://127.0.0.1:18864/watch?v=FxtAudio001`.
+In the recording terminal, run `adb -s $device reverse tcp:18864 tcp:18864`.
+Use a separate Videre test profile and add `http://127.0.0.1:18864` as the first
+instance for Video and Music. Leave **Repeat off** and set speed to 1× with
+pitch unchanged. Search for **Fixture Audio Loop** in each activity. The Watch
+URL is `http://127.0.0.1:18864/watch?v=FxtAudio001`.
 
 ## Record and compare
 
 Run this command for each scenario. Use `cold-watch`, `warm-watch`, or `music`
 as `$case` and start playing as soon as scrcpy reports that recording has
-started. An optional screen recording for visual comparison can use the same
-command with `.mkv`, omitting `--no-video`.
+started. Use the capture settings that passed the short control and the
+checker's default coverage requirement.
 
 ```powershell
 $capture = Join-Path $fixture "$case.mka"
-scrcpy -s emulator-5596 --no-window --no-control --no-video --no-playback `
+scrcpy -s $device --no-window --no-control --no-video --no-playback `
   --audio-source=output --require-audio --time-limit=620 "--record=$capture"
 ```
 
@@ -69,13 +110,12 @@ at least 528 seconds of directly identified tones.
   recording. It still checks for internal interruptions throughout the first
   and last windows that contain an identified tone.
 
-An interrupted recording establishes a failure somewhere in the measured path.
-To locate it, compare the same fixture and recording method in an independent
-Android player and check Android's playback underrun counters. A flattened
-audio export or an advancing player clock cannot recover missing capture timing.
+If a full run fails, record a full-length independent-player control with the
+same fixture and capture settings. Compare the original containers and check
+Android's playback underrun counters before attributing a failure to Videre.
 Run `python tools/check_audio_loop_capture_test.py` to verify the checker against
 generated audio and timestamp controls.
 
 After the run, stop the fixture server and remove its reverse mapping with
-`adb -s emulator-5596 reverse --remove tcp:18864`. The procedure does not clear
-playback caches or account data.
+`adb -s $device reverse --remove tcp:18864`. Remove the copied control clip
+from Downloads. Leave playback caches and account data in place.

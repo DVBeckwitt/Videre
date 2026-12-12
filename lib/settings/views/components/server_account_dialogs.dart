@@ -10,8 +10,10 @@ import '../../../utils/motion.dart';
 import '../../../utils/string.dart';
 import '../../../utils/views/tv/components/tv_button.dart';
 import '../../../utils/views/tv/components/tv_text_field.dart';
+import '../../models/errors/instance_connection_probe_failure.dart';
 import '../../services/gateway_auth.dart';
 import '../../states/server_settings.dart';
+import 'instance_connection_probe_message.dart';
 
 Future<void> showServerKeyValueDialog(
   BuildContext context, {
@@ -172,6 +174,10 @@ Future<void> runServerAccountAction(
   try {
     await action();
   } catch (error) {
+    if (error is InstanceConnectionProbeCancelled ||
+        (error is NerdVpnAccessRequired && error.state == 'superseded')) {
+      return;
+    }
     if (!context.mounted || ModalRoute.of(context)?.isCurrent == false) return;
     final locals = AppLocalizations.of(context)!;
     final approvalPending =
@@ -180,11 +186,14 @@ Future<void> runServerAccountAction(
         approvalPending ? locals.nerdVpnApprovalPending : locals.error;
     final message = Text(approvalPending
         ? locals.nerdVpnAccessPending
-        : error is GatewaySignInFailed
-            ? error.localizedMessage(locals)
-            : error is GatewayUnsupported || error is NerdVpnAccessRequired
-                ? error.toString()
-                : locals.accountActionFailed);
+        : switch (error) {
+            InstanceConnectionProbeFailure() =>
+              '${locals.nerdVpnNewKeyCheckFailed}\n'
+                  '${instanceConnectionProbeMessage(locals, error)}',
+            GatewaySignInFailed() => error.localizedMessage(locals),
+            GatewayUnsupported() || NerdVpnAccessRequired() => error.toString(),
+            _ => locals.accountActionFailed,
+          });
     if (television) {
       await showTvAlertdialog(context, title, [message]);
     } else {

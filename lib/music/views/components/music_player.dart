@@ -957,8 +957,12 @@ class _MusicPlayerState extends State<MusicPlayer>
                                               showPlayerInstancePicker(context,
                                                   player: player),
                                           icon: const Icon(Icons.language),
-                                          label: Text(
-                                              locals.switchPlaybackInstance),
+                                          label: Text(player
+                                                      .playbackFailureReason ==
+                                                  PlaybackFailureReason
+                                                      .nadekoMediaRefused
+                                              ? locals.chooseInstance
+                                              : locals.switchPlaybackInstance),
                                         ),
                                       if (!onDevice)
                                         MusicAlternateUploadButton(

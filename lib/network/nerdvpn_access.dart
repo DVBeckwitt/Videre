@@ -15,13 +15,17 @@ class NerdVpnAccessStatus {
   final bool retryAllowed;
   final int? revision;
   final int? apiKeyIntent;
+  final int? authIntent;
+  final bool hasKey;
 
   const NerdVpnAccessStatus(this.state,
       {this.availableAt,
       this.retryAt,
       this.retryAllowed = false,
       this.revision,
-      this.apiKeyIntent});
+      this.apiKeyIntent,
+      this.authIntent,
+      this.hasKey = false});
 
   bool get ready => state == 'ready';
 
@@ -49,7 +53,10 @@ class NerdVpnAccessStatus {
         retryAllowed: value['retryAllowed'] == true,
         revision: value['revision'] is int ? value['revision'] as int : null,
         apiKeyIntent:
-            value['apiKeyIntent'] is int ? value['apiKeyIntent'] as int : null);
+            value['apiKeyIntent'] is int ? value['apiKeyIntent'] as int : null,
+        authIntent:
+            value['authIntent'] is int ? value['authIntent'] as int : null,
+        hasKey: value['hasKey'] == true);
   }
 }
 
@@ -153,6 +160,30 @@ class NerdVpnAccess {
 
   Future<NerdVpnAccessStatus> check(Server server) =>
       _call('check', {'context': _context(server)});
+
+  Future<NerdVpnAccessStatus> _writeCheckedKey(
+      String method, Server server, NerdVpnAccessStatus expected,
+      {String? key}) {
+    final revision = expected.revision;
+    final authIntent = expected.authIntent;
+    if (revision == null || authIntent == null) {
+      throw const NerdVpnAccessRequired('unavailable');
+    }
+    return _call(method, {
+      'context': _context(server),
+      'expectedRevision': revision,
+      'expectedAuthIntent': authIntent,
+      if (key != null) 'key': key.trim(),
+    });
+  }
+
+  Future<NerdVpnAccessStatus> markKeyChecked(
+          Server server, NerdVpnAccessStatus expected) =>
+      _writeCheckedKey('markKeyChecked', server, expected);
+
+  Future<NerdVpnAccessStatus> replaceKey(
+          Server server, String key, NerdVpnAccessStatus expected) =>
+      _writeCheckedKey('replaceKey', server, expected, key: key);
 
   Future<NerdVpnAccessStatus> setKey(Server server, String key,
           {int? expectedRevision}) =>

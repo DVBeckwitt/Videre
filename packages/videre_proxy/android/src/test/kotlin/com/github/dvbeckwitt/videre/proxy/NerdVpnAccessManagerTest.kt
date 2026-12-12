@@ -306,6 +306,7 @@ class NerdVpnAccessManagerTest {
             assertEquals(delay?.let { nerdVpnTimestamp(initialTime + it * 1000) }, result["retryAt"])
             assertEquals(false, result["retryAllowed"])
             assertEquals(before, store.read(account))
+            assertEquals(originalKey, manager(store).resolve(account, video, readOnly = true).apiKey)
             assertEquals(originalKey, manager(store).resolve(account, video).apiKey)
         }
     }
@@ -408,11 +409,21 @@ class NerdVpnAccessManagerTest {
         val response = manager.check(account)
         assertEquals(nerdVpnTimestamp(time + 17_000), response["retryAt"])
         assertEquals(token, store.read(account)?.token)
+        val saved = store.read(account)!!
         val restarted = NerdVpnAccessManager(store, { _, _ -> error("A usable key is already stored") }) { time }
         time += 16_999
         assertEquals("unavailable", restarted.resolve(account, video).error)
         assertEquals("unavailable", restarted.check(account)["state"])
+        val held = restarted.resolve(account, video, readOnly = true)
+        assertNull(held.apiKey)
+        assertEquals("unavailable", held.error)
+        assertEquals(saved.revision, held.revision)
         time++
+        val eligible = restarted.resolve(account, video, readOnly = true)
+        assertEquals(originalKey, eligible.apiKey)
+        assertNull(eligible.error)
+        assertEquals(saved.revision, eligible.revision)
+        assertSame(saved, store.read(account))
         assertEquals(originalKey, restarted.resolve(account, video).apiKey)
     }
 
@@ -604,6 +615,7 @@ class NerdVpnAccessManagerTest {
         manager.recover(account, "unavailable", 503, 40, attempt.apiKey,
             attempt.revision, failedIntent = attempt.intent)
         assertNull(store.read(account)?.retryAt)
+        assertEquals(replacementKey, manager.resolve(account, video, readOnly = true).apiKey)
         assertEquals(replacementKey, manager.resolve(account, video).apiKey)
         assertEquals(replacementKey, store.read(account)?.key)
         assertEquals(token, store.read(account)?.token)
@@ -769,6 +781,85 @@ class NerdVpnAccessManagerTest {
         assertEquals("ready", manager.check(account)["state"])
         assertEquals(before, store.read(account))
         assertEquals(originalKey, manager.resolve(account, video).apiKey)
+    }
+
+    @Test fun `read-only resolution returns a retained key without fetching or mutating access`() {
+        val store = MemoryStore()
+        val manager = manager(store)
+        val saved = NerdVpnRecord(token = token, key = originalKey, state = "unavailable",
+            revision = 4, intent = 7, credentialIntent = 11)
+        store.write(account, saved)
+
+        val result = manager.resolve(account, video, replacementKey, readOnly = true)
+        assertEquals(originalKey, result.apiKey)
+        assertEquals(4L, result.revision)
+        assertEquals(11L, result.intent)
+        assertNull(result.error)
+        assertSame(saved, store.read(account))
+        for (target in listOf("https://other.example/api/v1/stats".toHttpUrl(),
+            origin.resolve("/api/v1/auth/api_key")!!)) {
+            assertNull(manager.resolve(account, target, readOnly = true).apiKey)
+        }
+        val missing = manager.resolve(secondAccount, video, replacementKey, readOnly = true)
+        assertEquals("missing", missing.error)
+        assertNull(missing.apiKey)
+        assertNull(store.read(secondAccount))
+    }
+
+    @Test fun `verified replacement must match the current authorization intent and revision`() {
+        val store = MemoryStore()
+        val manager = manager(store)
+        val saved = NerdVpnRecord(token = token, key = originalKey, state = "unavailable",
+            retryAt = initialTime + 10_000, revision = 4, intent = 7, credentialIntent = 11)
+        store.write(account, saved)
+        val status = manager.status(account)
+        val revision = status["revision"] as Long
+        val oldIntent = status["authIntent"] as Long
+        assertEquals(true, status["hasKey"])
+        assertEquals(11L, status["apiKeyIntent"])
+
+        val signIn = manager.beginAuth(account)["intent"] as Long
+        val pendingSignIn = store.read(account)
+        assertEquals(true, manager.replaceKey(account, replacementKey, revision, oldIntent)["superseded"])
+        assertEquals(true, manager.replaceKey(account, replacementKey, revision - 1, signIn)["superseded"])
+        assertSame(pendingSignIn, store.read(account))
+
+        val replaced = manager.replaceKey(account, replacementKey, revision, signIn)
+        assertEquals("ready", replaced["state"])
+        assertEquals(revision + 1, replaced["revision"])
+        assertEquals(signIn + 1, replaced["authIntent"])
+        assertEquals(12L, replaced["apiKeyIntent"])
+        assertNull(replaced["retryAt"])
+        assertEquals(token, store.read(account)?.token)
+        assertEquals(replacementKey, store.read(account)?.key)
+        assertEquals(true, manager.authorize(account, token, signIn)["superseded"])
+        assertEquals(true, manager.replaceKey(account, originalKey, revision, signIn)["superseded"])
+        assertEquals(replacementKey, store.read(account)?.key)
+    }
+
+    @Test fun `successful saved-key validation restores ready access without changing credential intent`() {
+        val store = MemoryStore()
+        val manager = manager(store)
+        val saved = NerdVpnRecord(token = token, key = originalKey, state = "unavailable",
+            availableAt = initialTime, retryAt = initialTime + 10_000,
+            revision = 4, intent = 7, credentialIntent = 11)
+        store.write(account, saved)
+
+        assertEquals(true, manager.markKeyChecked(account, 3, 7)["superseded"])
+        assertEquals(true, manager.markKeyChecked(account, 4, 6)["superseded"])
+        assertSame(saved, store.read(account))
+        assertEquals("ready", manager.markKeyChecked(account, 4, 7)["state"])
+        val ready = store.read(account)
+        assertEquals(saved.copy(state = "ready", revision = 5, availableAt = null, retryAt = null), ready)
+        assertEquals("ready", manager.markKeyChecked(account, 5, 7)["state"])
+        assertSame(ready, store.read(account))
+
+        manager.clear(account)
+        val tombstone = store.read(account)!!
+        assertEquals(false, manager.status(account)["hasKey"])
+        assertEquals(true, manager.markKeyChecked(account, 5, 7)["superseded"])
+        assertEquals(true, manager.markKeyChecked(account, tombstone.revision, tombstone.intent)["superseded"])
+        assertSame(tombstone, store.read(account))
     }
 
     @Test fun `ordinary upstream failures do not change gateway access state`() {

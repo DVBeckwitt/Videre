@@ -5768,7 +5768,9 @@ class _MusicPlaybackFailure extends StatelessWidget {
               onPressed: () =>
                   showPlayerInstancePicker(context, player: player),
               icon: const Icon(Icons.language),
-              label: Text(locals.switchPlaybackInstance)),
+              label: Text(reason == PlaybackFailureReason.nadekoMediaRefused
+                  ? locals.chooseInstance
+                  : locals.switchPlaybackInstance)),
         if (reason == PlaybackFailureReason.chooseMusicUpload)
           MusicAlternateUploadButton(player: context.read<PlayerCubit>()),
         if (failure case final details?) ...[

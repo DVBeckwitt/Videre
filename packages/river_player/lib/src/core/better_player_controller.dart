@@ -964,6 +964,7 @@ class BetterPlayerController {
                 currentVideoPlayerValue.instanceRetryDisallowed,
             "nerdVpnRateLimited": currentVideoPlayerValue.nerdVpnRateLimited,
             "mediaOriginBlocked": currentVideoPlayerValue.mediaOriginBlocked,
+            "nadekoMediaRefused": currentVideoPlayerValue.nadekoMediaRefused,
           },
         ),
       );

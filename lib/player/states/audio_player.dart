@@ -1445,8 +1445,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     // Native and metadata exceptions may contain signed URLs or request data.
     log.warning('Audio playback failed (${error.runtimeType})');
     final source = failedBackup ?? state.video;
+    final route = source?.playbackConnection ?? source?.backendPlayback;
     var reason = musicUploadFailure;
-    if (!_playbackOffline &&
+    if (!_playbackOffline && isNadekoAudioRefusal(error, route?.server)) {
+      reason = PlaybackFailureReason.nadekoMediaRefused;
+    } else if (!_playbackOffline &&
         (error is _NoAdmittedAudioOrigin ||
             (error is PlayerException && error.mediaOriginBlocked))) {
       reason = PlaybackFailureReason.separateMediaHost;
@@ -1461,14 +1464,16 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     } else if (reason == null && temporaryStreamFailure) {
       reason = PlaybackFailureReason.temporaryStreamFailure;
     }
-    final route = source?.playbackConnection ?? source?.backendPlayback;
     final details = !_playbackOffline &&
             route != null &&
             (reason == null ||
+                reason == PlaybackFailureReason.nadekoMediaRefused ||
                 reason == PlaybackFailureReason.temporaryStreamFailure ||
                 reason == PlaybackFailureReason.separateMediaHost)
         ? RecordingPlaybackFailure(
-            error: error,
+            error: reason == PlaybackFailureReason.nadekoMediaRefused
+                ? PlaybackFailureReason.nadekoMediaRefused
+                : error,
             instance: route.server,
             stage: RecordingFailureStage.audio,
             reason: reason)

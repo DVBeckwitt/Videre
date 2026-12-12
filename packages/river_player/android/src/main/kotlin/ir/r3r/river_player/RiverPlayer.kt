@@ -39,6 +39,7 @@ import androidx.media3.exoplayer.drm.HttpMediaDrmCallback
 import com.github.dvbeckwitt.videre.proxy.NerdVpnMediaLoadErrorPolicy
 import com.github.dvbeckwitt.videre.proxy.ProxyDataSource
 import com.github.dvbeckwitt.videre.proxy.MediaOriginFailure
+import com.github.dvbeckwitt.videre.proxy.NadekoMediaRefusal
 import com.github.dvbeckwitt.videre.proxy.PlaybackMediaCache
 import com.github.dvbeckwitt.videre.proxy.PlaybackCacheRequest
 import androidx.media3.exoplayer.hls.HlsDataSourceFactory
@@ -772,6 +773,7 @@ internal class RiverPlayer(
                         "instanceRetryDisallowed" to retry.instanceRetryDisallowed,
                         "nerdVpnRateLimited" to NerdVpnMediaLoadErrorPolicy.isRateLimited(error),
                         "mediaOriginBlocked" to MediaOriginFailure.isBlocked(error),
+                        "nadekoMediaRefused" to NadekoMediaRefusal.isPresent(error),
                     )
                 )
             }

@@ -19,13 +19,23 @@ class _MusicTap {
   int? openingGeneration;
   bool committed = false;
   final _MusicRecordingBackup? backupAttempt;
+  final ({Video video, Server server})? instanceChoice;
   final bool showOpeningPlayer;
   final Route<dynamic>? openingRoute;
   _MusicRecordingBackup? offeredBackup;
   RecordingPlaybackFailure? failure;
+  Video? refusedInstanceEntry;
 
-  _MusicTap(this.owner, this.occurrence, this.play, this.isCurrent, this.scope,
-      this.backupAttempt, this.showOpeningPlayer, this.openingRoute);
+  _MusicTap(
+      this.owner,
+      this.occurrence,
+      this.play,
+      this.isCurrent,
+      this.scope,
+      this.backupAttempt,
+      this.instanceChoice,
+      this.showOpeningPlayer,
+      this.openingRoute);
 
   bool get current =>
       identical(this, owner._musicTap) &&

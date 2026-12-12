@@ -10,6 +10,8 @@ import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/errors/instance_connection_probe_failure.dart';
+import 'package:clipious/settings/services/media_companion_probe.dart';
 import 'package:clipious/settings/states/add_server.dart';
 import 'package:clipious/settings/states/server_settings.dart';
 import 'package:clipious/settings/views/components/nerdvpn_access_settings.dart';
@@ -42,6 +44,20 @@ const _onionOrigin =
     'http://nerdvpneaggggfdiurknszkbmhvjndks5z5k3g5yp4nhphflh3n3boad.onion';
 const _onionAccount = Server(id: 'onion-account', url: _onionOrigin);
 const _manualKey = 'nvpn_0123456789abcdefghijklmnopqrstuv';
+const _replacementKey = 'nvpn_ABCDEFGHIJKLMNOPQRSTUVWXYZ012345';
+const _savedKeyStatus = {
+  'state': 'ready',
+  'hasKey': true,
+  'revision': 7,
+  'authIntent': 9,
+};
+
+http.Response _probeResponse(String path) => http.Response(
+    path == urlStats
+        ? '{"software":{"name":"invidious"}}'
+        : '{"videoId":"$setupSampleVideoId"}',
+    200,
+    headers: {'content-type': 'application/json'});
 
 class _PreferencesLauncher extends UrlLauncherPlatform {
   final urls = <String>[];
@@ -120,7 +136,10 @@ void main() {
           child: NerdVpnAccessSettings(
             account: account,
             authenticating: authenticating,
-            onCheck: onCheck ?? () async {},
+            onCheck: () async {
+              await onCheck?.call();
+              return false;
+            },
             onSaveKey: onSaveKey ?? (_) async {},
           ),
         ),
@@ -214,6 +233,16 @@ void main() {
     }
     await tester.pumpAndSettle();
     return signIns.single;
+  }
+
+  void mockService(Future<http.Response> Function(http.Request) request) {
+    final original = service;
+    final client = MockClient(request);
+    service = Service(httpClient: client);
+    addTearDown(() {
+      service = original;
+      client.close();
+    });
   }
 
   test('existing HTTP authorization keeps the configured gateway sign-in', () {
@@ -451,6 +480,126 @@ void main() {
     }
   });
 
+  testWidgets('Check again validates the edited account and reports rejection',
+      (tester) async {
+    nativeStatus = {..._savedKeyStatus};
+    final context = GatewayRequestContext.forAccount(
+            _account.profileId, _account.accountId, _account.url)!
+        .encoded;
+    final paths = <String>[];
+    var rejectVideo = true;
+    mockService((request) async {
+      expect(request.headers[gatewayContextHeader], context);
+      expect(request.url.origin, _account.url);
+      expect(request.followRedirects, isFalse);
+      final path = request.url.path;
+      paths.add(path);
+      if (path != urlStats && rejectVideo) {
+        return http.Response('{"message":"private $_manualKey"}', 401,
+            headers: {'content-type': 'application/json'});
+      }
+      return _probeResponse(path);
+    });
+    messenger.setMockMethodCallHandler(_access, (call) async {
+      calls.add(call.method);
+      expect((call.arguments as Map)['context'], context);
+      if (call.method == 'markKeyChecked') {
+        expect(call.arguments['expectedRevision'], 7);
+        expect(call.arguments['expectedAuthIntent'], 9);
+      }
+      return nativeStatus;
+    });
+    await showManager(tester, television: false);
+    await tester.runAsync(() => db.upsertServer(_account.copyWith(
+        id: 'different-account', name: 'Selected', inUse: true)));
+    final locals = AppLocalizations.of(
+        tester.element(find.byType(NerdVpnAccessSettings)))!;
+    final check = find.text(locals.nerdVpnCheckAccess);
+    expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
+    expect(find.text(locals.nerdVpnKeyVerified), findsNothing);
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    final expectedPaths = [urlStats, '/api/v1/videos/$setupSampleVideoId'];
+    expect(paths, expectedPaths);
+    expect(calls, isNot(contains('check')));
+    expect(calls, isNot(contains('markKeyChecked')));
+    expect(find.textContaining('401'), findsOneWidget);
+    expect(find.textContaining(_manualKey), findsNothing);
+    expect(find.text(locals.nerdVpnAccessReady), findsNothing);
+
+    rejectVideo = false;
+    await tester.tap(check);
+    await tester.pumpAndSettle();
+    expect(paths, [...expectedPaths, ...expectedPaths]);
+    expect(calls.where((method) => method == 'markKeyChecked'), hasLength(1));
+    expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
+    expect(find.text(locals.nerdVpnKeyVerified), findsOneWidget);
+    expect(find.textContaining('401'), findsNothing);
+  });
+
+  testWidgets('a replacement check must succeed before saving the candidate',
+      (tester) async {
+    nativeStatus = {..._savedKeyStatus};
+    var rejectVideo = true;
+    var videoAccepted = false;
+    mockService((request) async {
+      if (request.url.path != urlStats) {
+        if (rejectVideo) {
+          return http.Response('{"error":"invalid_credentials"}', 401,
+              headers: {'content-type': 'application/json'});
+        }
+        videoAccepted = true;
+      }
+      return _probeResponse(request.url.path);
+    });
+    messenger.setMockMethodCallHandler(_access, (call) async {
+      calls.add(call.method);
+      if (call.method == 'replaceKey') {
+        expect(videoAccepted, isTrue);
+        expect(call.arguments['key'], _replacementKey);
+        expect(call.arguments['expectedRevision'], 7);
+        expect(call.arguments['expectedAuthIntent'], 9);
+        nativeStatus = {...nativeStatus, 'revision': 8, 'authIntent': 10};
+      }
+      return nativeStatus;
+    });
+    await showManager(tester, television: false);
+    final cubit = tester
+        .element(find.byType(NerdVpnAccessSettings))
+        .read<ServerSettingsCubit>();
+    await tester.runAsync(() async {
+      await expectLater(
+          cubit.setApiKey(_replacementKey),
+          throwsA(isA<InstanceConnectionProbeFailure>().having((e) => e.stage,
+              'stage', InstanceConnectionProbeStage.videoMetadata)));
+      expect(nativeStatus, _savedKeyStatus);
+      expect(calls, isNot(contains('replaceKey')));
+      rejectVideo = false;
+      await cubit.setApiKey(_replacementKey);
+    });
+    expect(calls.where((method) => method == 'replaceKey'), hasLength(1));
+    expect(nativeStatus['revision'], 8);
+    expect(db.getAccount(_account.accountId)?.customHeaders, isEmpty);
+    await tester.pumpAndSettle();
+  });
+
+  testWidgets('a late rejected probe is discarded after credentials change',
+      (tester) async {
+    nativeStatus = {..._savedKeyStatus};
+    mockService((request) async {
+      nativeStatus = {...nativeStatus, 'revision': 8, 'authIntent': 10};
+      return http.Response('unavailable', 503);
+    });
+    await showManager(tester, television: false);
+    final cubit = tester
+        .element(find.byType(NerdVpnAccessSettings))
+        .read<ServerSettingsCubit>();
+    await tester.runAsync(() => expectLater(cubit.setApiKey(_replacementKey),
+        throwsA(isA<InstanceConnectionProbeCancelled>())));
+    expect(calls, isNot(contains('replaceKey')));
+    await tester.pumpAndSettle();
+  });
+
   for (final television in [false, true]) {
     testWidgets(
         '${television ? 'TV' : 'phone'} onion preferences show the address even when Tor Browser is installed',
@@ -685,9 +834,11 @@ void main() {
       await activate(locals.ok);
       await tester.pumpAndSettle();
 
+      nativeStatus = {..._savedKeyStatus};
+      mockService((request) async => _probeResponse(request.url.path));
       messenger.setMockMethodCallHandler(_access, (call) async {
         calls.add(call.method);
-        if (call.method == 'setKey') {
+        if (call.method == 'replaceKey') {
           throw PlatformException(
               code: 'SECURE_STORAGE_UNAVAILABLE', message: _manualKey);
         }
@@ -697,7 +848,7 @@ void main() {
       await activate(locals.add);
       await tester.pumpAndSettle();
       expect(find.textContaining('temporarily unavailable'), findsOneWidget);
-      expect(calls.where((method) => method == 'setKey'), hasLength(1));
+      expect(calls.where((method) => method == 'replaceKey'), hasLength(1));
       expect(tester.takeException(), isNull);
       await activate(locals.ok);
       await tester.pumpAndSettle();

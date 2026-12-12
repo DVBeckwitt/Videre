@@ -1644,6 +1644,32 @@ void main() {
     expect(failure.stage, RecordingFailureStage.audio);
   });
 
+  for (final marked in [true, false]) {
+    test('Music does not rotate after a Nadeko HTTP 403, marked=$marked',
+        () async {
+      final nadeko = preferred.copyWith(url: 'https://inv.nadeko.net');
+      await db.upsertServer(nadeko);
+      await db.useServer(nadeko);
+      final source = _video('song', nadeko).copyWith(
+          queueEntryId: 'song-occurrence',
+          playbackSourceId: Object(),
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      await enableBackup(source);
+      final native = _NativeAudio()
+        ..errors.add(PlayerException(2004, 'Response code: 403', 0,
+            nadekoMediaRefused: marked));
+      final audio = create(native, video: source);
+      await audio.playVideo(false);
+      expect(native.sources, hasLength(1));
+      expect(native.playCalls, 0);
+      expect(retryService.instanceFallbackCalls, 0);
+      expect(
+          player.recordingPlaybackFailure?.stage, RecordingFailureStage.audio);
+      expect(player.playbackFailureReason,
+          marked ? PlaybackFailureReason.nadekoMediaRefused : isNull);
+    });
+  }
+
   for (final pending in [true, false]) {
     test(
         'revoking profile sharing retires only the backup audio, pending=$pending',

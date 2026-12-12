@@ -1166,6 +1166,56 @@ void main() {
               },
               body: jsonEncode({'error': error}));
 
+      test(
+          'read-only key probe returns the failure without recovering or updating',
+          () async {
+        final raw = _Client([failure('invalid_credentials', 401)]);
+        final client = GatewayHttpClient(raw, resolve: (context, uri) async {
+          expect(context, nerdContext.encoded);
+          return const GatewayResolvedSession(
+              enabled: true,
+              needsSignIn: false,
+              cookies: 'SID=fixture',
+              apiKey: oldKey,
+              apiKeyRevision: 5);
+        }, ingest: (_, __, ___,
+            {required statusCode, contentType, location, revision}) async {
+          fail('The diagnostic must not ingest response cookies.');
+        }, recover: (_,
+            {required error,
+            required statusCode,
+            retryAfter,
+            failedKey,
+            revision,
+            failedIntent,
+            retry = true}) async {
+          fail('The diagnostic must not recover the saved key.');
+        });
+        final account =
+            Server(url: originUrl, profileId: 'person-a', id: 'account-a');
+        final uri = nerdOrigin.resolve('/api/v1/videos/example');
+        final status = await GatewayHttpClient.withConnectionProbe(
+          account,
+          uri,
+          () async {
+            final pending = await nerdRequest(client)
+              ..followRedirects = false;
+            pending.headers.set('cookie', 'COMPANION_ID=two');
+            final response = await pending.close();
+            await response.drain<void>();
+            return response.statusCode;
+          },
+          checkCurrent: () {},
+          keyOnly: true,
+          proposedNerdVpnKey: newKey,
+          checkNerdVpnRevision: (revision) => expect(revision, 5),
+        );
+        expect(status, 401);
+        expect(raw.requests.single.headers.value(nerdVpnKeyHeader), newKey);
+        expect(raw.requests.single.headers.value('cookie'), 'COMPANION_ID=two');
+        expect(raw.requests.single.headers.value(gatewayContextHeader), isNull);
+      });
+
       test('recovers a key once and sends a fresh header on its read retry',
           () async {
         for (final secondFailure in [false, true]) {

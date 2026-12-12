@@ -195,7 +195,8 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                             val url = (call.argument<String>("url") ?: "").toHttpUrlOrNull()
                                 ?: throw IllegalArgumentException()
                             val session = GatewaySessions.resolve(context, url)
-                            val access = NerdVpnAccess.resolve(context, url, call.argument("manualKey"))
+                            val access = NerdVpnAccess.resolve(context, url, call.argument("manualKey"),
+                                readOnly = call.argument<Boolean>("readOnly") == true)
                             result.success(mapOf("enabled" to session.enabled, "needsSignIn" to session.needsSignIn,
                                 "cookies" to session.cookies, "revision" to session.revision,
                                 "apiKey" to access.apiKey, "apiKeyRevision" to access.revision, "accessError" to access.error,
@@ -233,6 +234,12 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         "check" -> NerdVpnAccess.check(context)
                         "setKey" -> NerdVpnAccess.setKey(context, call.argument<String>("key") ?: "",
                             call.argument<Number>("expectedRevision")?.toLong())
+                        "replaceKey" -> NerdVpnAccess.replaceKey(context, call.argument<String>("key") ?: "",
+                            call.argument<Number>("expectedRevision")?.toLong() ?: throw IllegalArgumentException(),
+                            call.argument<Number>("expectedAuthIntent")?.toLong() ?: throw IllegalArgumentException())
+                        "markKeyChecked" -> NerdVpnAccess.markKeyChecked(context,
+                            call.argument<Number>("expectedRevision")?.toLong() ?: throw IllegalArgumentException(),
+                            call.argument<Number>("expectedAuthIntent")?.toLong() ?: throw IllegalArgumentException())
                         "clear" -> NerdVpnAccess.clear(context)
                         "recover" -> NerdVpnAccess.recover(context, call.argument("error"),
                             call.argument<Int>("statusCode") ?: 0,

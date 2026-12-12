@@ -25,6 +25,10 @@ String playbackFailureText(
     {BackendRecovery? recovery,
     RecordingPlaybackFailure? failure,
     bool music = false}) {
+  if (reason == PlaybackFailureReason.nadekoMediaRefused &&
+      failure?.stage != RecordingFailureStage.metadata) {
+    return locals.playbackNadekoMediaRefusal;
+  }
   if (reason == PlaybackFailureReason.separateMediaHost &&
       failure?.stage != RecordingFailureStage.metadata) {
     return locals.playbackSeparateMediaHost;
