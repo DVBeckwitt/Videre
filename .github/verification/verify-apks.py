@@ -11,12 +11,13 @@ import zipfile
 
 
 PACKAGE = "com.github.dvbeckwitt.videre"
-VERSION = "1.22.68"
+VERSION = os.environ["RELEASE_VERSION"]
+VERSION_CODE_BASE = {"1.22.68": 610240, "1.22.69": 610250}[VERSION]
 PIN = "e6f70a6eafad31f11a8d19eaf2458f4dbcbcf1944ea1699ef0598e008af7b3f5"
 ABIS = {
-    "armeabi-v7a": (610241, 1, 40),
-    "arm64-v8a": (610242, 2, 183),
-    "x86_64": (610244, 2, 62),
+    "armeabi-v7a": (1, 1, 40),
+    "arm64-v8a": (2, 2, 183),
+    "x86_64": (4, 2, 62),
 }
 NAMES = {
     "ffmpegkit", "ffmpegkit_abidetect", "avcodec", "avdevice", "avfilter",
@@ -89,9 +90,9 @@ def verify(apk, code, abis, expected_hash):
 def main():
     directory = Path(sys.argv[1])
     sums = checksums(directory / "SHA256SUMS")
-    packages = [verify(directory / f"app-{abi}-release.apk", desc[0], {abi},
+    packages = [verify(directory / f"app-{abi}-release.apk", VERSION_CODE_BASE + desc[0], {abi},
                        sums[f"app-{abi}-release.apk"]) for abi, desc in ABIS.items()]
-    packages.append(verify(directory / "app-release.apk", 610240, set(ABIS), sums["app-release.apk"]))
+    packages.append(verify(directory / "app-release.apk", VERSION_CODE_BASE, set(ABIS), sums["app-release.apk"]))
     (EVIDENCE / "signed-apks.json").write_text(json.dumps(
         {"source_commit": os.environ["SOURCE_SHA"], "package": PACKAGE, "version": VERSION,
          "signer": PIN, "apks": packages}, indent=2) + "\n")

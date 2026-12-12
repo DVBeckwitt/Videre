@@ -1,16 +1,22 @@
-name: Signed F-Droid parity verification
+name: Signed Android release verification
 
 on:
   workflow_dispatch:
     inputs:
       source:
-        description: Signed release APK source
+        description: APK source or disposable-emulator compression benchmark
         type: choice
-        options: [candidate, published]
+        options: [candidate, published, benchmark]
         required: true
       source_sha:
-        description: Full tested v1.22.68 source commit
+        description: Full tested release source commit
         type: string
+        required: false
+      version:
+        description: Expected APK version
+        type: choice
+        options: ['1.22.69', '1.22.68']
+        default: '1.22.69'
         required: true
       artifact_id:
         description: Verified signed release workflow artifact ID (candidate only)
@@ -23,9 +29,12 @@ permissions:
 
 jobs:
   verify:
-    name: Verify signed APKs and run the Android upgrade and FFmpeg checks
+    name: Verify signed APKs and exercise Android playback and upgrade
+    if: inputs.source != 'benchmark'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -45,5 +54,34 @@ jobs:
         with:
           name: signed-fdroid-${{ inputs.source }}-${{ github.run_attempt }}
           path: smoke-evidence
+          retention-days: 7
+          if-no-files-found: warn
+
+  benchmark:
+    name: Measure native compression on a fresh Android emulator
+    if: inputs.source == 'benchmark'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Compare the pinned v1.22.68 x86_64 APK with native compression
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VIDERE_DISPOSABLE_SIZE_AVD: 'yes'
+        run: |
+          set -euo pipefail
+          apk="$RUNNER_TEMP/app-x86_64-release.apk"
+          gh api -H 'Accept: application/octet-stream' "repos/$GITHUB_REPOSITORY/releases/assets/867544882" > "$apk"
+          printf '%s  %s\n' c92ee990d6a15b739e0ad8a835ae5cdb2e2a30ae17f323def9b909310ea1b275 "$apk" | sha256sum -c -
+          source .github/verification/start-emulator.sh "$RUNNER_TEMP/size-evidence"
+          bash .github/verification/run-apk-compression-benchmark.sh "$apk" "$RUNNER_TEMP/size-evidence" | tee -a "$GITHUB_STEP_SUMMARY"
+      - name: Save benchmark samples
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: native-compression-${{ github.run_attempt }}
+          path: ${{ runner.temp }}/size-evidence
           retention-days: 7
           if-no-files-found: warn
