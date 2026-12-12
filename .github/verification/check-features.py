@@ -319,23 +319,34 @@ def open_search(title, *, first=False):
                     and node.get("clickable") == "true"), None))
 
 
-def media_state(title):
+def media_state(title, *, playing=True):
+    state = r"(?:PLAYING\(3\)|3)" if playing else r"(?:PAUSED\(2\)|2)"
     snapshot = adb("shell", "dumpsys", "media_session").decode(errors="replace")
     for section in re.split(r"(?=\s+package=)", snapshot):
         if f"package={PACKAGE}" not in section or title not in section:
             continue
-        playback = re.search(r"PlaybackState\s*\{state=(?:PLAYING\(3\)|3), position=(\d+)", section)
+        playback = re.search(rf"PlaybackState\s*\{{state={state}, position=(\d+)", section)
         if playback:
             return int(playback.group(1)), section
     return None
 
 
 def check_playing(title, name):
-    first, _ = wait_for(f"Expected Android media session to play {title}", lambda: media_state(title), 45)
-    final, section = wait_for(f"Expected Android playhead to advance for {title}", lambda: (state
-                              if (state := media_state(title)) and state[0] > first + 1200 else None), 20)
-    (EVIDENCE / f"{name}.txt").write_text(section, encoding="utf-8")
+    wait_for(f"Expected Android media session to play {title}", lambda: media_state(title), 45)
+    # dumpsys reports the position last published to Android. Pause broadcasts
+    # a fresh position, so compare two native paused snapshots around playback.
+    key("KEYCODE_MEDIA_PAUSE")
+    first, before = wait_for(f"Expected Android media session to pause {title}",
+                             lambda: media_state(title, playing=False), 15)
+    key("KEYCODE_MEDIA_PLAY")
+    wait_for(f"Expected Android media session to resume {title}", lambda: media_state(title), 15)
+    time.sleep(3)
+    key("KEYCODE_MEDIA_PAUSE")
+    final, after = wait_for(f"Expected Android playhead to advance for {title}", lambda: (
+        state if (state := media_state(title, playing=False)) and state[0] > first + 1200 else None), 15)
+    (EVIDENCE / f"{name}.txt").write_text(before + after, encoding="utf-8")
     print(f"{name}: Android media session advanced from {first} to {final} ms", flush=True)
+    return first, final
 
 
 def request_seen(*, event, **conditions):
@@ -361,7 +372,7 @@ def check_failover():
     if not any(request_seen(event="media", clip=FAILED, status=status, origin=f"http://127.0.0.1:{BACKUP}")
                for status in (200, 206)):
         raise RuntimeError("Playback did not obtain media from the configured backup")
-    key("KEYCODE_MEDIA_PAUSE")
+    key("KEYCODE_BACK")
 
 
 def posted_download(title):
@@ -389,6 +400,9 @@ def start_download(clip):
 def check_downloads():
     denied = start_download(DENIED)
     click("Don't allow", android=True)
+    app_package = adb("shell", "dumpsys", "package", PACKAGE).decode()
+    if f"{PERMISSION}: granted=false" not in app_package:
+        raise RuntimeError("Android granted POST_NOTIFICATIONS during the denial test")
     wait_for("Expected actual media transfer without permission", lambda: any(
         request_seen(event="media", clip=DENIED, status=status, method="GET") for status in (200, 206)), 45)
     if posted_download(denied):
@@ -398,7 +412,7 @@ def check_downloads():
     music_category("Downloads")
     touch(find(denied, actionable=True), left_side=True)
     check_playing(denied, "music-download-without-notifications")
-    key("KEYCODE_MEDIA_PAUSE")
+    key("KEYCODE_BACK")
     music_section("Search")
     adb("shell", "pm", "grant", PACKAGE, PERMISSION)
     allowed = start_download(ALLOWED)
