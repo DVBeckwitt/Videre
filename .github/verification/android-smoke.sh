@@ -48,3 +48,8 @@ if grep -Fq "$pkg" smoke-evidence/crash.log; then
 fi
 bash .github/verification/ffmpeg-smoke/run.sh
 printf '\nUpgraded %s to the original signed APK %s and retained the profile name. See the attached on-device FFmpeg evidence.\n' "$PREVIOUS_RELEASE" "$device_hash" >> "$GITHUB_STEP_SUMMARY"
+if ! python3 .github/verification/check-features.py "$RELEASE_VERSION" "$RUNNER_TEMP/videre-media-fixture"; then
+  capture_failure
+  exit 1
+fi
+printf '\nVerified Music instance failover, downloads with Android notification permission withheld and granted, and RSS transcript plus offline playback.\n' >> "$GITHUB_STEP_SUMMARY"

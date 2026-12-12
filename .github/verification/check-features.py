@@ -1,0 +1,409 @@
+"""Exercise the exact signed package against synthetic media on hosted Android."""
+
+from contextlib import ExitStack
+import json
+from pathlib import Path
+import re
+from runpy import run_path
+import subprocess
+import sys
+import threading
+import time
+from urllib.parse import parse_qs, urlsplit
+import xml.etree.ElementTree as ET
+
+
+HERE = Path(__file__).resolve().parent
+sys.path.insert(0, str(HERE.parents[1] / "tools"))
+import audio_loop_fixture as fixture
+
+onboarding = run_path(str(HERE / "check-onboarding.py"))
+adb = onboarding["adb"]
+node_labels = onboarding["node_labels"]
+PACKAGE = onboarding["PACKAGE"]
+EVIDENCE = onboarding["EVIDENCE"]
+PRIMARY = 18864
+BACKUP = 18865
+FAILED = fixture.CLIP_ID
+DENIED = "FxtAudio002"
+ALLOWED = "FxtAudio003"
+TITLES = {FAILED: fixture.TITLE, DENIED: "Fixture Download Denied", ALLOWED: "Fixture Download Allowed"}
+PODCAST = "Fixture Podcast"
+EPISODE = "Fixture Episode"
+RECEIPTS = EVIDENCE / "media-requests.ndjson"
+PERMISSION = "android.permission.POST_NOTIFICATIONS"
+
+
+class MediaFixture(fixture.FixtureServer):
+    def video(self, clip, details=False):
+        row = super().video(clip, details)
+        if clip in TITLES:
+            row["title"] = TITLES[clip]
+        return row
+
+
+class MediaHandler(fixture.FixtureHandler):
+    def do_GET(self):
+        parsed = urlsplit(self.path)
+        path = parsed.path
+        if path == "/api/v1/search":
+            query = parse_qs(parsed.query)
+            phrase = query.get("q", [""])[0].casefold()
+            first_page = query.get("page", ["1"])[0] == "1"
+            rows = [self.server.video(clip) for clip, title in TITLES.items() if
+                    phrase in title.casefold() and first_page]
+            return self.document(rows)
+        if path.startswith("/api/v1/videos/"):
+            clip = path.rsplit("/", 1)[-1]
+            if clip in TITLES:
+                status = 503 if clip == FAILED and self.server.server_port == PRIMARY else 200
+                self.server.record("details", clip=clip, status=status)
+                body = self.server.video(clip, details=True) if status == 200 else {"error": "Fixture unavailable"}
+                return self.document(body, status)
+        if path == "/videoplayback":
+            query = parse_qs(parsed.query)
+            clip = query.get("id", [""])[0]
+            tag = query.get("itag", [""])[0]
+            if clip in TITLES and tag in self.server.media:
+                return self.stream(clip, tag)
+        if path == "/feed.xml":
+            self.publisher_receipt("feed")
+            return self.send(200, f"""<?xml version="1.0" encoding="UTF-8"?>
+<rss version="2.0" xmlns:podcast="https://podcastindex.org/namespace/1.0">
+  <channel><title>{PODCAST}</title><description>Synthetic publisher feed.</description>
+    <item><title>{EPISODE}</title><guid>fixture-episode</guid>
+      <description>Synthetic RSS episode for native acceptance.</description>
+      <enclosure url="{self.server.origin}/episode.m4a" type="audio/mp4" length="{len(self.server.media['140'])}"/>
+      <podcast:transcript url="{self.server.origin}/transcript.txt" type="text/plain" />
+    </item>
+  </channel>
+</rss>""".encode(), "application/rss+xml")
+        if path == "/episode.m4a":
+            self.publisher_receipt("episode")
+            return self.stream("fixture-episode", "140")
+        if path == "/transcript.txt":
+            self.publisher_receipt("transcript")
+            return self.send(200, b"Synthetic RSS transcript for Android acceptance.\n", "text/plain")
+        return super().do_GET()
+
+    do_HEAD = do_GET
+
+    def publisher_receipt(self, endpoint):
+        secret_headers = {"authorization", "cookie", "proxy-authorization", "x-invidious-companion-key"}
+        self.server.record("publisher", endpoint=endpoint, method=self.command,
+                           credential_header=any(name.lower() in secret_headers for name in self.headers))
+
+
+def read_window():
+    adb("shell", "uiautomator", "dump", "/sdcard/videre-features.xml")
+    xml = adb("exec-out", "cat", "/sdcard/videre-features.xml")
+    (EVIDENCE / "feature-current.xml").write_bytes(xml)
+    return list(ET.fromstring(xml).iter("node"))
+
+
+def labels(node):
+    return [line.strip() for label in node_labels(node) for line in label.splitlines() if line.strip()]
+
+
+def matches(node, label, exact, android):
+    if not android and node.get("package") != PACKAGE:
+        return False
+    return any(label == text if exact else label in text for text in labels(node))
+
+
+def wait_for(message, check, seconds=30):
+    until = time.monotonic() + seconds
+    while time.monotonic() < until:
+        try:
+            result = check()
+            if result is not None and result is not False:
+                return result
+        except (ET.ParseError, subprocess.SubprocessError):
+            pass
+        time.sleep(0.5)
+    raise RuntimeError(message)
+
+
+def find(label, *, exact=True, android=False, seconds=30):
+    return wait_for(f"Expected {label!r} in Android accessibility hierarchy",
+                    lambda: next((node for node in read_window() if matches(node, label, exact, android)), None),
+                    seconds)
+
+
+def touch(node, *, hold=False):
+    bounds = re.fullmatch(r"\[(\d+),(\d+)\]\[(\d+),(\d+)\]", node.get("bounds", ""))
+    if not bounds:
+        raise RuntimeError(f"No usable bounds for {labels(node)}")
+    x0, y0, x1, y1 = map(int, bounds.groups())
+    x, y = str((x0 + x1) // 2), str((y0 + y1) // 2)
+    if hold:
+        adb("shell", "input", "swipe", x, y, x, y, "850")
+    else:
+        adb("shell", "input", "tap", x, y)
+
+
+def click(label, **options):
+    touch(find(label, **options))
+
+
+def key(*keys):
+    adb("shell", "input", "keyevent", *keys)
+
+
+def type_text(text):
+    adb("shell", "input", "text", text.replace(" ", "%s"))
+
+
+def fill(text, *, index=0, clear=0):
+    def edit_fields():
+        return [node for node in read_window() if node.get("package") == PACKAGE
+                and node.get("class") == "android.widget.EditText"] or None
+    fields = wait_for("Expected app-owned editable fields", edit_fields)
+    touch(fields[index])
+    if clear:
+        key("KEYCODE_MOVE_END", *["KEYCODE_DEL"] * clear)
+    type_text(text)
+
+
+def capture(name):
+    read_window()
+    (EVIDENCE / "feature-current.xml").replace(EVIDENCE / f"{name}.xml")
+    (EVIDENCE / f"{name}.png").write_bytes(adb("exec-out", "screencap", "-p"))
+    print(f"Captured {name}", flush=True)
+
+
+def new_profile():
+    click("Profiles")
+    click("Add profile")
+    fill("Android Smoke")
+    click("Save")
+    find("Choose how to connect")
+
+
+def check_optional_services():
+    click("Optional video services")
+    sponsor = "Skip segments marked by the community"
+    dislikes = "Show estimated dislike counts"
+    for text, checked in ((sponsor, "false"), (dislikes, "false")):
+        node = find(text, exact=False)
+        if node.get("checkable") != "true" or node.get("checked") != checked:
+            raise RuntimeError(f"{text} should start disabled")
+    find("selected segment categories", exact=False)
+    find("your chosen dislike API", exact=False)
+    capture("privacy-defaults")
+    click(sponsor, exact=False)
+    wait_for("SponsorBlock did not turn on", lambda: find(sponsor, exact=False).get("checked") == "true")
+    if find(dislikes, exact=False).get("checked") != "false":
+        raise RuntimeError("Enabling SponsorBlock also enabled Return YouTube Dislike")
+    click(sponsor, exact=False)
+    click(dislikes, exact=False)
+    wait_for("Return YouTube Dislike did not turn on", lambda: find(dislikes, exact=False).get("checked") == "true")
+    if find(sponsor, exact=False).get("checked") != "false":
+        raise RuntimeError("Enabling Return YouTube Dislike also enabled SponsorBlock")
+    click(dislikes, exact=False)
+    capture("privacy-restored")
+    click("OK")
+
+
+def add_instance(label, port):
+    fill(f"http://127.0.0.1:{port}", clear=len("https://"))
+    fill(label, index=1)
+    key("KEYCODE_BACK")
+    click("Test and add server")
+    outcome = wait_for(f"Expected {label} to finish server setup", lambda: next((
+        text for node in read_window() for text in labels(node) if text in
+        {label, "AI content filters", "Start using Videre", "Settings"} and node.get("package") == PACKAGE
+    ), None), 45)
+    if outcome == "AI content filters":
+        click("Continue")
+
+
+def configure_instances():
+    click("Enter an instance address")
+    add_instance("Smoke Primary", PRIMARY)
+    first = wait_for("Expected welcome finish or Home", lambda: next((
+        node for node in read_window() if node.get("enabled") == "true" and (
+            matches(node, "Start using Videre", True, False) or matches(node, "Settings", True, False))
+    ), None))
+    if matches(first, "Start using Videre", True, False):
+        touch(first)
+    click("Settings")
+    click("Instances", exact=False)
+    click("Manage saved accounts", exact=False)
+    click("Add instance")
+    add_instance("Smoke Backup", BACKUP)
+    key("KEYCODE_BACK")
+    click("Music", exact=False)
+    click("First choice", exact=False)
+    click("Smoke Primary", exact=False)
+    click("Add backup", exact=False)
+    click("Smoke Backup", exact=False)
+    click("Save")
+    capture("music-instances")
+    key("KEYCODE_BACK", "KEYCODE_BACK")
+
+
+def open_search(title, *, first=False):
+    if first:
+        click("Music")
+    def text_field():
+        return next((node for node in read_window() if node.get("package") == PACKAGE
+                     and node.get("class") == "android.widget.EditText"), None)
+    if first and text_field() is None:
+        click("Search")
+    field = wait_for("Expected the Music search field", text_field)
+    touch(field)
+    key("KEYCODE_MOVE_END", *["KEYCODE_DEL"] * len(field.get("text", "")))
+    type_text(title)
+    click("Search")
+    return find(title)
+
+
+def media_state(title):
+    snapshot = adb("shell", "dumpsys", "media_session").decode(errors="replace")
+    for section in re.split(r"(?=\s+package=)", snapshot):
+        if f"package={PACKAGE}" not in section or title not in section:
+            continue
+        playback = re.search(r"PlaybackState\s*\{state=3, position=(\d+)", section)
+        if playback:
+            return int(playback.group(1)), section
+    return None
+
+
+def check_playing(title, name):
+    first, _ = wait_for(f"Expected Android media session to play {title}", lambda: media_state(title), 45)
+    final, section = wait_for(f"Expected Android playhead to advance for {title}", lambda: (state
+                              if (state := media_state(title)) and state[0] > first + 1200 else None), 20)
+    (EVIDENCE / f"{name}.txt").write_text(section, encoding="utf-8")
+    print(f"{name}: Android media session advanced from {first} to {final} ms", flush=True)
+
+
+def request_seen(*, event, **conditions):
+    if not RECEIPTS.exists():
+        return False
+    lines = RECEIPTS.read_text(encoding="utf-8").splitlines()
+    for line in lines:
+        try:
+            row = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if row.get("event") == event and all(row.get(key) == value for key, value in conditions.items()):
+            return True
+    return False
+
+
+def check_failover():
+    title = TITLES[FAILED]
+    touch(open_search(title, first=True))
+    check_playing(title, "music-backup-playback")
+    if not request_seen(event="details", clip=FAILED, status=503, origin=f"http://127.0.0.1:{PRIMARY}"):
+        raise RuntimeError("The configured primary did not fail as designed")
+    if not any(request_seen(event="media", clip=FAILED, status=status, origin=f"http://127.0.0.1:{BACKUP}")
+               for status in (200, 206)):
+        raise RuntimeError("Playback did not obtain media from the configured backup")
+    key("KEYCODE_MEDIA_PAUSE")
+
+
+def posted_download(title):
+    snapshot = adb("shell", "dumpsys", "notification", "--noredact").decode(errors="replace")
+    return next((section for section in snapshot.split("NotificationRecord(") if title in section
+                 and "music-downloads" in section and "Download complete" in section
+                 and f"pkg={PACKAGE}" in section), None)
+
+
+def start_download(clip):
+    title = TITLES[clip]
+    touch(open_search(title), hold=True)
+    click("Download audio")
+    if any(matches(node, "Download", True, False) for node in read_window()):
+        click("Download")
+    return title
+
+
+def check_downloads():
+    denied = start_download(DENIED)
+    click("Don’t allow", android=True)
+    wait_for("Expected actual media transfer without permission", lambda: any(
+        request_seen(event="media", clip=DENIED, status=status, method="GET") for status in (200, 206)), 45)
+    if posted_download(denied):
+        raise RuntimeError("Android posted a download notification after permission was denied")
+    capture("notification-denied")
+    adb("shell", "pm", "grant", PACKAGE, PERMISSION)
+    allowed = start_download(ALLOWED)
+    notification = wait_for("Expected Android's download completion notification", lambda: posted_download(allowed), 50)
+    (EVIDENCE / "notification-allowed.txt").write_text(notification, encoding="utf-8")
+    key("KEYCODE_BACK")
+    click("Library")
+    click("Downloads", exact=False)
+    capture("music-downloads")
+    touch(find(denied))
+    check_playing(denied, "music-download-without-notifications")
+    key("KEYCODE_MEDIA_PAUSE", "KEYCODE_BACK")
+
+
+def check_podcast():
+    click("Podcasts", exact=False)
+    click("Add podcast")
+    fill(f"http://127.0.0.1:{PRIMARY}/feed.xml")
+    key("KEYCODE_BACK")
+    click("Add")
+    click(PODCAST)
+    find(EPISODE)
+    click("Copy transcript")
+    find("Transcript copied")
+    click("Download")
+    find("On this device")
+    capture("podcast-downloaded")
+    key("KEYCODE_BACK")
+    click("Downloaded episodes")
+    before = sum(1 for line in RECEIPTS.read_text().splitlines() if '"endpoint": "episode"' in line)
+    touch(find(EPISODE))
+    check_playing(EPISODE, "podcast-offline-playback")
+    after = sum(1 for line in RECEIPTS.read_text().splitlines() if '"endpoint": "episode"' in line)
+    if before != after:
+        raise RuntimeError("Downloaded episode playback fetched publisher media again")
+    for endpoint in ("feed", "episode", "transcript"):
+        if not request_seen(event="publisher", endpoint=endpoint, method="GET", credential_header=False):
+            raise RuntimeError(f"Expected a credential-free Android request for the publisher {endpoint}")
+    if request_seen(event="publisher", credential_header=True):
+        raise RuntimeError("Publisher requests contained an account credential header")
+
+
+def check_permissions():
+    package = adb("shell", "dumpsys", "package", PACKAGE).decode()
+    (EVIDENCE / "installed-package.txt").write_text(package, encoding="utf-8")
+    requested = package.split("requested permissions:", 1)[1].split("install permissions:", 1)[0]
+    for unused in ("android.permission.SCHEDULE_EXACT_ALARM", "android.permission.BROADCAST_CLOSE_SYSTEM_DIALOGS",
+                   "com.majeur.launcher.permission.UPDATE_BADGE"):
+        if unused in requested:
+            raise RuntimeError(f"The installed manifest still requests {unused}")
+    if f"{PERMISSION}: granted=false" not in package:
+        raise RuntimeError("Android must start the download permission test ungranted")
+
+
+def main():
+    version, runtime_dir = sys.argv[1:]
+    if version == "1.22.69":
+        check_permissions()
+    new_profile()
+    if version == "1.22.69":
+        check_optional_services()
+    directory = Path(runtime_dir)
+    fixture.DURATION = 95
+    fixture.generate(directory)
+    with ExitStack() as cleanup:
+        for port in (PRIMARY, BACKUP):
+            server = cleanup.enter_context(MediaFixture(directory, port, False, RECEIPTS))
+            server.RequestHandlerClass = MediaHandler
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            cleanup.callback(server.shutdown)
+            adb("reverse", f"tcp:{port}", f"tcp:{port}")
+            cleanup.callback(adb, "reverse", "--remove", f"tcp:{port}")
+        configure_instances()
+        check_failover()
+        check_downloads()
+        check_podcast()
+
+
+if __name__ == "__main__":
+    main()
