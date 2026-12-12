@@ -22,6 +22,7 @@ import 'package:clipious/playlists/views/screens/playlist.dart';
 import 'package:clipious/playlists/views/tablet/playlist_inner_view.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
@@ -617,8 +618,11 @@ void main() {
 
   testWidgets('complete playlist download queues each video once',
       (tester) async {
-    await tester.runAsync(() =>
-        db.upsertServer(const Server(url: 'https://playlist-download.test')));
+    await tester.runAsync(() async {
+      await db
+          .upsertServer(const Server(url: 'https://playlist-download.test'));
+      await db.saveSetting(SettingsValue(useSponsorBlockSettingName, 'true'));
+    });
     late BuildContext context;
     await pump(tester, Builder(builder: (value) {
       context = value;

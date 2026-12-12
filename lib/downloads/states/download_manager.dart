@@ -810,7 +810,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         if (pins.containsKey(playlistId) != enabled) {
           final updated = {...pins};
           if (enabled) {
-            updated[playlistId] = policy;
+            updated[playlistId] = policy.withSponsorBlockAvailability(_library);
           } else {
             updated.remove(playlistId);
           }
@@ -1334,7 +1334,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           quality: quality,
           folderUri: folder,
           musicFormat: format,
-          musicPolicy: audioOnly ? musicPolicy : null,
+          musicPolicy: audioOnly
+              ? musicPolicy?.withSponsorBlockAvailability(library)
+              : null,
           container: container,
           audioTrackId: audioTrackId,
           captionLabel: audioOnly ? null : captionLabel,
@@ -1778,12 +1780,15 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               authenticationRequired: false);
           await library.upsertDownload(video);
           setVideos();
-          final categories = SponsorSegmentType.values
-              .where((type) => type
-                  .isEnabled(library.getSettings(type.settingsName())?.value))
-              .toSet();
-          final segmentsForJob = sponsorSegments ??=
-              _downloadSponsorSegments(video, categories, token);
+          final sponsorBlockEnabled =
+              SponsorSegmentType.serviceEnabled(library);
+          final categories = sponsorBlockEnabled
+              ? SponsorSegmentType.selectedCategories(library).toSet()
+              : <SponsorSegmentType>{};
+          final segmentsForJob = sponsorBlockEnabled
+              ? sponsorSegments ??=
+                  _downloadSponsorSegments(video, categories, token)
+              : Future.value(video.sponsorSegments);
           // Automatic remains automatic until the output is published. A
           // second extractor may offer a different compatible container.
           final outputVideo = video.copyWith(container: container);
@@ -2008,13 +2013,20 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             });
           }
           recovery.checkCurrent();
-          final savedSegments = await segmentsForJob;
+          final fetchedSegments = await segmentsForJob;
           recovery.checkCurrent();
+          final requestedEdit = outputVideo.audioOnly &&
+              outputVideo.musicPolicy?.removeSponsorSegments == true;
+          final savedSegments =
+              sponsorBlockEnabled && SponsorSegmentType.serviceEnabled(library)
+                  ? fetchedSegments
+                  : requestedEdit
+                      ? null
+                      : outputVideo.sponsorSegments;
           if (savedSegments == null) {
             throw const DownloadSponsorEditFailed();
           }
-          final edit = outputVideo.audioOnly &&
-                  outputVideo.musicPolicy?.removeSponsorSegments == true
+          final edit = requestedEdit
               ? await _editDownloadAudio(audioPath, output, outputVideo,
                   savedSegments, categories, token)
               : null;
@@ -3045,10 +3057,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     }
 
     final categories = <SponsorSegmentType>{
-      if (edited)
-        for (final type in SponsorSegmentType.values)
-          if (type.isEnabled(library.getSettings(type.settingsName())?.value))
-            type,
+      if (edited) ...SponsorSegmentType.selectedCategories(library),
     };
     if (edited &&
         !saved.sponsorSegments.any((segment) =>

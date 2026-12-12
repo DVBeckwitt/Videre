@@ -26,8 +26,17 @@ class VideoDislikeMetrics extends StatefulWidget {
 }
 
 class _VideoDislikeMetricsState extends State<VideoDislikeMetrics> {
+  final _database = db;
+  final _profileId = db.profileId;
   (String, bool, String)? _requestKey;
   Future<Dislike>? _request;
+
+  bool get _ownsDislikeRequests =>
+      identical(db, _database) && db.profileId == _profileId;
+
+  bool get _hasDislikeConsent =>
+      _ownsDislikeRequests &&
+      SettingsState.hasReturnYoutubeDislikeConsent(_database);
 
   @override
   void didChangeDependencies() {
@@ -44,16 +53,15 @@ class _VideoDislikeMetricsState extends State<VideoDislikeMetrics> {
 
   void _updateRequest() {
     final settings = context.read<SettingsCubit>().state;
+    final enabled = _hasDislikeConsent && settings.useReturnYoutubeDislike;
     final key = (
       widget.video.videoId,
-      settings.useReturnYoutubeDislike,
+      enabled,
       settings.returnYoutubeDislikeUrl,
     );
     if (_requestKey == key) return;
     _requestKey = key;
-    _request = settings.useReturnYoutubeDislike
-        ? service.getDislikes(widget.video.videoId)
-        : null;
+    _request = enabled ? service.getDislikes(widget.video.videoId) : null;
   }
 
   @override
@@ -62,7 +70,7 @@ class _VideoDislikeMetricsState extends State<VideoDislikeMetrics> {
       key: ValueKey(_requestKey),
       future: _request,
       builder: (context, snapshot) {
-        final votes = snapshot.data;
+        final votes = _hasDislikeConsent ? snapshot.data : null;
         return widget.builder?.call(context, votes) ??
             VideoMetrics(
               video: widget.video,

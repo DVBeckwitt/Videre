@@ -855,6 +855,7 @@ void main() {
 
     test('SponsorBlock loads default categories and respects saved choices',
         () async {
+      await settings.setUseSponsorBlock(true);
       final guest = service as _GuestService;
       player.seedVideo(const Video(videoId: 'sponsor-test'));
       await player.setSponsorBlock();

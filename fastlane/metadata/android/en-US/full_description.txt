@@ -1,16 +1,18 @@
-<i>Videre</i> is a client for Invidious, the privacy focused YouTube front end.
-<b>Features:</b>
+<b>Videre</b> is an independently maintained fork of Clipious for Android phones, tablets, and TVs. Watch videos and listen to music through a public or self-hosted Invidious server. That server retrieves YouTube content for you. An Invidious account is optional.
+
 <ul>
-<li>Use own or public server</li>
-<li>Subscription management</li>
-<li>SponsorBlock + DeArrow</li>
-<li>Video view/progress tracking</li>
-<li>User playlists</li>
-<li>Background playback</li>
-<li>Live stream support</li>
-<li>Android TV UI</li>
-<li>Audio playback</li>
-<li>Video and audio download</li>
-<li>Video filtering</li>
-<li>Return Youtube Dislikes</li>
+<li>Browse subscriptions, playlists, and watch history. Get personalized video and music recommendations.</li>
+<li>Choose a preferred instance and backups for video, music, and downloads. Switch to another saved instance during playback and keep your place.</li>
+<li>Search YouTube Music through Invidious and use a dedicated Music player. Import a Google Takeout file or play music stored on your device.</li>
+<li>Subscribe to publisher RSS feeds, play podcasts in the background, save episodes for offline listening, and copy transcripts when the publisher provides them.</li>
+<li>Download video and audio, export copies of downloaded music, play in the background, and navigate with a remote on Android TV.</li>
+<li>Set up profiles and route requests through a SOCKS5 proxy such as Orbot.</li>
 </ul>
+
+SponsorBlock, Return YouTube Dislike, and DeArrow are optional and start off for new profiles. If you turn them on, their services receive video IDs. Podcast updates and playback contact the publisher or its media host.
+
+If you choose to send a bug report or suggestion, the developer’s relay at feedback.dvbeckwitt.duckdns.org creates a public issue in the Videre GitHub repository. What you write and any diagnostics or screenshot you include become public. You can review everything before sending.
+
+<a href="https://github.com/DVBeckwitt/Videre">App source code</a>
+<a href="https://github.com/DVBeckwitt/Videre/tree/v1.22.69/services/feedback">Feedback relay source code</a>
+<a href="https://github.com/DVBeckwitt/Videre/blob/v1.22.69/docs/privacy.html">Privacy policy</a>

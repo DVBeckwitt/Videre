@@ -161,28 +161,27 @@ class _Downloads extends Cubit<DownloadManagerState>
 }
 
 class _Settings extends Fake implements SettingsCubit {
-  final bool useDislikes;
   final bool autoplay;
   final bool distractionFree;
   @override
   final AppCubit appCubit;
 
   _Settings(this.appCubit,
-      {this.useDislikes = false,
-      this.autoplay = false,
-      this.distractionFree = false});
+      {this.autoplay = false, this.distractionFree = false});
   @override
   Stream<SettingsState> get stream => const Stream.empty();
 
   @override
-  SettingsState get state => SettingsState.init().copyWith(settings: {
-        useReturnYoutubeDislikeSettingName:
-            SettingsValue(useReturnYoutubeDislikeSettingName, '$useDislikes'),
-        playRecommendedNextSettingName:
-            SettingsValue(playRecommendedNextSettingName, '$autoplay'),
-        distractionFreeModeSettingName:
-            SettingsValue(distractionFreeModeSettingName, '$distractionFree'),
-      });
+  SettingsState get state {
+    final current = SettingsState.init();
+    return current.copyWith(settings: {
+      ...current.settings,
+      playRecommendedNextSettingName:
+          SettingsValue(playRecommendedNextSettingName, '$autoplay'),
+      distractionFreeModeSettingName:
+          SettingsValue(distractionFreeModeSettingName, '$distractionFree'),
+    });
+  }
 }
 
 class _Player extends Fake implements PlayerCubit {
@@ -234,6 +233,10 @@ void main() {
 
   Future<void> mount(WidgetTester tester, Widget screen, Size size,
       {bool useDislikes = false, _Settings? settings}) async {
+    if (useDislikes) {
+      await tester.runAsync(() => db.saveSetting(
+          SettingsValue(useReturnYoutubeDislikeSettingName, 'true')));
+    }
     tester.view.physicalSize = size;
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
@@ -242,8 +245,7 @@ void main() {
       providers: [
         BlocProvider<AppCubit>.value(value: app),
         BlocProvider<DownloadManagerCubit>.value(value: downloads),
-        BlocProvider<SettingsCubit>.value(
-            value: settings ?? _Settings(app, useDislikes: useDislikes)),
+        BlocProvider<SettingsCubit>.value(value: settings ?? _Settings(app)),
         BlocProvider<PlayerCubit>.value(value: _Player()),
       ],
       child: MaterialApp(

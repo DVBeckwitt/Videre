@@ -69,6 +69,7 @@ void main() {
       find.byKey(const ValueKey('settings-search-result-instances'));
   const sponsorPreference = 'sponsor-block-sponsor';
   final sponsorCategory = find.byKey(const ValueKey(sponsorPreference));
+  final sponsorService = find.byKey(const ValueKey(useSponsorBlockSettingName));
 
   late bool previousTv;
   late TestAppCubit app;
@@ -670,6 +671,14 @@ void main() {
     expect(find.text(locals.sponsorBlockSharedCategories), findsOneWidget);
     final toggle =
         find.descendant(of: sponsorCategory, matching: find.byType(Switch));
+    expect(tester.widget<Switch>(toggle).onChanged, isNull);
+    await tester.runAsync(() async {
+      final saved =
+          settings.stream.firstWhere((state) => state.useSponsorBlock);
+      await tester.tap(sponsorService);
+      await saved.timeout(const Duration(seconds: 5));
+    });
+    await tester.pumpAndSettle();
     expect(tester.widget<Switch>(toggle).value, isTrue);
 
     Future<void> toggleAndCheckSaved(bool enabled) async {
@@ -713,8 +722,7 @@ void main() {
     expect(find.text(locals.sponsorBlockSharedCategories), findsOneWidget);
   });
 
-  testWidgets(
-      'TV search focuses a SponsorBlock category and Back restores focus',
+  testWidgets('TV search focuses SponsorBlock consent and Back restores focus',
       (tester) async {
     await mountSettings(tester, television: true);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
@@ -725,15 +733,17 @@ void main() {
     expect(hasPrimaryFocus(tester, sponsorBlockResult), isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.select);
     await tester.pumpAndSettle();
-    expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
+    expect(hasPrimaryFocus(tester, sponsorService), isTrue);
     await tester.runAsync(() async {
-      final saved = settings.stream.firstWhere(
-          (state) => state.settings[sponsorPreference]?.value == 'false');
+      final saved =
+          settings.stream.firstWhere((state) => state.useSponsorBlock);
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await saved.timeout(const Duration(seconds: 5));
     });
     await tester.pumpAndSettle();
-    expect(db.getSettings(sponsorPreference)?.value, 'false');
+    expect(db.getSettings(useSponsorBlockSettingName)?.value, 'true');
+    await remote(tester, LogicalKeyboardKey.arrowDown);
+    expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
     await tester.binding.handlePopRoute();
     await tester.pumpAndSettle();
     expect(hasPrimaryFocus(tester, sponsorBlockResult), isTrue);
@@ -744,7 +754,7 @@ void main() {
     await mountSettings(tester, television: true);
     await moveFocusTo(tester, videoSponsorBlock);
     await remote(tester, LogicalKeyboardKey.select);
-    expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
+    expect(hasPrimaryFocus(tester, sponsorService), isTrue);
     await back(tester);
     expect(hasPrimaryFocus(tester, videoSponsorBlock), isTrue);
 
@@ -755,7 +765,7 @@ void main() {
     await remote(tester, LogicalKeyboardKey.select);
     await moveFocusTo(tester, musicSponsorBlock);
     await remote(tester, LogicalKeyboardKey.select);
-    expect(hasPrimaryFocus(tester, sponsorCategory), isTrue);
+    expect(hasPrimaryFocus(tester, sponsorService), isTrue);
     await back(tester);
     expect(hasPrimaryFocus(tester, musicSponsorBlock), isTrue);
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));

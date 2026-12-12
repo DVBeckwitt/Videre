@@ -42,6 +42,7 @@ import '../playlists/models/playlist.dart';
 import '../playlists/models/playlist_reference.dart';
 import '../playlists/models/saved_playlist.dart';
 import '../recommendations/subscription_revision.dart';
+import '../videos/models/sponsor_segment_types.dart';
 import '../videos/models/watch_video_selection.dart';
 import '../videos/services/watch_history.dart' show WatchStatus;
 import 'backup.dart';
@@ -391,7 +392,7 @@ class SembastSqfDb extends IDbClient {
         JournalSqliteFactory(sqflite.databaseFactory, independent: independent);
     try {
       final factory = getDatabaseFactorySqflite(sqlite);
-      final client = SembastSqfDb(await factory.openDatabase(path, version: 1));
+      final client = SembastSqfDb(await _openDatabase(factory, path));
       if (independent) client._workerConnection = sqlite.connection;
       return client;
     } catch (_) {
@@ -399,6 +400,42 @@ class SembastSqfDb extends IDbClient {
       rethrow;
     }
   }
+
+  static Future<Database> _openDatabase(DatabaseFactory factory, String path) =>
+      factory.openDatabase(path, version: 2,
+          onVersionChanged: (db, from, to) async {
+        if (from != 1) return;
+        final profiles =
+            await stringMapStoreFactory.store('personProfiles').find(db);
+        for (final profileId in profiles.isEmpty
+            ? [PersonProfile.defaultId]
+            : profiles.map((profile) => profile.key)) {
+          final settings = stringMapStoreFactory
+              .store(_profileStoreName('settings', profileId));
+          final sponsor = settings.record(useSponsorBlockSettingName);
+          if (!await sponsor.exists(db)) {
+            var enabled = false;
+            for (final type in SponsorSegmentType.values) {
+              final saved = await settings.record(type.settingsName()).get(db);
+              if (saved == null
+                  ? type.isEnabled(null)
+                  : saved['value'] == 'true') {
+                enabled = true;
+                break;
+              }
+            }
+            await sponsor.put(db,
+                SettingsValue(useSponsorBlockSettingName, '$enabled').toJson());
+          }
+          final dislikes = settings.record(useReturnYoutubeDislikeSettingName);
+          if (!await dislikes.exists(db)) {
+            await dislikes.put(
+                db,
+                SettingsValue(useReturnYoutubeDislikeSettingName, 'true')
+                    .toJson());
+          }
+        }
+      });
 
   static Future<SembastSqfDb> openForPodcastWorker() =>
       _open(independent: true);
@@ -409,10 +446,11 @@ class SembastSqfDb extends IDbClient {
     return client;
   }
 
-  static Future<SembastSqfDb> createInMemory() async {
-    var factory = newDatabaseFactoryMemory();
-    var db = await factory.openDatabase("${const Uuid().v4()}.db");
-    final client = SembastSqfDb(db);
+  static Future<SembastSqfDb> createInMemory(
+      {DatabaseFactory? factory, String? path}) async {
+    final client = SembastSqfDb(await _openDatabase(
+        factory ?? newDatabaseFactoryMemory(),
+        path ?? '${const Uuid().v4()}.db'));
     await client._initializeProfiles();
     return client;
   }
@@ -1751,6 +1789,8 @@ class SembastSqfDb extends IDbClient {
     // Commit the library together; a failed restore must leave the old data usable.
     Future<void> restore(Transaction txn) async {
       await ensureProfileExists(txn);
+      final incomingSettingNames =
+          backup.sections['settings']!.map((row) => row['name']).toSet();
       for (final entry in stores.entries) {
         if (backup.subscriptionsOnly && entry.key != 'subscriptions') continue;
         if (replace) {
@@ -1758,6 +1798,14 @@ class SembastSqfDb extends IDbClient {
             for (final setting
                 in getAllSettings().where(UserBackup.validSetting)) {
               if (_deviceSettings.contains(setting.name)) continue;
+              if (!incomingSettingNames.contains(setting.name) &&
+                  (setting.name == useSponsorBlockSettingName ||
+                      setting.name == useReturnYoutubeDislikeSettingName ||
+                      (!incomingSettingNames
+                              .contains(useSponsorBlockSettingName) &&
+                          setting.name.startsWith(sponsorBlockPrefix)))) {
+                continue;
+              }
               await settingsStore.record(setting.name).delete(txn);
             }
           } else {

@@ -1098,6 +1098,7 @@ void main() {
 
   test('changing video source invalidates the previous SponsorBlock action',
       () async {
+    await settings.setUseSponsorBlock(true);
     final content = _video('sOnqjkJTMaA').copyWith(queueEntryId: 'first');
     await player.close();
     player = TestPlayerCubit(

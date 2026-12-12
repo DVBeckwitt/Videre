@@ -275,12 +275,14 @@ class TVSettingsScreen extends StatelessWidget {
                 ),
                 SettingsTile(
                   title: 'Return YouTube Dislike',
-                  description: locals.returnYoutubeDislikeDescription,
+                  description: locals.returnYoutubeDislikeDataDisclosure,
                   onSelected: (context) => cubit.toggleReturnYoutubeDislike(
                       !state.useReturnYoutubeDislike),
-                  trailing: Switch(
-                      onChanged: (value) {},
-                      value: state.useReturnYoutubeDislike),
+                  trailing: ExcludeFocus(
+                    child: Switch(
+                        onChanged: cubit.toggleReturnYoutubeDislike,
+                        value: state.useReturnYoutubeDislike),
+                  ),
                 ),
                 SettingsTile(
                   title: locals.rydCustomInstance,

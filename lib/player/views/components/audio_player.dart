@@ -47,12 +47,10 @@ class AudioPlayer extends StatelessWidget {
             else if (video case final source?)
               VideoThumbnailView(
                 playbackSource: source.playbackConnection,
-                images: source.deArrowThumbnailUrl == null
-                    ? source.videoThumbnails
-                    : null,
+                images: source.videoThumbnails,
+                deArrowThumbnail: source.deArrowThumbnailUrl,
                 decoration: const BoxDecoration(),
                 videoId: source.videoId,
-                thumbnails: source.thumbnails,
               )
             else if (offlineVideo case final source?)
               OfflineVideoThumbnail(

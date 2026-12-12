@@ -53,10 +53,13 @@ extract() {
 check_libraries() {
     local readelf="$1"
     local directory="$2"
+    shift 2
+    local -a abi_dirs=("$directory"/*)
+    [[ "${#abi_dirs[@]}" -eq "$#" ]] || fail "Unexpected FFmpegKit ABI directories in $directory."
     local abi machine library elf
     local -a libraries=(libavcodec libavdevice libavfilter libavformat libavutil
         libc++_shared libffmpegkit libffmpegkit_abidetect libswresample libswscale)
-    for abi in arm64-v8a armeabi-v7a x86_64; do
+    for abi in "$@"; do
         case "$abi" in
             arm64-v8a) machine=AArch64 ;;
             armeabi-v7a) machine=ARM ;;
@@ -85,6 +88,25 @@ sys.exit(not alignments or min(alignments) < 16384)' ||
 }
 
 build() {
+    local -a abis=(arm64-v8a armeabi-v7a x86_64)
+    local -a disable_arch=(--disable-x86)
+    case "${1:-}" in
+        '') ;;
+        arm64-v8a)
+            abis=(arm64-v8a)
+            disable_arch+=(--disable-arm-v7a --disable-arm-v7a-neon --disable-x86-64)
+            ;;
+        armeabi-v7a)
+            abis=(armeabi-v7a)
+            disable_arch+=(--disable-arm64-v8a --disable-x86-64)
+            ;;
+        x86_64)
+            abis=(x86_64)
+            disable_arch+=(--disable-arm-v7a --disable-arm-v7a-neon --disable-arm64-v8a)
+            ;;
+        *) fail "Unsupported Android ABI: $1. Use arm64-v8a, armeabi-v7a, or x86_64." ;;
+    esac
+
     [[ "$(uname -s)-$(uname -m)" == Linux-x86_64 ]] ||
         fail 'Building FFmpegKit requires an x86-64 Linux host.'
     local ndk_dir=${ANDROID_NDK_ROOT:-}
@@ -132,7 +154,7 @@ build() {
             CMAKE_POLICY_VERSION_MINIMUM=3.5 \
             ANDROID_NDK_ROOT="$ndk_dir" ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ndk_dir}" \
             VIDERE_PRISTINE_FFMPEG="$work_dir/ffmpeg" \
-            bash ./android.sh --no-archive --api-level=24 --disable-x86 \
+            bash ./android.sh --no-archive --api-level=24 "${disable_arch[@]}" \
                 --enable-twolame --enable-lame --enable-libilbc --enable-libvorbis \
                 --enable-opencore-amr --enable-opus --enable-shine --enable-soxr \
                 --enable-speex --enable-vo-amrwbenc --enable-android-media-codec \
@@ -140,7 +162,7 @@ build() {
     )
 
     check_libraries "$ndk_dir/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readelf" \
-        "$kit/android/libs"
+        "$kit/android/libs" "${abis[@]}"
 
     local parent stage notices
     parent=$(dirname -- "$output_dir")
@@ -163,8 +185,9 @@ build() {
     echo "FFmpegKit source build staged in $output_dir"
 }
 
+usage="Usage: $0 fetch | build [arm64-v8a|armeabi-v7a|x86_64]"
 case "${1:-}" in
-    fetch) fetch ;;
-    build) build ;;
-    *) fail "Usage: $0 {fetch|build}" ;;
+    fetch) [[ "$#" -eq 1 ]] || fail "$usage"; fetch ;;
+    build) [[ "$#" -le 2 ]] || fail "$usage"; build "${@:2}" ;;
+    *) fail "$usage" ;;
 esac

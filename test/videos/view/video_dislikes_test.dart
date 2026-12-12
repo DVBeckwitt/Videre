@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:ui' show SemanticsAction;
 
 import 'package:clipious/app/states/app.dart';
@@ -12,6 +13,7 @@ import 'package:clipious/player/views/components/expanded_player.dart';
 import 'package:clipious/player/views/tablet/expanded_player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -134,6 +136,10 @@ void main() {
     await tester.pumpAndSettle();
   }
 
+  Future<void> optInToDislikes(WidgetTester tester) async {
+    await tester.runAsync(() => settings.setUseReturnYoutubeDislike(true));
+  }
+
   testWidgets('video title and channel support selection and channel taps',
       (tester) async {
     var channelOpens = 0;
@@ -212,6 +218,7 @@ void main() {
 
   testWidgets('phone expanded player displays delayed reactions once',
       (tester) async {
+    await optInToDislikes(tester);
     const widget = ExpandedPlayer();
     await show(tester, widget);
     expect(dislikes.requests, ['first']);
@@ -266,6 +273,7 @@ void main() {
 
   testWidgets('tablet expanded player displays delayed reactions once',
       (tester) async {
+    await optInToDislikes(tester);
     const widget = TabletExpandedPlayer();
     await show(tester, widget);
     expect(dislikes.requests, ['first']);
@@ -286,6 +294,7 @@ void main() {
   testWidgets(
       'Info tab observes delayed state without changing route arguments',
       (tester) async {
+    await optInToDislikes(tester);
     details = VideoCubit(
         VideoState.init(videoId: _video.videoId), downloads, player, settings);
     await show(tester, const VideoInfoTab(video: _video));
@@ -314,6 +323,7 @@ void main() {
 
   testWidgets('Watch prefers current instance likes including a real zero',
       (tester) async {
+    await optInToDislikes(tester);
     const zero = Video(videoId: 'first', likeCount: 0);
     await show(tester, const VideoDislikeMetrics(video: zero));
     dislikes.responses.single.complete(Dislike(71, likes: 123));
@@ -337,13 +347,13 @@ void main() {
     expect(dislikes.requests, ['first']);
   });
 
-  testWidgets('player metrics hide disabled results and ignore late responses',
+  testWidgets('fresh metrics wait for opt-in and ignore results after opt-out',
       (tester) async {
-    await tester.runAsync(() => settings.setUseReturnYoutubeDislike(false));
+    expect(settings.state.useReturnYoutubeDislike, isFalse);
     await show(tester, const VideoDislikeMetrics(video: _video));
     expect(dislikes.requests, isEmpty);
 
-    await tester.runAsync(() => settings.setUseReturnYoutubeDislike(true));
+    await optInToDislikes(tester);
     await tester.pumpAndSettle();
     expect(dislikes.requests, ['first']);
     await tester.runAsync(() => settings.setUseReturnYoutubeDislike(false));
@@ -352,8 +362,9 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.byIcon(Icons.thumb_down), findsNothing);
     expect(_estimatedLikes(123), findsNothing);
+    expect(dislikes.requests, ['first']);
 
-    await tester.runAsync(() => settings.setUseReturnYoutubeDislike(true));
+    await optInToDislikes(tester);
     await tester.pumpAndSettle();
     expect(dislikes.requests, ['first', 'first']);
     dislikes.responses.last.complete(Dislike(0, likes: 0));
@@ -363,8 +374,51 @@ void main() {
     expect(_estimatedLikes(0), findsOneWidget);
   });
 
+  testWidgets('a new profile opt-in does not trigger lookups for old routes',
+      (tester) async {
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final documents = await tester.runAsync(
+        () => Directory.systemTemp.createTemp('videre-dislikes-profile-'));
+    messenger.setMockMethodCallHandler(
+        pathProvider, (_) async => documents!.path);
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(pathProvider, null);
+      await documents?.delete(recursive: true);
+    });
+    final profile = await tester.runAsync(() async {
+      final profile = await db.createProfile('Opted-in viewer');
+      await db.forProfile(profile.id).saveSetting(
+          SettingsValue(useReturnYoutubeDislikeSettingName, 'true'));
+      return profile;
+    });
+
+    details = VideoCubit(
+        VideoState.init(videoId: _video.videoId), downloads, player, settings);
+    await show(tester, const VideoDislikeMetrics(video: _video));
+    expect(dislikes.requests, isEmpty);
+
+    await tester.runAsync(() async {
+      await db.useProfile(profile!.id);
+      await settings.reloadForProfile();
+    });
+    await tester.pumpAndSettle();
+    expect(settings.state.useReturnYoutubeDislike, isTrue);
+    expect(dislikes.requests, isEmpty);
+
+    await show(
+        tester,
+        const VideoDislikeMetrics(
+          video: Video(videoId: 'second'),
+          key: ValueKey('new-profile-metrics'),
+        ));
+    expect(dislikes.requests, ['second']);
+  });
+
   testWidgets('details discard pending results after changing the RYD endpoint',
       (tester) async {
+    await optInToDislikes(tester);
     details = VideoCubit(
         VideoState.init(videoId: _video.videoId), downloads, player, settings);
     await show(tester, const VideoInfoTab(video: _video));
@@ -386,6 +440,7 @@ void main() {
 
   testWidgets('video switches and endpoint changes discard previous counts',
       (tester) async {
+    await optInToDislikes(tester);
     await show(tester, const VideoDislikeMetrics(video: _video));
     const second = Video(videoId: 'second');
     await show(tester, const VideoDislikeMetrics(video: second));
@@ -412,6 +467,7 @@ void main() {
 
   testWidgets('failed and disposed requests do not show a false zero',
       (tester) async {
+    await optInToDislikes(tester);
     await show(tester, const VideoDislikeMetrics(video: _video));
     dislikes.responses.first.completeError(StateError('RYD unavailable'));
     await tester.pumpAndSettle();

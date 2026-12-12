@@ -6,6 +6,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
@@ -259,6 +260,48 @@ void main() {
   }
 
   for (final tv in [false, true]) {
+    testWidgets('Welcome offers independent optional service opt-ins, TV=$tv',
+        (tester) async {
+      await openWelcome(tester, tv);
+      final entry =
+          find.byKey(const ValueKey('welcome-optional-video-services'));
+      final sponsor = find.byKey(const ValueKey('welcome-sponsor-block'));
+      final dislikes =
+          find.byKey(const ValueKey('welcome-return-youtube-dislike'));
+      Future<void> select(Finder control) async {
+        await tester.ensureVisible(control);
+        if (tv) {
+          final focus =
+              find.descendant(of: control, matching: find.byType(Text)).first;
+          Focus.of(tester.element(focus)).requestFocus();
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        } else {
+          await tester.tap(control);
+        }
+      }
+
+      await select(entry);
+      await settle(tester);
+      final locals = AppLocalizations.of(tester.element(sponsor))!;
+      expect(find.text(locals.sponsorBlockDataDisclosure), findsOneWidget);
+      expect(
+          find.text(locals.returnYoutubeDislikeDataDisclosure), findsOneWidget);
+      expect(tester.widget<SwitchListTile>(sponsor).value, isFalse);
+      expect(tester.widget<SwitchListTile>(dislikes).value, isFalse);
+      await tester.runAsync(() async {
+        final saved = db
+            .watchSetting(useSponsorBlockSettingName)
+            .firstWhere((setting) => setting?.value == 'true');
+        await select(sponsor);
+        await saved.timeout(const Duration(seconds: 5));
+      });
+      await settle(tester);
+      expect(tester.widget<SwitchListTile>(sponsor).value, isTrue);
+      expect(tester.widget<SwitchListTile>(dislikes).value, isFalse);
+      expect(db.getSettings(useReturnYoutubeDislikeSettingName), isNull);
+    });
+
     testWidgets('profiles remain usable with a soft keyboard, TV=$tv',
         (tester) async {
       tester.view.physicalSize = const Size(720, 360);

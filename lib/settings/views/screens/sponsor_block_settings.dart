@@ -11,12 +11,12 @@ import 'settings.dart';
 
 @RoutePage()
 class SponsorBlockSettingsScreen extends StatelessWidget {
-  final FocusNode? _firstCategoryFocus;
+  final FocusNode? _serviceFocus;
 
-  const SponsorBlockSettingsScreen({super.key}) : _firstCategoryFocus = null;
+  const SponsorBlockSettingsScreen({super.key}) : _serviceFocus = null;
 
   const SponsorBlockSettingsScreen.focused(FocusNode focusNode, {super.key})
-      : _firstCategoryFocus = focusNode;
+      : _serviceFocus = focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -37,24 +37,37 @@ class SponsorBlockSettingsScreen extends StatelessWidget {
               darkTheme: theme,
               sections: [
                 SettingsSection(
+                  tiles: [
+                    CustomSettingsTile(
+                      child: SwitchListTile.adaptive(
+                        key: const ValueKey('use-sponsor-block'),
+                        focusNode: _serviceFocus,
+                        value: state.useSponsorBlock,
+                        onChanged: cubit.setUseSponsorBlock,
+                        title: const Text('SponsorBlock'),
+                        subtitle: Text(locals.sponsorBlockDataDisclosure),
+                      ),
+                    ),
+                  ],
+                ),
+                SettingsSection(
                   title: Text(locals.sponsorBlockSharedCategories),
                   tiles: [
                     for (final type in SponsorSegmentType.values)
                       CustomSettingsTile(
                         child: SwitchListTile.adaptive(
                           key: ValueKey(type.settingsName()),
-                          focusNode: type == SponsorSegmentType.values.first
-                              ? _firstCategoryFocus
-                              : null,
                           value: type.isEnabled(
                             state.settings[type.settingsName()]?.value,
                           ),
-                          onChanged: (value) => cubit.saveSetting(
-                            SettingsValue(
-                              type.settingsName(),
-                              value.toString(),
-                            ),
-                          ),
+                          onChanged: state.useSponsorBlock
+                              ? (value) => cubit.saveSetting(
+                                    SettingsValue(
+                                      type.settingsName(),
+                                      value.toString(),
+                                    ),
+                                  )
+                              : null,
                           title: Text(
                             SponsorSegmentType.getLabel(type, locals),
                           ),

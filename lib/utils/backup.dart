@@ -491,6 +491,7 @@ class UserBackup {
       playerAutoplayQueue,
       playRecommendedNextSettingName,
       useProxySettingName,
+      useSponsorBlockSettingName,
       useReturnYoutubeDislikeSettingName,
       blackBackgroundSettingName,
       rememberLastSubtitle,

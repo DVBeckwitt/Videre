@@ -1,1 +1,1 @@
-Client for Invidious, the privacy focused YouTube front end.
+Invidious client with video, music, and podcasts for Android and Android TV

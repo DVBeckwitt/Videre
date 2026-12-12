@@ -337,7 +337,8 @@ class BrowsingSettingsScreen extends StatelessWidget {
                     SettingsTile.switchTile(
                       leading: const Icon(Icons.thumb_down),
                       title: Text(locals.enabled),
-                      description: Text(locals.returnYoutubeDislikeDescription),
+                      description:
+                          Text(locals.returnYoutubeDislikeDataDisclosure),
                       initialValue: state.useReturnYoutubeDislike,
                       onToggle: cubit.toggleReturnYoutubeDislike,
                     ),

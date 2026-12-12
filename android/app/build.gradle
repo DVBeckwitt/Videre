@@ -31,6 +31,16 @@ if (keystorePropertiesFile.exists()) {
 android {
     compileSdkVersion 36
 
+    // The release publishers set this only for the standalone universal APK.
+    // Directly loading stored libraries saves installed space for ABI splits.
+    if (providers.environmentVariable('VIDERE_COMPRESS_UNIVERSAL_APK').orNull == '1') {
+        packaging {
+            jniLibs {
+                useLegacyPackaging = true
+            }
+        }
+    }
+
     dependenciesInfo {
         // Disables dependency metadata when building APKs.
         includeInApk = false

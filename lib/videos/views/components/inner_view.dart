@@ -1,4 +1,3 @@
-import 'package:clipious/utils/models/image_object.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -53,14 +52,9 @@ class VideoInnerView extends StatelessWidget {
                     : null,
                 child: VideoThumbnailView(
                   musicThumbnails: video.musicMetadata?.thumbnails,
-                  images: video.deArrowThumbnailUrl == null
-                      ? video.videoThumbnails
-                      : null,
+                  images: video.videoThumbnails,
+                  deArrowThumbnail: video.deArrowThumbnailUrl,
                   videoId: video.videoId,
-                  thumbnails: video.deArrowThumbnailUrl != null
-                      ? [video.deArrowThumbnailUrl!]
-                      : ImageObject.getThumbnailUrlsByPreferredOrder(
-                          video.videoThumbnails),
                   child: phoneLandscape
                       ? const SizedBox.shrink()
                       : Stack(

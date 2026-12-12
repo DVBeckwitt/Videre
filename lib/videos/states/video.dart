@@ -51,6 +51,8 @@ class VideoCubit extends Cubit<VideoState> {
   StreamSubscription<(bool, String)>? _dislikeSettingsSubscription;
   int _loadGeneration = 0;
   int _dislikeGeneration = 0;
+  final _dislikeDatabase = db;
+  final _dislikeProfile = db.profileId;
   BackendPlayback? _origin;
   WatchVideoAccount? _restrictedSource;
   Timer? _retryTimer;
@@ -67,7 +69,7 @@ class VideoCubit extends Cubit<VideoState> {
         .map((state) =>
             (state.useReturnYoutubeDislike, state.returnYoutubeDislikeUrl))
         .listen((value) {
-      if (isClosed || value == dislikeSettings) return;
+      if (isClosed || !_ownsDislikeRequests || value == dislikeSettings) return;
       dislikeSettings = value;
       final generation = ++_dislikeGeneration;
       emit(state.copyWith(dislikes: null, estimatedLikes: null));
@@ -611,9 +613,11 @@ class VideoCubit extends Cubit<VideoState> {
 
   Future<void> _loadDislikes(
       String videoId, int generation, int dislikeGeneration) async {
+    if (!_canRequestDislikes) return;
     try {
       final votes = await service.getDislikes(videoId);
       if (!isClosed &&
+          _canRequestDislikes &&
           generation == _loadGeneration &&
           dislikeGeneration == _dislikeGeneration) {
         emit(state.copyWith(
@@ -624,6 +628,14 @@ class VideoCubit extends Cubit<VideoState> {
       log.info('Failed to get dislikes for video $videoId');
     }
   }
+
+  bool get _ownsDislikeRequests =>
+      identical(db, _dislikeDatabase) && db.profileId == _dislikeProfile;
+
+  bool get _canRequestDislikes =>
+      _ownsDislikeRequests &&
+      settings.state.useReturnYoutubeDislike &&
+      SettingsState.hasReturnYoutubeDislikeConsent(_dislikeDatabase);
 
   getDownloadStatus() {
     _downloadSubscription ??= downloadManager.stream.listen(_setDownloadStatus);

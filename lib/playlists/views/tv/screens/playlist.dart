@@ -88,12 +88,10 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                           final video = videos[index];
                           return VideoThumbnailView(
                               musicThumbnails: video.musicMetadata?.thumbnails,
-                              images: video.deArrowThumbnailUrl == null
-                                  ? video.videoThumbnails
-                                  : null,
+                              images: video.videoThumbnails,
+                              deArrowThumbnail: video.deArrowThumbnailUrl,
                               videoId: video.videoId,
-                              decoration: const BoxDecoration(),
-                              thumbnails: video.thumbnails);
+                              decoration: const BoxDecoration());
                         },
                         options: CarouselOptions(
                           autoPlayCurve: Curves.easeInOutQuad,

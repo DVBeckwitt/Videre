@@ -7,6 +7,7 @@ import 'package:json_annotation/json_annotation.dart';
 
 import '../../settings/models/db/settings.dart';
 import '../../utils/interfaces/db.dart';
+import '../../utils/invidious_image.dart';
 
 part 'dearrow.g.dart';
 
@@ -42,6 +43,10 @@ class DeArrow {
 
   Map<String, dynamic> toJson() => _$DeArrowToJson(this);
 
+  static bool thumbnailsEnabled(IDbClient owner) =>
+      owner.getSettings(dearrowSettingName)?.value == 'true' &&
+      owner.getSettings(dearrowThumbnailsSettingName)?.value == 'true';
+
   static DeArrowCache? cachedMetadata(IDbClient owner, String videoId) {
     try {
       return owner.getDeArrowCache(videoId);
@@ -53,18 +58,24 @@ class DeArrow {
 
   static Future<List<Video>> processVideos(List<Video>? videos,
       {IDbClient? owner, Duration? timeout}) async {
-    final library = owner ?? db.forProfile(db.profileId);
-    var process = library.getSettings(dearrowSettingName)?.value == "true";
-    if (videos != null && process) {
-      bool doThumbnails =
-          library.getSettings(dearrowThumbnailsSettingName)?.value == "true";
+    final database = db;
+    final library = owner ?? database.forProfile(database.profileId);
+    final profile = library.profileId;
+    final api = service;
+    bool current() =>
+        identical(db, database) &&
+        database.profileId == profile &&
+        identical(service, api) &&
+        library.getSettings(dearrowSettingName)?.value == 'true';
+    if (videos != null && current()) {
+      final doThumbnails = thumbnailsEnabled(library);
       final deadline = timeout == null ? null : _EnrichmentDeadline();
       final timer = deadline == null ? null : Timer(timeout!, deadline.expire);
       try {
         // Let each row keep the metadata it already received when the shared
         // budget ends, even when another row or an optional thumbnail stalls.
         return await Future.wait(videos.map((video) =>
-            _deArrowVideo(video, doThumbnails, library, deadline)
+            _deArrowVideo(video, doThumbnails, library, deadline, current)
                 .catchError((Object _) => video)));
       } finally {
         timer?.cancel();
@@ -74,8 +85,12 @@ class DeArrow {
     }
   }
 
-  static Future<Video> _deArrowVideo(Video video, bool doThumbnails,
-      IDbClient library, _EnrichmentDeadline? deadline) async {
+  static Future<Video> _deArrowVideo(
+      Video video,
+      bool doThumbnails,
+      IDbClient library,
+      _EnrichmentDeadline? deadline,
+      bool Function() current) async {
     final cache = cachedMetadata(library, video.videoId);
     var result = video;
     if (cache != null) {
@@ -83,7 +98,7 @@ class DeArrow {
         result = result.copyWith(title: cache.title, deArrowed: true);
       }
       if (!doThumbnails) return result;
-      if (cache.url != null) {
+      if (cache.url != null && isDeArrowThumbnailUrl(cache.url!)) {
         return result.copyWith(deArrowThumbnailUrl: cache.url, deArrowed: true);
       }
     }
@@ -92,19 +107,23 @@ class DeArrow {
     final lookup = api.getDeArrow(video.videoId);
     final deArrow =
         deadline == null ? await lookup : await deadline.wait(lookup);
+    if (!current()) return video;
     if (deadline?.expired == true) return result;
     final title = deArrow?.titles.firstOrNull?.title;
     if (title != null) {
       result = result.copyWith(title: title, deArrowed: true);
     }
     String? verifiedThumbnail;
-    final thumbnail = doThumbnails ? deArrow?.thumbnailUrl : null;
-    if (thumbnail != null) {
+    final thumbnail = doThumbnails && thumbnailsEnabled(library)
+        ? deArrow?.thumbnailUrl
+        : null;
+    if (thumbnail != null && isDeArrowThumbnailUrl(thumbnail)) {
       final check = api.testDeArrowThumbnail(thumbnail);
       final available =
           deadline == null ? await check : await deadline.wait(check);
+      if (!current()) return video;
       if (deadline?.expired == true) return result;
-      if (available == true) {
+      if (available == true && thumbnailsEnabled(library)) {
         verifiedThumbnail = thumbnail;
         result =
             result.copyWith(deArrowThumbnailUrl: thumbnail, deArrowed: true);
@@ -128,7 +147,10 @@ class DeArrow {
         // Once metadata is ready, a cache failure can leave it usable.
       }
     }
-    return result;
+    if (!current()) return video;
+    return verifiedThumbnail != null && !thumbnailsEnabled(library)
+        ? result.copyWith(deArrowThumbnailUrl: null)
+        : result;
   }
 }
 

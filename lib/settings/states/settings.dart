@@ -111,9 +111,8 @@ class SettingsCubit extends Cubit<SettingsState> {
     await setAutoplayVideoOnLoad(value);
   }
 
-  toggleReturnYoutubeDislike(bool value) async {
-    await setUseReturnYoutubeDislike(value);
-  }
+  Future<void> toggleReturnYoutubeDislike(bool value) =>
+      setUseReturnYoutubeDislike(value);
 
   Future<void> toggleSearchHistory(bool value) async {
     final owner = db.forProfile(db.profileId);
@@ -610,8 +609,11 @@ class SettingsCubit extends Cubit<SettingsState> {
 
   Future<void> setAutoplayQueue(bool value) => _set(playerAutoplayQueue, value);
 
-  setUseReturnYoutubeDislike(bool b) async =>
-      await _set(useReturnYoutubeDislikeSettingName, b);
+  Future<void> setUseSponsorBlock(bool enabled) =>
+      _saveSettingInOrder(useSponsorBlockSettingName, () => '$enabled');
+
+  Future<void> setUseReturnYoutubeDislike(bool enabled) =>
+      _saveSettingInOrder(useReturnYoutubeDislikeSettingName, () => '$enabled');
 
   Future<void> _updateSubtitleSize(double Function(double) update) =>
       _saveSettingInOrder(
@@ -1034,8 +1036,13 @@ sealed class SettingsState with _$SettingsState {
 
   bool get autoplayQueue => _get(playerAutoplayQueue)?.value != 'false';
 
+  bool get useSponsorBlock => _get(useSponsorBlockSettingName)?.value == 'true';
+
   bool get useReturnYoutubeDislike =>
-      (_get(useReturnYoutubeDislikeSettingName)?.value ?? 'true') == 'true';
+      _get(useReturnYoutubeDislikeSettingName)?.value == 'true';
+
+  static bool hasReturnYoutubeDislikeConsent(IDbClient owner) =>
+      owner.getSettings(useReturnYoutubeDislikeSettingName)?.value == 'true';
 
   String get returnYoutubeDislikeUrl =>
       _get(returnYoutubeDislikeUrlSettingName)?.value ?? '';

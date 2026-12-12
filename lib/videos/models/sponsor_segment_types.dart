@@ -2,6 +2,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:json_annotation/json_annotation.dart';
 
 import '../../settings/models/db/settings.dart';
+import '../../utils/interfaces/db.dart';
 
 @JsonEnum(valueField: 'segmentName')
 enum SponsorSegmentType {
@@ -19,11 +20,18 @@ enum SponsorSegmentType {
   const SponsorSegmentType(this.segmentName);
   String settingsName() => '$sponsorBlockPrefix$name';
 
-  // Skip sponsors and non-music sections unless the user has opted out.
+  // Once SponsorBlock is enabled, these are the initially selected categories.
   bool isEnabled(String? savedValue) => savedValue == null
       ? this == SponsorSegmentType.sponsor ||
           this == SponsorSegmentType.musicOffTopic
       : savedValue == 'true';
+
+  static bool serviceEnabled(IDbClient owner) =>
+      owner.getSettings(useSponsorBlockSettingName)?.value == 'true';
+
+  static Iterable<SponsorSegmentType> selectedCategories(IDbClient owner) =>
+      values.where((type) =>
+          type.isEnabled(owner.getSettings(type.settingsName())?.value));
 
   static String getLabel(SponsorSegmentType type, AppLocalizations locals) {
     switch (type) {

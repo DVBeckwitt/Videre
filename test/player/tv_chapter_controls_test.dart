@@ -4,6 +4,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/states/tv_player_controls.dart';
 import 'package:clipious/player/views/tv/components/player_controls.dart';
@@ -31,6 +32,9 @@ void main() {
   late _TvTestPlayer player;
   late bool priorIsTv;
   const otherVideo = Video(videoId: 'no-chapters', lengthSeconds: 60);
+
+  // Initialize the shared write queue in the same real-time zone used to close the player.
+  setUpAll(() => PlaybackSessionPersistence.pendingWrites);
 
   setUp(() async {
     priorIsTv = app_main.isTv;
@@ -139,6 +143,6 @@ void main() {
     expect(tester.takeException(), isNull);
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(controlFadeOut);
-    await player.close();
+    await tester.runAsync(player.close);
   });
 }

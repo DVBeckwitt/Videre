@@ -362,11 +362,9 @@ class _TvVideoItemState extends State<TvVideoItem> {
                                             musicThumbnails:
                                                 video.musicMetadata?.thumbnails,
                                             videoId: video.videoId,
-                                            images: video.deArrowThumbnailUrl ==
-                                                    null
-                                                ? video.videoThumbnails
-                                                : null,
-                                            thumbnails: video.thumbnails,
+                                            images: video.videoThumbnails,
+                                            deArrowThumbnail:
+                                                video.deArrowThumbnailUrl,
                                             child: Padding(
                                               padding:
                                                   const EdgeInsets.all(8.0),

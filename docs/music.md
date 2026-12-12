@@ -741,25 +741,27 @@ Music plays the media streams supplied by Invidious, using Videre's native
 player. It does not use the YouTube Music website's advertising player.
 
 SponsorBlock separately skips community-marked sections within a recording.
-Open **Settings → YT Music → SponsorBlock** or **Settings → Video player →
-SponsorBlock** to edit the same categories for both players. Paid sponsor
-segments and **Music: Non-Music Section** are enabled by
-default unless you have disabled them. Other categories remain optional.
+New profiles start with SponsorBlock off. Open **Settings → YT Music →
+SponsorBlock** or **Settings → Video player → SponsorBlock** to turn it on
+and choose categories for both players. With SponsorBlock on, the initial
+categories are **Sponsor** and **Music: Non-Music Section**. Existing profiles
+keep their settings.
 After a skip, Music and Video show which categories were skipped. Choose
 **Play once** to hear or watch the skipped section. Later skips still follow
 your category choices. Audio files with those sections removed cannot replay them.
 Category changes take effect when a track is loaded again. Unknown songs or
 unavailable SponsorBlock data play normally.
 
-**Remove SponsorBlock segments** is checked by default in audio download
-dialogs. Videre looks up the enabled categories and removes matching sections
+When SponsorBlock is on, **Remove SponsorBlock segments** starts checked
+in audio download dialogs. Videre looks up the enabled categories and removes matching sections
 on the device before saving the audio. A successful lookup with no matching
 sections saves the full recording. Clear the checkbox to save the full
 recording from the start. If the lookup or edit fails, **Retry** keeps the
 original choice. **Retry without SponsorBlock** saves the full recording and
 reuses compatible audio already on the device.
 
-Full Music downloads can still save segment data for offline skipping.
+With SponsorBlock enabled, full Music downloads can save segment data for offline
+skipping.
 Previously downloaded songs need to be downloaded again to get segment data
 for categories that were unavailable or disabled at the time. To download a
 different edition of an existing song, first remove its download.

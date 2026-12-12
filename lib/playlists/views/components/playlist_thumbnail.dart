@@ -48,11 +48,10 @@ class PlaylistThumbnails extends StatelessWidget {
                           ? VideoThumbnailView(
                               musicThumbnails:
                                   videosToUse[i].musicMetadata?.thumbnails,
-                              images: videosToUse[i].deArrowThumbnailUrl == null
-                                  ? videosToUse[i].videoThumbnails
-                                  : null,
+                              images: videosToUse[i].videoThumbnails,
+                              deArrowThumbnail:
+                                  videosToUse[i].deArrowThumbnailUrl,
                               videoId: videosToUse[i].videoId,
-                              thumbnails: videosToUse[i].thumbnails,
                             )
                           : const SizedBox.shrink(),
                   secondChild: Container(

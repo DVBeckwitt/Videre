@@ -10,7 +10,6 @@ import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/views/components/device_widget.dart';
 import 'package:clipious/utils/views/components/placeholders.dart';
-import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/states/video.dart';
 import 'package:clipious/videos/views/components/add_to_playlist_button.dart';
 import 'package:clipious/videos/views/components/download_modal_sheet.dart';
@@ -79,10 +78,8 @@ class _VideoScreenState extends State<VideoScreen> {
     );
     return VideoThumbnailView(
       videoId: video.videoId,
-      images: video.deArrowThumbnailUrl == null ? video.videoThumbnails : null,
-      thumbnails: video.deArrowThumbnailUrl == null
-          ? ImageObject.getThumbnailUrlsByPreferredOrder(video.videoThumbnails)
-          : [video.deArrowThumbnailUrl!],
+      images: video.videoThumbnails,
+      deArrowThumbnail: video.deArrowThumbnailUrl,
       musicThumbnails: video.musicMetadata?.thumbnails,
       decoration: const BoxDecoration(color: Colors.black),
       child: inNotes

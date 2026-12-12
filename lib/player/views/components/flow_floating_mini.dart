@@ -576,9 +576,8 @@ class _FlowFloatingMiniAutoplayState extends State<_FlowFloatingMiniAutoplay> {
     }
     if (video is Video && video.thumbnails.isNotEmpty) {
       return Thumbnail(
-        thumbnails: video.thumbnails,
-        images:
-            video.deArrowThumbnailUrl == null ? video.videoThumbnails : null,
+        images: video.videoThumbnails,
+        deArrowThumbnail: video.deArrowThumbnailUrl,
         decoration: BoxDecoration(color: Theme.of(context).colorScheme.surface),
         fallback: const SizedBox.shrink(),
       );

@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="utf-8"?>
 <network-security-config>
+    <!-- Users choose their own HTTP or HTTPS server addresses at runtime.
+         Trust Android's user-installed CAs for private HTTPS servers. -->
     <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
             <certificates src="user" />
         </trust-anchors>
-    </base-config>    
+    </base-config>
 </network-security-config>

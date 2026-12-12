@@ -1,6 +1,19 @@
 apply plugin: 'com.android.library'
 
 def ffmpegDir = rootProject.ext.videreFfmpegDir
+def abiByPlatform = ['android-arm': 'armeabi-v7a', 'android-arm64': 'arm64-v8a', 'android-x64': 'x86_64']
+def expectedAbis = abiByPlatform.values()
+// Flutter selects the APKs' ABIs from target-platform when splitting is enabled.
+if (providers.gradleProperty('split-per-abi').map { it.equalsIgnoreCase('true') }.getOrElse(false)) {
+    def targetPlatforms = providers.gradleProperty('target-platform').getOrElse(abiByPlatform.keySet().join(','))
+    expectedAbis = targetPlatforms.split(',').collect { platform ->
+        def abi = abiByPlatform[platform]
+        if (abi == null) {
+            throw new GradleException("Unknown Flutter target platform '${platform}'.")
+        }
+        abi
+    }.unique()
+}
 
 android {
     namespace 'com.antonkarpenko'
@@ -31,6 +44,14 @@ tasks.named('preBuild') {
         def stagedLock = new File(ffmpegDir, 'sources.lock')
         if (!stagedLock.isFile() || stagedLock.readLines() != expectedLock.readLines()) {
             throw new GradleException("Build FFmpegKit for Videre with tools/build_ffmpeg_android.sh fetch and build, or point VIDERE_FFMPEG_DIR to its output. Expected: " + ffmpegDir)
+        }
+        def missingAbis = expectedAbis.findAll { abi ->
+            !new File(ffmpegDir, "jniLibs/${abi}/libffmpegkit.so").isFile() ||
+                (abi == 'armeabi-v7a' && !new File(ffmpegDir, "jniLibs/${abi}/libffmpegkit_armv7a_neon.so").isFile())
+        }
+        if (missingAbis) {
+            def target = expectedAbis.size() == 1 ? " ${expectedAbis.first()}" : ''
+            throw new GradleException("FFmpegKit output in ${ffmpegDir} is missing ${missingAbis.join(', ')}. Run tools/build_ffmpeg_android.sh build${target} with a new VIDERE_FFMPEG_DIR and use that output for the APK build.")
         }
     }
 }

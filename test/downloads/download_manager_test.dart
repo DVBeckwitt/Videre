@@ -436,6 +436,7 @@ void main() {
     messenger.setMockMethodCallHandler(
         pathProvider, (_) async => documentsDirectory.path);
     db = await SembastSqfDb.createInMemory();
+    await db.saveSetting(SettingsValue(useSponsorBlockSettingName, 'true'));
     await db.upsertServer(
         Server(url: 'http://127.0.0.1:${mediaServer!.port}', inUse: true));
     await db.saveSetting(SettingsValue('downloads-wifi-only', 'true'));
@@ -3855,6 +3856,62 @@ void main() {
           saved.sponsorEditSignature);
     });
   }
+
+  test('a Music download makes no SponsorBlock request before consent',
+      () async {
+    await db.deleteSetting(useSponsorBlockSettingName);
+    await db.deleteDownload(video);
+    final remote = (await audioVideo(video.videoId)).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    var lookups = 0;
+    service = _DownloadService((_) async => remote, sponsors: (_, __) async {
+      lookups++;
+      return [
+        SponsorSegment('skip', [2, 5], SponsorSegmentType.sponsor)
+      ];
+    });
+    expect(
+        await manager.addDownload(video.videoId,
+            audioOnly: true,
+            video: remote,
+            musicPolicy: const MusicOfflinePolicy()),
+        isTrue);
+    await manager.setWifiOnly(false);
+    await waitFor((state) => state.videos.single.downloadComplete);
+    final saved = db.getDownloadByVideoId(video.videoId)!;
+    expect(lookups, 0);
+    expect(saved.musicPolicy?.removeSponsorSegments, isFalse);
+    expect(saved.sponsorSegments, isEmpty);
+    expect(saved.sponsorSegmentsRemoved, isFalse);
+  });
+
+  test('disabling SponsorBlock during an edited download allows a full retry',
+      () async {
+    final remote = await audioVideo(video.videoId);
+    final lookupStarted = Completer<void>();
+    final segments = Completer<List<SponsorSegment>>();
+    service = _DownloadService((_) async => remote, sponsors: (_, __) {
+      lookupStarted.complete();
+      return segments.future;
+    });
+    await db.upsertDownload(video.copyWith(
+        audioOnly: true, musicPolicy: const MusicOfflinePolicy()));
+    await manager.setWifiOnly(false);
+    await lookupStarted.future.timeout(const Duration(seconds: 5));
+    await db.saveSetting(SettingsValue(useSponsorBlockSettingName, 'false'));
+    segments.complete([
+      SponsorSegment('skip', [2, 5], SponsorSegmentType.sponsor),
+    ]);
+    await waitFor((state) =>
+        state.videos.single.downloadFailed && state.downloadProgresses.isEmpty);
+    final failed = db.getDownloadByVideoId(video.videoId)!;
+    expect(failed.canRetryWithoutSponsorBlock, isTrue);
+    await manager.retryWithoutSponsorBlock(failed);
+    await waitFor((state) => state.videos.single.downloadComplete);
+    final saved = db.getDownloadByVideoId(video.videoId)!;
+    expect(saved.musicPolicy?.removeSponsorSegments, isFalse);
+    expect(saved.sponsorSegmentsRemoved, isFalse);
+  });
 
   test(
       'an edited download requires the published document to match the verified output',

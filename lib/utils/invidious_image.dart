@@ -86,12 +86,28 @@ String invidiousImageCacheKey(String url, Server server) {
           ]))}';
 }
 
+bool isDeArrowThumbnailHost(String host) =>
+    host.toLowerCase().replaceFirst(RegExp(r'\.+$'), '') ==
+    'dearrow-thumb.ajay.app';
+
+bool isDeArrowThumbnailUrl(String url) {
+  final image = Uri.tryParse(url);
+  return image != null &&
+      image.userInfo.isEmpty &&
+      !image.hasFragment &&
+      image.scheme == 'https' &&
+      image.host == 'dearrow-thumb.ajay.app' &&
+      image.port == 443 &&
+      image.path == '/api/v1/getThumbnail';
+}
+
 /// Routes YouTube artwork through Invidious. Resolve at request time so saved
 /// metadata benefits too, without storing an instance-specific replacement in
 /// the library.
 /// A null result means no supported private route exists; callers must omit the
 /// image instead of fetching its original Google URL.
-String? invidiousImageUrl(String url, Server server) {
+String? invidiousImageUrl(String url, Server server,
+    {bool allowDeArrow = false}) {
   if (url.isEmpty) return url;
   final image = Uri.tryParse(url);
   final target = Uri.tryParse(server.url);
@@ -116,6 +132,9 @@ String? invidiousImageUrl(String url, Server server) {
           : '';
   final host = image.host.toLowerCase().replaceFirst(RegExp(r'\.+$'), '');
 
+  if (isDeArrowThumbnailHost(host)) {
+    return allowDeArrow && isDeArrowThumbnailUrl(url) ? url : null;
+  }
   if (!image.hasScheme && !image.hasAuthority) {
     return '$base/${url.startsWith('/') ? url.substring(1) : url}';
   }
@@ -127,13 +146,6 @@ String? invidiousImageUrl(String url, Server server) {
   if (resolved.origin == target.origin) {
     return image.hasScheme ? url : '${target.scheme}:$url';
   }
-  // DeArrow is an explicitly enabled independent image provider. It does not
-  // make arbitrary origins advertised in instance metadata trustworthy.
-  if (resolved.origin == 'https://dearrow-thumb.ajay.app' &&
-      resolved.path == '/api/v1/getThumbnail') {
-    return image.hasScheme ? url : '${target.scheme}:$url';
-  }
-
   String? path;
   if (host == 'yt3.ggpht.com' ||
       host == 'yt3.googleusercontent.com' ||

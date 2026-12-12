@@ -51,12 +51,13 @@ class FlowPlaylistHeader extends StatelessWidget {
             child: cover == null
                 ? DecoratedBox(decoration: decoration, child: placeholder)
                 : Thumbnail(
-                    thumbnails: cover.thumbnails,
                     images: cover.musicMetadata?.thumbnails.isNotEmpty == true
                         ? cover.musicMetadata!.thumbnails
-                        : cover.deArrowThumbnailUrl == null
-                            ? cover.videoThumbnails
-                            : null,
+                        : cover.videoThumbnails,
+                    deArrowThumbnail:
+                        cover.musicMetadata?.thumbnails.isNotEmpty == true
+                            ? null
+                            : cover.deArrowThumbnailUrl,
                     decoration: decoration,
                     fallback: placeholder,
                   ),

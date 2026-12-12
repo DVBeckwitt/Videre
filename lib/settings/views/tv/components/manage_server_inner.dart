@@ -13,8 +13,10 @@ import '../screens/settings.dart';
 
 class TvManageServersInner extends StatelessWidget {
   final bool showAdvanced;
+  final Widget? header;
 
-  const TvManageServersInner({super.key, this.showAdvanced = true});
+  const TvManageServersInner(
+      {super.key, this.showAdvanced = true, this.header});
 
   Future<void> openServer(BuildContext context, Server s) async {
     var cubit = context.read<ServerListSettingsCubit>();
@@ -34,6 +36,7 @@ class TvManageServersInner extends StatelessWidget {
       var cubit = context.read<ServerListSettingsCubit>();
       var settings = context.watch<SettingsCubit>();
       return ListView(children: [
+        if (header case final controls?) controls,
         if (state.switching)
           const MotionLoadingIndicator(child: LinearProgressIndicator()),
         if (showAdvanced)

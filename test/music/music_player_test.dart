@@ -1284,6 +1284,9 @@ void main() {
 
   Future<void> skipSponsor(WidgetTester tester, {int start = 10}) async {
     await tester.runAsync(() async {
+      if (!settings.state.useSponsorBlock) {
+        await settings.setUseSponsorBlock(true);
+      }
       await player.setSponsorBlock(
           preparedTypes: [
             SponsorSegmentType.sponsor,
@@ -7641,6 +7644,7 @@ void main() {
 
   testWidgets('upcoming downloads use traversal order and one job per upload',
       (tester) async {
+    await tester.runAsync(() => settings.setUseSponsorBlock(true));
     final a = next.copyWith(videoId: 'queueSong001');
     final b = next.copyWith(videoId: 'queueSong002', isListed: true);
     final repeat = a.copyWith(queueEntryId: '${a.videoId}#1');

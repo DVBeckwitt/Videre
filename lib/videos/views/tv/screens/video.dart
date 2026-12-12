@@ -128,13 +128,11 @@ class TvVideoScreen extends StatelessWidget {
                           : VideoThumbnailView(
                               musicThumbnails:
                                   videoState.video!.musicMetadata?.thumbnails,
-                              images:
-                                  videoState.video!.deArrowThumbnailUrl == null
-                                      ? videoState.video!.videoThumbnails
-                                      : null,
+                              images: videoState.video!.videoThumbnails,
+                              deArrowThumbnail:
+                                  videoState.video!.deArrowThumbnailUrl,
                               videoId: videoState.video!.videoId,
-                              decoration: const BoxDecoration(),
-                              thumbnails: videoState.video!.thumbnails),
+                              decoration: const BoxDecoration()),
                       AnimatedPositioned(
                         top: tvState.showImage ? 315 : 0,
                         left: 0,

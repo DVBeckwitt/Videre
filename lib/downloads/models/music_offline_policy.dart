@@ -1,3 +1,6 @@
+import '../../utils/interfaces/db.dart';
+import '../../videos/models/sponsor_segment_types.dart';
+
 enum MusicOfflineQuality {
   highest(null),
   balanced(128000),
@@ -90,6 +93,11 @@ class MusicOfflinePolicy {
         queueRequest: queueRequest ?? this.queueRequest,
         queueAccountId: queueAccountId ?? this.queueAccountId,
       );
+
+  MusicOfflinePolicy withSponsorBlockAvailability(IDbClient owner) =>
+      !removeSponsorSegments || SponsorSegmentType.serviceEnabled(owner)
+          ? this
+          : copyWith(removeSponsorSegments: false);
 
   @override
   bool operator ==(Object other) =>

@@ -3,7 +3,6 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../settings/states/settings.dart';
-import '../../../utils/models/image_object.dart';
 import '../../../videos/models/video.dart';
 import '../../../videos/views/components/video_thumbnail.dart';
 import '../../models/playback_queue.dart';
@@ -81,13 +80,8 @@ class FlowWatchQueueDock extends StatelessWidget {
                 width: 72,
                 child: VideoThumbnailView(
                   videoId: nextVideo.videoId,
-                  thumbnails: nextVideo.deArrowThumbnailUrl == null
-                      ? ImageObject.getThumbnailUrlsByPreferredOrder(
-                          nextVideo.videoThumbnails)
-                      : [nextVideo.deArrowThumbnailUrl!],
-                  images: nextVideo.deArrowThumbnailUrl == null
-                      ? nextVideo.videoThumbnails
-                      : null,
+                  images: nextVideo.videoThumbnails,
+                  deArrowThumbnail: nextVideo.deArrowThumbnailUrl,
                   decoration: BoxDecoration(
                     color: theme.colorScheme.surfaceContainerHighest,
                     borderRadius: BorderRadius.circular(8),

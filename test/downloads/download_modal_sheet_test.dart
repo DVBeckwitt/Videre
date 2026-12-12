@@ -11,6 +11,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/services/media_companion_downloads.dart';
@@ -502,6 +503,8 @@ void main() {
 
   testWidgets('audio-only metadata retains the existing audio download option',
       (tester) async {
+    await tester.runAsync(() =>
+        db.saveSetting(SettingsValue(useSponsorBlockSettingName, 'true')));
     service = _Metadata(
         () async => Video(videoId: 'video', adaptiveFormats: [_format()]));
     await _showSheet(tester);
@@ -524,6 +527,24 @@ void main() {
     expect(tester.widget<IconButton>(find.byType(IconButton)).onPressed,
         isNotNull);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'audio download offers the full recording before SponsorBlock consent',
+      (tester) async {
+    service = _Metadata(
+        () async => Video(videoId: 'video', adaptiveFormats: [_format()]));
+    await _showSheet(tester);
+
+    final sponsorChoice =
+        find.widgetWithText(CheckboxListTile, 'Remove SponsorBlock segments');
+    final choice = tester.widget<CheckboxListTile>(sponsorChoice);
+    final locals = AppLocalizations.of(tester.element(sponsorChoice))!;
+    expect(find.text(locals.downloadSponsorBlockDisabled), findsOneWidget);
+    expect(choice.value, isFalse);
+    expect(choice.onChanged, isNull);
+    expect(tester.widget<IconButton>(find.byType(IconButton)).onPressed,
+        isNotNull);
   });
 
   testWidgets('duplicate qualities and malformed size metadata remain usable',

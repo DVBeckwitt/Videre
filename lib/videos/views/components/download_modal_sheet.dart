@@ -15,6 +15,7 @@ import 'package:clipious/utils.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/pretty_bytes.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/states/download_modal_sheet.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -135,7 +136,8 @@ class DownloadModalSheet extends StatefulWidget {
 
 class _DownloadModalSheetState extends State<DownloadModalSheet> {
   late var _audioPolicy =
-      widget.formatChange?.musicPolicy ?? const MusicOfflinePolicy();
+      (widget.formatChange?.musicPolicy ?? const MusicOfflinePolicy())
+          .withSponsorBlockAvailability(db);
 
   Future<void> _downloadVideo(
       BuildContext context, DownloadModalSheetState state) async {
@@ -425,15 +427,20 @@ class _SponsorBlockDownloadChoice extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
+    final enabled = SponsorSegmentType.serviceEnabled(db);
     return CheckboxListTile(
       contentPadding: EdgeInsets.zero,
       title: Text(locals.musicDownloadExportRemoveSponsorSegments),
-      subtitle: Text(locals.downloadRemoveSponsorSegmentsHint),
-      value: policy.removeSponsorSegments,
-      onChanged: (value) {
-        if (value == null) return;
-        onChanged(policy.copyWith(removeSponsorSegments: value));
-      },
+      subtitle: Text(enabled
+          ? locals.downloadRemoveSponsorSegmentsHint
+          : locals.downloadSponsorBlockDisabled),
+      value: enabled && policy.removeSponsorSegments,
+      onChanged: enabled
+          ? (value) {
+              if (value == null) return;
+              onChanged(policy.copyWith(removeSponsorSegments: value));
+            }
+          : null,
     );
   }
 }
@@ -554,7 +561,8 @@ class _PlaylistDownloadSheetState extends State<_PlaylistDownloadSheet> {
   late bool _audioOnly = widget.musicAudioOnly;
   String _quality = '720p';
   DownloadContainer? _container;
-  late MusicOfflinePolicy _musicPolicy = widget.initialMusicPolicy;
+  late MusicOfflinePolicy _musicPolicy =
+      widget.initialMusicPolicy.withSponsorBlockAvailability(db);
 
   @override
   Widget build(BuildContext context) {

@@ -7,6 +7,7 @@ import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/server_list_settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/views/components/manager_server_inner.dart';
+import 'package:clipious/settings/views/components/optional_video_services.dart';
 import 'package:clipious/settings/views/components/profile_picker.dart';
 import 'package:clipious/utils/views/components/app_icon.dart';
 import 'package:clipious/welcome_wizard/states/welcome_wizard.dart';
@@ -62,6 +63,12 @@ class WelcomeWizardScreen extends StatelessWidget {
                           .backupLibrary(context, restore: true),
                       icon: const Icon(Icons.restore),
                       label: Text(locals.welcomeRestoreBackup),
+                    ),
+                    TextButton.icon(
+                      key: const ValueKey('welcome-optional-video-services'),
+                      onPressed: () => showOptionalVideoServices(context),
+                      icon: const Icon(Icons.tune),
+                      label: Text(locals.optionalVideoServices),
                     ),
                   ],
                 ),

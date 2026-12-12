@@ -38,7 +38,8 @@ class _MusicPlaylistOfflineState extends State<MusicPlaylistOffline> {
     setState(() => _busy = true);
     try {
       if (keepOffline == true) {
-        var policy = MusicOfflinePolicy(wifiOnly: manager.state.wifiOnly);
+        var policy = MusicOfflinePolicy(wifiOnly: manager.state.wifiOnly)
+            .withSponsorBlockAvailability(database);
         final choice = await showDialog<MusicOfflinePolicy>(
           context: context,
           builder: (context) => StatefulBuilder(

@@ -25,6 +25,7 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -159,6 +160,7 @@ void main() {
     service = api = _Service();
     musicCatalogService = catalog = _Catalog();
     db = await createPlayerTestDatabase();
+    await db.saveSetting(SettingsValue(useSponsorBlockSettingName, 'true'));
     await db.upsertServer(_server);
     await db.useServer(_server);
     final selected = await db.getCurrentlySelectedServer();

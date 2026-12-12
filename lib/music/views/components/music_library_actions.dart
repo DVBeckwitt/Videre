@@ -333,6 +333,7 @@ class MusicLibrarySession {
           requestNotifications: requestNotifications,
         );
     if (isTv) return result();
+    final effectivePolicy = policy.withSponsorBlockAvailability(_playlistOwner);
     final songs = _unique(videos);
     if (canStart?.call() == false) return result();
     if ((songs.length > 1 || canStart != null) &&
@@ -353,13 +354,13 @@ class MusicLibrarySession {
         conflicts++;
         continue;
       }
-      final request = policy.queueRequest;
+      final request = effectivePolicy.queueRequest;
       final added = await manager.addDownload(video.videoId,
           audioOnly: true,
           quality: highestAudioDownloadQuality,
           musicPolicy: request == null
-              ? policy
-              : policy.copyWith(queueRequest: (
+              ? effectivePolicy
+              : effectivePolicy.copyWith(queueRequest: (
                   sourceOwner: request.sourceOwner,
                   order: request.order + index
                 )),
@@ -373,7 +374,8 @@ class MusicLibrarySession {
                   _playlistOwner.getDownloadByVideoId(video.videoId) != null));
       _requireCurrent();
       final latest = _playlistOwner.getDownloadByVideoId(video.videoId);
-      if (latest?.conflictsWithSponsorChoice(policy.removeSponsorSegments) ==
+      if (latest?.conflictsWithSponsorChoice(
+              effectivePolicy.removeSponsorSegments) ==
           true) {
         sponsorConflicts++;
       }

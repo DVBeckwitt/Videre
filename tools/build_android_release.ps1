@@ -694,9 +694,18 @@ else {
     Initialize-GradleWrapper
     Invoke-External $Flutter @("pub", "get") $RepoRoot
     Invoke-External $Flutter @("pub", "run", "flutter_native_splash:create") $RepoRoot
-    Invoke-External $Flutter @("build", "apk", "--split-per-abi") $RepoRoot
-    Invoke-External $Flutter @("build", "apk") $RepoRoot
-    Invoke-External $Flutter @("build", "appbundle") $RepoRoot
+    $PreviousCompressionSetting = $env:VIDERE_COMPRESS_UNIVERSAL_APK
+    try {
+        $env:VIDERE_COMPRESS_UNIVERSAL_APK = "0"
+        Invoke-External $Flutter @("build", "apk", "--split-per-abi") $RepoRoot
+        $env:VIDERE_COMPRESS_UNIVERSAL_APK = "1"
+        Invoke-External $Flutter @("build", "apk") $RepoRoot
+        $env:VIDERE_COMPRESS_UNIVERSAL_APK = "0"
+        Invoke-External $Flutter @("build", "appbundle") $RepoRoot
+    }
+    finally {
+        $env:VIDERE_COMPRESS_UNIVERSAL_APK = $PreviousCompressionSetting
+    }
 
     Copy-ReleaseArtifacts $OutputDir
     New-ApksArchive $OutputDir

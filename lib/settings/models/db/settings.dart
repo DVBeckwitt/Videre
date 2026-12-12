@@ -3,6 +3,7 @@ import 'package:json_annotation/json_annotation.dart';
 part 'settings.g.dart';
 
 const sponsorBlockPrefix = 'sponsor-block-';
+const useSponsorBlockSettingName = 'use-sponsor-block';
 const watchNotesSettingPrefix = 'watch-notes-v1:';
 const browsingCountry = 'browsing-country';
 const sharingInstanceUrlSettingName = 'sharing-instance-url';

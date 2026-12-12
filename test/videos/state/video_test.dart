@@ -1748,6 +1748,7 @@ void main() {
             const Stream<void>.empty().listen((_) {});
         await app.stream.firstWhere((state) => state.server != null);
         settings = TestSettingsCubit(SettingsState.init(), app);
+        await settings.setUseReturnYoutubeDislike(true);
         player = TestPlayerCubit(PlayerState(playQueue: ListQueue()), settings);
         downloads = DownloadManagerCubit(const DownloadManagerState(), player);
         video = VideoCubit(VideoState.init(videoId: 'pending-dislikes'),

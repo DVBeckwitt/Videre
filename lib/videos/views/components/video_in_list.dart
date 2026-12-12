@@ -17,7 +17,6 @@ import 'package:logging/logging.dart';
 
 import '../../../downloads/models/downloaded_video.dart';
 import '../../../utils.dart';
-import '../../../utils/models/image_object.dart';
 import '../../../utils/views/components/channel_avatar.dart';
 import '../../models/watch_video_selection.dart';
 import 'compact_video.dart';
@@ -208,14 +207,8 @@ class VideoListItem extends StatelessWidget {
                                   musicThumbnails:
                                       video!.musicMetadata?.thumbnails,
                                   videoId: video!.videoId,
-                                  images: video!.deArrowThumbnailUrl == null
-                                      ? video!.videoThumbnails
-                                      : null,
-                                  thumbnails: video!.deArrowThumbnailUrl != null
-                                      ? [video!.deArrowThumbnailUrl!]
-                                      : ImageObject
-                                          .getThumbnailUrlsByPreferredOrder(
-                                              video!.videoThumbnails),
+                                  images: video!.videoThumbnails,
+                                  deArrowThumbnail: video!.deArrowThumbnailUrl,
                                   decoration: BoxDecoration(
                                       color:
                                           colorScheme.surfaceContainerHighest,

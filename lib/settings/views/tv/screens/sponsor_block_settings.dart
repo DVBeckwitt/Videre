@@ -11,12 +11,12 @@ import '../../../../videos/models/sponsor_segment_types.dart';
 
 @RoutePage()
 class TvSponsorBlockSettingsScreen extends StatelessWidget {
-  final FocusNode? _firstCategoryFocus;
+  final FocusNode? _serviceFocus;
 
-  const TvSponsorBlockSettingsScreen({super.key}) : _firstCategoryFocus = null;
+  const TvSponsorBlockSettingsScreen({super.key}) : _serviceFocus = null;
 
   const TvSponsorBlockSettingsScreen.focused(FocusNode focusNode, {super.key})
-      : _firstCategoryFocus = focusNode;
+      : _serviceFocus = focusNode;
 
   @override
   Widget build(BuildContext context) {
@@ -28,6 +28,21 @@ class TvSponsorBlockSettingsScreen extends StatelessWidget {
           return TvOverscan(
             child: ListView(
               children: [
+                SettingsTile(
+                  key: const ValueKey('use-sponsor-block'),
+                  autofocus: true,
+                  focusNode: _serviceFocus,
+                  title: 'SponsorBlock',
+                  description: locals.sponsorBlockDataDisclosure,
+                  onSelected: (_) =>
+                      cubit.setUseSponsorBlock(!state.useSponsorBlock),
+                  trailing: ExcludeFocus(
+                    child: Switch(
+                      value: state.useSponsorBlock,
+                      onChanged: cubit.setUseSponsorBlock,
+                    ),
+                  ),
+                ),
                 SettingsTitle(title: locals.sponsorBlockSharedCategories),
                 ...SponsorSegmentType.values.map((t) {
                   bool value = t.isEnabled(
@@ -38,12 +53,12 @@ class TvSponsorBlockSettingsScreen extends StatelessWidget {
                       );
                   return SettingsTile(
                     key: ValueKey(t.settingsName()),
-                    autofocus: t == SponsorSegmentType.values.first,
-                    focusNode: t == SponsorSegmentType.values.first
-                        ? _firstCategoryFocus
-                        : null,
+                    enabled: state.useSponsorBlock,
                     trailing: ExcludeFocus(
-                      child: Switch(value: value, onChanged: save),
+                      child: Switch(
+                        value: value,
+                        onChanged: state.useSponsorBlock ? save : null,
+                      ),
                     ),
                     onSelected: (context) => save(!value),
                     title: SponsorSegmentType.getLabel(t, locals),

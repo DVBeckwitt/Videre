@@ -785,6 +785,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   Timer? _androidResumeStartupTimer;
   StreamSubscription<Object?>? _carBrowseSubscription;
   StreamSubscription<bool>? _carQueueLockSubscription;
+  late final StreamSubscription<SettingsState> _sponsorBlockSubscription;
 
   Object? get androidAutoSession => _playbackSessionScope;
 
@@ -1584,6 +1585,15 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         _initialCollectionDetail = initialCollectionDetail,
         _initialPlaylistAudio = playlistAudio {
     _profileDatabase = db.forProfile(db.profileId);
+    var sponsorBlockEnabled = settings.state.useSponsorBlock;
+    _sponsorBlockSubscription = settings.stream.listen((updated) {
+      if (_isDisposing || updated.useSponsorBlock == sponsorBlockEnabled) {
+        return;
+      }
+      sponsorBlockEnabled = updated.useSponsorBlock;
+      if (!sponsorBlockEnabled) invalidateSponsorReplay();
+      if (_sponsorTimelineAdmitted) unawaited(setSponsorBlock());
+    });
     _initializeNamedMusicQueues();
     _runtimePlayers.add(this);
     LocalMusicLibrary.instance.addListener(_localLibraryChanged);
@@ -5104,6 +5114,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     await _interruptionSubscription?.cancel();
     await _carBrowseSubscription?.cancel();
     await _carQueueLockSubscription?.cancel();
+    await _sponsorBlockSubscription.cancel();
     await _updateAutoPip(state, disable: true);
     _pip?.onPipEntered = null;
     _pip?.onPipExited = null;
@@ -7149,6 +7160,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                   onSourceFailure: reportAudioFailure) ||
               !current()) {
             break;
+          }
+          if (skip != null && !SponsorSegmentType.serviceEnabled(database)) {
+            continue;
           }
           if (entry is DownloadedVideo &&
               isLocalMusicPlaybackId(entry.videoId) &&
@@ -12479,10 +12493,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
   }
 
-  List<SponsorSegmentType> get _enabledSponsorTypes => SponsorSegmentType.values
-      .where((type) => type
-          .isEnabled(_profileDatabase.getSettings(type.settingsName())?.value))
-      .toList();
+  List<SponsorSegmentType> get _enabledSponsorTypes =>
+      SponsorSegmentType.serviceEnabled(_profileDatabase)
+          ? SponsorSegmentType.selectedCategories(_profileDatabase).toList()
+          : [];
 
   void _clearSponsorPreparation() {
     _sponsorTimelineAdmitted = false;
@@ -12591,7 +12605,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         !_switchingProfile &&
         generation == _videoSwitchGeneration &&
         request == _sponsorRequestGeneration &&
-        state.currentQueueId == queueId) {
+        state.currentQueueId == queueId &&
+        listEquals(types, _enabledSponsorTypes)) {
       final remote = _sponsorIntervals(segments, types);
       final saved = _savedSponsors;
       final next = remote.isEmpty &&
@@ -12699,6 +12714,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       !_switchingProfile &&
       !_backendSwitchPending &&
       _sponsorTimelineAdmitted &&
+      SponsorSegmentType.serviceEnabled(_profileDatabase) &&
       !state.isClosing &&
       !const {MediaState.completed, MediaState.error}
           .contains(playbackStatus) &&
@@ -12734,7 +12750,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void _applySponsorSkip(int positionMs) {
-    if (!_sponsorTimelineAdmitted) return;
+    if (!_sponsorTimelineAdmitted ||
+        !SponsorSegmentType.serviceEnabled(_profileDatabase)) {
+      return;
+    }
     final next = state.sponsorSegments
         .where((item) => item.first <= positionMs && positionMs < item.last)
         .firstOrNull;

@@ -16,10 +16,10 @@ Captured from Videre 1.22.46 on Android. *Spring* © Blender Foundation, [CC BY 
 
 ![Sponsor Block, Local Library, Background Playback, Offline Downloads, TV Remote, YouTube Music, and RSS Feeds.](../assets/features.png)
 
-- **SponsorBlock.** Open SponsorBlock from YT Music or Video player settings to choose the categories both players skip. Choose **Play once** after a skip to hear the original passage when it is available.
+- **SponsorBlock.** Enable it during setup or from **YT Music → SponsorBlock** or **Video player → SponsorBlock**. New profiles start with it off. Choose the categories both players skip. Choose **Play once** after a skip to hear the original passage when it is available.
 - **Local Library.** Keep subscriptions, Watch Later, playlists, and history on your device, with separate profiles for each person. [Library and profiles](profiles-and-authentication.md)
 - **Background Playback.** Keep listening with background audio, picture-in-picture, and a sleep timer.
-- **Offline Downloads.** Save videos, audio, and playlists on phones and tablets, with quality choices, pause, resume, retry, and Wi-Fi-only transfers. In Music you can choose **Download upcoming songs** from the queue. **Remove SponsorBlock segments** starts checked in the audio download dialog.
+- **Offline Downloads.** Save videos, audio, and playlists on phones and tablets, with quality choices, pause, resume, retry, and Wi-Fi-only transfers. In Music you can choose **Download upcoming songs** from the queue. With SponsorBlock enabled, **Remove SponsorBlock segments** starts checked in the audio download dialog. The SponsorBlock switch also controls segment lookups for downloads.
 - **TV Remote.** Send the current video and position to Videre on your TV over trusted Wi-Fi, then control play/pause from your phone.
 - **YouTube Music.** Find music from YouTube through your chosen Invidious instance, save songs, build playlists, and use the dedicated audio player. Tapping a search result plays the selected song. Scroll or move focus near the end of a page to see more results. Import songs from a local Google Takeout file. [Music guide](music.md)
 - **Community AI filters.** Optionally label or hide channels listed by AiSList, with separate rules for block entries, warnings, and Music. [Filter coverage and sources](music.md#home-and-search)
@@ -51,7 +51,7 @@ To run your own instance, follow the [Invidious installation guide](https://docs
 
 Sharing offers your selected instance link or a YouTube link, with an optional playback timestamp. Choosing a YouTube share link only constructs the address; Videre does not connect to YouTube.
 
-SponsorBlock, Return YouTube Dislike, and DeArrow contact their own services. Videre checks subscribed RSS feeds about once an hour by default and loads episodes from their publishers through your configured proxy. You can change the update interval for each feed. Local and server libraries remain separate. [Privacy policy](privacy.html)
+SponsorBlock, Return YouTube Dislike, and DeArrow contact their own services when enabled. They start off for new profiles. Videre checks subscribed RSS feeds about once an hour by default and loads episodes from their publishers through your configured proxy. You can change the update interval for each feed. Local and server libraries remain separate. [Privacy policy](privacy.html)
 
 For Orbot, open **Settings → Network proxy → Use Orbot preset** and start Orbot’s SOCKS listener. The editable preset is `127.0.0.1:9050`. Applying a connection change stops playback and pauses downloads. An enabled proxy must be available for internet requests to work. [SOCKS5 setup](socks-proxy.md)
 
@@ -117,6 +117,16 @@ bash tools/build_ffmpeg_android.sh build
 ```
 
 The script puts its output in `build/ffmpeg-android`. Run `./submodules/flutter/bin/flutter build apk --debug` to create `build/app/outputs/flutter-apk/app-debug.apk`.
+
+For a single-ABI APK, set `VIDERE_FFMPEG_DIR` to a new output directory and pass the matching ABI to the native build. These commands build an ARM64 split.
+
+```sh
+export VIDERE_FFMPEG_DIR="$PWD/build/ffmpeg-android-arm64"
+bash tools/build_ffmpeg_android.sh build arm64-v8a
+./submodules/flutter/bin/flutter build apk --release --split-per-abi --target-platform=android-arm64
+```
+
+Use `armeabi-v7a` with `android-arm` or `x86_64` with `android-x64` for the other splits. The ARMv7 build includes both the base and NEON FFmpegKit libraries. Run the native build without an ABI for a universal APK or app bundle.
 
 For a signed release on Windows, build FFmpeg on Linux or WSL and point `VIDERE_FFMPEG_DIR` at that output directory. Point `ANDROID_KEY_FILE` at your external Gradle signing properties file and run `pwsh -NoProfile -File ./tools/build_android_release.ps1`. The helper installs its pinned Android toolchain and expects `storeFile` to be an absolute path. Keep the keystore and passwords outside the checkout. [Release helper](../tools/build_android_release.ps1) · [Repository checks](../AGENTS.md)
 

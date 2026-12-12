@@ -543,6 +543,7 @@ void main() {
   test(
       'collection downloads retain track order and metadata as unique audio jobs',
       () async {
+    await db.saveSetting(SettingsValue(useSponsorBlockSettingName, 'true'));
     final downloads = _Downloads();
     const policy = MusicOfflinePolicy(
         quality: MusicOfflineQuality.balanced, wifiOnly: true);
@@ -2859,6 +2860,8 @@ void main() {
   testWidgets(
       'Music identifies an existing full recording after an edited download request',
       (tester) async {
+    await tester.runAsync(() =>
+        db.saveSetting(SettingsValue(useSponsorBlockSettingName, 'true')));
     final full = DownloadedVideo(
         videoId: first.videoId,
         title: 'Original',
@@ -2892,6 +2895,8 @@ void main() {
       final library = MusicLibraryService.forProfile(db, db.profileId);
       if (action == 'Download audio') {
         await saveDownloadAccount(tester);
+        await tester.runAsync(() =>
+            db.saveSetting(SettingsValue(useSponsorBlockSettingName, 'true')));
         await tester.runAsync(() => MusicDownloadFormat.opus.save(db));
       }
       await show(tester,

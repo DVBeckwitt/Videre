@@ -389,6 +389,10 @@
     "description": "Sponsorblock setting description"
   },
   "sponsorBlockSharedCategories": "Choose which segment categories both YT Music and the video player skip.",
+  "optionalVideoServices": "Optional video services",
+  "sponsorBlockDataDisclosure": "Skip segments marked by the community. Videre sends video IDs and the selected segment categories to SponsorBlock for playback and eligible downloads.",
+  "returnYoutubeDislikeDataDisclosure": "Show estimated dislike counts. Videre sends video IDs to Return YouTube Dislike or your chosen dislike API.",
+  "downloadSponsorBlockDisabled": "Enable SponsorBlock in Video player or YT Music settings to cut segments from this download.",
   "about": "About",
   "@about": {
     "description": "About"

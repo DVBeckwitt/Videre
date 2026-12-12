@@ -9,6 +9,7 @@ import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/invidious_image.dart';
@@ -233,6 +234,38 @@ void main() {
     expect(imageCache.requests.single.headers,
         containsPair('X-Test', 'music-artwork'));
     expect(musicCache.profiles, {db.profileId});
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'DeArrow replacement falls back to instance artwork when thumbnails are off',
+      (tester) async {
+    const replacement =
+        'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=stockSong01';
+    const original = 'https://instance.example/vi/stockSong01/preferred.jpg';
+    await selectServer(tester);
+    await tester.runAsync(() => db.saveSettings([
+          SettingsValue(dearrowSettingName, 'true'),
+          SettingsValue(dearrowThumbnailsSettingName, 'true'),
+        ]));
+    final view = SizedBox(
+      width: 200,
+      child: VideoThumbnailView(
+        videoId: 'stockSong01',
+        deArrowThumbnail: replacement,
+        images: [ImageObject(null, original, 512, 288)],
+      ),
+    );
+    await show(tester, view);
+    expect(imageCache.requests.single.url, replacement);
+    expect(imageCache.requests.single.headers, isNull);
+
+    await tester.runAsync(() =>
+        db.saveSetting(SettingsValue(dearrowThumbnailsSettingName, 'false')));
+    await show(tester, const SizedBox.shrink());
+    await show(tester, view);
+    expect(imageCache.requests.map((request) => request.url),
+        [replacement, original]);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

@@ -10,10 +10,12 @@ import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
+import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/invidious_image.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/states/thumbnail.dart';
 import 'package:clipious/utils/views/components/selected_server.dart';
+import 'package:clipious/videos/models/dearrow.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
@@ -33,6 +35,7 @@ class Thumbnail extends StatelessWidget {
 
   final List<String>? thumbnails;
   final List<ImageObject>? images;
+  final String? deArrowThumbnail;
   final BoxDecoration decoration;
 
   /// Route YouTube artwork through the selected instance. Independent public
@@ -57,6 +60,7 @@ class Thumbnail extends StatelessWidget {
       this.artworkImageBuilder,
       this.thumbnails,
       this.images,
+      this.deArrowThumbnail,
       this.useInvidiousProxy = true,
       this.instanceOnly = false,
       this.channelAvatar = false,
@@ -99,11 +103,21 @@ class Thumbnail extends StatelessWidget {
             owner.profileId != db.profileId ||
             context.select<AppCubit?, bool>((app) =>
                 app != null && app.state.profileId != owner.profileId));
+    final canUseReplacement = deArrowThumbnail != null &&
+        server != null &&
+        !instanceOnly &&
+        (context.select<SettingsCubit?, bool?>((settings) => settings == null
+                ? null
+                : settings.state.dearrow && settings.state.dearrowThumbnails) ??
+            true) &&
+        server.profileId == db.profileId &&
+        DeArrow.thumbnailsEnabled(db);
+    final replacement = canUseReplacement ? deArrowThumbnail : null;
     String? resolveUrl(String url) => server == null
         ? url
         : channelAvatar && !instanceOnly
             ? invidiousAvatarUrl(url, server)
-            : invidiousImageUrl(url, server);
+            : invidiousImageUrl(url, server, allowDeArrow: url == replacement);
     ColorScheme colors = Theme.of(context).colorScheme;
     final artworkFallback = artworkImageBuilder == null ? null : fallback;
     return wrongMusicProfile ||
@@ -121,10 +135,14 @@ class Thumbnail extends StatelessWidget {
             final physicalHeight =
                 (height?.isFinite == true ? height! : constraints.maxHeight) *
                     ratio;
-            final candidates = images == null
-                ? thumbnails ?? <String>[]
-                : ImageObject.getThumbnailUrlsForSize(images,
-                    width: physicalWidth, height: physicalHeight);
+            final candidates = [
+              if (replacement != null) replacement,
+              if (images == null)
+                ...?thumbnails
+              else
+                ...ImageObject.getThumbnailUrlsForSize(images,
+                    width: physicalWidth, height: physicalHeight),
+            ];
             // Google host aliases can resolve to the same cached image.
             // Retrying that key keeps its failed Image stream alive and
             // prevents later sizes from being tried.
@@ -136,6 +154,7 @@ class Thumbnail extends StatelessWidget {
                 if (uri == null ||
                     !const {'http', 'https'}.contains(uri.scheme) ||
                     uri.host.isEmpty ||
+                    isDeArrowThumbnailHost(uri.host) ||
                     isOfficialYoutubeUrl(uri)) {
                   return false;
                 }

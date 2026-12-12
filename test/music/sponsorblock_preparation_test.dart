@@ -188,6 +188,7 @@ void main() {
     app.intentDataStreamSubscription =
         const Stream<void>.empty().listen((_) {});
     settings = TestSettingsCubit(SettingsState.init(), app);
+    await settings.setUseSponsorBlock(true);
     player = _SponsorPlayer(PlayerState.init(null), settings);
     player.audioSession = await AudioSession.instance;
   });

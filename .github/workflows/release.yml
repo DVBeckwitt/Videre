@@ -79,12 +79,16 @@ jobs:
           ./submodules/flutter/bin/flutter pub run flutter_native_splash:create
           mkdir -p /tmp/videre-split-apks
           for target in android-arm android-arm64 android-x64; do
-            ./submodules/flutter/bin/flutter build apk --release --split-per-abi --target-platform="$target"
-            # Gradle can overwrite Flutter's output directory on the next build.
-            cp build/app/outputs/flutter-apk/*-release.apk /tmp/videre-split-apks/
+            VIDERE_COMPRESS_UNIVERSAL_APK=0 ./submodules/flutter/bin/flutter build apk --release --split-per-abi --target-platform="$target"
+            case "$target" in
+              android-arm) abi=armeabi-v7a ;;
+              android-arm64) abi=arm64-v8a ;;
+              android-x64) abi=x86_64 ;;
+            esac
+            cp "build/app/outputs/flutter-apk/app-${abi}-release.apk" /tmp/videre-split-apks/
           done
-          ./submodules/flutter/bin/flutter build apk --release
-          ./submodules/flutter/bin/flutter build appbundle --release
+          VIDERE_COMPRESS_UNIVERSAL_APK=1 ./submodules/flutter/bin/flutter build apk --release
+          VIDERE_COMPRESS_UNIVERSAL_APK=0 ./submodules/flutter/bin/flutter build appbundle --release
           cp /tmp/videre-split-apks/*.apk build/app/outputs/flutter-apk/
       - name: Moving build artifacts
         run: | 
@@ -124,8 +128,15 @@ jobs:
           [[ "$version" == *+* && "$build_number" =~ ^[0-9]+$ ]]
           base_code=$((build_number * 10))
           for apk in build/release-assets/*.apk; do
+            compression=stored
+            extract_native_libs=0x0
             case "${apk##*/}" in
-              app-release.apk)         expected_code=$base_code;       expected_abis="arm64-v8a armeabi-v7a x86_64" ;;
+              app-release.apk)
+                expected_code=$base_code
+                expected_abis="arm64-v8a armeabi-v7a x86_64"
+                compression=deflate
+                extract_native_libs=0xffffffff
+                ;;
               app-armeabi-v7a-release.apk) expected_code=$((base_code + 1)); expected_abis=armeabi-v7a ;;
               app-arm64-v8a-release.apk)   expected_code=$((base_code + 2)); expected_abis=arm64-v8a ;;
               app-x86_64-release.apk)      expected_code=$((base_code + 4)); expected_abis=x86_64 ;;
@@ -146,6 +157,24 @@ jobs:
               echo "Unexpected APK identity or version: $apk" >&2
               exit 1
             fi
+            manifest=$("$build_tools/aapt" dump xmltree "$apk" AndroidManifest.xml)
+            if ! grep -Eq "android:extractNativeLibs\\(0x010104ea\\)=\\(type 0x12\\)$extract_native_libs$" <<< "$manifest"; then
+              echo "Unexpected native extraction setting in $apk" >&2
+              exit 1
+            fi
+            python3 - "$apk" "$compression" <<'PY'
+          import sys
+          import zipfile
+
+          path, compression = sys.argv[1:]
+          method = {"deflate": zipfile.ZIP_DEFLATED, "stored": zipfile.ZIP_STORED}[compression]
+          with zipfile.ZipFile(path) as apk:
+              for entry in apk.infolist():
+                  if entry.filename.startswith("lib/") and entry.filename.endswith(".so"):
+                      if entry.compress_type != method:
+                          sys.exit(f"{path}: expected {compression} JNI entry {entry.filename}")
+          PY
+            "$build_tools/zipalign" -c -P 16 4 "$apk"
             entries=$(unzip -Z1 "$apk")
             actual_abis=$(printf '%s\n' "$entries" | awk -F/ '$1 == "lib" && $3 ~ /\.so$/ {print $2}' | LC_ALL=C sort -u | paste -sd' ')
             if [[ "$actual_abis" != "$expected_abis" ]]; then
@@ -153,7 +182,11 @@ jobs:
               exit 1
             fi
             for abi in $expected_abis; do
-              for library in ffmpegkit ffmpegkit_abidetect avcodec avdevice avfilter avformat avutil swresample swscale; do
+              libraries=(ffmpegkit ffmpegkit_abidetect avcodec avdevice avfilter avformat avutil swresample swscale)
+              if [[ "$abi" == armeabi-v7a ]]; then
+                libraries+=(ffmpegkit_armv7a_neon avcodec_neon avdevice_neon avfilter_neon avformat_neon avutil_neon swresample_neon swscale_neon)
+              fi
+              for library in "${libraries[@]}"; do
                 if ! grep -Fxq "lib/$abi/lib$library.so" <<< "$entries"; then
                   echo "Missing $library for $abi in $apk" >&2
                   exit 1

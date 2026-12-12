@@ -8,7 +8,6 @@ import 'package:clipious/videos/views/components/play_button.dart';
 import '../../../player/states/player.dart';
 import '../../../settings/states/settings.dart';
 import '../../../utils.dart';
-import '../../../utils/models/image_object.dart';
 import '../../states/video.dart';
 import 'add_to_queue_button.dart';
 import 'info.dart';
@@ -55,14 +54,9 @@ class VideoTabletInnerView extends StatelessWidget {
                 width: double.infinity,
                 child: VideoThumbnailView(
                   musicThumbnails: video.musicMetadata?.thumbnails,
-                  images: video.deArrowThumbnailUrl == null
-                      ? video.videoThumbnails
-                      : null,
+                  images: video.videoThumbnails,
+                  deArrowThumbnail: video.deArrowThumbnailUrl,
                   videoId: video.videoId,
-                  thumbnails: video.deArrowThumbnailUrl != null
-                      ? [video.deArrowThumbnailUrl!]
-                      : ImageObject.getThumbnailUrlsByPreferredOrder(
-                          video.videoThumbnails),
                   child: Stack(
                     alignment: Alignment.center,
                     children: [

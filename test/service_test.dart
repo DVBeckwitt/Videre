@@ -144,6 +144,48 @@ void main() {
     expect(result.first.deArrowThumbnailUrl, isNull);
   });
 
+  test('revoking DeArrow thumbnails while branding loads prevents the probe',
+      () async {
+    final previous = service;
+    final owner = db = await SembastSqfDb.createInMemory();
+    await owner.saveSettings([
+      SettingsValue(dearrowSettingName, 'true'),
+      SettingsValue(dearrowThumbnailsSettingName, 'true'),
+    ]);
+    final brandingStarted = Completer<void>();
+    final branding = Completer<http.Response>();
+    final methods = <String>[];
+    final client = MockClient((request) async {
+      methods.add(request.method);
+      if (request.method == 'GET') {
+        brandingStarted.complete();
+        return branding.future;
+      }
+      return http.Response('', 200);
+    });
+    service = Service(httpClient: client);
+    addTearDown(() async {
+      service = previous;
+      client.close();
+      await owner.close();
+    });
+
+    final pending = DeArrow.processVideos(
+        const [Video(videoId: 'song', title: 'Published title')]);
+    await brandingStarted.future.timeout(const Duration(seconds: 1));
+    await owner
+        .saveSetting(SettingsValue(dearrowThumbnailsSettingName, 'false'));
+    branding.complete(http.Response(
+        '{"titles":[{"title":"Community title"}],'
+        '"thumbnails":[{"timestamp":10}]}',
+        200));
+
+    final video = (await pending).single;
+    expect(video.title, 'Community title');
+    expect(video.deArrowThumbnailUrl, isNull);
+    expect(methods, ['GET']);
+  });
+
   test('DeArrow metadata and thumbnail probes have a deadline', () async {
     final stalled = Completer<http.Response>();
     final client = MockClient((_) => stalled.future);

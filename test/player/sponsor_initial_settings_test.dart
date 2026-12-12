@@ -107,8 +107,37 @@ void main() {
     app_main.isTv = previousTv;
   });
 
+  test('fresh playback skips no segments until opt-in and stops after opt-out',
+      () async {
+    expect(await player.prepareSponsorSegments(song.videoId), isEmpty);
+    final playback = player.playVideo([song], audio: true);
+    await source.metadataStarted.future.timeout(const Duration(seconds: 2));
+    source.metadata.complete(song);
+    await playback.timeout(const Duration(seconds: 2));
+
+    expect(source.sponsorIds, isEmpty);
+    expect(player.state.sponsorSegments, isEmpty);
+    expect(player.state.startAt, Duration.zero);
+
+    final loaded =
+        player.stream.firstWhere((state) => state.sponsorSegments.isNotEmpty);
+    await settings.setUseSponsorBlock(true);
+    await loaded.timeout(const Duration(seconds: 2));
+    expect(source.sponsorIds, [song.videoId]);
+    expect(player.state.sponsorSegments.map((s) => (s.first, s.last)),
+        [(0, 10000)]);
+
+    final cleared =
+        player.stream.firstWhere((state) => state.sponsorSegments.isEmpty);
+    await settings.setUseSponsorBlock(false);
+    await cleared.timeout(const Duration(seconds: 2));
+    expect(await player.prepareSponsorSegments('alternate01'), isEmpty);
+    expect(source.sponsorIds, [song.videoId]);
+  });
+
   test('a prepared alternate uses its upload for initial and updated skips',
       () async {
+    await settings.setUseSponsorBlock(true);
     final playback = player.playVideo([song], audio: true);
     await source.metadataStarted.future;
     await source.sponsorPrepared.future;
@@ -132,6 +161,7 @@ void main() {
 
   test('disabling a prepared sponsor category prevents an initial source skip',
       () async {
+    await settings.setUseSponsorBlock(true);
     final commands = <MediaCommand>[];
     final observation = player.stream.listen((state) {
       final command = state.mediaCommand;

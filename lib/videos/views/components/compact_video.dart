@@ -4,7 +4,6 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/material.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
-import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/videos/views/components/video_thumbnail.dart';
 
 import 'offline_video_thumbnail.dart';
@@ -124,16 +123,10 @@ class CompactVideo extends StatelessWidget {
                                     musicArtwork: musicArtwork,
                                     musicThumbnails:
                                         video!.musicMetadata?.thumbnails,
-                                    images: video!.deArrowThumbnailUrl == null
-                                        ? video!.videoThumbnails
-                                        : null,
+                                    images: video!.videoThumbnails,
+                                    deArrowThumbnail:
+                                        video!.deArrowThumbnailUrl,
                                     videoId: videoId,
-                                    thumbnails: video?.deArrowThumbnailUrl !=
-                                            null
-                                        ? [video!.deArrowThumbnailUrl!]
-                                        : ImageObject
-                                            .getThumbnailUrlsByPreferredOrder(
-                                                video?.videoThumbnails),
                                     child: video!.isUpcoming == true
                                         ? null
                                         : Stack(

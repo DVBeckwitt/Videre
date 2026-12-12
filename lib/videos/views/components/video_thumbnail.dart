@@ -76,6 +76,7 @@ class VideoThumbnailView extends StatelessWidget {
   final String videoId;
   final List<String> thumbnails;
   final List<ImageObject>? images;
+  final String? deArrowThumbnail;
   final List<ImageObject>? musicThumbnails;
   final bool musicArtwork;
   final BackendPlayback? playbackSource;
@@ -85,8 +86,9 @@ class VideoThumbnailView extends StatelessWidget {
   const VideoThumbnailView(
       {super.key,
       required this.videoId,
-      required this.thumbnails,
+      this.thumbnails = const [],
       this.images,
+      this.deArrowThumbnail,
       this.musicThumbnails,
       this.musicArtwork = false,
       this.playbackSource,
@@ -115,6 +117,7 @@ class VideoThumbnailView extends StatelessWidget {
               playbackSource: playbackSource,
               thumbnails: thumbnails,
               images: hasMusicArtwork ? musicThumbnails : images,
+              deArrowThumbnail: hasMusicArtwork ? null : deArrowThumbnail,
               decoration: shape,
             ),
             if (child != null) child!,

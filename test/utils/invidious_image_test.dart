@@ -127,9 +127,16 @@ void main() {
         '${selected.url}/vi/video/default.jpg');
   });
 
-  test('DeArrow retains its explicit independent thumbnail endpoint', () {
+  test('DeArrow thumbnails require an explicitly admitted replacement', () {
     const url = 'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=id';
-    expect(invidiousImageUrl(url, server), url);
+    expect(invidiousImageUrl(url, server), isNull);
+    expect(invidiousImageUrl(url, server, allowDeArrow: true), url);
+    expect(
+        invidiousImageUrl(
+            'http://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=id',
+            server,
+            allowDeArrow: true),
+        isNull);
   });
 
   test('unsupported third-origin metadata artwork is omitted', () {
@@ -189,7 +196,8 @@ void main() {
     }
     final external = invidiousImageUrl(
         'https://dearrow-thumb.ajay.app/api/v1/getThumbnail?videoID=id',
-        authenticated);
+        authenticated,
+        allowDeArrow: true);
     expect(authenticated.headersForUrl(external!), isNull);
   });
 

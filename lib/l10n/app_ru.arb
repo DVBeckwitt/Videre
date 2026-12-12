@@ -290,6 +290,10 @@
   "@sponsorBlockDescription": {
     "description": "Sponsorblock setting description"
   },
+  "optionalVideoServices": "Дополнительные видеосервисы",
+  "sponsorBlockDataDisclosure": "Пропуск фрагментов, отмеченных сообществом. При воспроизведении и некоторых скачиваниях Videre отправляет в SponsorBlock идентификаторы видео и выбранные категории фрагментов.",
+  "returnYoutubeDislikeDataDisclosure": "Показывает примерное число дизлайков. Videre отправляет идентификаторы видео в Return YouTube Dislike или в выбранный вами сервис подсчёта дизлайков.",
+  "downloadSponsorBlockDisabled": "Чтобы вырезать фрагменты из скачиваемого файла, включите SponsorBlock в настройках «Видеопроигрыватель» или YT Music.",
   "loggedIn": "Вы вошли на сервер",
   "@loggedIn": {
     "description": "Label to tell the user that he is logged in to the server"

@@ -49,6 +49,7 @@ import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/workmanager.dart';
 import 'package:package_info_plus/package_info_plus.dart';
+import 'package:sembast/sembast_memory.dart' show newDatabaseFactoryMemory;
 import 'package:workmanager/workmanager.dart';
 
 import '../../test_app_cubit.dart';
@@ -2357,13 +2358,82 @@ Future<void> main() async {
     expect(SettingsState.init().skipStep, 30);
   });
 
-  test('sponsor and non-music skipping default on alongside dislike counts',
-      () {
-    expect(settingsCubit.state.useReturnYoutubeDislike, isTrue);
-    final enabled = SponsorSegmentType.values.where((type) => type
-        .isEnabled(settingsCubit.state.settings[type.settingsName()]?.value));
-    expect(enabled,
-        [SponsorSegmentType.sponsor, SponsorSegmentType.musicOffTopic]);
+  test('optional video services default off for new profiles', () async {
+    expect(settingsCubit.state.useReturnYoutubeDislike, isFalse);
+    expect(settingsCubit.state.useSponsorBlock, isFalse);
+    expect(settingsCubit.state.dearrow, isFalse);
+    await settingsCubit.setUseSponsorBlock(true);
+    expect(settingsCubit.state.useSponsorBlock, isTrue);
+    expect(settingsCubit.state.useReturnYoutubeDislike, isFalse);
+    await db.useProfile((await db.createProfile('New viewer')).id);
+    expect(SettingsState.init().useSponsorBlock, isFalse);
+    expect(SettingsState.init().useReturnYoutubeDislike, isFalse);
+  });
+
+  test('upgrade preserves each existing profile’s optional service choices',
+      () async {
+    final factory = newDatabaseFactoryMemory();
+    const path = 'version-1.db';
+    final previous = SembastSqfDb(await factory.openDatabase(path, version: 1));
+    final other = await previous.createProfile('Other viewer');
+    final previousOther = previous.forProfile(other.id);
+    await previousOther.saveSettings([
+      SettingsValue(useReturnYoutubeDislikeSettingName, 'false'),
+      SettingsValue(SponsorSegmentType.sponsor.settingsName(), 'false'),
+      SettingsValue(SponsorSegmentType.musicOffTopic.settingsName(), 'false'),
+    ]);
+    await previous.close();
+
+    final upgraded = await SembastSqfDb.createInMemory(
+      factory: factory,
+      path: path,
+    );
+    addTearDown(upgraded.close);
+    expect(upgraded.getSettings(useSponsorBlockSettingName)?.value, 'true');
+    expect(upgraded.getSettings(useReturnYoutubeDislikeSettingName)?.value,
+        'true');
+    final currentOther = upgraded.forProfile(other.id);
+    expect(
+        currentOther.getSettings(useSponsorBlockSettingName)?.value, 'false');
+    expect(currentOther.getSettings(useReturnYoutubeDislikeSettingName)?.value,
+        'false');
+    expect(SponsorSegmentType.selectedCategories(currentOther), isEmpty);
+    final newcomer = await upgraded.createProfile('New viewer');
+    expect(SponsorSegmentType.serviceEnabled(upgraded.forProfile(newcomer.id)),
+        isFalse);
+  });
+
+  test('portable and full backups preserve optional service choices', () async {
+    final database = db as SembastSqfDb;
+    final olderBackup = await database.exportBackup();
+    await settingsCubit.setUseSponsorBlock(true);
+    await settingsCubit.setUseReturnYoutubeDislike(true);
+    await settingsCubit.saveSetting(
+        SettingsValue(SponsorSegmentType.sponsor.settingsName(), 'false'));
+    final portable = UserBackup.parse((await database.exportBackup()).encode());
+    final full = await database.exportFullBackup();
+
+    await database.restoreBackup(olderBackup, replace: true);
+    expect(SettingsState.init().useSponsorBlock, isTrue);
+    expect(SettingsState.init().useReturnYoutubeDislike, isTrue);
+
+    final destination = await database.createProfile('Restored viewer');
+    await database.useProfile(destination.id);
+    await database.restoreBackup(olderBackup, replace: true);
+    expect(SettingsState.init().useSponsorBlock, isFalse);
+    expect(SettingsState.init().useReturnYoutubeDislike, isFalse);
+    await database.restoreBackup(portable, replace: true);
+    expect(SettingsState.init().useSponsorBlock, isTrue);
+    expect(SettingsState.init().useReturnYoutubeDislike, isTrue);
+    expect(SponsorSegmentType.selectedCategories(database),
+        [SponsorSegmentType.musicOffTopic]);
+
+    final restored = await database.restoreFullBackup(full);
+    await database.useProfile(restored.activeProfileId);
+    expect(SettingsState.init().useSponsorBlock, isTrue);
+    expect(SettingsState.init().useReturnYoutubeDislike, isTrue);
+    expect(SponsorSegmentType.selectedCategories(database),
+        [SponsorSegmentType.musicOffTopic]);
   });
 
   test('saved choices override defaults after settings reload', () async {
