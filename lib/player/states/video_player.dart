@@ -1265,7 +1265,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       if (_sourceBackendRetryable && video.backendPlayback != null) {
         Video? replacement;
         try {
-          replacement = await service.retryVideoBackend(
+          replacement = await player.retryPlaybackBackend(
             video,
             isCurrent: active,
             onRetry: (request) {

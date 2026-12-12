@@ -1825,7 +1825,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             if (!active() || finishOutgoingSource()) return false;
             if (next == null && source.backendPlayback != null) {
               try {
-                next = await service.retryVideoBackend(source,
+                next = await player.retryPlaybackBackend(source,
                     isCurrent: active,
                     missingMusic: missingBackendRendition ? missingMusic : null,
                     onRetry: (request) {

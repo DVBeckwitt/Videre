@@ -2331,6 +2331,103 @@ void main() {
     });
   }
 
+  for (final (name, hasOriginal, hasProgressive) in [
+    ('resumes the locked unlabelled track', true, false),
+    ('rejects a labelled adaptive replacement', false, false),
+    ('rejects a labelled progressive replacement', false, true),
+  ]) {
+    test('Music $name after restarting the download queue', () async {
+      final requests = <(String, String?)>[];
+      mediaServer!.listen((request) async {
+        final range = request.headers.value(HttpHeaders.rangeHeader);
+        requests.add((request.uri.path, range));
+        if (request.uri.path == '/unlabelled' && range == 'bytes=2-') {
+          request.response
+            ..statusCode = HttpStatus.partialContent
+            ..headers.set(HttpHeaders.contentRangeHeader, 'bytes 2-3/4')
+            ..add([3, 4]);
+        } else {
+          request.response.add([9, 9, 9, 9]);
+        }
+        await request.response.close();
+      });
+      final account = await db.getCurrentlySelectedServer();
+      const labelledDefault =
+          AudioTrack(id: 'en.1', displayName: 'English', audioIsDefault: true);
+      AdaptiveFormat audio(String path, [AudioTrack? track]) => AdaptiveFormat(
+          null,
+          '128000',
+          null,
+          '${account.url}/$path',
+          '140',
+          'audio/mp4',
+          '4',
+          '1',
+          '',
+          'mp4',
+          'aac',
+          null,
+          null,
+          audioTrack: track);
+      final original = audio('unlabelled');
+      final remote = Video(videoId: video.videoId, adaptiveFormats: [
+        if (hasOriginal) original,
+        if (!hasProgressive) audio('labelled', labelledDefault),
+      ], formatStreams: [
+        if (hasProgressive)
+          FormatStream('${account.url}/combined', '18', 'video/mp4', 'medium',
+              'mp4', 'h264', '360p', '360p', null,
+              audioTrack: labelledDefault),
+      ]);
+      service = _DownloadService((_) async => remote);
+      await manager.deleteVideo(video);
+      await openAndroidStorageManager();
+      await manager.usePrivateFolder(audioOnly: true);
+      final selection = downloadRenditionSelection(
+          DownloadContainer.mp4, null, original, null);
+      expect(
+          await manager.addDownload(video.videoId,
+              audioOnly: true,
+              quality: highestAudioDownloadQuality,
+              container: DownloadContainer.mp4,
+              renditionSelection: selection),
+          isTrue);
+      final queued = db.getDownloadByVideoId(video.videoId)!;
+      final part = File('${await queued.stagingPath}.audio.part');
+      await part.writeAsBytes([1, 2]);
+      final rendition = RenditionIdentity.fromSelection(
+          remote.copyWith(adaptiveFormats: [original]), original, account)!;
+      await File('${part.path}.identity').writeAsString(jsonEncode([
+        queued.profileId,
+        account.accountId,
+        Uri.parse(account.url).origin,
+        queued.videoId,
+        rendition.toJson(),
+      ]));
+
+      await openAndroidStorageManager();
+      await manager.setWifiOnly(false);
+      await waitFor((state) =>
+          state.videos.single.downloadComplete ||
+          state.videos.single.downloadFailed);
+
+      final saved = db.getDownloadByVideoId(video.videoId)!;
+      expect(saved.renditionSelection, selection);
+      expect(saved.audioTrackId, isNull);
+      expect(saved.container, DownloadContainer.mp4);
+      expect(saved.downloadComplete, hasOriginal);
+      if (hasOriginal) {
+        expect(requests, [('/unlabelled', 'bytes=2-')]);
+        expect(await File(await saved.effectivePath).readAsBytes(),
+            [MusicDownloadFormat.mp3.index, 1, 2, 3, 4]);
+      } else {
+        expect(requests, isEmpty);
+        expect(saved.downloadFailureReason, DownloadFailureReason.formats);
+        expect(await part.readAsBytes(), [1, 2]);
+      }
+    });
+  }
+
   for (final (name, outputFormat, opusBitrate, requested, expected) in const [
     (
       'Music automatic picks higher-bitrate AAC for default MP3 output',

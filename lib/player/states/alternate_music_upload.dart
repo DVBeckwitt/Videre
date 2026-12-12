@@ -114,6 +114,7 @@ extension _MusicUploadRecovery on PlayerCubit {
         _switchingProfile ||
         NetworkProxy.instance.isChanging ||
         pending.generation != _videoSwitchGeneration ||
+        _playlistKeepsPlaybackOnOrigin(playbackQueueId(pending.original)) ||
         !route.isAdmitted(db) ||
         !musicVideoAllowed(pending.original) ||
         !musicVideoAllowed(choice)) {
@@ -132,6 +133,7 @@ extension _MusicUploadRecovery on PlayerCubit {
     final selection = _musicSelectionRequestRevision;
     final intent = _transportIntentRevision;
     bool active() =>
+        !_playlistKeepsPlaybackOnOrigin(playbackQueueId(pending.original)) &&
         _currentPlaybackSource(pending.original) &&
         selection == _musicSelectionRequestRevision &&
         state.isAudio;
@@ -210,7 +212,9 @@ extension _MusicUploadRecovery on PlayerCubit {
     Server? expectedServer,
   }) async {
     final route = original.playbackConnection ?? original.backendPlayback;
-    if (!active() ||
+    bool inScope() =>
+        active() && !_playlistKeepsPlaybackOnOrigin(playbackQueueId(original));
+    if (!inScope() ||
         skipAlternateMusicUpload ||
         !PlayerCubit.supportsPlaybackBackup(original) ||
         original.musicMetadata == null ||
@@ -221,8 +225,8 @@ extension _MusicUploadRecovery on PlayerCubit {
     }
     final result = await musicCatalogService.prepareAlternateUpload(original,
         expectedServer: expectedServer ?? route?.preferredServer,
-        isCurrent: () => active() && !skipAlternateMusicUpload);
-    if (!active()) return null;
+        isCurrent: () => inScope() && !skipAlternateMusicUpload);
+    if (!inScope()) return null;
     if (skipAlternateMusicUpload) throw error;
     if (result.status == MusicAlternateUploadStatus.ready &&
         result.automatic != null) {
@@ -255,6 +259,7 @@ extension _MusicUploadRecovery on PlayerCubit {
     final traversing = canSkipUnavailablePlaylistOccurrence;
     bool active() =>
         isCurrent() &&
+        !_playlistKeepsPlaybackOnOrigin(playbackQueueId(source)) &&
         (!traversing ||
             (canSkipUnavailablePlaylistOccurrence &&
                 intendsPlayback &&

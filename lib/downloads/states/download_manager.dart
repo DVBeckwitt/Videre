@@ -1690,13 +1690,17 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             if (url != null) mediaUrls[format] = url;
           }
           final admitted = mediaUrls.keys.toList();
-          final musicTrack = video.storeAsMusic && trackId == null
-              ? collectAudioStreamSources(
-                  vid,
-                  (url) => downloadMediaUrl(url, server,
-                      admitsCompanion: canUseCompanion),
-                  music: true)
-              : null;
+          // A locked null track ID represents the unlabelled selection.
+          final lockedUnlabelled =
+              video.storeAsMusic && previous != null && trackId == null;
+          final musicTrack =
+              video.storeAsMusic && trackId == null && !lockedUnlabelled
+                  ? collectAudioStreamSources(
+                      vid,
+                      (url) => downloadMediaUrl(url, server,
+                          admitsCompanion: canUseCompanion),
+                      music: true)
+                  : null;
           DownloadFormats availableFormats(Set<String> unavailable) =>
               musicTrack == null
                   ? DownloadFormats(admitted,
@@ -1727,7 +1731,14 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               (savedContainer == null ||
                   savedContainer == DownloadContainer.mp4);
           final progressive = acceptsDefaultMp4
-              ? progressiveDownloadAudio(vid, server,
+              ? progressiveDownloadAudio(
+                  lockedUnlabelled
+                      ? vid.copyWith(
+                          formatStreams: vid.formatStreams
+                              ?.where((stream) => stream.audioTrack == null)
+                              .toList())
+                      : vid,
+                  server,
                   admitsCompanion: canUseCompanion,
                   musicTrackUrls: musicTrack?.combined)
               : null;

@@ -14,14 +14,19 @@ import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/playlists/models/playlist_reference.dart';
+import 'package:clipious/playlists/services/playlist_load_session.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -43,6 +48,34 @@ class _RecoveryPlayer extends PlayerCubit {
 
   @override
   void mapMediaEventToMediaHandler(MediaEvent event) {}
+}
+
+class _RecoveryPlaylist extends PlaylistLoadSession {
+  final Server origin;
+  bool restricted = false;
+
+  _RecoveryPlaylist(PlaylistReference reference, this.origin)
+      : super(
+            playlist: Playlist(
+                playlistId: reference.playlistId,
+                title: 'Playlist',
+                author: '',
+                videoCount: 1),
+            reference: reference,
+            database: db);
+
+  @override
+  void retain() {}
+
+  @override
+  void release() {}
+
+  @override
+  bool get isSourceRestricted => restricted;
+
+  @override
+  Video watchEntry(Video video) =>
+      restricted ? WatchVideoSelection.bind(video, origin) : video;
 }
 
 const _id = '9bZkp7q19f0';
@@ -131,6 +164,93 @@ void main() {
 
   Future<Video?> refresh(Video video, {bool Function()? current}) =>
       player.refreshCurrentPlayback(video, isCurrent: current ?? () => true);
+
+  for (final mode in [
+    'public control',
+    'restricted',
+    'during refresh delay',
+    'explicit Retry'
+  ]) {
+    test('playlist access bounds new decoder recovery requests ($mode)',
+        () async {
+      final selector = BackendSelector(
+          'ROUTE',
+          const [
+            BackendOption('0', 'First'),
+            BackendOption('1', 'Second'),
+          ],
+          automaticFallback: true);
+      final foreign = selector.withSelection(
+          const Server(id: 'foreign', url: 'https://foreign.example'), '0');
+      final origin = database.getAccount(_server.accountId)!;
+      await database.upsertServer(foreign);
+      await InstanceActivityPreferences.save(
+          database,
+          InstanceActivity.video,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(foreign)));
+      final reference = PlaylistReference(
+          kind: PlaylistSourceKind.public,
+          playlistId: 'PLpublic',
+          profileId: database.profileId);
+      final loader = _RecoveryPlaylist(reference, origin);
+      respond = (request) async =>
+          _response(request, 200, metadata: {'isListed': true});
+      await player.playPlaylist([const Video(videoId: _id, isListed: true)],
+          reference: reference, playlistLoader: loader);
+      final mounted = player.state.currentlyPlaying!;
+      expect(mounted.playbackConnection?.server.url, foreign.url);
+      List<String> metadataOrigins() => [
+            for (final request in requests)
+              if (request.url.path == '/api/v1/videos/$_id') request.url.origin,
+          ];
+      requests.clear();
+
+      if (mode == 'restricted' || mode == 'explicit Retry') {
+        loader.restricted = true;
+        expect(player.state.currentlyPlaying, same(mounted));
+        expect(
+            await player.retryPlaybackBackend(mounted, isCurrent: () => true),
+            isNull);
+        await expectLater(player.selectBackend('1'), throwsStateError);
+        expect(metadataOrigins(), isEmpty);
+      }
+      if (mode == 'explicit Retry') {
+        await player.retryCurrentVideo();
+        expect(metadataOrigins(), [origin.url]);
+        expect(player.state.currentlyPlaying?.watchSource,
+            WatchVideoAccount.fromServer(origin));
+        return;
+      }
+      final entered = Completer<void>();
+      final release = Completer<void>();
+      if (mode == 'during refresh delay') {
+        wait = (_) async {
+          entered.complete();
+          await release.future;
+        };
+      }
+      final recovering = refresh(mounted);
+      if (mode == 'during refresh delay') {
+        await entered.future.timeout(const Duration(seconds: 2));
+        loader.restricted = true;
+        release.complete();
+      }
+      final refreshed = await recovering;
+      final expected = mode == 'public control' ? foreign : origin;
+      expect(metadataOrigins(), [expected.url]);
+      expect(refreshed?.playbackConnection?.server.url, expected.url);
+      expect(refreshed?.queueEntryId, mounted.queueEntryId);
+      if (mode == 'public control') {
+        final backend = await player.retryPlaybackBackend(refreshed!,
+            isCurrent: () => true);
+        expect(backend?.backendPlayback?.label, 'Second');
+        expect(metadataOrigins(), [foreign.url, foreign.url]);
+      } else {
+        expect(refreshed?.watchSource, WatchVideoAccount.fromServer(origin));
+      }
+    });
+  }
 
   void mountMusic() {
     final song = original.copyWith(

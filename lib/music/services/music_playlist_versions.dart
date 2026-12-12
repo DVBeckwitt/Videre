@@ -50,7 +50,8 @@ class MusicPlaylistVersions {
     return _rows;
   }
 
-  String? _key(PlaylistReference reference, Video song) {
+  ({String key, String? legacyProvisional})? _keys(
+      PlaylistReference reference, Video song) {
     if (!reference.matchesOwner(_owner) ||
         (song.musicMetadata == null &&
             song.genre?.trim().toLowerCase() != 'music') ||
@@ -65,41 +66,52 @@ class MusicPlaylistVersions {
       final account = accountId == null ? null : _owner.getAccount(accountId);
       if (account == null ||
           Uri.tryParse(account.url)?.origin != reference.origin ||
-          source != null && source != WatchVideoAccount.fromServer(account)) {
+          source != null &&
+              source.asBound() != WatchVideoAccount.fromServer(account)) {
         return null;
       }
     } else if (source == null &&
         !song.canRoutePublicly &&
         (reference.kind != PlaylistSourceKind.local ||
-            song.hasRestrictedDownloadVisibility ||
-            song.title == Video.privatePlaceholderTitle)) {
+            song.hasRestrictedWatchVisibility)) {
       return null;
     }
     // The original ID and playlist/account identifiers never enter the saved key.
-    return sha256
-        .convert(utf8.encode(jsonEncode([
-          reference.key,
-          source?.toJson(),
-          song.videoId,
-        ])))
+    String hash(List<String>? sourceIdentity) => sha256
+        .convert(utf8
+            .encode(jsonEncode([reference.key, sourceIdentity, song.videoId])))
         .toString();
+    final identity = source?.asBound().toJson();
+    return (
+      key: hash(identity),
+      // An earlier beta included the marker in this key. Prefer that row if
+      // both exist because it is the choice written after the stable release.
+      legacyProvisional:
+          identity == null ? null : hash([...identity, 'playlist'])
+    );
   }
 
   Video forPlayback(PlaylistReference reference, Video original) {
     final rows = _read();
     if (rows.isEmpty) return original;
-    final row = rows[_key(reference, original)];
+    final keys = _keys(reference, original);
+    if (keys == null) return original;
+    final row = rows[keys.legacyProvisional] ?? rows[keys.key];
     if (row is! Map || row['id'] is! String) return original;
     final id = row['id'] as String;
     if (!_songId.hasMatch(id) || id == original.videoId) return original;
-    final source = WatchVideoAccount.tryParse(row['source']);
+    var source = WatchVideoAccount.tryParse(row['source']);
     if (row.containsKey('source') &&
         (source == null || source.resolve(_owner) == null)) {
       return original;
     }
     final songOwner = _songOwner(reference, original);
-    if (songOwner != null && songOwner != source) {
+    if (songOwner != null && songOwner.asBound() != source?.asBound()) {
       return original;
+    }
+    if (original.hasRestrictedWatchVisibility ||
+        songOwner?.isProvisionalPlaylistOrigin == false) {
+      source = source?.asBound();
     }
     // Start a fresh metadata lookup for this ID. Transport, timed metadata and
     // old decoder/download tokens belong to the original upload.
@@ -162,8 +174,8 @@ class MusicPlaylistVersions {
       PlaylistReference reference, Video original, Video replacement,
       {required String playedId, required bool Function() isCurrent}) {
     final write = _writes.then((_) async {
-      final key = _key(reference, original);
-      if (key == null ||
+      final keys = _keys(reference, original);
+      if (keys == null ||
           !isCurrent() ||
           !_songId.hasMatch(replacement.videoId)) {
         return;
@@ -185,14 +197,15 @@ class MusicPlaylistVersions {
       final source = replacement.watchSource ?? songOwner;
       if ((source == null && !replacement.canRoutePublicly) ||
           (source != null && source.resolve(_owner) == null) ||
-          (songOwner != null && songOwner != source)) {
+          (songOwner != null && songOwner.asBound() != source?.asBound())) {
         return;
       }
       final rows = Map.of(_read());
+      rows.remove(keys.legacyProvisional);
       if (replacement.videoId == original.videoId) {
-        rows.remove(key);
+        rows.remove(keys.key);
       } else {
-        rows[key] = {
+        rows[keys.key] = {
           'id': replacement.videoId,
           if (source != null) 'source': source.toJson(),
           if (replacement.lengthSeconds case final seconds? when seconds > 0)

@@ -3634,6 +3634,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   bool commitPlaybackInstanceFallback(Video previous, Video fallback) {
     final route = fallback.playbackConnection;
     if (!_currentPlaybackSource(previous) ||
+        _playlistKeepsPlaybackOnOrigin(playbackQueueId(previous)) ||
         playbackQueueId(previous) != playbackQueueId(fallback) ||
         previous.videoId != fallback.videoId ||
         route == null ||
@@ -3711,6 +3712,54 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
   }
 
+  bool _admitsPlaylistRecoveryRoute(Video video, BackendPlayback? route) {
+    if (!_playlistKeepsPlaybackOnOrigin(playbackQueueId(video))) return true;
+    final origin = _playlistLoader!.watchEntry(video).watchSource;
+    return origin != null &&
+        route != null &&
+        !route.isInstanceFallback &&
+        origin == WatchVideoAccount.fromServer(route.server) &&
+        origin == WatchVideoAccount.fromServer(route.preferredServer);
+  }
+
+  Future<Video?> retryPlaybackBackend(Video video,
+      {required bool Function() isCurrent,
+      void Function(BackendPlayback)? onRetry,
+      MissingMusicPlaybackRecovery? missingMusic}) {
+    bool active() =>
+        isCurrent() &&
+        _admitsPlaylistRecoveryRoute(video, video.backendPlayback);
+    if (!active()) return Future.value();
+    return service.retryVideoBackend(video,
+        isCurrent: active, onRetry: onRetry, missingMusic: missingMusic);
+  }
+
+  Future<Video> _playlistRefreshSource(Video video,
+      {required bool Function() isCurrent}) async {
+    if (!_playlistKeepsPlaybackOnOrigin(playbackQueueId(video))) return video;
+    final scoped = _playlistLoader!.watchEntry(video);
+    final connection = video.playbackConnection ?? video.backendPlayback;
+    if (_admitsPlaylistRecoveryRoute(scoped, connection)) return scoped;
+    final origin = scoped.watchSource?.resolve(db);
+    if (origin == null || !isCurrent()) {
+      throw StateError('The playlist’s original instance is unavailable.');
+    }
+    final activity = connection?.activityRoute?.activity ??
+        (video.musicMetadata == null || !state.isAudio
+            ? InstanceActivity.video
+            : InstanceActivity.music);
+    final route = await ActivityInstanceRoute.resolve(db, activity,
+        publicContent: false, originatingAccount: origin);
+    final source = BackendPlayback(route.primary,
+        health: service.backendHealth,
+        backendRetries: PlaybackInstanceFallback.backendRetries(route.owner),
+        reliabilityOwner: route.owner,
+        activityRoute: route);
+    return _withoutPlaybackSource(scoped).copyWith(
+        backendPlayback: route.primary.backendSelector == null ? null : source,
+        playbackConnection: source);
+  }
+
   /// Refreshes only the admitted source for the current queue occurrence.
   /// Null means the shared automatic budget is exhausted; refusals throw.
   Future<Video?> refreshCurrentPlayback(Video video,
@@ -3754,9 +3803,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   Future<Video?> _refreshCurrentPlayback(
       _PlaybackRefreshRequest request) async {
     final video = request.video;
-    final route = video.playbackConnection ?? video.backendPlayback;
     final database = db;
     final profile = database.profileId;
+    var source = video;
+    BackendPlayback? route() =>
+        source.playbackConnection ?? source.backendPlayback;
     bool active() =>
         request.generation == _videoSwitchGeneration &&
         request.active &&
@@ -3764,19 +3815,23 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         database.profileId == profile &&
         !NetworkProxy.instance.isChanging &&
         _currentPlaybackSource(video);
+    bool sourceCurrent() =>
+        active() && _admitsPlaylistRecoveryRoute(source, route());
     Future<void> check() async {
-      if (route == null ||
-          !active() ||
-          !(route.activityRoute != null
-              ? route.isAdmitted(database)
-              : route.matchesPlaybackConnection(
+      final connection = route();
+      if (connection == null ||
+          !sourceCurrent() ||
+          !(connection.activityRoute != null
+              ? connection.isAdmitted(database)
+              : connection.matchesPlaybackConnection(
                   database, await database.getCurrentlySelectedServer())) ||
-          !active()) {
+          !sourceCurrent()) {
         throw StateError('The playback connection changed.');
       }
     }
 
     try {
+      source = await _playlistRefreshSource(source, isCurrent: active);
       await check();
       while (true) {
         final delay = _playbackRecoveryBudget.reserve();
@@ -3790,9 +3845,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         emit(state.copyWith(recoveringPlayback: true, backendRecovery: null));
         try {
           await _waitForPlaybackRecovery(delay);
+          source = await _playlistRefreshSource(source, isCurrent: active);
           await check();
-          final loaded =
-              await service.refreshPlaybackVideo(video, isCurrent: active);
+          final loaded = await service.refreshPlaybackVideo(source,
+              isCurrent: sourceCurrent);
           await check();
           if (loaded.videoId != video.videoId ||
               loaded.playbackSourceId == null ||
@@ -3800,14 +3856,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             throw StateError('The refreshed playback source was not admitted.');
           }
           final current = state.currentlyPlaying!;
-          final refreshed = loaded.preservingMusicMetadataFrom(current);
+          final scoped =
+              _playlistKeepsPlaybackOnOrigin(playbackQueueId(current))
+                  ? _playlistLoader!.watchEntry(current)
+                  : current;
+          final refreshed = loaded.preservingMusicMetadataFrom(scoped);
           _recoveringVideo = refreshed;
           emit(state.copyWith(currentlyPlaying: refreshed));
           return refreshed;
         } catch (error) {
           await check();
           if (!isPlaybackRefreshRetryable(error,
-                  hasAlternate: video.backendPlayback?.canRetry == true) ||
+                  hasAlternate: source.backendPlayback?.canRetry == true) ||
               !_playbackRecoveryBudget.hasRemaining) {
             rethrow;
           }
@@ -7828,7 +7888,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final current = active;
       active = () => current() && loader.isSourceRestricted == restricted;
       if (restricted) {
-        if (backendRequest?.activityRoute?.isPlaybackChoice == true) {
+        if (backendRequest != null &&
+            (backendRequest.activityRoute?.isPlaybackChoice == true ||
+                !_admitsPlaylistRecoveryRoute(video, backendRequest))) {
           return null;
         }
         final scoped = loader.watchEntry(video);
@@ -9004,6 +9066,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         state.offlineCurrentlyPlaying != null ||
         request == null ||
         request.isInstanceFallback ||
+        !_admitsPlaylistRecoveryRoute(video, request) ||
         request.server.backendSelector == null ||
         (expectedVideoId != null && expectedVideoId != video.videoId) ||
         (expectedRequest != null && !identical(expectedRequest, request))) {
@@ -9028,6 +9091,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         instanceRevision == _instanceSelectionRevision &&
         generation == _videoSwitchGeneration &&
         state.currentlyPlaying?.videoId == video.videoId &&
+        _admitsPlaylistRecoveryRoute(video, request) &&
         identical(
             state.requestedBackend ?? state.currentlyPlaying?.backendPlayback,
             request);
@@ -10499,6 +10563,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             _currentVideoRetryGeneration == _videoSwitchGeneration) ||
         !identical(recordingPlaybackFailure, expected) ||
         !isKnownPublicRecording(video) ||
+        _playlistKeepsPlaybackOnOrigin(playbackQueueId(video)) ||
         !_currentPlaybackSource(video) ||
         !_watchOriginIsCurrent(backup.primary, expected.watchRequest)) {
       return Future.value();
@@ -10514,6 +10579,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         _currentPlaybackSource(video);
     bool current() =>
         sameOccurrence() &&
+        !_playlistKeepsPlaybackOnOrigin(playbackQueueId(video)) &&
         _watchOriginIsCurrent(backup.primary, expected.watchRequest);
     void reportFailure(Object error, Server? instance) {
       if (!sameOccurrence()) return;
@@ -10961,6 +11027,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (!_canRefetchCurrentOccurrence) return Future.value();
     final video = state.currentlyPlaying;
     final offline = state.offlineCurrentlyPlaying;
+    if (video != null &&
+        _playlistKeepsPlaybackOnOrigin(playbackQueueId(video)) &&
+        CachedMusicPlayback.of(video) == null &&
+        video.explicitMusicDownload == null) {
+      final scoped = _withoutPlaybackSource(_playlistLoader!.watchEntry(video));
+      return _trackCurrentVideoRetry(_switchToVideo(scoped,
+          startAt: state.position, playing: playing, retainOnFailure: true));
+    }
     final previousConnection =
         video?.playbackConnection ?? video?.backendPlayback;
     final attempted = state.requestedBackend;

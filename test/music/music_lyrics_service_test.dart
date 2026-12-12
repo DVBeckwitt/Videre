@@ -508,7 +508,7 @@ void main() {
                   _recordData({
                     'id': 4,
                     'artistName': 'Wrong artist',
-                    'duration': 180,
+                    'duration': 183,
                     'instrumental': true,
                   }),
                   _recordData({
@@ -606,6 +606,51 @@ void main() {
     expect(queries, [leadQuery, songOnlyQuery]);
     expect(lyrics.kind, MusicLyricsKind.synced);
     expect(lyrics.cues.single.text, 'Right recording');
+  });
+
+  test('a close same-title instrumental can rule out uncredited vocals',
+      () async {
+    final instrumental = _recordData({
+      'id': 1,
+      'trackName': 'Angels',
+      'artistName': 'Uppermost',
+      'albumName': 'Origins (2011-2016)',
+      'duration': 356,
+      'instrumental': true,
+      'plainLyrics': null,
+      'syncedLyrics': null,
+    });
+    final vocal = _recordData({
+      'id': 2,
+      'trackName': 'Angels',
+      'artistName': 'Delerium',
+      'albumName': 'Mythologie',
+      'duration': 357,
+    });
+    for (final records in [
+      [instrumental, vocal],
+      [vocal, instrumental],
+    ]) {
+      final service = LrclibMusicLyricsService(
+          createClient: () => MockClient((request) async {
+                expect(request.url.queryParameters['track_name'], 'Angels');
+                return _json(
+                    request.url.queryParameters['artist_name'] == 'Uppermost'
+                        ? [instrumental]
+                        : records);
+              }));
+      for (final (artist, album, expected) in [
+        ('', '', MusicLyricsKind.unavailable),
+        ('Uppermost', 'Other release', MusicLyricsKind.unavailable),
+        ('Uppermost', '', MusicLyricsKind.instrumental),
+        ('', 'Mythologie', MusicLyricsKind.synced),
+      ]) {
+        final track =
+            MusicMetadata(title: 'Angels', artist: artist, album: album);
+        final lyrics = await service.load(track, 357, isCurrent: () => true);
+        expect(lyrics.kind, expected, reason: '$artist / $album');
+      }
+    }
   });
 
   test('unmatched artist requires close timing and unambiguous lyrics',

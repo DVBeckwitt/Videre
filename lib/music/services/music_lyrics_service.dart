@@ -549,13 +549,25 @@ class _AutomaticLyricsMatch {
   final String _albumKey;
   final int? _duration;
   final _ids = <int>{};
+  final _nearbyInstrumentals = <({String artist, bool sameAlbum})>{};
   MusicLyrics _best = const MusicLyrics.unavailable();
+  String? _bestArtist;
   _LyricsRank? _rank;
   bool _conflicting = false;
   bool _acceptedSongOnlyMatch = false;
 
+  bool get _ambiguous {
+    if (_conflicting) return true;
+    final rank = _rank;
+    if (rank == null || rank.artist != _unmatchedArtistRank) return false;
+    // A near-duration instrumental by a different artist can be the actual
+    // recording. The vocal candidate needs a release match to rule it out.
+    return _nearbyInstrumentals.any((other) =>
+        other.artist != _bestArtist && (rank.album != 0 || other.sameAlbum));
+  }
+
   MusicLyrics get lyrics =>
-      _conflicting ? const MusicLyrics.unavailable() : _best;
+      _ambiguous ? const MusicLyrics.unavailable() : _best;
 
   bool get canStop {
     final rank = _rank;
@@ -572,7 +584,7 @@ class _AutomaticLyricsMatch {
     final rank = _rank;
     return _acceptedSongOnlyMatch &&
         rank != null &&
-        !_conflicting &&
+        !_ambiguous &&
         rank.difference <= 2 &&
         // Refine an incomplete byline when there could be a fully credited duet.
         (!_hasMultipleArtists || rank.artist == 0);
@@ -607,12 +619,16 @@ class _AutomaticLyricsMatch {
     final difference =
         duration == null ? null : (duration - record.duration).abs();
     final canSync = difference != null && difference <= 2;
+    final instrumental = entry['instrumental'] == true;
+    final conflictingArtist =
+        artist == null && _artistMatch.conflictsWith(record.artist);
+    if (instrumental && canSync && !conflictingArtist) {
+      _nearbyInstrumentals.add(
+          (artist: _key(_artistLabel(record.artist)), sameAlbum: sameAlbum));
+    }
     // A title-only match can recover a catalog listing credited to an uploader.
     // Require the recording's length and exclude conflicting collaborations.
-    if (artist == null &&
-        (!bySongOnly ||
-            !canSync ||
-            _artistMatch.conflictsWith(record.artist))) {
+    if (artist == null && (!bySongOnly || !canSync || conflictingArtist)) {
       return;
     }
     // A guest-only listing needs both independent checks to identify the
@@ -627,7 +643,7 @@ class _AutomaticLyricsMatch {
             : duration != null || _albumKey.isNotEmpty || artist != 0)) {
       return;
     }
-    if (entry['instrumental'] == true &&
+    if (instrumental &&
         (artist == null ||
             (!sameAlbum && (_albumKey.isNotEmpty || artist != 0)) ||
             (!canSync && (duration != null || artist != 0 || !sameAlbum)))) {
@@ -651,10 +667,14 @@ class _AutomaticLyricsMatch {
           !_sameLyricWords(_best, candidate)) {
         _conflicting = true;
       }
-      if (candidate.kind == MusicLyricsKind.synced) _best = candidate;
+      if (candidate.kind == MusicLyricsKind.synced) {
+        _best = candidate;
+        _bestArtist = _key(_artistLabel(record.artist));
+      }
     } else {
       _rank = rank;
       _best = candidate;
+      _bestArtist = _key(_artistLabel(record.artist));
       _conflicting = false;
     }
   }

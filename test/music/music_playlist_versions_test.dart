@@ -9,6 +9,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:crypto/crypto.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:sembast/sembast_memory.dart';
 
@@ -105,13 +106,75 @@ void main() {
     expect(reopened.videoId, match.videoId);
     expect(reopened.watchSource, owner);
     expect(reopened.canRoutePublicly, isFalse);
+    final refreshed = WatchVideoSelection.bindProvisionalPlaylistMember(
+        original.copyWith(isListed: null), a);
+    expect(refreshed.watchSource?.isProvisionalPlaylistOrigin, isTrue);
+    final upgraded = store.forPlayback(source, refreshed);
+    expect(upgraded.videoId, match.videoId);
+    expect(upgraded.watchSource, owner);
+    expect(upgraded.canRoutePublicly, isFalse);
+
     final other = first.copyWith(watchSource: WatchVideoAccount.fromServer(b));
     expect(store.forPlayback(source, other), same(other));
+    await store.remember(
+        source, refreshed, next.copyWith(watchSource: other.watchSource),
+        playedId: match.videoId, isCurrent: () => true);
+    expect(store.forPlayback(source, refreshed).videoId, match.videoId);
     expect(store.forPlayback(source, original), same(original));
     await db.deleteServerById(a);
     expect(store.forPlayback(source, first), same(first));
+    final moved = a.copyWith(url: 'https://replacement.example');
+    await db.upsertServer(moved);
+    final rebound = WatchVideoSelection.bindProvisionalPlaylistMember(
+        original.copyWith(isListed: null), moved);
+    expect(store.forPlayback(source, rebound), same(rebound));
+    expect(store.forPlayback(source, refreshed), same(refreshed));
     expect(db.getSettings('music-playlist-versions-v1')!.value,
         isNot(contains('old-stream')));
+  });
+
+  test('preserves and can reset a newer beta replacement under its legacy key',
+      () async {
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    final account =
+        Server(profileId: db.profileId, id: 'A', url: 'https://same.example');
+    await db.upsertServer(account);
+    final reference = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        playlistId: 'PLunknown',
+        profileId: db.profileId);
+    final row = WatchVideoSelection.bindProvisionalPlaylistMember(
+        original.copyWith(isListed: null), account);
+    final provisional = row.watchSource!;
+    final bound = provisional.asBound();
+    String key(WatchVideoAccount source) => sha256
+        .convert(utf8
+            .encode(jsonEncode([reference.key, source.toJson(), row.videoId])))
+        .toString();
+    const setting = 'music-playlist-versions-v1';
+    await db.saveSetting(SettingsValue(
+        setting,
+        jsonEncode({
+          key(bound): {'id': match.videoId, 'source': bound.toJson()},
+          key(provisional): {
+            'id': next.videoId,
+            'source': provisional.toJson()
+          },
+        })));
+    final store = MusicPlaylistVersions(db);
+    expect(store.forPlayback(reference, row).videoId, next.videoId);
+
+    final restricted = row.copyWith(watchSource: bound, isListed: false);
+    final selected = store.forPlayback(reference, restricted);
+    expect(selected.videoId, next.videoId);
+    expect(selected.watchSource, bound);
+    expect(selected.canRoutePublicly, isFalse);
+
+    await store.remember(reference, row, row,
+        playedId: next.videoId, isCurrent: () => true);
+    expect(store.forPlayback(reference, row), same(row));
+    expect(jsonDecode(db.getSettings(setting)!.value), isEmpty);
   });
 
   test('a locked local list can remember a version without editing the list',
