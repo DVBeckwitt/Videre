@@ -306,7 +306,7 @@ class MusicDiscoverCache {
       (listed == true && source == null) ||
       // Built-in charts, including the general For You fallback, can omit
       // visibility. These rows retain their original account binding.
-      (allowBound && listed == null && source == _account);
+      (allowBound && listed == null && source?.asBound() == _account);
 
   List<MusicTrack>? _readTracks(List<dynamic>? rows, int maximum,
           {bool allowBound = false}) =>

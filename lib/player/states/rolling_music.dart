@@ -157,6 +157,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
 
   Future<bool> _stageOpening(
       _AdjacentSong song, IdedVideo source, MusicPreparationToken token) async {
+    if (!player.admitsMusicStandby(song.entry)) return false;
     song.stage = true;
     _publish();
     token.onCancel(() {
@@ -231,12 +232,17 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       return MusicPreparationStatus.offline;
     }
     if (entry is! Video) return MusicPreparationStatus.failed;
+    // An unverified playlist row can adopt another route on selection.
+    if (entry.watchSource?.isProvisionalPlaylistOrigin == true) {
+      return MusicPreparationStatus.deferred;
+    }
     final activity = await _activityFor(entry, database);
     if (activity == null) return MusicPreparationStatus.deferred;
     final selected = activity.primary;
     bool current() =>
         token.isCurrent &&
         _canPrepare &&
+        player.admitsMusicStandby(entry) &&
         identical(db, database) &&
         activity.isCurrentPrimary();
 
@@ -368,6 +374,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     final activity = await _activityFor(entry, database);
     if (activity == null ||
         !activity.isCurrentPrimary() ||
+        !player.admitsMusicStandby(entry) ||
         !_mayWarm(token) ||
         !identical(database, db)) return _waiting;
     final selected = activity.primary;
@@ -377,7 +384,9 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       try {
         final resolved =
             await (song.preparation = _prepare(song, token: token));
-        if (!_mayWarm(token)) return _waiting;
+        if (!_mayWarm(token) || !player.admitsMusicStandby(entry)) {
+          return _waiting;
+        }
         if (resolved is! Video || resolved.downloadPlaybackOnly)
           return MusicPreparationStatus.failed;
         opening = resolved;
@@ -395,6 +404,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         bool current() =>
             _findAlternates &&
             _mayWarm(token) &&
+            player.admitsMusicStandby(entry) &&
             identical(db, database) &&
             activity.isCurrentPrimary() &&
             identical(_songs[playbackQueueId(entry)], song);
@@ -458,6 +468,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
 
   Future<MusicPreparationStatus> _warmSource(
       _AdjacentSong song, Video resolved, MusicPreparationToken token) async {
+    bool current() => _mayWarm(token) && player.admitsMusicStandby(song.entry);
     MusicPreparationStatus failedOpening(
         [MusicPreparationStatus status =
             MusicPreparationStatus.openingFailed]) {
@@ -482,7 +493,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     final plan = await _openingPlan(resolved, token);
     final first = plan?.sources.firstOrNull;
     final route = resolved.playbackConnection ?? resolved.backendPlayback;
-    if (!_mayWarm(token)) return _waiting;
+    if (!current()) return _waiting;
     if (route == null || !audioPlaybackRouteIsCurrent(route)) {
       return failedOpening();
     }
@@ -496,7 +507,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         // non-progressive playback sources.
         final foreground =
             await _openingPlan(resolved, token, selectedOriginOnly: false);
-        if (!_mayWarm(token) || !audioPlaybackRouteIsCurrent(route)) {
+        if (!current() || !audioPlaybackRouteIsCurrent(route)) {
           return _waiting;
         }
         if (foreground?.sources.isNotEmpty == true) {
@@ -511,7 +522,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         // The mounted adjacent decoder buffers this song directly. Native
         // playback enforces the source origin on every redirect.
         final ready = await _stageOpening(song, resolved, token);
-        if (ready && token.isCurrent) song.preparedOpening = first.uri;
+        if (!current()) return _waiting;
+        if (ready) song.preparedOpening = first.uri;
         return ready ? MusicPreparationStatus.buffered : failedOpening();
       }
       final identity = first.playbackCache;
@@ -539,12 +551,12 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       if (plan!.sources.length > 1 || canRecoverOriginal()) {
         return MusicPreparationStatus.deferred;
       }
-      if (!_mayWarm(token)) return _waiting;
+      if (!current()) return _waiting;
       // The foreground can also use granted media companion hosts. Check
       // their admitted URLs while keeping speculation to one net read.
       final foreground =
           await _openingPlan(resolved, token, selectedOriginOnly: false);
-      if (!_mayWarm(token) || !audioPlaybackRouteIsCurrent(route)) {
+      if (!current() || !audioPlaybackRouteIsCurrent(route)) {
         return _waiting;
       }
       final onlySource = foreground?.sources.singleOrNull;
@@ -554,7 +566,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       }
       throw missing;
     }
-    if (_openingStatus(result) != null && token.isCurrent) {
+    if (!current()) return _waiting;
+    if (_openingStatus(result) != null) {
       song.preparedOpening = first.uri;
       if (isAlternate) {
         return MusicPreparationStatus.buffered;

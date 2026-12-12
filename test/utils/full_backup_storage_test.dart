@@ -11,6 +11,8 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/full_backup.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -76,13 +78,22 @@ void main() {
         .saveSetting(SettingsValue(musicLayoutSettingName, layout.encode()));
     await source.saveSetting(SettingsValue(
         'music-collection-playlist-order:${pin.key}', 'by-title'));
-    await MusicLibraryService.forProfile(source, source.profileId)
-        .save(MusicLibraryEntry(
+    final library = MusicLibraryService.forProfile(source, source.profileId);
+    await library.save(MusicLibraryEntry(
       kind: MusicLibraryKind.song,
       id: 'abcdefghijk',
       title: 'Saved recording',
       watchSource: WatchVideoAccount.fromServer(selected),
       isListed: false,
+    ));
+    await library.save(MusicLibraryEntry.song(
+      WatchVideoSelection.bindProvisionalPlaylistMember(
+        const Video(
+            videoId: 'provisional',
+            musicMetadata:
+                MusicMetadata(title: 'Playlist member', artist: 'Artist')),
+        selected,
+      ),
     ));
     await source.useProfile(another.id);
 
@@ -142,10 +153,15 @@ void main() {
                 'music-collection-playlist-order:${restoredLayout.homePins.single.key}')
             ?.value,
         'by-title');
-    final saved =
-        MusicLibraryService.forProfile(target, firstId).entries.single;
+    final restoredLibrary = MusicLibraryService.forProfile(target, firstId);
+    final saved = restoredLibrary.savedSong('abcdefghijk')!;
     expect(saved.title, 'Saved recording');
     expect(saved.watchSource?.resolve(first), firstServer);
+    expect(saved.watchSource?.isProvisionalPlaylistOrigin, isFalse);
+    final provisional = restoredLibrary.savedSong('provisional')!.toVideo();
+    expect(provisional.watchSource?.resolve(first), firstServer);
+    expect(provisional.watchSource?.isProvisionalPlaylistOrigin, isTrue);
+    expect(provisional.canRoutePublicly, isFalse);
   });
 
   test('an invalid instance leaves all target profiles and settings intact',

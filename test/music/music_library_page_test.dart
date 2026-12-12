@@ -248,6 +248,10 @@ class _Player extends Cubit<PlayerState>
   int get playlistGeneration => 1;
 
   @override
+  int get playbackInstanceChoiceGeneration =>
+      playlistGeneration + musicSelectionRequestRevision;
+
+  @override
   PlaylistReference? get playlistReference => source;
 
   @override

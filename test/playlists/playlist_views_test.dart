@@ -20,6 +20,7 @@ import 'package:clipious/playlists/views/components/playlist_inner_view.dart';
 import 'package:clipious/playlists/views/components/playlist_playback_actions.dart';
 import 'package:clipious/playlists/views/screens/playlist.dart';
 import 'package:clipious/playlists/views/tablet/playlist_inner_view.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -56,6 +57,22 @@ const _playlist = Playlist(
     author: '',
     videoCount: 2,
     videos: [_first, _second]);
+const _origin = Server(url: 'https://playlist-owner.test');
+const _choice = Server(id: 'other', name: 'Other', url: 'https://other.test');
+
+class _PlaylistProbe extends Service {
+  final requests = <Video>[];
+  bool confirmed = true;
+
+  @override
+  Future<Video> verifyPlaylistMemberVisibility(Video video,
+      {required bool Function() isCurrent}) async {
+    requests.add(video);
+    return confirmed && isCurrent()
+        ? video.copyWith(isListed: true, watchSource: null)
+        : video;
+  }
+}
 
 class _SkippedSongPlayer extends TestPlayerCubit {
   _SkippedSongPlayer(super.initialState, super.settings);
@@ -64,11 +81,29 @@ class _SkippedSongPlayer extends TestPlayerCubit {
       emit(PlayerState.init(_playlist.videos));
 
   final instanceRequests = <String?>[];
+  final instanceStarts =
+      <(List<Video>, Server, PlaylistReference, int, PlaylistLoadSession?)>[];
+  List<Server> instanceChoices = const [];
 
   @override
   Future<List<Server>> playbackInstanceChoicesForVideo(Video video) async {
     instanceRequests.add(video.queueEntryId);
-    return [];
+    return instanceChoices;
+  }
+
+  @override
+  Future<void> playPlaylistOnInstance(List<Video> entries, Server choice,
+      {required PlaylistReference reference,
+      required int startIndex,
+      required int expectedGeneration,
+      PlaylistLoadSession? playlistLoader,
+      bool? audio,
+      Duration? startAt,
+      bool Function()? isCurrent}) async {
+    if (isCurrent?.call() != false) {
+      instanceStarts
+          .add((entries, choice, reference, startIndex, playlistLoader));
+    }
   }
 
   @override
@@ -122,6 +157,9 @@ class _SnapshotLoader extends Fake implements PlaylistLoadSession {
   final bool hasWatchSource;
 
   @override
+  bool get isSourceRestricted => false;
+
+  @override
   final List<Video> videos;
 
   _SnapshotLoader(
@@ -134,6 +172,8 @@ class _SnapshotLoader extends Fake implements PlaylistLoadSession {
 
   @override
   PlaylistReference get reference => _reference;
+  @override
+  Future<void> get ready async {}
 
   @override
   Stream<PlaylistLoadSnapshot> get changes => const Stream.empty();
@@ -514,13 +554,21 @@ void main() {
 
   for (final tablet in [false, true]) {
     testWidgets(
-        '${tablet ? 'tablet' : 'phone'} playlist chooser uses the selected public occurrence',
+        '${tablet ? 'tablet' : 'phone'} playlist chooser verifies and opens the selected occurrence in its queue',
         (tester) async {
       final selected = <String?>[];
-      final restricted = WatchVideoSelection.bind(
-          _first.copyWith(isListed: true),
-          const Server(url: 'https://playlist-owner.test'));
-      final entries = [restricted, _second.copyWith(isListed: true)];
+      final originalService = service;
+      final probe = _PlaylistProbe();
+      service = probe;
+      addTearDown(() => service = originalService);
+      player.instanceChoices = [_choice];
+      final restricted =
+          WatchVideoSelection.bind(_first.copyWith(isListed: false), _origin);
+      final provisional =
+          WatchVideoSelection.bindProvisionalPlaylistMember(_second, _origin);
+      final entries = [restricted, provisional];
+      final loader = _SnapshotLoader(
+          complete: true, hasWatchSource: true, videos: entries);
       await pump(
           tester,
           tablet
@@ -534,27 +582,65 @@ void main() {
                   removeVideoFromPlaylist: (_, __) {}),
           size: tablet ? const Size(1024, 500) : const Size(390, 650),
           data: _playlist.copyWith(videos: entries),
-          loadSession: _SnapshotLoader(
-              complete: true, hasWatchSource: true, videos: entries));
+          loadSession: loader);
       final choose = find.text('Play on another instance…');
       final second = find.text('Second occurrence');
       if (!tablet) await tester.scrollUntilVisible(second, 100);
+      probe.confirmed = false;
       await tester.longPress(second);
       await tester.pumpAndSettle();
       expect(choose, findsOneWidget);
+      expect(probe.requests, isEmpty);
+      await tester.tap(choose);
+      await tester.pumpAndSettle();
+      await tester.pump(const Duration(seconds: 3));
+      await tester.pumpAndSettle();
+      expect(
+          find.text(
+              'Instance switching is temporarily unavailable. Try again shortly.'),
+          findsOneWidget);
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(player.instanceRequests, isEmpty);
+      expect(probe.requests, [provisional]);
+
+      await tester.pump(const Duration(seconds: 4));
+      await tester.pumpAndSettle();
+      probe.confirmed = true;
+      await tester.longPress(second);
+      await tester.pumpAndSettle();
+      expect(choose, findsOneWidget);
+      expect(probe.requests, [provisional]);
       await tester.tap(choose);
       await tester.pumpAndSettle();
       expect(find.byType(AlertDialog), findsOneWidget);
       expect(selected, isEmpty);
+      expect(probe.requests, [provisional, provisional]);
       expect(player.instanceRequests, ['occurrence-2']);
-      await tester.tap(find.text('Cancel'));
+      await tester
+          .tap(find.byKey(const ValueKey(('playback-instance-choice', 0))));
       await tester.pumpAndSettle();
+      final (started, instance, reference, index, scope) =
+          player.instanceStarts.single;
+      expect(started, [restricted, _second.copyWith(isListed: true)]);
+      expect(instance, _choice);
+      expect(reference, _reference);
+      expect(index, 1);
+      expect(scope, same(loader));
 
       final first = find.text('First occurrence');
       await tester.ensureVisible(first);
       await tester.longPress(first);
       await tester.pumpAndSettle();
-      expect(choose, findsNothing);
+      expect(choose, findsOneWidget);
+      expect(
+          find.text(
+              'This item is limited to its original instance or account.'),
+          findsOneWidget);
+      await tester.tap(choose);
+      await tester.pumpAndSettle();
+      expect(find.byType(AlertDialog), findsNothing);
+      expect(probe.requests, [provisional, provisional]);
+      expect(player.instanceStarts, hasLength(1));
       expect(tester.takeException(), isNull);
     });
   }

@@ -303,6 +303,12 @@ extension _MusicUploadRecovery on PlayerCubit {
       void Function(DownloadPlaybackSource)? onPrepared,
       void Function(BackendPlayback)? onBackendRequest,
       VoidCallback? onRetry}) async {
+    if (backendRequest == null &&
+        video.watchSource?.isProvisionalPlaylistOrigin == true) {
+      final verified = await _verifyPlaylistPlaybackVideo(video, active);
+      if (verified == null) return null;
+      video = verified;
+    }
     final tap =
         audio && video.musicMetadata != null ? _originatingMusicTap : null;
     if (tap?.backupAttempt case final backup?) {

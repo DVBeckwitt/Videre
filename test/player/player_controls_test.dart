@@ -8,6 +8,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/video_display_mode.dart';
@@ -36,6 +37,8 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_chapter.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:clipious/videos/views/components/flow_watch_body.dart';
 import 'package:flutter/gestures.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/semantics.dart';
@@ -2283,6 +2286,123 @@ void main() {
   const defaultInstance = Server(url: 'https://default.example');
   const otherInstance = Server(url: 'https://other.example', name: 'Other');
 
+  Future<void> mountWatchDetails(WidgetTester tester, Video video) async {
+    await tester.runAsync(() async {
+      await settings.setDistractionFreeMode(true);
+      await settings.setUseReturnYoutubeDislike(false);
+    });
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 390,
+      child: SingleChildScrollView(
+        child: FlowWatchBody(video: video, inPlayer: true, showRelated: false),
+      ),
+    )));
+    await tester.pumpAndSettle();
+  }
+
+  testWidgets('Watch quick control identifies the mounted backup safely',
+      (tester) async {
+    const mounted = Server(
+        url: 'https://test-user:test-password@other.example/private?token=test',
+        name: 'Other');
+    final video = Video(
+        videoId: 'ABCDEFGHIJK',
+        title: 'Public recording',
+        isListed: true,
+        lengthSeconds: 60,
+        playbackConnection:
+            BackendPlayback.instanceFallback(defaultInstance, mounted));
+    await createPlayingVideo(tester, playing: false, source: video);
+    player.instanceChoices = [defaultInstance, mounted];
+    await mountWatchDetails(tester, video);
+
+    final quick = find.byKey(const ValueKey('watch-instance-quick'));
+    final label =
+        find.descendant(of: quick, matching: find.text('Instance: Other'));
+    expect(label.hitTestable(), findsOneWidget);
+    final semantics = tester.ensureSemantics();
+    try {
+      await tester.pump();
+      final button =
+          find.descendant(of: quick, matching: find.bySubtype<TextButton>());
+      expect(
+          tester
+              .getSemantics(button)
+              .getSemanticsData()
+              .hasAction(SemanticsAction.tap),
+          isTrue);
+    } finally {
+      semantics.dispose();
+    }
+    await tester.tap(quick);
+    await tester.pumpAndSettle();
+
+    final current =
+        find.widgetWithText(ListTile, 'Other · https://other.example');
+    expect(tester.widget<ListTile>(current).selected, isTrue);
+    expect(find.textContaining('test-password'), findsNothing);
+    expect(find.textContaining('/private'), findsNothing);
+    expect(find.textContaining('token=test'), findsNothing);
+    await tester.tap(find.widgetWithText(ListTile, 'https://default.example'));
+    await tester.pumpAndSettle();
+    expect(player.chosenInstances,
+        [(defaultInstance, player.playbackInstanceChoiceGeneration)]);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('account-bound Watch quick control explains its restriction',
+      (tester) async {
+    final video = WatchVideoSelection.bind(
+        const Video(videoId: 'ABCDEFGHIJK', isListed: true, lengthSeconds: 60),
+        otherInstance);
+    await createPlayingVideo(tester, playing: false, source: video);
+    await mountWatchDetails(tester, video);
+
+    final quick = find.byKey(const ValueKey('watch-instance-quick'));
+    const reason = 'This item is limited to its original instance or account.';
+    expect(find.descendant(of: quick, matching: find.byTooltip(reason)),
+        findsOneWidget);
+    await tester.tap(quick);
+    await tester.pumpAndSettle();
+    final dialog = find.byType(AlertDialog);
+    expect(find.descendant(of: dialog, matching: find.text(reason)),
+        findsOneWidget);
+    expect(find.descendant(of: dialog, matching: find.byType(ListTile)),
+        findsNothing);
+    expect(player.chosenInstances, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('Watch settings explain instance switching for an offline file',
+      (tester) async {
+    final videoPlayer = await createPlayingVideo(tester,
+        download: offlineChapters, playing: false);
+    await tester.pumpWidget(hostControls(SizedBox(
+      width: 390,
+      height: 220,
+      child: PlayerControls(mediaPlayerCubit: videoPlayer),
+    )));
+    await tester.pumpAndSettle();
+    final context = tester.element(find.byType(PlayerControls));
+    await tester
+        .tap(find.byTooltip(MaterialLocalizations.of(context).showMenuTooltip));
+    await tester.pumpAndSettle();
+    final tile = find.byKey(const ValueKey('player-instance-open'));
+    const reason = 'Playing from a file on this device.';
+    expect(
+        find.descendant(of: tile, matching: find.text(reason)), findsOneWidget);
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(
+        find.descendant(
+            of: find.byType(AlertDialog), matching: find.text(reason)),
+        findsOneWidget);
+    expect(player.chosenInstances, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('phone player menu offers reload and a temporary instance',
       (tester) async {
     final videoPlayer = await createPlayingVideo(tester);
@@ -2353,6 +2473,60 @@ void main() {
     expect(player.chosenInstances, hasLength(1));
     expect(find.byType(AlertDialog), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('TV Up reaches the Watch title instance control', (tester) async {
+    final formerTv = app_main.isTv;
+    app_main.isTv = true;
+    addTearDown(() => app_main.isTv = formerTv);
+    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    await createPlayingVideo(tester,
+        playing: false,
+        source: Video(
+            videoId: 'ABCDEFGHIJK',
+            title: 'Public recording',
+            isListed: true,
+            lengthSeconds: 60,
+            playbackConnection: BackendPlayback(otherInstance)));
+    player.instanceChoices = [defaultInstance, otherInstance];
+    await tester.pumpWidget(hostControls(const SizedBox.expand(
+      child: TvPlayerControls(),
+    )));
+    await tester.pumpAndSettle();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    final displayMode = find.descendant(
+        of: find.byKey(const ValueKey('player-video-display-cycle')),
+        matching: find.text('Fit'));
+    final transportFocus = Focus.of(tester.element(displayMode));
+    transportFocus.requestFocus();
+    await tester.pump();
+    expect(transportFocus.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    final label = find.descendant(
+        of: find.byKey(const ValueKey('tv-watch-instance-quick')),
+        matching: find.text('Instance: Other'));
+    expect(Focus.of(tester.element(label)).hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+    final current =
+        find.widgetWithText(ListTile, 'Other · https://other.example');
+    expect(tester.widget<ListTile>(current).selected, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.arrowUp);
+    await tester.pump();
+    await tester.sendKeyEvent(LogicalKeyboardKey.select);
+    await tester.pumpAndSettle();
+
+    expect(player.chosenInstances,
+        [(defaultInstance, player.playbackInstanceChoiceGeneration)]);
+    expect(find.byType(AlertDialog), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pump(controlFadeOut);
   });
 
   testWidgets('TV playback recovery actions wrap with large text',

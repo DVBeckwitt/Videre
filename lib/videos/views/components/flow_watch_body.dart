@@ -9,6 +9,7 @@ import '../../../comments/views/components/comments_container.dart';
 import '../../../comments/states/comments.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/states/player.dart';
+import '../../../player/views/components/playback_instance_control.dart';
 import '../../../player/views/components/watch_playback_actions.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../player/views/components/video_queue.dart';
@@ -317,6 +318,18 @@ class FlowWatchBody extends StatelessWidget {
                   VideoChannelCommunityLabels(
                       authorId: channelId, authorUrl: video.authorUrl),
                   titleLink,
+                  if (inPlayer)
+                    const Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: PlaybackInstanceButton(
+                        key: ValueKey('watch-instance-quick'),
+                      ),
+                    )
+                  else
+                    Align(
+                      alignment: AlignmentDirectional.centerStart,
+                      child: WatchDetailsInstanceButton(video: video),
+                    ),
                   LayoutBuilder(builder: (_, constraints) {
                     final trailing = [
                       if (constraints.maxWidth < WatchVideoActions.ratingsWidth)

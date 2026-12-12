@@ -94,7 +94,7 @@ class MusicLibraryEntry {
     if (metadata == null) throw ArgumentError('A music song is required');
     final server = (video.playbackConnection ?? video.backendPlayback)?.server;
     final instanceUrl = server?.url;
-    final source = video.watchSource ??
+    final source = video.watchSourceForStorage ??
         (!video.canRoutePublicly && server != null
             ? WatchVideoAccount.fromServer(server)
             : null);

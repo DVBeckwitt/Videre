@@ -73,7 +73,12 @@ void main() {
   test('chart cache preserves only current bound entries with unknown listing',
       () async {
     final account = WatchVideoAccount.fromServer(source);
-    final foreign = WatchVideoAccount.fromServer(source.copyWith(id: 'other'));
+    final otherAccount = source.copyWith(id: 'other');
+    final foreign = WatchVideoAccount.fromServer(otherAccount);
+    final provisional = WatchVideoSelection.bindProvisionalPlaylistMember(
+        const Video(videoId: 'discover006'), source);
+    final foreignMember = WatchVideoSelection.bindProvisionalPlaylistMember(
+        const Video(videoId: 'discover007'), otherAccount);
     final rows = [
       song,
       MusicTrack(
@@ -92,6 +97,16 @@ void main() {
         isListed: false,
         watchSource: account,
       ),
+      MusicTrack(
+        videoId: provisional.videoId,
+        title: 'Unverified chart member',
+        watchSource: provisional.watchSource,
+      ),
+      MusicTrack(
+        videoId: foreignMember.videoId,
+        title: 'Foreign unverified chart member',
+        watchSource: foreignMember.watchSource,
+      ),
       const MusicTrack(
         videoId: 'discover005',
         title: 'Immediate playback only',
@@ -103,9 +118,11 @@ void main() {
     await cache().writeGenre('Rock', rows, isCurrent: () => true);
 
     final restored = cache().readChart('chart')!;
-    expect(
-        restored.map((track) => track.videoId), ['discover001', 'discover002']);
-    expect(restored.last.watchSource, account);
+    expect(restored.map((track) => track.videoId),
+        ['discover001', 'discover002', 'discover006']);
+    expect(restored[1].watchSource, account);
+    expect(restored[1].isListed, isNull);
+    expect(restored.last.watchSource, provisional.watchSource);
     expect(restored.last.isListed, isNull);
     expect(cache().readGenre('Rock')!.map((track) => track.videoId),
         ['discover001']);

@@ -30,6 +30,14 @@ class _PlaylistService extends Service {
   }
 
   @override
+  Future<Playlist> getPublicPlaylists(String playlistId,
+          {int? page,
+          bool saveLastSeen = true,
+          Server? serverOverride,
+          bool enrichResults = true}) =>
+      getUserPlaylist(playlistId, page: page, serverOverride: serverOverride);
+
+  @override
   Future<void> deleteUserPlaylistVideo(String playlistId, String indexId,
       {IDbClient? database, Server? serverOverride}) {
     mutationOwners.add((database: database, server: serverOverride));
@@ -189,6 +197,91 @@ void main() {
     await expectLater(cubit.deletePlaylist(), throwsStateError);
     expect(playlists.deletions, isEmpty);
   });
+
+  test('only freshly sourced unknown public members can verify visibility',
+      () async {
+    final origin = await db.getCurrentlySelectedServer();
+    final catalog = playlist.copyWith(
+        playlistId: 'PLpublic', type: 'playlist', videoCount: 2);
+    await replacePlaylist(catalog);
+    await waitForPages(1);
+    final old = cubit.loader.videos.single;
+    expect(old.watchSource?.isProvisionalPlaylistOrigin, isFalse);
+
+    const other = Server(id: 'other', url: 'https://other.example');
+    await db.upsertServer(other);
+    await db.useServer(other);
+    final refresh =
+        cubit.loader.changes.firstWhere((change) => change.complete);
+    const restricted =
+        Video(videoId: 'unlisted', indexId: 'exact-copy', isListed: false);
+    playlists.pages.single
+        .complete(catalog.copyWith(videos: [video, restricted]));
+    final entries = (await refresh).playlist.videos;
+    expect(
+        entries.map((entry) => entry.watchSource?.isProvisionalPlaylistOrigin),
+        [true, false]);
+    expect(entries.map((entry) => entry.watchSource?.resolve(db)?.accountId),
+        [origin.accountId, origin.accountId]);
+    expect(entries.map((entry) => entry.indexId), ['index', 'exact-copy']);
+  });
+
+  for (final restrictedType in [false, true]) {
+    test(
+        'a later restricted page retires public row access (type=$restrictedType)',
+        () async {
+      final origin = await db.getCurrentlySelectedServer();
+      final catalog = playlist.copyWith(
+          playlistId: 'PLpublic',
+          type: 'playlist',
+          isListed: true,
+          videoCount: 4);
+      await replacePlaylist(catalog);
+      await waitForPages(1);
+      const public =
+          Video(videoId: 'abcdefgh123', indexId: 'one', isListed: true);
+      const pending = Video(videoId: 'abcdefgh124', indexId: 'two');
+      playlists.pages[0]
+          .complete(catalog.copyWith(videos: const [public, pending]));
+      await waitForPages(2);
+      final oldPublic = cubit.loader.videos.first;
+      final oldPending = cubit.loader.videos.last;
+      expect(oldPublic.canRoutePublicly, isTrue);
+      expect(oldPending.watchSource?.isProvisionalPlaylistOrigin, isTrue);
+
+      const third =
+          Video(videoId: 'abcdefgh125', indexId: 'three', isListed: true);
+      playlists.pages[1].complete(catalog.copyWith(
+          type: restrictedType ? invidiousPlaylist : catalog.type,
+          isListed: restrictedType ? null : false,
+          videos: const [third]));
+      await waitForPages(3);
+      expect(cubit.loader.isSourceRestricted, isTrue);
+      for (final old in [oldPublic, oldPending]) {
+        final live = cubit.playbackInstanceEntry(old);
+        expect(live?.indexId, old.indexId);
+        expect(live?.watchSource, WatchVideoAccount.fromServer(origin));
+        expect(live?.canRoutePublicly, isFalse);
+        expect(
+            await cubit.playbackInstanceRequest(
+                old, old.copyWith(watchSource: null, isListed: true),
+                isCurrent: () => true),
+            isNull);
+      }
+
+      final complete =
+          cubit.loader.changes.firstWhere((change) => change.complete);
+      const fourth =
+          Video(videoId: 'abcdefgh126', indexId: 'four', isListed: true);
+      playlists.pages[2].complete(catalog.copyWith(videos: const [fourth]));
+      final finalPlaylist = (await complete).playlist;
+      expect(finalPlaylist.isListed, isFalse);
+      expect(finalPlaylist.videos.map((video) => video.indexId),
+          ['one', 'two', 'three', 'four']);
+      expect(finalPlaylist.videos.map((video) => video.watchSource),
+          everyElement(WatchVideoAccount.fromServer(origin)));
+    });
+  }
 
   test('playlist Play and Details preserve the captured private account',
       () async {

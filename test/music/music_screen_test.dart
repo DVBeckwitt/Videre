@@ -163,6 +163,18 @@ class _SongLinkBackup extends Service {
   }
 }
 
+class _PlaylistTrackVisibility extends Service {
+  final verified = <Video>[];
+
+  @override
+  Future<Video> verifyPlaylistMemberVisibility(Video video,
+      {required bool Function() isCurrent}) async {
+    if (!isCurrent()) return video;
+    verified.add(video);
+    return video.copyWith(isListed: true, watchSource: null);
+  }
+}
+
 class _Catalog extends MusicCatalogService {
   final playlistOverlapRequests = <({
     String playlistId,
@@ -485,6 +497,31 @@ class _Player extends TestPlayerCubit {
   MusicCardOrigin? cardOrigin;
   final resultSongs = <String>[];
   final backupActions = <MusicSelectionStatus>[];
+  List<Server> instanceChoices = const [];
+  final instancePlaylists = <(List<Video>, Server, PlaylistReference, int)>[];
+
+  @override
+  bool canPlayVideoOnInstance(Video video) =>
+      instanceChoices.isNotEmpty && video.canRoutePublicly;
+
+  @override
+  Future<List<Server>> playbackInstanceChoicesForVideo(Video video) async =>
+      canPlayVideoOnInstance(video) ? instanceChoices : const [];
+
+  @override
+  Future<void> playPlaylistOnInstance(List<Video> entries, Server choice,
+      {required PlaylistReference reference,
+      required int startIndex,
+      required int expectedGeneration,
+      PlaylistLoadSession? playlistLoader,
+      bool? audio,
+      Duration? startAt,
+      bool Function()? isCurrent}) async {
+    expect(isCurrent?.call(), isTrue);
+    expect(expectedGeneration, playbackInstanceChoiceGeneration);
+    expect(audio, isTrue);
+    instancePlaylists.add((entries, choice, reference, startIndex));
+  }
 
   @override
   Future<void> tryMusicSelectionBackup(MusicSelectionStatus expected) async {
@@ -6294,6 +6331,65 @@ void main() {
         [first.videoId, second.videoId]);
     expect(player.calls.single.startIndex, 1);
     expect(player.calls.single.audio, isTrue);
+  });
+
+  testWidgets(
+      'a Music playlist instance choice verifies only the selected occurrence',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(800, 1100);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    const original = Server(url: 'https://playlist.example');
+    const alternate =
+        Server(url: 'https://alternate.example', name: 'Alternate instance');
+    final provisional = WatchVideoSelection.bindProvisionalPlaylistMember(
+        first.toVideo(), original);
+    final source = provisional.watchSource!;
+    const duplicateTitle = 'Repeated song';
+    catalog.collection =
+        MusicCollection(id: 'PLpublic', title: 'Public playlist', tracks: [
+      MusicTrack(
+          videoId: first.videoId, title: first.title, watchSource: source),
+      MusicTrack(
+          videoId: first.videoId, title: duplicateTitle, watchSource: source),
+    ]);
+    final api = _PlaylistTrackVisibility();
+    service = api;
+    app.setServer(original);
+    player.instanceChoices = [alternate];
+
+    await show(tester, screen: const MusicScreen(playlistId: 'PLpublic'));
+    await tester.pumpAndSettle();
+    expect(api.verified, isEmpty);
+    final row = find
+        .ancestor(
+            of: find.text(duplicateTitle), matching: find.byType(ListTile))
+        .first;
+    await tester.ensureVisible(row);
+    await tester.tap(
+        find.descendant(of: row, matching: find.byTooltip('Music actions')));
+    await tester.pumpAndSettle();
+    expect(api.verified, isEmpty);
+    await tester
+        .tap(find.byKey(const ValueKey('music-song-playback-instance')));
+    await tester.pumpAndSettle();
+    expect(api.verified.single.title, duplicateTitle);
+    expect(player.instancePlaylists, isEmpty);
+    await tester
+        .tap(find.byKey(const ValueKey(('playback-instance-choice', 0))));
+    await tester.pumpAndSettle();
+
+    final (entries, choice, playlist, index) = player.instancePlaylists.single;
+    expect(
+        entries.map((entry) => entry.videoId), [first.videoId, first.videoId]);
+    expect(entries.map((entry) => entry.queueEntryId).toSet(), hasLength(2));
+    expect(entries.first.watchSource, source);
+    expect(entries[index].queueEntryId, api.verified.single.queueEntryId);
+    expect(entries[index].canRoutePublicly, isTrue);
+    expect(choice, alternate);
+    expect(playlist.playlistId, 'PLpublic');
+    expect(index, 1);
   });
 
   testWidgets('public playlist display sort preserves duplicate queue entries',

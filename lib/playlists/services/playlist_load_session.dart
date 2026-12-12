@@ -48,6 +48,7 @@ class PlaylistLoadSession {
   bool _disposed = false;
   bool _hasFreshPage = false;
   bool _capturedSource = false;
+  bool _sourceRestricted = false;
 
   PlaylistLoadSession({
     required Playlist playlist,
@@ -74,6 +75,7 @@ class PlaylistLoadSession {
   Object? get error => _error;
   bool get hasPlayableSnapshot => !_refreshOnOpen || _hasFreshPage;
   bool get hasWatchSource => _capturedSource;
+  bool get isSourceRestricted => _sourceRestricted;
   Stream<PlaylistLoadSnapshot> get changes => _changes.stream;
 
   void retain() {
@@ -133,6 +135,7 @@ class PlaylistLoadSession {
   }
 
   Video watchEntry(Video video) {
+    if (_sourceRestricted) return _bindWatchEntry(_playlist, video);
     if (video.queueEntryId != null) {
       final existing = _playlist.videos
           .where((entry) =>
@@ -149,7 +152,8 @@ class PlaylistLoadSession {
     return _bindWatchEntry(_playlist, video);
   }
 
-  Video _bindWatchEntry(Playlist listing, Video video) {
+  Video _bindWatchEntry(Playlist listing, Video video,
+      {bool fromCapturedOrigin = false}) {
     if (video.videoId.startsWith('device:')) return video;
     final kind = _reference?.kind;
     if (kind == PlaylistSourceKind.local &&
@@ -159,13 +163,36 @@ class PlaylistLoadSession {
     // Public routing requires the recording's own visibility. A public
     // playlist response can omit collection visibility or include unlisted
     // recordings.
-    if (kind == PlaylistSourceKind.public &&
+    if (!_sourceRestricted &&
+        kind == PlaylistSourceKind.public &&
         listing.isListed != false &&
-        listing.type != invidiousPlaylist &&
-        video.canRoutePublicly) {
-      return video;
+        listing.type != invidiousPlaylist) {
+      if (video.watchSource != null || video.canRoutePublicly) return video;
+      final server = _server;
+      // A fresh page was requested by this load session on its captured
+      // account. An older row without an origin cannot prove the same thing.
+      if (fromCapturedOrigin && server != null) {
+        return WatchVideoSelection.bindProvisionalPlaylistMember(video, server);
+      }
     }
     return WatchVideoSelection.bind(video, _server);
+  }
+
+  void _keepRestrictedSource(Playlist listing) {
+    if (_sourceRestricted ||
+        listing.isLocal ||
+        (_reference?.kind != PlaylistSourceKind.account &&
+            listing.isListed != false &&
+            listing.type != invidiousPlaylist)) {
+      return;
+    }
+    _sourceRestricted = true;
+    // Rows from earlier pages and retries belong to the same collection.
+    _playlist = _playlist.copyWith(
+        isListed: false,
+        videos: _playlist.videos
+            .map((video) => _bindWatchEntry(_playlist, video))
+            .toList());
   }
 
   Future<Playlist> _fetchPage(int page) async {
@@ -221,6 +248,7 @@ class PlaylistLoadSession {
         await _captureSource(generation);
         if (!_current(generation)) return;
         _capturedSource = true;
+        _keepRestrictedSource(_playlist);
         _playlist = _playlist.copyWith(
             videos: _playlist.videos
                 .map((video) => _bindWatchEntry(_playlist, video))
@@ -245,6 +273,7 @@ class PlaylistLoadSession {
         if (page.playlistId != _reference!.playlistId) {
           throw StateError('The server returned another playlist');
         }
+        _keepRestrictedSource(page);
         final signature = jsonEncode([
           for (final video in page.videos)
             [video.videoId, video.indexId, video.index],
@@ -259,7 +288,7 @@ class PlaylistLoadSession {
         for (final video in page.videos) {
           final identity = playlistSourceEntryId(video);
           if (identity == null || identities.add(identity)) {
-            merged.add(_bindWatchEntry(page, video));
+            merged.add(_bindWatchEntry(page, video, fromCapturedOrigin: true));
           }
         }
         merged = assignPlaylistEntryIds(merged);
@@ -269,7 +298,9 @@ class PlaylistLoadSession {
           throw StateError('The server did not advance the playlist');
         }
         _filtered += page.removedByFilter;
-        _playlist = page.copyWith(videos: merged);
+        _playlist = page.copyWith(
+            videos: merged,
+            isListed: _sourceRestricted ? false : page.isListed);
         _hasFreshPage = true;
         _nextPage++;
         _complete = _playlist.isLocal ||

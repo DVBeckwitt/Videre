@@ -5,6 +5,7 @@ import 'package:carousel_slider/carousel_slider.dart';
 import 'package:clipious/app/views/tv/screens/tv_home.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
@@ -52,6 +53,21 @@ class TvPlaylistScreen extends PlaylistViewScreen {
         skipUnavailableOnStart: video == null,
         startAt: request.startAt,
         audio: request.audio));
+  }
+
+  Future<void> _chooseInstance(BuildContext context, Video video) async {
+    final action = playlistEntryInstanceAction(context, video,
+        openPlayer: (request, choice) => TvPlayerScreen.playPlaylistOnInstance(
+              context,
+              request.videos,
+              choice,
+              reference: request.reference,
+              loader: request.loader,
+              startIndex: request.startIndex,
+              startAt: request.startAt,
+              audio: request.audio,
+            ));
+    await action?.run();
   }
 
   @override
@@ -234,10 +250,12 @@ class TvPlaylistScreen extends PlaylistViewScreen {
                                                                 _play(context,
                                                                     video:
                                                                         selected),
-                                                            playbackInstanceVideo:
-                                                                (_, video) => cubit
-                                                                    .playbackInstanceEntry(
-                                                                        video),
+                                                            onChoosePlaybackInstance:
+                                                                cubit.playbackInstanceEntry(
+                                                                            video) ==
+                                                                        null
+                                                                    ? null
+                                                                    : _chooseInstance,
                                                           ),
                                                         ),
                                                         TextButton.icon(

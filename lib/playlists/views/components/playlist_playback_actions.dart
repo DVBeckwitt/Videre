@@ -5,6 +5,7 @@ import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -330,6 +331,76 @@ class PlaylistEntryMenu extends StatelessWidget {
       );
 }
 
+({String label, String? detail, Future<void> Function() run})?
+    playlistEntryInstanceAction(
+  BuildContext context,
+  Video video, {
+  Future<void> Function(PlaylistPlaybackRequest, Server)? openPlayer,
+}) {
+  final locals = AppLocalizations.of(context)!;
+  final player = context.read<PlayerCubit>();
+  final playlist = context.read<PlaylistCubit>();
+  final entry = playlist.playbackInstanceEntry(video);
+  final reference = playlist.reference;
+  if (entry == null || reference == null) return null;
+
+  bool occurrenceCurrent() {
+    if (playlist.reference != reference) return false;
+    final live = playlist.playbackInstanceEntry(video);
+    return live != null &&
+        live.indexId == entry.indexId &&
+        live.watchSource == entry.watchSource &&
+        live.isListed == entry.isListed &&
+        live.hasRestrictedDownloadVisibility ==
+            entry.hasRestrictedDownloadVisibility;
+  }
+
+  bool activeOccurrence() =>
+      occurrenceCurrent() &&
+      player.playlistReference == reference &&
+      player.state.currentQueueId == playbackQueueId(video) &&
+      player.state.currentlyPlaying?.videoId == video.videoId;
+  if (activeOccurrence()) {
+    final switchInstance = activePlaybackInstanceAction(context, player,
+        isCurrent: activeOccurrence);
+    if (switchInstance != null) {
+      return (
+        label: locals.switchPlaybackInstance,
+        detail: null,
+        run: switchInstance
+      );
+    }
+  }
+  final start = playlistPlaybackInstanceAction(context, entry,
+      isCurrent: occurrenceCurrent,
+      onSelect: (verified, choice, generation, ownerCurrent) async {
+    bool current() =>
+        ownerCurrent() && player.playbackInstanceChoiceGeneration == generation;
+    final request = await playlist.playbackInstanceRequest(video, verified,
+        isCurrent: current);
+    if (request == null || !current()) return;
+    if (openPlayer != null) {
+      await openPlayer(request, choice);
+    } else {
+      await player.playPlaylistOnInstance(request.videos, choice,
+          reference: request.reference,
+          startIndex: request.startIndex,
+          startAt: request.startAt,
+          audio: request.audio,
+          playlistLoader: request.loader,
+          expectedGeneration: generation,
+          isCurrent: ownerCurrent);
+    }
+  });
+  return start == null
+      ? null
+      : (
+          label: locals.playOnAnotherInstance,
+          detail: playlistPlaybackInstanceDetail(locals, entry),
+          run: start,
+        );
+}
+
 Future<void> showPlaylistEntryActions(BuildContext context, Video video,
     {Future<void> Function()? onRemove}) async {
   final locals = AppLocalizations.of(context)!;
@@ -344,33 +415,14 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
           ? VideoMenuTranscriptAction.online(context, video,
               prepare: () => playlist.prepareWatchEntry(video))
           : null;
-  final instanceEntry = playlist.playbackInstanceEntry(video);
-  final reference = playlist.reference;
-  bool activeOccurrence() =>
-      canQueue &&
-      playlist.canPlayEntries &&
-      reference != null &&
-      playlist.reference == reference &&
-      player.playlistReference == reference &&
-      player.state.currentQueueId == playbackQueueId(video) &&
-      player.state.currentlyPlaying?.videoId == video.videoId;
-  final active = activeOccurrence();
-  final chooseInstance = active
-      ? activePlaybackInstanceAction(context, player,
-          isCurrent: activeOccurrence)
-      : (instanceEntry == null
-          ? null
-          : playbackInstanceAction(context, instanceEntry,
-              isCurrent: () =>
-                  playlist.playbackInstanceEntry(video)?.canRoutePublicly ==
-                  true));
+  final chooseInstance = playlistEntryInstanceAction(context, video);
   await showSafeModalBottomSheet<void>(
     context: context,
     showDragHandle: true,
     builder: (sheetContext) => SafeArea(
       top: false,
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
+      child: ListView(
+        shrinkWrap: true,
         children: [
           if (canQueue &&
               playlist.reference != null &&
@@ -407,12 +459,13 @@ Future<void> showPlaylistEntryActions(BuildContext context, Video video,
           if (chooseInstance != null)
             ListTile(
               leading: const Icon(Icons.dns_outlined),
-              title: Text(active
-                  ? locals.switchPlaybackInstance
-                  : locals.playOnAnotherInstance),
+              title: Text(chooseInstance.label),
+              subtitle: chooseInstance.detail == null
+                  ? null
+                  : Text(chooseInstance.detail!),
               onTap: () async {
                 Navigator.of(sheetContext).pop();
-                await chooseInstance();
+                await chooseInstance.run();
               },
             ),
           if (transcriptAction != null) transcriptAction,

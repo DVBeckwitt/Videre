@@ -14,12 +14,14 @@ import 'package:clipious/music/models/song_transition.dart';
 import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_playlist_versions.dart';
+
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_session.dart';
+import 'package:clipious/player/models/playback_session_persistence.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
@@ -30,16 +32,20 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter_bloc/flutter_bloc.dart' show Change;
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart' show ProgressiveAudioSource;
 
 import '../test_app_cubit.dart';
@@ -152,6 +158,14 @@ class _Pages extends PlaylistLoadSession {
   bool finished = false;
   int owners = 0;
   Object? failure;
+  Server? restrictedOrigin;
+
+  @override
+  bool get isSourceRestricted => restrictedOrigin != null;
+
+  @override
+  Video watchEntry(Video video) =>
+      WatchVideoSelection.bind(video, restrictedOrigin);
 
   @override
   Object? get error => failure;
@@ -248,6 +262,244 @@ void main() {
     expect(checkpoint.resolve(player.state.videos)!.index, 1);
   });
 
+  test('a late playlist downgrade invalidates current and queued choices',
+      () async {
+    final origin = await db.getCurrentlySelectedServer();
+    const choice = Server(id: 'other', url: 'https://other.example');
+    await db.upsertServer(choice);
+    final initial = [
+      for (final entry in entries.take(2)) entry.copyWith(isListed: true)
+    ];
+    final loader = _Pages(
+        Playlist(
+            playlistId: reference.playlistId,
+            title: 'Playlist',
+            author: '',
+            videoCount: 3,
+            videos: initial),
+        reference);
+    addTearDown(loader.controller.close);
+    await player.playPlaylist(initial,
+        reference: reference, playlistLoader: loader);
+    final current = player.state.currentQueueId!;
+    final next = player.state.playQueue.single;
+    expect(player.canChangePlaybackInstance, isTrue);
+    expect(player.canSelectQueuedPlaybackInstance(next), isTrue);
+    final generation = player.playbackInstanceChoiceGeneration;
+
+    // The loader's current access policy changes synchronously, before its
+    // queued notification reaches the player and updates displayed rows.
+    loader.restrictedOrigin = origin;
+    await expectLater(
+        player.selectPlaybackInstance(choice, expectedGeneration: generation),
+        throwsStateError);
+    await player.selectQueuedPlaybackInstance(next, choice,
+        expectedGeneration: generation);
+    await player.playPlaylistOnInstance(initial, choice,
+        reference: reference,
+        playlistLoader: loader,
+        startIndex: 1,
+        expectedGeneration: generation);
+    expect(metadata.requests, ['a']);
+    expect(player.state.currentQueueId, current);
+
+    loader.publish(initial, complete: true);
+    await Future<void>.delayed(Duration.zero);
+    expect(player.state.videos.map((entry) => entry.watchSource),
+        everyElement(WatchVideoAccount.fromServer(origin)));
+    await PlaybackSessionPersistence.pendingWrites;
+    final session = player.savedSession;
+    expect(
+        session?.videos
+            .where((entry) => playbackQueueId(entry) == current)
+            .singleOrNull
+            ?.watchSource,
+        WatchVideoAccount.fromServer(origin));
+  });
+
+  for (final audio in [false, true]) {
+    test(
+        'a confirmed playlist member uses its activity primary and backup '
+        '(audio=$audio)', () async {
+      const watch = Server(id: 'watch-route', url: 'https://watch.example');
+      const music = Server(id: 'music-route', url: 'https://music.example');
+      const watchBackup =
+          Server(id: 'watch-backup', url: 'https://watch-backup.example');
+      const musicBackup =
+          Server(id: 'music-backup', url: 'https://music-backup.example');
+      for (final account in [watch, music, watchBackup, musicBackup]) {
+        await db.upsertServer(account);
+      }
+      for (final (activity, primary, backup) in [
+        (InstanceActivity.video, watch, watchBackup),
+        (InstanceActivity.music, music, musicBackup),
+      ]) {
+        await InstanceActivityPreferences.save(
+            db,
+            activity,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                backups: [InstanceActivityPreferences.choiceId(backup)]));
+      }
+      final primary = audio ? music : watch;
+      final backup = audio ? musicBackup : watchBackup;
+      final source = await db.getCurrentlySelectedServer();
+      const firstId = 'recording01';
+      const nextId = 'recording02';
+      final requests = <(String, String, bool)>[];
+      final client = MockClient((request) async {
+        const headers = {'content-type': 'application/json'};
+        if (!request.url.path.startsWith('/api/v1/videos/')) {
+          return http.Response('[]', 200, headers: headers);
+        }
+        final id = request.url.pathSegments.last;
+        final proof = request.url.queryParameters.containsKey('fields');
+        requests.add((id, request.url.origin, proof));
+        if (id == nextId && request.url.origin == primary.url) {
+          return http.Response('{"error":"Unavailable"}', 503,
+              headers: headers, request: request);
+        }
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': 'Public recording',
+              'isListed': true,
+              'lengthSeconds': 100,
+              'formatStreams': <Object>[],
+              'adaptiveFormats': <Object>[],
+            }),
+            200,
+            headers: headers,
+            request: request);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+      final rows = [
+        for (final (index, id) in [firstId, nextId].indexed)
+          WatchVideoSelection.bindProvisionalPlaylistMember(
+              Video(
+                  videoId: id,
+                  index: index,
+                  musicMetadata:
+                      const MusicMetadata(title: 'Song', artist: 'Artist')),
+              source),
+      ];
+      await player.playPlaylist(rows,
+          reference: reference, audio: audio, fromMusic: audio);
+      expect(requests, [
+        (firstId, source.url, true),
+        (firstId, primary.url, false),
+      ]);
+      expect(player.state.currentlyPlaying?.musicMetadata?.artist, 'Artist');
+
+      final next = player.stream
+          .firstWhere((s) =>
+              s.currentlyPlaying?.playbackConnection?.server.url == backup.url)
+          .timeout(const Duration(seconds: 3));
+      player.playNext();
+      final state = await next;
+      expect(state.currentlyPlaying?.videoId, nextId);
+      expect(requests.where((entry) => entry.$1 == nextId).toSet().toList(), [
+        (nextId, source.url, true),
+        (nextId, primary.url, false),
+        (nextId, backup.url, false),
+      ]);
+      expect(player.playlistReference, reference);
+      expect(
+          player.state.videos.map((video) => video.videoId), [firstId, nextId]);
+    });
+  }
+
+  test('an inconclusive playlist proof leaves playback bound to its origin',
+      () async {
+    final source = await db.getCurrentlySelectedServer();
+    const primary = Server(id: 'video-primary', url: 'https://choice.example');
+    await db.upsertServer(primary);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(primary)));
+    final destinations = <String>[];
+    final client = MockClient((request) async {
+      const headers = {'content-type': 'application/json'};
+      if (!request.url.path.startsWith('/api/v1/videos/')) {
+        return http.Response('[]', 200, headers: headers);
+      }
+      destinations.add(request.url.origin);
+      return http.Response(
+          '{"videoId":"recording01","title":"Unconfirmed upload",'
+          '"lengthSeconds":100,"formatStreams":[],"adaptiveFormats":[]}',
+          200,
+          headers: headers,
+          request: request);
+    });
+    addTearDown(client.close);
+    service = Service(httpClient: client);
+    final entry = WatchVideoSelection.bindProvisionalPlaylistMember(
+        const Video(videoId: 'recording01'), source);
+    await player.playPlaylist([entry], reference: reference, audio: false);
+    expect(destinations, [source.url, source.url]);
+    expect(player.state.currentlyPlaying?.watchSource, entry.watchSource);
+  });
+
+  test('a superseded playlist lookup cannot dispatch promoted playback',
+      () async {
+    final source = await db.getCurrentlySelectedServer();
+    const staleId = 'recording01';
+    final arrived = Completer<void>();
+    final reply = Completer<void>();
+    final destinations = <(String, bool)>[];
+    final client = MockClient((request) async {
+      const headers = {'content-type': 'application/json'};
+      if (!request.url.path.startsWith('/api/v1/videos/')) {
+        return http.Response('[]', 200, headers: headers);
+      }
+      final id = request.url.pathSegments.last;
+      final proof = request.url.queryParameters.containsKey('fields');
+      destinations.add((id, proof));
+      if (id == staleId && proof) {
+        arrived.complete();
+        await reply.future;
+      }
+      return http.Response(
+          jsonEncode({
+            'videoId': id,
+            'title': 'Public upload',
+            'isListed': true,
+            'lengthSeconds': 100,
+            'formatStreams': <Object>[],
+            'adaptiveFormats': <Object>[],
+          }),
+          200,
+          headers: headers,
+          request: request);
+    });
+    addTearDown(() {
+      if (!reply.isCompleted) reply.complete();
+      client.close();
+    });
+    service = Service(httpClient: client);
+    final entry = WatchVideoSelection.bindProvisionalPlaylistMember(
+        const Video(videoId: staleId), source);
+    final opening =
+        player.playPlaylist([entry], reference: reference, audio: false);
+    await arrived.future.timeout(const Duration(seconds: 3));
+    final replacement = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        playlistId: 'PLreplacement',
+        profileId: db.profileId);
+    await player.playPlaylist(
+        [const Video(videoId: 'recording02', isListed: true)],
+        reference: replacement, audio: false);
+    reply.complete();
+    await opening;
+    expect(
+        destinations.where((entry) => entry.$1 == staleId), [(staleId, true)]);
+    expect(player.playlistReference, replacement);
+    expect(player.state.currentlyPlaying?.videoId, 'recording02');
+  });
+
   test('Music playlist Play All and late pages use the saved upload', () async {
     const source = Video(
         videoId: 'original001',
@@ -270,6 +522,89 @@ void main() {
         [match.videoId, match.videoId]);
     expect(player.state.videos.last.queueEntryId, duplicate.queueEntryId);
   });
+
+  for (final restored in [false, true]) {
+    test(
+        'a temporary instance opens the remembered rendition '
+        '(restored=$restored)', () async {
+      const original = Video(
+          videoId: 'original001',
+          musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'),
+          isListed: true);
+      const choice =
+          Server(id: 'chosen-instance', url: 'https://chosen.example');
+      await db.upsertServer(choice);
+      final match = original.copyWith(videoId: 'matched0001');
+      final rows = assignPlaylistEntryIds([
+        original.copyWith(index: 0),
+        original.copyWith(index: 1),
+      ]);
+      await MusicPlaylistVersions(db).remember(reference, original, match,
+          playedId: original.videoId, isCurrent: () => true);
+      final ids = rows.map(playbackQueueId).toList();
+      if (restored) {
+        final saved = PlaybackSession(
+            videos: [
+              for (final row in rows)
+                match.copyWith(queueEntryId: row.queueEntryId)
+            ],
+            currentId: ids[0],
+            seconds: 0,
+            next: [ids[1]],
+            audio: true,
+            playlistReference: reference,
+            playlistEntries: rows,
+            playlistComplete: true);
+        await db
+            .saveSetting(SettingsValue(playbackSessionSetting, saved.encode()));
+        player.restoreSession();
+        expect(player.state.isHidden, isTrue);
+        expect(player.state.currentlyPlaying, isNull);
+        expect(player.playlistReference, reference);
+        expect(player.state.videos.map(playbackQueueId), ids);
+      }
+
+      final requests = <(String, String)>[];
+      final client = MockClient((request) async {
+        const headers = {'content-type': 'application/json'};
+        if (!request.url.path.startsWith('/api/v1/videos/')) {
+          return http.Response('[]', 200, headers: headers);
+        }
+        final id = request.url.pathSegments.last;
+        requests.add((id, request.url.origin));
+        return http.Response(
+            jsonEncode({
+              'videoId': id,
+              'title': 'Remembered song',
+              'isListed': true,
+              'formatStreams': <Object>[],
+              'adaptiveFormats': <Object>[],
+            }),
+            200,
+            headers: headers,
+            request: request);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+      await player.playPlaylistOnInstance(rows, choice,
+          reference: reference,
+          startIndex: 1,
+          expectedGeneration: player.playbackInstanceChoiceGeneration,
+          audio: true,
+          startAt: const Duration(seconds: 11));
+
+      expect(requests, [(match.videoId, choice.url)]);
+      expect(player.state.currentQueueId, ids[1]);
+      expect(player.state.currentlyPlaying?.videoId, match.videoId);
+      expect(player.state.position, const Duration(seconds: 11));
+      expect(player.state.videos.map((row) => row.videoId),
+          [match.videoId, match.videoId]);
+      expect(player.state.videos.map(playbackQueueId), ids);
+      expect(player.state.playedVideos, [ids[0]]);
+      final command = player.state.mediaCommand!.value as SwitchVideoValue;
+      expect(command.video.videoId, match.videoId);
+    });
+  }
 
   test('a matched recording resumes at the played duplicate and its time',
       () async {

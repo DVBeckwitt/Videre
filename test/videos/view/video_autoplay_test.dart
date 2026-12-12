@@ -17,8 +17,10 @@ import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/podcasts/services/podcast_player.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -26,6 +28,7 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/states/video.dart';
@@ -175,6 +178,27 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
   final selectedWatchIds = <String>[];
   Future<void>? chapterBackfill;
   Duration? sought;
+
+  @override
+  bool canPlayVideoOnInstance(Video video) => false;
+
+  @override
+  bool get canChangePlaybackInstance => false;
+
+  @override
+  int get playbackOccurrenceRevision => playRequests.length;
+
+  @override
+  int get playbackInstanceChoiceGeneration => playbackOccurrenceRevision;
+
+  @override
+  IdedVideo? get openingMusicEntry => null;
+
+  @override
+  PodcastPlayer? get activePodcast => null;
+
+  @override
+  RecordingPlaybackFailure? get recordingPlaybackFailure => null;
 
   @override
   void showBigPlayer() {}

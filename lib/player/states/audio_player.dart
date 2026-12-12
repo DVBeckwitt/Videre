@@ -641,6 +641,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     // The automatic queue keeps its start-at-zero buffer while a manual request
     // loads a different part of the same song.
     final reuse = !skipDownload &&
+        player.admitsMusicStandby(entry) &&
         startAt == Duration.zero &&
         adjacent != null &&
         !adjacent.failed &&
@@ -713,6 +714,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         for (final entry in entries.take(2))
           if ((entry is Video && entry.musicMetadata != null ||
                   entry is DownloadedVideo && entry.musicMetadata != null) &&
+              player.admitsMusicStandby(entry) &&
               providerMusicTrackForPlayback(entry.videoId) == null &&
               (currentEntry == null ||
                   playbackQueueId(entry) != playbackQueueId(currentEntry)))
@@ -749,7 +751,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
 
   bool _isMusicStandbyBuffered(IdedVideo entry) {
     final slot = _standbys[playbackQueueId(entry)];
-    return slot != null &&
+    return player.admitsMusicStandby(entry) &&
+        slot != null &&
         !slot.failed &&
         slot.matches(entry) &&
         slot.decoder.processingState == ProcessingState.ready;
@@ -792,6 +795,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         db.profileId == profileId &&
         !NetworkProxy.instance.isChanging &&
         identical(proxy, NetworkProxy.instance.config) &&
+        player.admitsMusicStandby(entry) &&
         (identical(_standbys[id], slot) ||
             identical(_manual?.slot, slot) ||
             identical(_promoted, slot));
@@ -2530,7 +2534,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         ? reservation
         : null;
     final standby = selection?.slot ??
-        (candidate != null && !candidate.failed && candidate.matches(entry)
+        (candidate != null &&
+                !candidate.failed &&
+                player.admitsMusicStandby(entry) &&
+                candidate.matches(entry)
             ? _standbys.remove(id)
             : null);
     if (selection != null) {

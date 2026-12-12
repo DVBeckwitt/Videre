@@ -37,6 +37,7 @@ import 'package:clipious/player/models/playback_session.dart'
     show normalizedQueueTitle;
 import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
+import 'package:clipious/player/views/components/playback_instance_control.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
@@ -970,7 +971,9 @@ class _MusicActionGroup extends StatelessWidget {
           if (entry is PopupMenuDivider) {
             flushCells();
             rows.add(const _MusicActionDivider());
-          } else if (paired && entry is PopupMenuItem<Object>) {
+          } else if (paired &&
+              entry is PopupMenuItem<Object> &&
+              entry.value != _PlayingSongAction.switchInstance) {
             cells
                 .add(SizedBox(width: cellWidth, child: _musicActionRow(entry)));
           } else {
@@ -1073,6 +1076,9 @@ PopupMenuEntry<T> _musicActionRow<T>(PopupMenuEntry<T> entry) {
   );
 }
 
+typedef MusicPlaylistInstanceSelection = Future<void> Function(Video verified,
+    Server choice, int expectedGeneration, bool Function() isCurrent);
+
 class MusicLibraryActions extends StatefulWidget {
   final List<Video> videos;
   final bool compact;
@@ -1082,6 +1088,8 @@ class MusicLibraryActions extends StatefulWidget {
   final ButtonStyle? iconStyle;
   final bool inPlayer;
   final Future<void> Function()? onPlay;
+  final MusicPlaylistInstanceSelection? onPlayOnInstance;
+  final bool Function()? isCurrent;
   final PlaylistReference? recommendationSource;
   final List<DownloadedVideo>? downloads;
   final MusicSongRecommendation? recommendation;
@@ -1097,6 +1105,8 @@ class MusicLibraryActions extends StatefulWidget {
       this.iconStyle,
       this.inPlayer = false,
       this.onPlay,
+      this.onPlayOnInstance,
+      this.isCurrent,
       this.recommendationSource,
       this.downloads,
       this.recommendation,
@@ -1108,6 +1118,7 @@ class MusicLibraryActions extends StatefulWidget {
         context,
         videos.single,
         onPlay: onPlay,
+        onPlayOnInstance: onPlayOnInstance,
         localPlaylistId: localPlaylistId,
         playlistVisibility: playlistVisibility,
         replacementPlaylist: replacementPlaylist,
@@ -1116,7 +1127,8 @@ class MusicLibraryActions extends StatefulWidget {
         downloads: downloads,
         onSelectSong: onSelectSong,
         recommendation: recommendation,
-        isCurrent: isCurrent,
+        isCurrent: () =>
+            isCurrent?.call() != false && this.isCurrent?.call() != false,
       );
 
   static MusicLibraryEntry? _song(List<Video> videos) => videos.length == 1 &&
@@ -1266,9 +1278,10 @@ class MusicLibraryActions extends StatefulWidget {
     });
   }
 
-  static ({String label, Future<void> Function() run})? _songInstanceAction(
+  static PlaybackInstanceMenuAction? _songInstanceAction(
       BuildContext context, Video song, PlaylistReference? playlist,
-      {required bool Function() isCurrent}) {
+      {required bool Function() isCurrent,
+      MusicPlaylistInstanceSelection? onPlayOnInstance}) {
     final player = context.read<PlayerCubit?>();
     if (player == null) return null;
     final locals = AppLocalizations.of(context)!;
@@ -1280,22 +1293,45 @@ class MusicLibraryActions extends StatefulWidget {
         player.state.currentlyPlaying?.videoId == song.videoId &&
         player.playlistReference == playlist;
     if (isActive()) {
-      final run = activePlaybackInstanceAction(context, player,
-          isCurrent: () => isCurrent() && isActive());
-      return run == null
-          ? null
-          : (label: locals.switchPlaybackInstance, run: run);
+      if (player.canChangePlaybackInstance) {
+        return activePlaybackInstanceMenuAction(context, player,
+            isCurrent: () => isCurrent() && isActive());
+      }
+      if (onPlayOnInstance == null) return null;
     }
-    final run = playbackInstanceAction(context, song,
-        audio: true,
-        isCurrent: isCurrent,
-        onSelect: isTv
-            ? (choice) => MusicScreen.playSongOnTvInstance(
-                context, song, choice,
-                isCurrent: isCurrent)
-            : null);
-    return run == null ? null : (label: locals.playOnAnotherInstance, run: run);
+    final run = onPlayOnInstance != null
+        ? playlistPlaybackInstanceAction(context, song,
+            isCurrent: isCurrent, onSelect: onPlayOnInstance)
+        : playbackInstanceAction(context, song,
+            audio: true,
+            isCurrent: isCurrent,
+            onSelect: isTv
+                ? (choice) => MusicScreen.playSongOnTvInstance(
+                    context, song, choice,
+                    isCurrent: isCurrent)
+                : null);
+    return run == null
+        ? null
+        : (
+            label: locals.playOnAnotherInstance,
+            detail: onPlayOnInstance == null
+                ? null
+                : playlistPlaybackInstanceDetail(locals, song),
+            run: run,
+          );
   }
+
+  static Widget _instanceActionLabel(
+          BuildContext context, PlaybackInstanceMenuAction action) =>
+      Column(
+        mainAxisSize: MainAxisSize.min,
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          Text(action.label),
+          if (action.detail case final detail?)
+            Text(detail, style: Theme.of(context).textTheme.bodySmall),
+        ],
+      );
 
   static List<PopupMenuEntry<_LibraryAction>> _items(
       BuildContext context, List<Video> videos, String? playlistId,
@@ -1303,7 +1339,7 @@ class MusicLibraryActions extends StatefulWidget {
       List<DownloadedVideo>? downloads,
       bool canReplacePlaylistEntry = false,
       bool nowPlaying = false,
-      String? playbackInstanceLabel,
+      PlaybackInstanceMenuAction? playbackInstanceAction,
       bool canHideInPlaylist = false,
       bool canSelectSong = false,
       bool showDownload = true}) {
@@ -1333,11 +1369,11 @@ class MusicLibraryActions extends StatefulWidget {
               key: const ValueKey('music-song-play'),
               value: _LibraryAction.play,
               child: first(Text(locals.musicPlay))),
-        if (playbackInstanceLabel != null)
+        if (playbackInstanceAction != null)
           PopupMenuItem(
               key: const ValueKey('music-song-playback-instance'),
               value: _LibraryAction.playbackInstance,
-              child: Text(playbackInstanceLabel)),
+              child: _instanceActionLabel(context, playbackInstanceAction)),
         if (canSelectSong)
           PopupMenuItem(
               value: _LibraryAction.selectSong,
@@ -1856,9 +1892,8 @@ class MusicLibraryActions extends StatefulWidget {
     if (!current()) return;
     final locals = AppLocalizations.of(context)!;
     final video = entry is Video ? entry : null;
-    final instanceAction = video == null
-        ? null
-        : activePlaybackInstanceAction(context, player, isCurrent: current);
+    final instanceAction =
+        activePlaybackInstanceMenuAction(context, player, isCurrent: current);
     final file = entry is DownloadedVideo ? entry : null;
     final music = video?.musicMetadata ?? file?.musicMetadata;
     if (music == null) return;
@@ -1901,11 +1936,11 @@ class MusicLibraryActions extends StatefulWidget {
                     localLibrary.acceptsSessionSelection(localSelection))
             : _ringtoneForSong(song, downloads, isCurrent: current);
     final entries = <PopupMenuEntry<Object>>[
-      if (instanceAction != null)
-        PopupMenuItem(
-            key: const ValueKey('music-player-switch-instance'),
-            value: _PlayingSongAction.switchInstance,
-            child: Text(locals.switchPlaybackInstance)),
+      PopupMenuItem(
+        key: const ValueKey('music-player-switch-instance'),
+        value: _PlayingSongAction.switchInstance,
+        child: _instanceActionLabel(context, instanceAction),
+      ),
       if (song != null)
         ..._items(context, [song], null,
             first: (child) => child,
@@ -2001,7 +2036,7 @@ class MusicLibraryActions extends StatefulWidget {
       );
       if (!context.mounted || !current() || action == null) return;
       if (action == _PlayingSongAction.switchInstance) {
-        await instanceAction?.call();
+        await instanceAction.run();
       } else if (action is _OpenPlayingArtist) {
         if (action.id case final id?) {
           MusicScreen.openPlayingArtist(context, id,
@@ -2265,6 +2300,8 @@ class MusicLibraryActions extends StatefulWidget {
 
   static Future<void> showSongMenu(BuildContext context, Video video,
       {Future<void> Function()? onPlay,
+      MusicPlaylistInstanceSelection? onPlayOnInstance,
+      PlaybackInstanceMenuAction? instanceAction,
       String? localPlaylistId,
       PlaylistReference? playlistVisibility,
       PlaylistReference? replacementPlaylist,
@@ -2293,10 +2330,11 @@ class MusicLibraryActions extends StatefulWidget {
         session.isCurrent &&
         isCurrent?.call() != false &&
         recommendation?.isCurrent() != false;
-    final playbackAction = saved == null && resolveDownload == null
-        ? _songInstanceAction(context, video, playlistVisibility,
-            isCurrent: current)
-        : null;
+    final playbackAction = instanceAction ??
+        (saved == null && resolveDownload == null
+            ? _songInstanceAction(context, video, playlistVisibility,
+                isCurrent: current, onPlayOnInstance: onPlayOnInstance)
+            : null);
     final ringtone = _ringtoneForSong(video, saved,
         isCurrent: current, resolveDownload: resolveDownload);
     ModalRoute<dynamic>? route;
@@ -2309,7 +2347,7 @@ class MusicLibraryActions extends StatefulWidget {
       final items = [
         ..._items(context, videos, localPlaylistId,
             downloads: saved,
-            playbackInstanceLabel: playbackAction?.label,
+            playbackInstanceAction: playbackAction,
             canHideInPlaylist: playlistVisibility != null,
             canReplacePlaylistEntry: replacementPlaylist != null,
             canSelectSong: onSelectSong != null,
@@ -2806,6 +2844,7 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
         onCanceled: _clearMenu,
         onSelected: _act,
         itemBuilder: (_) {
+          final source = widget;
           final player = context.read<PlayerCubit?>();
           final session = MusicLibrarySession(context.read<AppCubit>());
           final videos = List<Video>.unmodifiable(widget.videos);
@@ -2820,6 +2859,7 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
             final latest = widget.videos.singleOrNull;
             return mounted &&
                 session.isCurrent &&
+                source.isCurrent?.call() != false &&
                 latest != null &&
                 song != null &&
                 widget.downloads == null &&
@@ -2830,13 +2870,20 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
                 latest.index == song.index &&
                 latest.indexId == song.indexId &&
                 latest.watchSource == song.watchSource &&
-                player?.canPlayVideoOnInstance(latest) == true;
+                latest.isListed == song.isListed &&
+                latest.hasRestrictedDownloadVisibility ==
+                    song.hasRestrictedDownloadVisibility &&
+                (source.onPlayOnInstance == null ||
+                    widget.onPlayOnInstance != null) &&
+                (source.onPlayOnInstance != null ||
+                    player?.canPlayVideoOnInstance(latest) == true);
           }
 
           final playbackAction = song == null || downloads != null
               ? null
               : MusicLibraryActions._songInstanceAction(context, song, playlist,
-                  isCurrent: isCurrentSong);
+                  isCurrent: isCurrentSong,
+                  onPlayOnInstance: source.onPlayOnInstance);
           final ringtone = MusicLibraryActions._ringtoneForSong(
               videos.singleOrNull, downloads,
               isCurrent: () => mounted && session.isCurrent);
@@ -2854,7 +2901,7 @@ class _MusicLibraryActionsState extends State<MusicLibraryActions> {
             ...MusicLibraryActions._items(
                 context, videos, widget.localPlaylistId,
                 downloads: downloads,
-                playbackInstanceLabel: playbackAction?.label,
+                playbackInstanceAction: playbackAction,
                 canHideInPlaylist: widget.playlistVisibility != null,
                 canReplacePlaylistEntry: widget.replacementPlaylist != null,
                 canSelectSong: widget.onSelectSong != null,

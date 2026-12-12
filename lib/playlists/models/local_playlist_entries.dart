@@ -30,7 +30,7 @@ Map<String, Object?> encodeStoredLocalPlaylist(Playlist playlist) => {
         for (final video in playlist.videos)
           {
             ...video.toJson(),
-            if (video.watchSource case final source?)
+            if (video.watchSourceForStorage case final source?)
               'watchSource': source.toJson(),
           },
       ],

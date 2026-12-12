@@ -1,5 +1,6 @@
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/components/playback_instance_control.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/views/components/text_linkified.dart';
@@ -20,6 +21,7 @@ class VideoInfo extends StatelessWidget {
   final int? dislikes;
   final int? estimatedLikes;
   final bool loadDislikes;
+  final bool activePlayback;
   final bool titleAndChannelInfo, descriptionAndTags;
 
   const VideoInfo(
@@ -28,6 +30,7 @@ class VideoInfo extends StatelessWidget {
       this.dislikes,
       this.estimatedLikes,
       this.loadDislikes = false,
+      this.activePlayback = false,
       this.titleAndChannelInfo = true,
       this.descriptionAndTags = true});
 
@@ -133,6 +136,13 @@ class VideoInfo extends StatelessWidget {
                     ],
                   ]),
             ),
+          if (titleAndChannelInfo)
+            if (activePlayback)
+              const PlaybackInstanceButton(
+                key: ValueKey('watch-instance-quick'),
+              )
+            else
+              WatchDetailsInstanceButton(video: video),
           if (descriptionAndTags)
             TextLinkified(
               text: video.displayDescription,

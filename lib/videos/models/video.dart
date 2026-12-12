@@ -168,12 +168,17 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   bool get hasRestrictedDownloadVisibility =>
       isListed == false || paid == true || premium == true;
 
+  bool get hasRestrictedWatchVisibility =>
+      hasRestrictedDownloadVisibility || title == privatePlaceholderTitle;
+
+  WatchVideoAccount? get watchSourceForStorage =>
+      hasRestrictedWatchVisibility ? watchSource?.asBound() : watchSource;
+
   bool get canRoutePublicly => hasPublicWatchOrigin();
 
   bool hasPublicWatchOrigin({bool fromPublicListing = false}) =>
       watchSource == null &&
-      !hasRestrictedDownloadVisibility &&
-      title != privatePlaceholderTitle &&
+      !hasRestrictedWatchVisibility &&
       (isListed == true || fromPublicListing);
 
   factory Video.fromJson(Map<String, Object?> json) =>
@@ -400,6 +405,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   /// Install the fresh source while retaining its loaded presentation.
   Video withPlaybackSourceFrom(Video source) {
     if (source.videoId != videoId) return source;
+    final origin = watchSource ?? source.watchSource;
     return copyWith(
       title: title?.isNotEmpty == true ? title : source.title ?? title,
       formatStreams: source.formatStreams,
@@ -419,7 +425,10 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       playbackConnection: source.playbackConnection,
       playbackSourceId: source.playbackSourceId,
       downloadPlaybackOnly: source.downloadPlaybackOnly,
-      watchSource: watchSource ?? source.watchSource,
+      watchSource:
+          hasRestrictedWatchVisibility || source.hasRestrictedWatchVisibility
+              ? origin?.asBound()
+              : origin,
     );
   }
 
@@ -439,7 +448,11 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   Video preservingMusicMetadataFrom(Video source) {
     final music = source.musicMetadata;
     if (source.videoId != videoId) return this;
-    final account = source.watchSource ?? watchSource;
+    final origin = source.watchSource ?? watchSource;
+    final account =
+        hasRestrictedWatchVisibility || source.hasRestrictedWatchVisibility
+            ? origin?.asBound()
+            : origin;
     final listed = source.isListed == false ||
             source.title == privatePlaceholderTitle ||
             title == privatePlaceholderTitle

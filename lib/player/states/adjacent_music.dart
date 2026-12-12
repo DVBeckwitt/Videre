@@ -106,12 +106,13 @@ class _AdjacentMusicPreparation {
       MusicUnavailableSongAction.findAnotherVersion;
 
   bool _admitsPreparedSource(IdedVideo entry, IdedVideo? source) =>
-      source is! Video ||
-      source.playbackSourceId is! MusicAlternateUpload ||
-      _findAlternates ||
-      // An explicitly selected replacement belongs to the entry itself.
-      entry is Video &&
-          identical(entry.playbackSourceId, source.playbackSourceId);
+      player.admitsMusicStandby(entry) &&
+      (source is! Video ||
+          source.playbackSourceId is! MusicAlternateUpload ||
+          _findAlternates ||
+          // An explicitly selected replacement belongs to the entry itself.
+          entry is Video &&
+              identical(entry.playbackSourceId, source.playbackSourceId));
 
   void schedule() {
     if (_listeners.isEmpty || _scheduled) return;
@@ -183,6 +184,7 @@ class _AdjacentMusicPreparation {
           !fresh.requiresScopedPlayback);
 
   Future<ActivityInstanceRoute?> _activityFor(Video entry, IDbClient database) {
+    if (!player.admitsMusicStandby(entry)) return Future.value(null);
     final source = CachedMusicPlayback.of(entry)?.account ?? entry.watchSource;
     final origin = source?.resolve(database);
     if (source != null && origin == null) return Future.value(null);
@@ -224,6 +226,7 @@ class _AdjacentMusicPreparation {
     final proxy = NetworkProxy.instance.config;
     bool current() =>
         _active &&
+        player.admitsMusicStandby(entry) &&
         (token == null || _mayWarm(token)) &&
         identical(_songs[id], song) &&
         identical(database, db) &&
@@ -254,6 +257,7 @@ class _AdjacentMusicPreparation {
         resolved = await player._resolvePlaybackVideo(entry,
             audio: true, active: current);
       } else if (entry is Video && !isLocalMusicPlaybackId(entry.videoId)) {
+        if (entry.watchSource?.isProvisionalPlaylistOrigin == true) return null;
         final activity = await _activityFor(entry, database);
         if (!current() || activity == null || !activity.isCurrentPrimary()) {
           return null;

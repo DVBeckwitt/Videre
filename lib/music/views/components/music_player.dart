@@ -36,6 +36,7 @@ import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/minimize_on_swipe_down.dart';
+import 'package:clipious/player/views/components/playback_instance_control.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
 import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
@@ -748,9 +749,17 @@ class _MusicPlayerState extends State<MusicPlayer>
                                           deviceCredit.name),
                                   onDevice: isLocalMusicPlaybackId(mountedEntry?.videoId))
                               : 0.0;
+                          // The added instance action may wrap in a split pane
+                          // or alongside source details. Keep that space above
+                          // transport available by sizing the cover to fit.
+                          final metadataActionReserve =
+                              sideQueue || hasSourceAction
+                                  ? kMinInteractiveDimension + 16
+                                  : 0;
                           final controlBudget = 318 +
                               metadataHeight * 2 +
                               metadataReserve +
+                              metadataActionReserve +
                               noticeBudget +
                               sourceBudget;
                           // The portrait viewport excludes the queue's persistent footer.
@@ -856,6 +865,14 @@ class _MusicPlayerState extends State<MusicPlayer>
                                                   WrapCrossAlignment.center,
                                               spacing: 4,
                                               children: [
+                                                PlaybackInstanceButton(
+                                                  key: const ValueKey(
+                                                      'music-instance-quick'),
+                                                  compact: (shortLandscape &&
+                                                          !widget.television) ||
+                                                      panel.maxWidth < 350 ||
+                                                      textScale > 24,
+                                                ),
                                                 if (!shortLandscape)
                                                   ...songShortcuts,
                                                 if (!portraitPhone &&
@@ -2028,14 +2045,6 @@ class _MusicPlayerState extends State<MusicPlayer>
               onPressed: player.reloadCurrentVideo,
               icon: const Icon(Icons.refresh),
             ),
-          if (canUseRecoveryActions && player.canChangePlaybackInstance)
-            IconButton(
-              key: const ValueKey('player-instance-open'),
-              tooltip: locals.switchPlaybackInstance,
-              onPressed: () =>
-                  showPlayerInstancePicker(context, player: player),
-              icon: const Icon(Icons.language),
-            ),
           IconButton(
               tooltip: locals.musicRewind,
               onPressed: opening ? null : player.rewind,
@@ -2815,16 +2824,35 @@ class _MusicQueueState extends State<MusicQueue> {
   }
 
   List<PopupMenuEntry<_QueueMenuCommand>> _menuItems<T extends Enum>(
-          Map<T, String> labels, Future<void> Function(T) invoke) =>
-      [
-        for (final (index, entry) in labels.entries.indexed)
-          PopupMenuItem<_QueueMenuCommand>(
-            value: () => invoke(entry.key),
-            child: index == 0
-                ? PlayerModalBackHandler(priority: 5, child: Text(entry.value))
-                : Text(entry.value),
-          ),
-      ];
+      Map<T, String> labels, Future<void> Function(T) invoke,
+      {Map<T, String?> details = const {}}) {
+    return [
+      for (final (index, entry) in labels.entries.indexed)
+        PopupMenuItem<_QueueMenuCommand>(
+          value: () => invoke(entry.key),
+          child: Builder(builder: (context) {
+            final detail = details[entry.key];
+            final label = detail == null
+                ? Text(entry.value)
+                : Padding(
+                    padding: const EdgeInsets.symmetric(vertical: 8),
+                    child: Column(
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(entry.value),
+                        Text(detail,
+                            style: Theme.of(context).textTheme.bodySmall),
+                      ],
+                    ),
+                  );
+            return index == 0
+                ? PlayerModalBackHandler(priority: 5, child: label)
+                : label;
+          }),
+        ),
+    ];
+  }
 
   void _followActiveRow(
       _QueueOwner owner, String? id, double top, double extent) {
@@ -3433,12 +3461,20 @@ class _MusicQueueState extends State<MusicQueue> {
             final failed =
                 !missing && player.isMusicQueueOccurrenceUnavailable(id);
             final canRetry = failed && selection == null;
+            bool rowCurrent() =>
+                rowContext.mounted &&
+                current() &&
+                _selection == null &&
+                _sources(player.state).any((entry) => identical(entry, item));
+
+            PlaybackInstanceMenuAction instanceAction() =>
+                player.state.currentQueueId == id
+                    ? activePlaybackInstanceMenuAction(rowContext, player,
+                        isCurrent: rowCurrent)
+                    : queuedPlaybackInstanceMenuAction(rowContext, player, item,
+                        isCurrent: rowCurrent);
+
             Future<void> openMenu() async {
-              bool rowCurrent() =>
-                  rowContext.mounted &&
-                  current() &&
-                  _selection == null &&
-                  _sources(player.state).any((entry) => identical(entry, item));
               if (!rowCurrent()) return;
               final playing = player.state.currentlyPlaying ??
                   player.state.offlineCurrentlyPlaying;
@@ -3480,6 +3516,7 @@ class _MusicQueueState extends State<MusicQueue> {
                     await MusicLibraryActions.showSongMenu(rowContext, song,
                         inPlayer: true,
                         onPlay: play,
+                        instanceAction: instanceAction(),
                         isCurrent: rowCurrent,
                         downloads: file == null ? null : [file],
                         resolveDownload: file == null
@@ -3651,13 +3688,7 @@ class _MusicQueueState extends State<MusicQueue> {
                               final pause = isActive &&
                                   player.openingMusicEntry == null &&
                                   state.isPlaying;
-                              final instance = player.state.currentQueueId == id
-                                  ? activePlaybackInstanceAction(
-                                      context, player,
-                                      isCurrent: () =>
-                                          current() &&
-                                          player.state.currentQueueId == id)
-                                  : null;
+                              final instance = instanceAction();
                               return _menuItems(
                                   {
                                     if (upcoming.contains(id) &&
@@ -3676,9 +3707,8 @@ class _MusicQueueState extends State<MusicQueue> {
                                       _QueueRowAction.pause: locals.musicPause
                                     else if (!missing)
                                       _QueueRowAction.play: locals.musicPlay,
-                                    if (instance != null)
-                                      _QueueRowAction.switchInstance:
-                                          locals.switchPlaybackInstance,
+                                    _QueueRowAction.switchInstance:
+                                        instance.label,
                                     if (canEnqueue) ...{
                                       _QueueRowAction.next: locals.playNext,
                                       _QueueRowAction.append:
@@ -3719,7 +3749,11 @@ class _MusicQueueState extends State<MusicQueue> {
                                   },
                                   (action) => perform(() => rowAction(
                                       action, id, library,
-                                      switchInstance: instance)));
+                                      switchInstance: instance.run)),
+                                  details: {
+                                    _QueueRowAction.switchInstance:
+                                        instance.detail,
+                                  });
                             },
                           )),
                     ]),

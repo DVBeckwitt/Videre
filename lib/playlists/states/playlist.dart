@@ -248,6 +248,31 @@ class PlaylistCubit extends Cubit<PlaylistState> {
         audio: audio ?? (resume ? checkpoint?.audio : null));
   }
 
+  Future<PlaylistPlaybackRequest?> playbackInstanceRequest(
+    Video video,
+    Video verified, {
+    required bool Function() isCurrent,
+  }) async {
+    if (!verified.canRoutePublicly || !isCurrent()) return null;
+    final request = await playbackRequest(video: video);
+    if (request == null || loader.isSourceRestricted || !isCurrent()) {
+      return null;
+    }
+    final selected = request.videos[request.startIndex];
+    if (selected.videoId != verified.videoId ||
+        selected.queueEntryId != verified.queueEntryId ||
+        selected.indexId != verified.indexId) {
+      return null;
+    }
+    final videos = [...request.videos];
+    videos[request.startIndex] = selected.copyWith(
+        isListed: verified.isListed, watchSource: verified.watchSource);
+    return PlaylistPlaybackRequest(videos, request.reference, request.loader,
+        startIndex: request.startIndex,
+        startAt: request.startAt,
+        audio: request.audio);
+  }
+
   Future<void> _play(PlaylistPlaybackRequest? request,
       {bool skipUnavailableOnStart = true}) async {
     if (request == null) return;

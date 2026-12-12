@@ -71,9 +71,10 @@ class _SelectableVideoInfo extends VideoInfo {
   const _SelectableVideoInfo(this.onChannelOpen)
       : super(
             video: const Video(
-                videoId: 'first',
+                videoId: 'selectable',
                 title: 'Selectable title',
-                author: 'Selectable channel'),
+                author: 'Selectable channel',
+                isListed: false),
             descriptionAndTags: false);
 
   final VoidCallback onChannelOpen;
@@ -213,6 +214,25 @@ void main() {
     expect(Focus.maybeOf(tester.element(channel))?.hasPrimaryFocus, isTrue);
     await tester.sendKeyEvent(LogicalKeyboardKey.enter);
     await tester.pump();
+    expect(channelOpens, 1);
+
+    await tester.sendKeyEvent(LogicalKeyboardKey.tab);
+    await tester.pump();
+    final instanceLabel = find.descendant(
+        of: find.byKey(const ValueKey('watch-details-instance-quick')),
+        matching: find.text('Play on another instance…'));
+    expect(
+        Focus.maybeOf(tester.element(instanceLabel))?.hasPrimaryFocus, isTrue);
+    await tester.sendKeyEvent(LogicalKeyboardKey.enter);
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(AlertDialog),
+        matching: find
+            .text('This item is limited to its original instance or account.'),
+      ),
+      findsOneWidget,
+    );
     expect(channelOpens, 1);
   });
 

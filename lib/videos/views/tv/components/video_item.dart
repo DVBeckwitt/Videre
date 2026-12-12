@@ -14,6 +14,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/video_in_list.dart';
 import 'package:duration/duration.dart';
+import 'package:flutter/gestures.dart' show kLongPressTimeout;
 import 'package:flutter/material.dart';
 import 'package:flutter/rendering.dart';
 import 'package:flutter/services.dart';
@@ -74,6 +75,8 @@ class TvVideoItem extends StatefulWidget {
   final Function(BuildContext context, Video video)? onSelect;
   final Video? Function(BuildContext context, Video video)?
       playbackInstanceVideo;
+  final Future<void> Function(BuildContext context, Video video)?
+      onChoosePlaybackInstance;
 
   const TvVideoItem(
       {super.key,
@@ -84,6 +87,7 @@ class TvVideoItem extends StatefulWidget {
       this.musicArtwork = false,
       this.onSelect,
       this.playbackInstanceVideo,
+      this.onChoosePlaybackInstance,
       this.onFocusChange});
 
   @override
@@ -91,8 +95,21 @@ class TvVideoItem extends StatefulWidget {
 }
 
 class _TvVideoItemState extends State<TvVideoItem> {
-  ({PhysicalKeyboardKey key, bool held})? _selectPress;
+  ({PhysicalKeyboardKey key, Duration started, bool held})? _selectPress;
+  Timer? _selectHoldTimer;
   bool _choosingInstance = false;
+
+  void _clearSelectPress() {
+    _selectHoldTimer?.cancel();
+    _selectHoldTimer = null;
+    _selectPress = null;
+  }
+
+  @override
+  void dispose() {
+    _clearSelectPress();
+    super.dispose();
+  }
 
   Video _watchRecording(Video video) => widget.publicRecordingSource
       ? WatchVideoSelection.fromPublicListing(video)
@@ -112,6 +129,9 @@ class _TvVideoItemState extends State<TvVideoItem> {
   }
 
   bool _canChooseInstance(BuildContext context, Video video) {
+    if (widget.onChoosePlaybackInstance != null) {
+      return !video.filtered && !video.filterHide && video.isUpcoming != true;
+    }
     final entry = _instanceVideo(context, video);
     return entry != null &&
         context.read<PlayerCubit?>()?.canPlayVideoOnInstance(entry) == true;
@@ -126,8 +146,23 @@ class _TvVideoItemState extends State<TvVideoItem> {
 
   Future<void> _chooseInstance(BuildContext context, Video row) async {
     if (_choosingInstance) return;
+    final choose = widget.onChoosePlaybackInstance;
+    final action = choose == null
+        ? _defaultInstanceAction(context, row)
+        : () => choose(context, row);
+    if (action == null) return;
+    _choosingInstance = true;
+    try {
+      await action();
+    } finally {
+      _choosingInstance = false;
+    }
+  }
+
+  Future<void> Function()? _defaultInstanceAction(
+      BuildContext context, Video row) {
     final entry = _instanceVideo(context, row);
-    if (entry == null) return;
+    if (entry == null) return null;
     final openedVideo = widget.video;
     final playbackAccount = _playbackAccount(entry);
 
@@ -149,7 +184,7 @@ class _TvVideoItemState extends State<TvVideoItem> {
       return live;
     }
 
-    final action = playbackInstanceAction(context, entry,
+    return playbackInstanceAction(context, entry,
         isCurrent: () => liveEntry() != null,
         onSelect: (choice) async {
           final live = liveEntry();
@@ -161,13 +196,6 @@ class _TvVideoItemState extends State<TvVideoItem> {
                 isCurrent: () => liveEntry() != null);
           }
         });
-    if (action == null) return;
-    _choosingInstance = true;
-    try {
-      await action();
-    } finally {
-      _choosingInstance = false;
-    }
   }
 
   KeyEventResult _handleKey(BuildContext context, Video video, KeyEvent event) {
@@ -175,14 +203,21 @@ class _TvVideoItemState extends State<TvVideoItem> {
     final select =
         isOk(event.logicalKey, physicalKeyboardKey: event.physicalKey);
     if (event is KeyDownEvent && select && !event.synthesized) {
-      _selectPress = (key: event.physicalKey, held: false);
+      _clearSelectPress();
+      final key = event.physicalKey;
+      final started = event.timeStamp;
+      _selectPress = (key: key, started: started, held: false);
+      _selectHoldTimer = Timer(kLongPressTimeout, () {
+        _selectPress = (key: key, started: started, held: true);
+      });
       return KeyEventResult.handled;
     }
     final press = _selectPress;
     final matchingPress = select && press?.key == event.physicalKey;
     if (event is KeyRepeatEvent && matchingPress && !event.synthesized) {
       if (_canChooseInstance(context, video)) {
-        _selectPress = (key: event.physicalKey, held: true);
+        _selectPress =
+            (key: event.physicalKey, started: press!.started, held: true);
       }
       return KeyEventResult.handled;
     }
@@ -192,9 +227,11 @@ class _TvVideoItemState extends State<TvVideoItem> {
       return KeyEventResult.handled;
     }
     if (!matchingPress) return KeyEventResult.ignored;
-    _selectPress = null;
+    _clearSelectPress();
     if (event.synthesized) return KeyEventResult.handled;
-    if (press!.held) {
+    final held =
+        press!.held || event.timeStamp - press.started >= kLongPressTimeout;
+    if (held && _canChooseInstance(context, video)) {
       unawaited(_chooseInstance(context, video));
     } else if (video.filtered) {
       context.read<VideoInListCubit>().showVideoDetails();
@@ -281,7 +318,7 @@ class _TvVideoItemState extends State<TvVideoItem> {
             padding: const EdgeInsets.only(right: TvVideoItem._endPadding),
             child: Focus(
                 onFocusChange: (focused) {
-                  if (!focused) _selectPress = null;
+                  if (!focused) _clearSelectPress();
                   widget.onFocusChange?.call(focused);
                 },
                 onKeyEvent: (_, event) =>

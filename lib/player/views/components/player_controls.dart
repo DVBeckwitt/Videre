@@ -12,6 +12,7 @@ import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
+import 'package:clipious/player/views/components/playback_instance_control.dart';
 import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/player/views/components/backend_request_indicator.dart';
@@ -242,18 +243,13 @@ class _PlayerControlsState extends State<PlayerControls> {
                     if (current()) player.reloadCurrentVideo();
                   },
                 ),
-              if (player.canChangePlaybackInstance)
-                ListTile(
-                  key: const ValueKey('player-instance-open'),
-                  leading: const Icon(Icons.language),
-                  title: Text(locals.switchPlaybackInstance),
-                  onTap: () {
-                    Navigator.of(ctx).pop();
-                    if (current()) {
-                      showPlayerInstancePicker(context, player: player);
-                    }
-                  },
-                ),
+              PlaybackInstanceMenuTile(
+                key: const ValueKey('player-instance-open'),
+                pickerContext: context,
+                player: player,
+                closeMenu: true,
+                isCurrent: current,
+              ),
               if (pc is VideoPlayerCubit)
                 ListTile(
                   key: const ValueKey('player-video-display-open'),

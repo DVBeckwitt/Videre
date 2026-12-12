@@ -51,6 +51,7 @@ class _SongTransitionPlayback {
 
   bool _canContinueOverlap(_StandbyAudio slot) =>
       _overlapSpanMs != null &&
+      owner.player.admitsMusicStandby(slot.entry) &&
       owner._wantsToPlay &&
       owner.player.shouldStartPlayback &&
       slot.decoder.playing &&
@@ -452,7 +453,9 @@ class _SongTransitionPlayback {
       return;
     }
     final slot = owner._standbys[successorId];
-    if (slot == null || slot.failed) {
+    if (slot == null ||
+        slot.failed ||
+        !owner.player.admitsMusicStandby(target)) {
       suspend();
       return;
     }
@@ -628,6 +631,7 @@ class _SongTransitionPlayback {
           outgoing.processingState == ProcessingState.ready &&
           successor != null &&
           playbackQueueId(entry) == playbackQueueId(successor) &&
+          owner.player.admitsMusicStandby(successor) &&
           owner.player.musicTransitionModeTo(successor) ==
               SongTransitionMode.crossfade;
     }

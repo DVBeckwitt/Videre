@@ -551,6 +551,60 @@ class MusicScreen extends StatefulWidget {
     }
   }
 
+  static Future<void> playPlaylistEntryOnInstance(
+      BuildContext context, List<Video> videos, Video verified, Server choice,
+      {required PlaylistReference reference,
+      required int startIndex,
+      required int expectedGeneration,
+      required bool Function() isCurrent}) async {
+    final source = ModalRoute.of(context);
+    final session = MusicLibrarySession(context.read<AppCubit>());
+    bool current() =>
+        context.mounted &&
+        source?.isActive != false &&
+        session.isCurrent &&
+        reference.matchesOwner(db) &&
+        isCurrent();
+    if (!current() || startIndex < 0 || startIndex >= videos.length) return;
+    final selected = videos[startIndex];
+    if (selected.videoId != verified.videoId) return;
+    final queue = [...videos];
+    queue[startIndex] = verified.copyWith(
+        queueEntryId: selected.queueEntryId,
+        index: selected.index,
+        indexId: selected.indexId);
+    if (isTv && source is! _PlayingMusicSourceRoute) {
+      await _openTvPlayer(
+          context,
+          _MusicTvPlayer(
+            videos: queue,
+            reference: reference,
+            startIndex: startIndex,
+            collectionDetail: true,
+            resultSong: true,
+            resultSongIsCurrent: current,
+            playbackInstance: choice,
+          ));
+      return;
+    }
+
+    final player = context.read<PlayerCubit>();
+    final occurrence = player.playbackOccurrenceRevision;
+    await player.playPlaylistOnInstance(queue, choice,
+        reference: reference,
+        startIndex: startIndex,
+        expectedGeneration: expectedGeneration,
+        audio: true,
+        isCurrent: current);
+    if (current() &&
+        source is _PlayingMusicSourceRoute &&
+        source.isCurrent &&
+        player.playbackOccurrenceRevision != occurrence &&
+        player.state.currentQueueId == playbackQueueId(queue[startIndex])) {
+      source.navigator!.pop();
+    }
+  }
+
   static Future<void> playLocalTracks(
       BuildContext context, List<LocalMusicTrack> tracks,
       {int startIndex = 0,
@@ -3171,12 +3225,15 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       String? section,
       PlaylistReference? reference,
       Future<void> Function({bool songTap})? onPlay,
+      MusicPlaylistInstanceSelection? onPlayOnInstance,
+      bool Function()? isPlaylistOccurrenceCurrent,
       String? queueTitle,
       List<CommunityMatch> matches = const [],
       bool collectionDetail = false,
+      Video? playlistEntry,
       Video? offlineSong}) {
     final track = queue[index];
-    final video = offlineSong ?? track.toVideo();
+    final video = offlineSong ?? playlistEntry ?? track.toVideo();
     final sourceIndex = track.playlistIndex;
     final displayPosition =
         (sourceIndex != null && sourceIndex >= 0 ? sourceIndex : index) + 1;
@@ -3224,6 +3281,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
     final actions = MusicLibraryActions(
       videos: [video],
+      onPlayOnInstance: onPlayOnInstance,
+      isCurrent: isPlaylistOccurrenceCurrent,
       onPlay: resultSong
           ? playRow
           : collectionDetail &&
@@ -4114,17 +4173,34 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           itemBuilder: (_, position) {
             if (position < header.length) return header[position];
             final index = matching[position - header.length];
+            final video = videos[index];
+            final queueIndex = onlineIndices.indexOf(index);
             return _song(collection.tracks, index, layout,
                 selectionId: videos[index].queueEntryId!,
                 reference: reference,
                 collectionDetail: true,
+                playlistEntry: video,
+                isPlaylistOccurrenceCurrent: () =>
+                    _active(generation, session) &&
+                    identical(_collection, collection) &&
+                    !_songSelection.active &&
+                    !visibility.isHiddenInPlaylist(reference, video.videoId),
+                onPlayOnInstance: offline.enabled
+                    ? null
+                    : (verified, choice, expectedGeneration, current) =>
+                        MusicScreen.playPlaylistEntryOnInstance(
+                            context, onlineQueue, verified, choice,
+                            reference: reference,
+                            startIndex: queueIndex,
+                            expectedGeneration: expectedGeneration,
+                            isCurrent: current),
                 offlineSong:
                     offline.enabled && entries != null ? entries[index] : null,
                 onPlay: ({bool songTap = false}) => offline.enabled
                     ? playOffline(visible.indexOf(index), songTap: songTap)
                     : _playVideos(onlineQueue,
                         reference: reference,
-                        startIndex: onlineIndices.indexOf(index),
+                        startIndex: queueIndex,
                         songTap: songTap,
                         collectionDetail: true));
           },
@@ -5376,10 +5452,21 @@ class _MusicTvPlayer extends StatelessWidget {
       if (playbackInstance case final choice?) {
         player.setEvent(const MediaEvent(state: MediaState.loading));
         try {
-          await player.playVideoOnInstance(videos.single, choice,
-              expectedGeneration: player.playbackInstanceChoiceGeneration,
-              audio: true,
-              isCurrent: resultSongIsCurrent);
+          final generation = player.playbackInstanceChoiceGeneration;
+          if (reference case final playlist?) {
+            await player.playPlaylistOnInstance(videos, choice,
+                reference: playlist,
+                startIndex: startIndex,
+                expectedGeneration: generation,
+                audio: true,
+                startAt: startAt,
+                isCurrent: resultSongIsCurrent);
+          } else {
+            await player.playVideoOnInstance(videos.single, choice,
+                expectedGeneration: generation,
+                audio: true,
+                isCurrent: resultSongIsCurrent);
+          }
         } catch (_) {
           // The route owns this attempt and keeps its retry on the chosen account.
         }

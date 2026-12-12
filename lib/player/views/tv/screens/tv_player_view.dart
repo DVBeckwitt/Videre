@@ -66,26 +66,50 @@ class TvPlayerScreen extends StatefulWidget {
         skipUnavailableOnStart = true,
         audio = null;
 
-  TvPlayerScreen._onInstance({required Video video, required Server choice})
-      : videos = [video],
-        _instance = choice,
+  const TvPlayerScreen._onInstance({
+    required this.videos,
+    required Server choice,
+    this.playlistReference,
+    this.playlistLoader,
+    this.startIndex = 0,
+    this.startAt,
+    this.audio = false,
+  })  : _instance = choice,
         _download = null,
         _fromMusic = false,
         resumeSession = false,
-        startAt = null,
         receiveRemote = false,
-        playlistReference = null,
-        playlistLoader = null,
-        startIndex = 0,
-        skipUnavailableOnStart = false,
-        audio = false;
+        skipUnavailableOnStart = false;
 
   static Future<void> playOnInstance(
           BuildContext context, Video video, Server choice) =>
       Navigator.of(context).push<void>(MaterialPageRoute(
         settings: const RouteSettings(name: TvPlayerRoute.name),
         builder: (_) =>
-            TvPlayerScreen._onInstance(video: video, choice: choice),
+            TvPlayerScreen._onInstance(videos: [video], choice: choice),
+      ));
+
+  static Future<void> playPlaylistOnInstance(
+    BuildContext context,
+    List<Video> videos,
+    Server choice, {
+    required PlaylistReference reference,
+    required PlaylistLoadSession loader,
+    required int startIndex,
+    Duration? startAt,
+    bool? audio,
+  }) =>
+      Navigator.of(context).push<void>(MaterialPageRoute(
+        settings: const RouteSettings(name: TvPlayerRoute.name),
+        builder: (_) => TvPlayerScreen._onInstance(
+          videos: videos,
+          choice: choice,
+          playlistReference: reference,
+          playlistLoader: loader,
+          startIndex: startIndex,
+          startAt: startAt,
+          audio: audio,
+        ),
       ));
 
   @override

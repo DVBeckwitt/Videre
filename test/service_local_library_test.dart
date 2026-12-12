@@ -10,6 +10,7 @@ import 'package:clipious/playlists/states/playlist.dart';
 import 'package:clipious/playlists/states/playlist_list.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -23,6 +24,7 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/states/add_to_playlist.dart';
 import 'package:clipious/videos/states/history.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -50,6 +52,186 @@ void main() {
     client.close();
     service = Service();
     await db.close();
+  });
+
+  const recordingId = 'abcdefgh123';
+  const originatingAccount = Server(
+      id: 'origin',
+      url: 'https://original.example',
+      customHeaders: {'X-Account': 'original'});
+
+  for (final (name, status, fields, listed) in [
+    ('listed', 200, {'isListed': true}, true),
+    ('unlisted', 200, {'isListed': false}, false),
+    ('paid', 200, {'isListed': true, 'paid': true}, false),
+    ('premium', 200, {'isListed': true, 'premium': true}, false),
+    (
+      'private',
+      200,
+      {'isListed': true, 'title': Video.privatePlaceholderTitle},
+      false
+    ),
+    ('different ID', 200, {'isListed': true, 'videoId': 'different01'}, false),
+    ('missing proof', 200, <String, Object?>{}, false),
+    ('not found', 404, {'error': 'Video unavailable'}, false),
+    ('redirect', 302, {'isListed': true}, false),
+  ]) {
+    test('playlist visibility stays on the original account ($name)', () async {
+      await db.upsertServer(originatingAccount);
+      const current = Server(id: 'current', url: 'https://current.example');
+      await db.upsertServer(current);
+      await db.useServer(current);
+      final saved = WatchVideoSelection.bindProvisionalPlaylistMember(
+          const Video(
+              videoId: recordingId,
+              title: 'Saved title',
+              indexId: 'second-copy',
+              queueEntryId: 'occurrence'),
+          originatingAccount);
+      final destinations = <Uri>[];
+      final transport = MockClient((request) async {
+        destinations.add(request.url);
+        expect(request.followRedirects, isFalse);
+        expect(request.headers['x-account'], 'original');
+        expect(request.headers['cache-control'], 'no-cache');
+        expect(request.url.path, '/api/v1/videos/$recordingId');
+        return http.Response(
+            jsonEncode({'videoId': recordingId, ...fields}), status,
+            request: request,
+            headers: {
+              'content-type': 'application/json',
+              if (status == 302) 'location': 'https://other.example/proof',
+            });
+      });
+      addTearDown(transport.close);
+      final verified = await Service(httpClient: transport)
+          .verifyPlaylistMemberVisibility(saved, isCurrent: () => true);
+      expect(destinations.map((url) => url.origin), [originatingAccount.url]);
+      if (listed) {
+        expect(verified, saved.copyWith(isListed: true, watchSource: null));
+      } else if (const {'unlisted', 'paid', 'premium', 'private'}
+          .contains(name)) {
+        expect(
+            verified,
+            saved.copyWith(
+                isListed: false, watchSource: saved.watchSource?.asBound()));
+      } else {
+        expect(verified, same(saved));
+      }
+    });
+  }
+
+  test('legacy and restricted playlist entries do not request visibility',
+      () async {
+    await db.upsertServer(originatingAccount);
+    final legacy = WatchVideoSelection.bind(
+        const Video(videoId: recordingId), originatingAccount);
+    final restricted = WatchVideoSelection.bindProvisionalPlaylistMember(
+        const Video(videoId: recordingId, isListed: false), originatingAccount);
+    final noOrigin = legacy.copyWith(watchSource: null);
+    for (final entry in [legacy, restricted, noOrigin]) {
+      expect(
+          await library.verifyPlaylistMemberVisibility(entry,
+              isCurrent: () => true),
+          same(entry));
+    }
+  });
+
+  test('a provisional row already reporting listed can retry verification',
+      () async {
+    await db.upsertServer(originatingAccount);
+    final entry = WatchVideoSelection.bindProvisionalPlaylistMember(
+            const Video(videoId: recordingId), originatingAccount)
+        .copyWith(isListed: true);
+    var count = 0;
+    final transport = MockClient((request) async {
+      count++;
+      return http.Response('{"videoId":"$recordingId","isListed":true}', 200,
+          headers: {'content-type': 'application/json'}, request: request);
+    });
+    addTearDown(transport.close);
+    final verified = await Service(httpClient: transport)
+        .verifyPlaylistMemberVisibility(entry, isCurrent: () => true);
+    expect(count, 1);
+    expect(verified.canRoutePublicly, isTrue);
+  });
+
+  test('restricted hydration stays bound through session and history saves',
+      () {
+    final pending = WatchVideoSelection.bindProvisionalPlaylistMember(
+        const Video(videoId: recordingId, queueEntryId: 'copy'),
+        originatingAccount);
+    const paid = Video(videoId: recordingId, isListed: true, paid: true);
+    final bound = pending.watchSource!.asBound();
+    final hydrated = paid.preservingMusicMetadataFrom(pending);
+    expect(hydrated.watchSource, bound);
+    expect(hydrated.queueEntryId, pending.queueEntryId);
+    expect(pending.withPlaybackSourceFrom(paid).watchSource, bound);
+    for (final entry in [hydrated, pending.copyWith(premium: true)]) {
+      final session =
+          PlaybackSession(videos: [entry], currentId: 'copy', seconds: 0);
+      final restored = PlaybackSession.decode(session.encode())!.videos.single;
+      expect(restored.watchSource, bound);
+      expect(restored.canRoutePublicly, isFalse);
+
+      final history = HistoryVideoCache(recordingId, 'Saved song', '', '')
+        ..rememberPlaybackSource(entry,
+            profileId: originatingAccount.profileId);
+      final recalled = HistoryVideoCache.fromJson(history.toJson()).toVideo();
+      expect(recalled.watchSource, bound);
+      expect(recalled.canRoutePublicly, isFalse);
+    }
+  });
+
+  for (final change in ['occurrence', 'account', 'session']) {
+    test('late playlist visibility cannot outlive its $change', () async {
+      await db.upsertServer(originatingAccount);
+      final entry = WatchVideoSelection.bindProvisionalPlaylistMember(
+          const Video(videoId: recordingId), originatingAccount);
+      final sent = Completer<void>();
+      final release = Completer<void>();
+      final transport = MockClient((request) async {
+        sent.complete();
+        await release.future;
+        return http.Response('{"videoId":"$recordingId","isListed":true}', 200,
+            headers: {'content-type': 'application/json'}, request: request);
+      });
+      addTearDown(transport.close);
+      final api = Service(httpClient: transport);
+      var current = true;
+      final verification =
+          api.verifyPlaylistMemberVisibility(entry, isCurrent: () => current);
+      await sent.future.timeout(const Duration(seconds: 2));
+      switch (change) {
+        case 'occurrence':
+          current = false;
+        case 'account':
+          await db.upsertServer(originatingAccount
+              .copyWith(customHeaders: {'X-Account': 'updated'}));
+        case 'session':
+          api.clearSessionCaches();
+      }
+      release.complete();
+      expect(await verification, same(entry));
+    });
+  }
+
+  test('local saves preserve verified origin eligibility only when supplied',
+      () async {
+    await db.upsertServer(originatingAccount);
+    final pending = WatchVideoSelection.bindProvisionalPlaylistMember(
+        const Video(videoId: recordingId), originatingAccount);
+    final explicit =
+        pending.copyWith(watchSource: pending.watchSource?.asBound());
+    final playlist = await library.createLocalPlaylistWithEntries(
+        'Origins', [pending, explicit, pending.copyWith(watchSource: null)]);
+    final restored = (await library.getUserPlaylist(playlist!)).videos;
+    expect(
+        restored.map((video) => video.watchSource?.isProvisionalPlaylistOrigin),
+        [true, false, null]);
+    expect(restored.map((video) => video.indexId).toSet(), hasLength(3));
+    expect(restored.first.watchSource?.resolve(db)?.accountId,
+        originatingAccount.accountId);
   });
 
   test('local playlist CRUD survives replacing the service', () async {

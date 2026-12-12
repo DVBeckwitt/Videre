@@ -943,6 +943,89 @@ class Service {
     return video;
   }
 
+  /// A playlist row may omit visibility while still remembering exactly
+  /// which account returned it. Request just enough metadata on that account
+  /// to allow public routing. Any inconclusive response leaves it bound.
+  Future<Video> verifyPlaylistMemberVisibility(Video video,
+      {required bool Function() isCurrent}) async {
+    final source = video.watchSource;
+    if (source?.isProvisionalPlaylistOrigin != true ||
+        video.hasRestrictedWatchVisibility ||
+        video.downloadPlaybackOnly ||
+        video.explicitMusicDownload != null ||
+        _recordingId.stringMatch(video.videoId) != video.videoId ||
+        !isCurrent()) {
+      return video;
+    }
+    final owner = db;
+    final account = source!.resolve(owner);
+    if (account == null || _recordingCooldown(account) != null) return video;
+    final origin = Uri.tryParse(account.url);
+    if (origin == null ||
+        !const {'http', 'https'}.contains(origin.scheme) ||
+        origin.host.isEmpty ||
+        origin.userInfo.isNotEmpty ||
+        origin.hasQuery ||
+        origin.hasFragment ||
+        isOfficialYoutubeUrl(origin)) {
+      return video;
+    }
+    final revision = _sessionRevision;
+    final proxy = NetworkProxy.instance;
+    final proxyRevision = proxy.revision;
+    final connection = BackendPlayback(account);
+    bool current() {
+      if (!isCurrent() ||
+          !identical(owner, db) ||
+          _sessionRevision != revision ||
+          proxy.isChanging ||
+          proxy.revision != proxyRevision) {
+        return false;
+      }
+      final live = source.resolve(owner);
+      return live != null &&
+          live.gatewayEnabled == account.gatewayEnabled &&
+          connection.matchesConnection(live);
+    }
+
+    if (!current()) return video;
+    try {
+      final request = await _buildRequest(urlGetVideo,
+          serverOverride: account,
+          migrateNerdVpnKey: false,
+          pathParams: {':id': video.videoId},
+          query: const {'fields': 'videoId,isListed,title,paid,premium'});
+      if (!current() || request.uri.origin != origin.origin) return video;
+      final probe = Request('GET', request.uri)
+        ..followRedirects = false
+        ..headers.addAll(request.headers)
+        ..headers[HttpHeaders.cacheControlHeader] = 'no-cache';
+      final response = await _sameOriginClient
+          .send(probe)
+          .then(Response.fromStream)
+          .timeout(const Duration(seconds: 10));
+      if (!current() ||
+          response.request != null && response.request!.url != request.uri) {
+        return video;
+      }
+      final proof = _decodeVideoMetadata(response).video;
+      if (proof.videoId != video.videoId) return video;
+      if (proof.hasRestrictedWatchVisibility) {
+        return video.copyWith(isListed: false, watchSource: source.asBound());
+      }
+      return proof.canRoutePublicly
+          ? video.copyWith(isListed: true, watchSource: null)
+          : video;
+    } on InvidiousServiceError catch (error) {
+      if (current() && const {429, 503}.contains(error.statusCode)) {
+        _rememberRecordingCooldown(account, error);
+      }
+      return video;
+    } catch (_) {
+      return video;
+    }
+  }
+
   Future<Video> getVideo(String videoId,
           {Server? serverOverride,
           void Function(BackendPlayback request)? onBackendRequest,
@@ -4793,7 +4876,7 @@ class Service {
     }
     final origin =
         (video.playbackConnection ?? video.backendPlayback)?.preferredServer;
-    final watchSource = video.watchSource ??
+    final watchSource = video.watchSourceForStorage ??
         (!video.canRoutePublicly && origin != null
             ? WatchVideoAccount.fromServer(origin)
             : null);
@@ -5375,7 +5458,8 @@ class Service {
           page: page,
           saveLastSeen: saveLastSeen,
           serverOverride: serverOverride,
-          enrichResults: enrichResults);
+          enrichResults: enrichResults,
+          markPlaylistOrigins: true);
 
   Future<Playlist> getMusicPlaylistPage(String playlistId, int page,
           Server server, Future<void> Function() beforeRequest,
@@ -5409,7 +5493,8 @@ class Service {
       required bool enrichResults,
       Future<void> Function()? beforeRequest,
       void Function(List<Video>)? onSourceVideos,
-      String? chartRegion}) async {
+      String? chartRegion,
+      bool markPlaylistOrigins = false}) async {
     if (playlistId.startsWith('local:')) {
       return getUserPlaylist(playlistId, serverOverride: serverOverride);
     }
@@ -5489,8 +5574,20 @@ class Service {
     onSourceVideos?.call(playlist.videos);
     final videos =
         await postProcessVideos(playlist.videos, enrichResults: enrichResults);
+    final publicSource = markPlaylistOrigins &&
+        playlist.playlistId == playlistId &&
+        !playlistId.startsWith('IVP') &&
+        playlist.isListed != false &&
+        playlist.type != invidiousPlaylist;
     playlist = playlist.copyWith(
-        videos: videos, removedByFilter: sourceCount - videos.length);
+        videos: publicSource
+            ? videos
+                .map((video) =>
+                    WatchVideoSelection.bindProvisionalPlaylistMember(
+                        video, req.server!))
+                .toList()
+            : videos,
+        removedByFilter: sourceCount - videos.length);
 
     if (saveLastSeen) {
       await fileDb

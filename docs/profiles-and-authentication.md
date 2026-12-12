@@ -35,18 +35,23 @@ account's backend, choose **Save**, **Discard**, or **Keep editing**. An editor
 with no pending changes closes immediately. Saved choices apply to the next
 operation.
 
-Video playback choices apply to starting public Watch videos and to Listen
-within that playback session. Video browsing stays with the current instance.
-Public Music search, artist pages, discovery, and playback use the Music
-first choice. Music backups apply to eligible public playback failures.
+The **Video playback** first choice applies to public Watch playback and to
+Listen within that session. Video browsing stays with the current instance.
+Public Music search, artist pages, discovery, and playback use the **Music**
+first choice. Both activities use their configured backups for eligible playback
+failures. These settings also apply when starting or resuming an eligible public
+recording from a saved playlist.
 Downloads choices apply to new eligible video and Music jobs. Existing jobs
 retain their saved source and completed files remain available.
 
-To play a public video or song on a different saved instance, open its item
-menu and choose **Play on another instance…**. On TV, focus an eligible video
-and hold Select to open the instance picker. During playback, **Switch
-instance** keeps your place in the recording. Your first choice and backup
-order still apply to subsequent items.
+In Watch and Music, select the instance beside the current title or use
+**Switch instance** in the player controls. When switching is available, you
+can choose a saved account in the active profile for this queue entry and keep
+your position and play or pause state. **Choose backend** selects a backend
+within an instance. Before playback, choose **Play on another instance…** by
+an eligible Watch title or in the item's actions. On TV, focus the video and
+hold Select to open its playback options. Subsequent entries follow the
+activity's first choice and backup order.
 
 Video and Music can use **Best saved instance** to choose one eligible backup
 from the active profile. An ordered list uses the accounts you choose.
@@ -114,6 +119,14 @@ playlist in the queue. Duplicate videos remain separate entries. Further pages
 continue loading while either the detail screen or player owns the playlist;
 partial failures keep loaded entries available and offer Retry.
 
+Use **Play on another instance…** in a saved playlist row's actions to start
+that entry on a saved instance while keeping the playlist in the queue. For
+eligible public playlist rows with missing visibility, Videre checks the
+recording on the account that supplied it. Other instances become available
+when that account confirms the exact recording is public. Private, unlisted,
+paid, and other account-bound recordings keep their original account, as do
+recordings whose visibility the check cannot confirm.
+
 Each person has a separate checkpoint for each playlist. **Resume playlist**
 uses that occurrence and the video's saved timestamp. **Play from beginning**
 starts the first available entry at zero. Music selections normally start at
@@ -124,10 +137,10 @@ Actual playback completion advances it. When the last entry is no longer
 available, continuing with a known successor requires an explicit choice.
 
 **Save playlist** keeps a reference and cached display metadata on this device.
-It does not copy the videos or create an editable playlist. Public bookmarks
-use the current backend and its network policy. Account-owned playlists retain
-their original profile, account, and instance; they cannot silently open under
-another account. The Invidious token API does not expose the website's external
+It does not copy the videos or create an editable playlist. In Videos, public
+bookmark pages load through the browsing instance and follow its network
+policy. Account-owned playlists retain their original profile, account, and
+instance. The Invidious token API does not expose the website's external
 playlist subscription action, so this save action does not promise account sync.
 
 Portable version 1 backups include an optional `savedPlaylists` section for

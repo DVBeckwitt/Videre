@@ -1432,7 +1432,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
       onChanged: _jumpToPlaylistResults,
     );
     final openedSource = widget.source;
-    List<(String?, String, bool, bool, bool?)> queueEntries(
+    List<(String?, String, bool, bool, bool?, Object?, bool?)> queueEntries(
             Iterable<Video> videos) =>
         [
           for (final song in assignPlaylistEntryIds(videos.where((v) =>
@@ -1444,13 +1444,15 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
               song.videoId,
               song.filtered,
               song.filterHide,
-              song.isUpcoming
+              song.isUpcoming,
+              song.watchSource,
+              song.isListed,
             )
         ];
-    bool playlistIsCurrent() {
+    bool playlistIsCurrent({bool allowFind = false}) {
       if (!mounted ||
           !reference.matchesOwner(db) ||
-          _playlistSearching ||
+          (_playlistSearching && !allowFind) ||
           _playlistSelecting ||
           widget.source != openedSource ||
           (openedSource == null && _playlistId != playlist.playlistId) ||
@@ -1879,6 +1881,20 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                 song.videoId,
                                 () => playSong(index, visible));
                         final onPlay = playable ? playFromMenu : null;
+                        bool instanceOccurrenceCurrent() =>
+                            !offline.enabled &&
+                            !device &&
+                            playlistIsCurrent(allowFind: true);
+                        final MusicPlaylistInstanceSelection? onPlayOnInstance =
+                            offline.enabled || device || !playable
+                                ? null
+                                : (verified, choice, generation, current) =>
+                                    MusicScreen.playPlaylistEntryOnInstance(
+                                        context, songs, verified, choice,
+                                        reference: reference,
+                                        startIndex: index,
+                                        expectedGeneration: generation,
+                                        isCurrent: current);
                         final openSongMenu = _playlistSelecting
                             ? null
                             : () => MusicLibraryActions.showSongMenu(
@@ -1887,7 +1903,11 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                 replacementPlaylist: replacementPlaylist,
                                 playlistVisibility: reference,
                                 recommendationSource: reference,
-                                onPlay: onPlay);
+                                onPlay: onPlay,
+                                onPlayOnInstance: onPlayOnInstance,
+                                isCurrent: onPlayOnInstance == null
+                                    ? null
+                                    : instanceOccurrenceCurrent);
                         final tile = ListTile(
                             selected: picked,
                             minTileHeight: layout.compactRows
@@ -1956,7 +1976,11 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                     replacementPlaylist: replacementPlaylist,
                                     playlistVisibility: reference,
                                     recommendationSource: reference,
-                                    onPlay: onPlay),
+                                    onPlay: onPlay,
+                                    onPlayOnInstance: onPlayOnInstance,
+                                    isCurrent: onPlayOnInstance == null
+                                        ? null
+                                        : instanceOccurrenceCurrent),
                             onLongPress: openSongMenu,
                             onTap: _playlistSelecting
                                 ? () => setState(
@@ -1966,8 +1990,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                         isCurrent: () =>
                                             mounted &&
                                             !_playlistSelecting &&
-                                            (widget.source?.playlistId ?? _playlistId) ==
-                                                playlist.playlistId &&
+                                            (widget.source?.playlistId ?? _playlistId) == playlist.playlistId &&
                                             (!offline.enabled || offline.isCurrent()))
                                     : null);
                         return MusicSongRowSwipe(

@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../app/states/app.dart';
+import '../../../globals.dart' show service;
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../settings/models/db/server.dart';
 import '../../../settings/views/components/saved_account_setting.dart';
@@ -14,12 +15,14 @@ import 'player_modal_back_handler.dart';
 Future<void> showPlayerInstancePicker(BuildContext context,
     {required PlayerCubit player, bool Function()? isCurrent}) async {
   if (!player.canChangePlaybackInstance || isCurrent?.call() == false) return;
+  final route = ModalRoute.of(context);
   final generation = player.playbackInstanceChoiceGeneration;
   final occurrence = player.playbackOccurrenceRevision;
   final queueId = player.state.currentQueueId;
   final video = player.state.currentlyPlaying;
-  final current = player.recordingPlaybackFailure?.instance ??
-      video?.playbackConnection?.server ??
+  final current = video?.playbackConnection?.server ??
+      video?.backendPlayback?.server ??
+      player.recordingPlaybackFailure?.instance ??
       player.state.requestedBackend?.server;
 
   bool ownerCurrent() =>
@@ -31,13 +34,24 @@ Future<void> showPlayerInstancePicker(BuildContext context,
 
   bool stillCurrent() =>
       ownerCurrent() &&
+      route?.isCurrent != false &&
       player.canChangePlaybackInstance &&
       player.playbackInstanceChoiceGeneration == generation;
 
+  if (!stillCurrent()) return;
   var submitted = false;
   try {
-    final choices = await player.playbackInstanceChoices();
+    final verifying = video?.watchSource?.isProvisionalPlaylistOrigin == true;
+    final pending = verifying
+        ? showPlaybackInstanceVerification(
+            context, player.playbackInstanceChoices)
+        : player.playbackInstanceChoices();
+    final choices = await pending;
     if (!context.mounted || !stillCurrent()) return;
+    if (verifying && choices.isEmpty) {
+      showPlaybackInstanceUnavailable(context);
+      return;
+    }
     final choice =
         await pickPlaybackInstance(context, choices: choices, current: current);
     if (choice == null || !stillCurrent()) return;
@@ -75,9 +89,45 @@ Future<void> Function()? playbackInstanceAction(
   bool audio = false,
   bool Function()? isCurrent,
   Future<void> Function(Server)? onSelect,
+}) =>
+    _playbackInstanceAction(context, video,
+        audio: audio, isCurrent: isCurrent, onSelect: onSelect);
+
+typedef PlaylistInstanceSelection = Future<void> Function(Video video,
+    Server choice, int expectedGeneration, bool Function() isCurrent);
+
+String? playlistPlaybackInstanceDetail(AppLocalizations locals, Video video) {
+  if (video.canRoutePublicly) return null;
+  if (video.watchSource?.isProvisionalPlaylistOrigin == true) {
+    return locals.playbackInstanceVerifyHelp;
+  }
+  return video.watchSource != null || video.hasRestrictedDownloadVisibility
+      ? locals.playbackInstanceAccountLimited
+      : locals.playbackInstanceTemporarilyUnavailable;
+}
+
+Future<void> Function()? playlistPlaybackInstanceAction(
+  BuildContext context,
+  Video video, {
+  required bool Function() isCurrent,
+  required PlaylistInstanceSelection onSelect,
+}) =>
+    _playbackInstanceAction(context, video,
+        isCurrent: isCurrent, onPlaylistSelect: onSelect);
+
+Future<void> Function()? _playbackInstanceAction(
+  BuildContext context,
+  Video video, {
+  bool audio = false,
+  bool Function()? isCurrent,
+  Future<void> Function(Server)? onSelect,
+  PlaylistInstanceSelection? onPlaylistSelect,
 }) {
   final player = context.read<PlayerCubit?>();
-  if (player == null || !player.canPlayVideoOnInstance(video)) return null;
+  if (player == null ||
+      (onPlaylistSelect == null && !player.canPlayVideoOnInstance(video))) {
+    return null;
+  }
   final generation = player.playbackInstanceChoiceGeneration;
   final app = context.read<AppCubit?>();
   final opened = app?.state;
@@ -98,18 +148,58 @@ Future<void> Function()? playbackInstanceAction(
   bool stillCurrent() =>
       ownerCurrent() &&
       player.playbackInstanceChoiceGeneration == generation &&
-      player.canPlayVideoOnInstance(video);
+      (onPlaylistSelect != null || player.canPlayVideoOnInstance(video));
 
+  var running = false;
   return () async {
-    if (!stillCurrent()) return;
+    if (running || !stillCurrent()) return;
+    final route = ModalRoute.of(context);
+    bool viewCurrent() => stillCurrent() && route?.isCurrent != false;
+    if (!viewCurrent()) return;
+    running = true;
     var submitted = false;
     try {
-      final choices = await player.playbackInstanceChoicesForVideo(video);
-      if (!context.mounted || !stillCurrent()) return;
+      var entry = video;
+      final verifying = entry.watchSource?.isProvisionalPlaylistOrigin == true;
+      if (onPlaylistSelect != null && !entry.canRoutePublicly) {
+        if (verifying) {
+          entry = await showPlaybackInstanceVerification(
+              context,
+              () => service.verifyPlaylistMemberVisibility(video,
+                  isCurrent: viewCurrent));
+        }
+        if (!context.mounted || !viewCurrent()) return;
+        if (!entry.canRoutePublicly) {
+          final locals = AppLocalizations.of(context)!;
+          _showInstanceMessage(
+              context,
+              entry.watchSource?.isProvisionalPlaylistOrigin == true
+                  ? locals.playbackInstanceTemporarilyUnavailable
+                  : playlistPlaybackInstanceDetail(locals, entry)!);
+          return;
+        }
+      }
+      if (onPlaylistSelect != null && !player.canPlayVideoOnInstance(entry)) {
+        showPlaybackInstanceUnavailable(context);
+        return;
+      }
+      if (!context.mounted || !viewCurrent()) return;
+      final pending = verifying && onPlaylistSelect == null
+          ? showPlaybackInstanceVerification(
+              context, () => player.playbackInstanceChoicesForVideo(entry))
+          : player.playbackInstanceChoicesForVideo(entry);
+      final choices = await pending;
+      if (!context.mounted || !viewCurrent()) return;
+      if (verifying && onPlaylistSelect == null && choices.isEmpty) {
+        showPlaybackInstanceUnavailable(context);
+        return;
+      }
       final choice = await pickPlaybackInstance(context, choices: choices);
-      if (choice == null || !stillCurrent()) return;
+      if (choice == null || !viewCurrent()) return;
       submitted = true;
-      if (onSelect != null) {
+      if (onPlaylistSelect != null) {
+        await onPlaylistSelect(entry, choice, generation, ownerCurrent);
+      } else if (onSelect != null) {
         await onSelect(choice);
       } else {
         await player.playVideoOnInstance(video, choice,
@@ -118,16 +208,35 @@ Future<void> Function()? playbackInstanceAction(
             isCurrent: ownerCurrent);
       }
     } catch (_) {
-      if (context.mounted && (submitted ? ownerCurrent() : stillCurrent())) {
+      if (context.mounted && (submitted ? ownerCurrent() : viewCurrent())) {
         _showInstanceChangeFailed(context);
       }
+    } finally {
+      running = false;
     }
   };
 }
 
-void _showInstanceChangeFailed(BuildContext context) {
+void _showInstanceChangeFailed(BuildContext context) => _showInstanceMessage(
+    context, AppLocalizations.of(context)!.playbackInstanceChangeFailed);
+
+void showPlaybackInstanceUnavailable(BuildContext context) =>
+    _showInstanceMessage(context,
+        AppLocalizations.of(context)!.playbackInstanceTemporarilyUnavailable);
+
+Future<T> showPlaybackInstanceVerification<T>(
+    BuildContext context, Future<T> Function() verify) {
+  _showInstanceMessage(
+      context, AppLocalizations.of(context)!.playbackInstanceVerifying,
+      duration: const Duration(seconds: 2));
+  return verify();
+}
+
+void _showInstanceMessage(BuildContext context, String message,
+    {Duration duration = const Duration(seconds: 4)}) {
   ScaffoldMessenger.maybeOf(context)?.showSnackBar(SnackBar(
-    content: Text(AppLocalizations.of(context)!.playbackInstanceChangeFailed),
+    content: Text(message),
+    duration: duration,
   ));
 }
 

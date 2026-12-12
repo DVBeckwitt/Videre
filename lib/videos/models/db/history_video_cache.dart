@@ -124,7 +124,7 @@ class HistoryVideoCache {
   /// reference only constrains a later replay of a source-bound recording.
   void rememberPlaybackSource(Video? video, {required String profileId}) {
     if (video == null) return;
-    final bound = video.watchSource;
+    final bound = video.watchSourceForStorage;
     final route = video.playbackConnection ?? video.backendPlayback;
     final account = route?.preferredServer;
     _publicRecording = video.canRoutePublicly;

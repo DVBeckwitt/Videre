@@ -4,7 +4,6 @@ import 'package:clipious/player/states/tv_player_settings.dart';
 import 'package:clipious/player/states/video_player.dart';
 import 'package:clipious/player/views/components/playback_speed_controls.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
-import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/subtitle_size_picker.dart';
 import 'package:clipious/player/views/components/subtitle_timing_picker.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
@@ -17,6 +16,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+
+import '../../components/playback_instance_control.dart';
 
 class TvPlayerSettings extends StatefulWidget {
   const TvPlayerSettings({super.key});
@@ -328,19 +329,10 @@ class _TvPlayerSettingsState extends State<TvPlayerSettings> {
                                 label: Text(locals.reloadPlayback),
                               ),
                             ),
-                          if (context.select((PlayerCubit player) =>
-                              player.canChangePlaybackInstance))
-                            Shortcuts(
-                              shortcuts: recoveryShortcuts,
-                              child: TextButton.icon(
-                                key: const ValueKey('player-instance-open'),
-                                onPressed: () => showPlayerInstancePicker(
-                                    context,
-                                    player: player),
-                                icon: const Icon(Icons.language),
-                                label: Text(locals.switchPlaybackInstance),
-                              ),
-                            ),
+                          const PlaybackInstanceButton(
+                            key: ValueKey('player-instance-open'),
+                            showName: false,
+                          ),
                           if (context.select((PlayerCubit player) =>
                               canChoosePlayerBackend(player.state)))
                             TextButton.icon(

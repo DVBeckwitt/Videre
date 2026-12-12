@@ -145,7 +145,7 @@ class PlaybackSession {
                 if (v.index != null) 'index': v.index,
                 if (v.indexId != null) 'indexId': v.indexId,
                 if (v.canRoutePublicly) 'isListed': true,
-                if (v.watchSource case final source?)
+                if (v.watchSourceForStorage case final source?)
                   'watchSource': source.toJson(),
                 if (v.musicMetadata != null)
                   'musicMetadata': v.musicMetadata!.toJson(),
@@ -192,7 +192,7 @@ class PlaybackSession {
                   if (video.index != null) 'index': video.index,
                   if (video.indexId != null) 'indexId': video.indexId,
                   if (video.canRoutePublicly) 'isListed': true,
-                  if (video.watchSource case final source?)
+                  if (video.watchSourceForStorage case final source?)
                     'watchSource': source.toJson(),
                 })
             .toList(),

@@ -16,7 +16,9 @@ import 'package:clipious/player/models/backend_recovery.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -31,6 +33,7 @@ import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -844,6 +847,173 @@ void main() {
     final command = nextState.mediaCommand!.value as SwitchVideoValue;
     expect(command.video.hlsUrl, '${watchFirst.url}/stream-3.m3u8');
     expect(requests, [choice.url, choice.url, watchFirst.url]);
+  });
+
+  group('playlist instance choices', () {
+    const choice = Server(id: 'one-off', url: 'https://one-off.example');
+    const musicPrimary =
+        Server(id: 'music-first', url: 'https://music.example');
+    const labels = MusicMetadata(title: 'Catalog song', artist: 'Artist');
+    const entries = [
+      Video(
+          videoId: 'recording01',
+          queueEntryId: 'first-copy',
+          isListed: true,
+          musicMetadata: labels),
+      Video(
+          videoId: 'recording01',
+          queueEntryId: 'second-copy',
+          isListed: true,
+          musicMetadata: labels),
+      Video(
+          videoId: 'recording02',
+          queueEntryId: 'last',
+          isListed: true,
+          musicMetadata: labels),
+    ];
+    late PlaylistReference playlist;
+
+    setUp(() async {
+      playlist = PlaylistReference(
+          kind: PlaylistSourceKind.public,
+          playlistId: 'PLchoices',
+          profileId: db.profileId);
+      await db.upsertServer(choice);
+      await db.upsertServer(musicPrimary);
+      await watchHandoff();
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice:
+                  InstanceActivityPreferences.choiceId(musicPrimary)));
+    });
+
+    Future<PlayerState> advanceToLast() {
+      EasyThrottle.cancel(skipToVideoThrottleName);
+      final advanced = player.stream.firstWhere((state) =>
+          state.currentQueueId == 'last' &&
+          state.mediaCommand?.type == MediaCommandType.switchVideo);
+      player.playNext();
+      return advanced.timeout(const Duration(seconds: 3));
+    }
+
+    for (final audio in [false, true]) {
+      final activity = audio ? InstanceActivity.music : InstanceActivity.video;
+      test(
+          'fresh ${activity.name} playlist starts its exact duplicate on a temporary instance',
+          () async {
+        await player.playPlaylistOnInstance(entries, choice,
+            reference: playlist,
+            startIndex: 1,
+            startAt: const Duration(seconds: 15),
+            audio: audio,
+            expectedGeneration: player.playbackInstanceChoiceGeneration);
+
+        expect(player.playlistReference, playlist);
+        expect(player.state.videos.map(playbackQueueId),
+            ['first-copy', 'second-copy', 'last']);
+        expect(player.state.currentQueueId, 'second-copy');
+        expect(player.state.isAudio, audio);
+        expect(player.state.currentlyPlaying?.musicMetadata, labels);
+        expect(player.state.playedVideos, ['first-copy']);
+        expect(player.state.playQueue, ['last']);
+        expect(player.state.position, const Duration(seconds: 15));
+        final request = manualService.requested.single;
+        expect(request.server, choice);
+        expect(request.activityRoute?.activity, activity);
+        expect(request.activityRoute?.isPlaybackChoice, isTrue);
+
+        await advanceToLast();
+
+        final next = manualService.activityRequests.single;
+        expect(next.server, audio ? musicPrimary : watchFirst);
+        expect(next.activityRoute?.activity, activity);
+        expect(next.activityRoute?.isPlaybackChoice, isFalse);
+        expect(player.playlistReference, playlist);
+      });
+    }
+
+    test('choosing again for the active playlist row preserves pause and edits',
+        () async {
+      await player.playPlaylist(entries, reference: playlist, audio: false);
+      player.removeVideoFromQueue('second-copy');
+      player.pause();
+      const position = Duration(seconds: 42);
+      player.seed(player.state.copyWith(
+          position: position,
+          isPlaying: false,
+          mediaEvent: const MediaEvent(
+              state: MediaState.pause, type: MediaEventType.pause)));
+
+      await player.playPlaylistOnInstance(entries, choice,
+          reference: playlist,
+          startIndex: 0,
+          startAt: const Duration(seconds: 5),
+          audio: false,
+          expectedGeneration: player.playbackInstanceChoiceGeneration);
+
+      final command = player.state.mediaCommand!.value as SwitchVideoValue;
+      expect(command.startAt, position);
+      expect(player.state.position, position);
+      expect(player.shouldStartPlayback, isFalse);
+      expect(player.playlistReference, playlist);
+      expect(player.state.currentQueueId, 'first-copy');
+      expect(player.state.videos.map(playbackQueueId), ['first-copy', 'last']);
+      expect(player.state.playedVideos, isEmpty);
+      expect(player.state.playQueue, ['last']);
+      expect(manualService.requested.single.server, choice);
+    });
+
+    test('queued Music choice applies only to the selected duplicate',
+        () async {
+      await player.playPlaylist(entries,
+          reference: playlist, audio: true, fromMusic: true);
+      expect(player.state.currentQueueId, 'first-copy');
+      expect(player.canSelectQueuedPlaybackInstance('second-copy'), isTrue);
+      expect(await player.queuedPlaybackInstanceChoices('second-copy'),
+          contains(choice));
+
+      await player.selectQueuedPlaybackInstance('second-copy', choice,
+          expectedGeneration: player.playbackInstanceChoiceGeneration);
+
+      expect(player.state.currentQueueId, 'second-copy');
+      expect(player.state.playedVideos, ['first-copy']);
+      expect(player.state.playQueue, ['last']);
+      expect(player.playlistReference, playlist);
+      expect(player.state.videos.map(playbackQueueId),
+          ['first-copy', 'second-copy', 'last']);
+      expect(manualService.requested.single.server, choice);
+
+      await advanceToLast();
+
+      expect(manualService.activityRequests.map((request) => request.server),
+          [musicPrimary, musicPrimary]);
+      expect(manualService.requested, hasLength(1));
+    });
+
+    test('a removed duplicate cannot take over from a late chosen instance',
+        () async {
+      await player.playPlaylist(entries, reference: playlist, audio: false);
+      final mounted = player.state.currentlyPlaying;
+      final hold = manualService.hold = Completer<void>();
+      addTearDown(() {
+        if (!hold.isCompleted) hold.complete();
+      });
+      final opening = player.selectQueuedPlaybackInstance('second-copy', choice,
+          expectedGeneration: player.playbackInstanceChoiceGeneration);
+      await manualService.started.future.timeout(const Duration(seconds: 3));
+
+      player.removeVideoFromQueue('second-copy');
+      hold.complete();
+      await opening;
+
+      expect(manualService.requested.single.server, choice);
+      expect(player.state.currentlyPlaying, same(mounted));
+      expect(player.state.currentQueueId, 'first-copy');
+      expect(player.state.playQueue, ['last']);
+      expect(player.playlistReference, playlist);
+    });
   });
 
   for (final audio in [false, true]) {

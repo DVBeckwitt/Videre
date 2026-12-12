@@ -1660,11 +1660,14 @@ class SembastSqfDb extends IDbClient {
     if ((key == 'profileId' || key == 'ownerProfileId') && value is String) {
       return profiles[value] ?? 'unrestored:$value';
     }
-    if (value
-        case [final String profile, final String account, final String endpoint]
-        when (key == 'watchSource' || key == 'source' || key == 'account') &&
-            WatchVideoAccount.tryParse(value) != null) {
-      return [profiles[profile] ?? 'unrestored:$profile', account, endpoint];
+    if (key == 'watchSource' || key == 'source' || key == 'account') {
+      if (WatchVideoAccount.tryParse(value) case final source?) {
+        final profile = source.profileId;
+        return [
+          profiles[profile] ?? 'unrestored:$profile',
+          ...source.toJson().skip(1),
+        ];
+      }
     }
     return _rebindFullBackupValue(value, profiles);
   }

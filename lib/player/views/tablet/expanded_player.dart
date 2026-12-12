@@ -8,6 +8,7 @@ import '../../../downloads/models/downloaded_video.dart';
 import '../../../videos/models/video.dart';
 import '../../../videos/views/components/info.dart';
 import '../components/expanded_player_details.dart';
+import '../components/playback_instance_control.dart';
 
 class TabletExpandedPlayer extends StatelessWidget {
   const TabletExpandedPlayer({super.key});
@@ -43,10 +44,20 @@ class TabletExpandedPlayer extends StatelessWidget {
                         child: VideoInfo(
                           video: video,
                           loadDislikes: true,
+                          activePlayback: true,
                           descriptionAndTags: false,
                         ),
                       )
-                    : const SizedBox.shrink();
+                    : LayoutBuilder(builder: (context, constraints) {
+                        return constraints.maxHeight < kMinInteractiveDimension
+                            ? const SizedBox.shrink()
+                            : const Align(
+                                alignment: AlignmentDirectional.topStart,
+                                child: PlaybackInstanceButton(
+                                  key: ValueKey('watch-instance-quick'),
+                                ),
+                              );
+                      });
               }),
             ),
           )

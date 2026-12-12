@@ -199,7 +199,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       String? albumTitle,
       bool playlistEntry = false,
       bool knownPublic = false,
-      bool sourceBound = false}) {
+      bool sourceBound = false,
+      bool provisionalPlaylistOrigin = false}) {
     if (!_videoId.hasMatch(video.videoId) ||
         video.title == null ||
         video.title!.trim().isEmpty) {
@@ -215,6 +216,18 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             video.title?.trim() == privateVideoString
         ? false
         : video.isListed ?? (knownPublic ? true : null);
+    var watchSource = playlistEntry ? video.watchSource : null;
+    if (sourceBound || isListed == false) {
+      watchSource =
+          watchSource?.asBound() ?? WatchVideoAccount.fromServer(server);
+    } else if (watchSource == null && isListed == null) {
+      if (provisionalPlaylistOrigin) {
+        watchSource =
+            WatchVideoSelection.bindProvisionalPlaylistMember(video, server)
+                .watchSource;
+      }
+      watchSource ??= WatchVideoAccount.fromServer(server);
+    }
     return MusicTrack(
       videoId: video.videoId,
       title: video.title!,
@@ -239,9 +252,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           instanceUrl: server.url),
       isArtTrack: video.isStockArtTrack,
       isListed: isListed,
-      watchSource: isListed == true && !sourceBound
-          ? null
-          : WatchVideoAccount.fromServer(server),
+      watchSource: watchSource,
       playbackVideo: playbackVideo,
     );
   }
@@ -965,11 +976,14 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     final account = _seedAccount(first);
     return _inSession((api, server, checkSession) async {
       final destination = WatchVideoAccount.fromServer(server);
-      bool admitted(Video song) =>
-          song.canRoutePublicly ||
-          (song.watchSource != null
-              ? song.watchSource == destination
-              : db.getAccount(server.accountId)?.inUse == true);
+      bool admitted(Video song) {
+        final source = song.watchSource?.asBound();
+        return song.canRoutePublicly ||
+            (source == null
+                ? db.getAccount(server.accountId)?.inUse == true
+                : source == destination);
+      }
+
       final batch = recordings.values.where(admitted).toList();
       Future<void> check() async {
         await _checkDiscovery(checkSession, isCurrent);
@@ -2260,7 +2274,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       final tracks = [
         for (final (_, video) in ranked.take(_maximumChartTracks))
-          _track(video, covers, server, playlistEntry: true),
+          _track(video, covers, server,
+              playlistEntry: true, provisionalPlaylistOrigin: true),
       ];
       final author = _nonBlank(playlist.author);
       return MusicCollection(
@@ -2683,10 +2698,11 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     bool sourceOnly(Playlist page) =>
         page.isListed == false || page.type == invidiousPlaylist;
     final sourceBound = sourceOnly(first);
+    final library = MusicLibraryService.forProfile(db, server.profileId);
     Future<void> restrictSource() async {
       await check();
-      await MusicLibraryService.forProfile(db, server.profileId)
-          .restrictPlaylist(playlistId, WatchVideoAccount.fromServer(server));
+      await library.restrictPlaylist(
+          playlistId, WatchVideoAccount.fromServer(server));
     }
 
     if (first.playlistId != playlistId) {
@@ -2760,6 +2776,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         throw const MusicCatalogException(
             'The server returned an invalid music playlist page.');
       }
+      final provisionalPlaylistOrigin = !sourceBound &&
+          (knownPublic || first.isListed == true) &&
+          library.restrictedPlaylistSource(playlistId) == null;
       for (final video in page.videos) {
         final identity = playlistSourceEntryId(video);
         if (identity == null || identities.add(identity)) {
@@ -2767,7 +2786,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               albumPlaylistId: albumId,
               albumTitle: albumTitle,
               playlistEntry: true,
-              sourceBound: sourceBound));
+              sourceBound: sourceBound,
+              provisionalPlaylistOrigin: provisionalPlaylistOrigin));
         }
       }
       // Invidious pages can overlap. Filtered entries have already lost their

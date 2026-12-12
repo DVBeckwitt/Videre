@@ -222,6 +222,14 @@ played from Music. Playing a video in audio-only mode keeps it in Video
 history. A recording played from both sections appears in both lists. Removing
 it from one list preserves its entry in the other and its resume position.
 
+Select the instance beside the song title in Now Playing, or open **Song
+actions → Switch instance** to choose a saved account for the current
+recording. In a saved playlist, **Play on another instance…** starts that row
+on the chosen account and keeps the playlist in the queue. Other eligible
+public entries follow the Music **First choice** and backup settings. When an
+eligible public playlist row omits a recording's visibility, Videre checks it
+on the original account before using another instance.
+
 For the original purple colors, choose **Settings → Appearance → Color palette
 → Classic purple**. The choice also applies to the Music player.
 For Gruvbox Light, choose **Gruvbox** in the same palette menu and set

@@ -20,6 +20,7 @@ import '../../models/flow_watch_layout.dart';
 import 'flow_watch_queue_dock.dart';
 import 'expanded_player_details.dart';
 import 'minimize_on_swipe_down.dart';
+import 'playback_instance_control.dart';
 
 class ExpandedPlayer extends StatefulWidget {
   final FlowWatchLayout watchLayout;
@@ -192,8 +193,11 @@ class _ExpandedPlayerState extends State<ExpandedPlayer> {
                                   !controller.isPip,
                               scrollable: true,
                               onSwipeDown: player.showMiniPlayer,
-                              child:
-                                  VideoInfo(video: video, loadDislikes: true),
+                              child: VideoInfo(
+                                video: video,
+                                loadDislikes: true,
+                                activePlayback: true,
+                              ),
                             ),
                             if (!distractionFree)
                               if (!settings.hideCommentsByDefault ||
@@ -221,10 +225,25 @@ class _ExpandedPlayerState extends State<ExpandedPlayer> {
                             ),
                           ],
                         )
-                      : VideoQueue(
-                          onDismiss:
-                              controller.isPip ? null : player.showMiniPlayer,
-                        ),
+                      : LayoutBuilder(builder: (context, constraints) {
+                          final queue = VideoQueue(
+                            onDismiss:
+                                controller.isPip ? null : player.showMiniPlayer,
+                          );
+                          if (constraints.maxHeight <
+                              kMinInteractiveDimension) {
+                            return queue;
+                          }
+                          return Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                              const PlaybackInstanceButton(
+                                key: ValueKey('watch-instance-quick'),
+                              ),
+                              Expanded(child: queue),
+                            ],
+                          );
+                        }),
                 ),
               ),
             ),
