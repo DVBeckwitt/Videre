@@ -165,8 +165,13 @@ def fill(text, *, index=0, clear=0):
     def edit_fields():
         return [node for node in read_window() if node.get("package") == PACKAGE
                 and node.get("class") == "android.widget.EditText"] or None
-    fields = wait_for("Expected app-owned editable fields", edit_fields)
-    touch(fields[index])
+    field = wait_for("Expected app-owned editable field",
+                     lambda: fields[index] if (fields := edit_fields()) and len(fields) > index else None)
+    if field.get("focused") != "true":
+        touch(field)
+        wait_for("Expected the editable field to receive focus", lambda: (
+            fields[index] if (fields := edit_fields()) and len(fields) > index
+            and fields[index].get("focused") == "true" else None))
     if clear:
         key("KEYCODE_MOVE_END", *["KEYCODE_DEL"] * clear)
     type_text(text)
@@ -182,7 +187,8 @@ def capture(name):
 def new_profile():
     click("Profiles")
     click("Add profile")
-    fill("Android Smoke")
+    fill("AndroidSmoke")
+    find("AndroidSmoke")
     click("Save")
     find("Choose how to connect")
 
