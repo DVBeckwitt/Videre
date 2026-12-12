@@ -386,7 +386,22 @@ def start_download(clip):
     title = TITLES[clip]
     open_search(title)
     click("Music actions")
-    click("Download audio")
+    for _ in range(4):
+        nodes = read_window()
+        option = next((node for node in nodes
+                       if matches(node, "Download audio", True, False) and node.get("clickable") == "true"), None)
+        if option is not None:
+            touch(option)
+            break
+        menu = next((node for node in nodes if node.get("class") == "android.widget.ScrollView"
+                     and node.get("scrollable") == "true" and node.get("package") == PACKAGE), None)
+        if menu is None:
+            raise RuntimeError("Music actions did not show the Download audio option")
+        x0, y0, x1, y1 = coordinates(menu)
+        x = str((x0 + x1) // 2)
+        adb("shell", "input", "swipe", x, str(y1 - 35), x, str(y0 + 35), "380")
+    else:
+        raise RuntimeError("Expected Download audio in the scrollable Music actions menu")
     action = find("Download", actionable=True)
     choice = next((node for node in read_window() if matches(node, "Remove SponsorBlock segments", True, False)
                    and node.get("checked") == "true"), None)
@@ -426,6 +441,7 @@ def check_downloads():
 
 
 def check_podcast():
+    music_section("Library")
     music_category("Podcasts")
     click("Add podcast")
     fill(f"http://127.0.0.1:{PRIMARY}/feed.xml")
@@ -484,9 +500,19 @@ def main():
             adb("reverse", f"tcp:{port}", f"tcp:{port}")
             cleanup.callback(adb, "reverse", "--remove", f"tcp:{port}")
         configure_instances()
-        check_failover()
-        check_downloads()
-        check_podcast()
+        failures = []
+        for check in (check_failover, check_downloads, check_podcast):
+            try:
+                check()
+            except (RuntimeError, subprocess.SubprocessError) as error:
+                failures.append(f"{check.__name__}: {error}")
+                capture(check.__name__ + "-failed")
+                (EVIDENCE / f"{check.__name__}-session.txt").write_bytes(adb("shell", "dumpsys", "media_session"))
+                adb("shell", "am", "force-stop", PACKAGE)
+                adb("shell", "am", "start", "-n", f"{PACKAGE}/.MainActivity")
+                click("Music")
+        if failures:
+            raise RuntimeError("\n".join(failures))
 
 
 if __name__ == "__main__":
