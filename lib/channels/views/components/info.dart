@@ -90,6 +90,7 @@ class ChannelHeader extends StatelessWidget {
                     scrollDirection: Axis.horizontal,
                     child: SubscribeButton(
                       channelId: channel.authorId,
+                      channelName: channel.author,
                       subCount: '',
                       watchStyle: true,
                     ),

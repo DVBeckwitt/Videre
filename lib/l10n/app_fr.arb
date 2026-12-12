@@ -105,7 +105,7 @@
   "@latestVideos": {
     "description": "Latest channel videos"
   },
-  "subscribed": "Abonnés",
+  "subscribed": "Abonnement actif",
   "@subscribed": {
     "description": "When the user is subscribed to a channel"
   },
@@ -113,6 +113,22 @@
   "@subscribe": {
     "description": "Label for user to subscribe to a channel"
   },
+  "subscribedOnDevice": "Abonnement · Appareil",
+  "subscribedInAccount": "Abonnement · Compte",
+  "subscribedOnBoth": "Abonnement · Appareil et compte",
+  "subscriptionOptions": "Options d’abonnement",
+  "notSubscribed": "Aucun abonnement",
+  "subscribeOnDevice": "S’abonner sur cet appareil",
+  "unsubscribeOnDevice": "Se désabonner sur cet appareil",
+  "subscribeInAccount": "S’abonner avec ce compte",
+  "unsubscribeInAccount": "Se désabonner avec ce compte",
+  "subscribeToBoth": "S’abonner sur l’appareil et le compte",
+  "checkingSubscription": "Vérification de l’abonnement…",
+  "updatingSubscription": "Mise à jour de l’abonnement…",
+  "checkingSubscriptionFailed": "Impossible de vérifier cet abonnement.",
+  "deviceSubscriptionChangeFailed": "Impossible de modifier l’abonnement sur cet appareil. Réessayez.",
+  "accountSubscriptionChangeFailed": "La modification de l’abonnement du compte n’a pas pu être confirmée. Réessayez pour vérifier son état.",
+  "subscriptionOptionsChanged": "La destination de l’abonnement a changé. Rouvrez ces options pour continuer.",
   "nSubscribers": "{count, select, no{Aucun abonné} other{{count} abonnés}}",
   "@nSubscribers": {
     "description": "number of subscribers",

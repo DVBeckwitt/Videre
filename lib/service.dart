@@ -134,6 +134,33 @@ enum _MetadataRetry { sameRoute, preferAlternate, none }
 
 typedef _VideoMetadata = ({Video video, int httpStatus, bool authorVerified});
 
+typedef _SubscriptionScope = ({
+  IDbClient database,
+  String profile,
+  int session,
+  int revision,
+  String? preference,
+  int proxyRevision,
+  Server server,
+});
+
+typedef _SubscriptionRoute = ({
+  IDbClient owner,
+  _SubscriptionScope scope,
+  bool Function() current,
+  Future<void> Function(Server) check,
+});
+
+typedef _SubscriptionList = ({List<Subscription> entries, Set<String> ids});
+
+class _SubscriptionRead {
+  final _SubscriptionScope scope;
+  final superseded = Completer<_SubscriptionList?>();
+  late final Future<_SubscriptionList?> result;
+
+  _SubscriptionRead(this.scope);
+}
+
 class _InteractiveVideoRequest {
   final observers = <VideoLoadObserver>{};
   late final Future<_VideoMetadata> result;
@@ -186,6 +213,16 @@ class Service {
   ),
       _InteractiveVideoRequest>{};
   final _browseCache = <String, ({DateTime expires, Response response})>{};
+  static final _subscriptionRevalidationRequired = RegExp(
+      r'(?:^|,)\s*(?:no-cache\b|max-age\s*=\s*"?0+"?\s*(?=,|$))',
+      caseSensitive: false);
+  _SubscriptionRead? _subscriptionRead;
+  ({
+    _SubscriptionScope scope,
+    DateTime expires,
+    _SubscriptionList list
+  })? _subscriptionMembership;
+  int _subscriptionWriteRevision = 0;
   static final _shortPreviewVideoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
   static const _shortPreviewConcurrency = 3;
   static const _shortPreviewCacheSize = 192;
@@ -263,6 +300,7 @@ class Service {
     _getRequests.clear();
     _interactiveVideoRequests.clear();
     _browseCache.clear();
+    _clearSubscriptionReads();
     _shortPreviewDurations.clear();
   }
 
@@ -3896,16 +3934,12 @@ class Service {
 
   /// Captures the owning profile and the source preference for one operation.
   /// A later switch cannot silently send an earlier action to another account.
-  Future<
-      ({
-        IDbClient owner,
-        Server server,
-        Future<void> Function(Server) check,
-      })?> _subscriptionRoute() async {
+  Future<_SubscriptionRoute?> _subscriptionRoute() async {
     final database = db;
     final profileId = database.profileId;
     final owner = database.forProfile(profileId);
     final revision = SubscriptionAccount.revision.value;
+    final preference = owner.getSettings(subscriptionAccountSetting)?.value;
     final session = _sessionRevision;
     final proxyRevision = NetworkProxy.instance.revision;
     bool current() =>
@@ -3913,6 +3947,7 @@ class Service {
         database.profileId == profileId &&
         session == _sessionRevision &&
         revision == SubscriptionAccount.revision.value &&
+        preference == owner.getSettings(subscriptionAccountSetting)?.value &&
         !NetworkProxy.instance.isChanging &&
         proxyRevision == NetworkProxy.instance.revision;
 
@@ -3928,9 +3963,25 @@ class Service {
 
     final server = await SubscriptionAccount.resolve(owner);
     if (!current()) throw StateError('The subscription account changed.');
-    if (server == null) return null;
+    if (server == null) {
+      _clearSubscriptionReads();
+      return null;
+    }
     await check(server);
-    return (owner: owner, server: server, check: check);
+    return (
+      owner: owner,
+      scope: (
+        database: database,
+        profile: profileId,
+        session: session,
+        revision: revision,
+        preference: preference,
+        proxyRevision: proxyRevision,
+        server: server,
+      ),
+      current: current,
+      check: check,
+    );
   }
 
   Future<bool> subscribe(String channelId) =>
@@ -3943,33 +3994,146 @@ class Service {
       {required bool subscribe}) async {
     final route = await _subscriptionRoute();
     if (route == null) return false;
+    final server = route.scope.server;
     final req = await buildRequest(urlAddDeleteSubscriptions,
         pathParams: {":ucid": channelId},
         authenticated: true,
-        serverOverride: route.server);
-    await route.check(req.server ?? route.server);
+        serverOverride: server);
+    await route.check(req.server ?? server);
     final response = subscribe
         ? await _sameOriginClient.post(req.uri, headers: req.headers)
         : await _sameOriginClient.delete(req.uri, headers: req.headers);
     handleResponse(response);
+    // A read admitted before the successful write cannot confirm its result.
+    if (route.current()) {
+      _subscriptionWriteRevision++;
+      _clearSubscriptionReads();
+    }
     await invalidateStoredSubscriptionRecommendations(route.owner);
-    await route.check(req.server ?? route.server);
+    await route.check(req.server ?? server);
+    if (!route.current()) throw StateError('The subscription account changed.');
+    final changed = SubscriptionAccount.membershipChanged;
+    changed.value = (
+      profile: route.scope.profile,
+      session: route.scope.session,
+      revision: route.scope.revision,
+      preference: route.scope.preference,
+      accountId: server.accountId,
+      channelId: channelId,
+      change: (changed.value?.change ?? 0) + 1,
+    );
     return true;
   }
 
-  Future<bool> isSubscribedToChannel(String channelId) async =>
-      (await getSubscriptions()).any((entry) => entry.authorId == channelId);
+  Future<bool> isSubscribedToChannel(String channelId) async {
+    final route = await _subscriptionRoute();
+    if (route == null) {
+      throw StateError('The subscription account is unavailable.');
+    }
+    return _readCurrentSubscriptions(route,
+        useSnapshot: true, result: (list) => list.ids.contains(channelId));
+  }
 
   Future<List<Subscription>> getSubscriptions() async {
     final route = await _subscriptionRoute();
     if (route == null) return [];
+    return _readCurrentSubscriptions(route,
+        result: (list) => [
+              for (final entry in list.entries)
+                Subscription(entry.author, entry.authorId),
+            ]);
+  }
+
+  void _clearSubscriptionReads() {
+    _subscriptionRead?.superseded.complete(null);
+    _subscriptionRead = null;
+    _subscriptionMembership = null;
+  }
+
+  Future<T> _readCurrentSubscriptions<T>(
+    _SubscriptionRoute route, {
+    bool useSnapshot = false,
+    required T Function(_SubscriptionList) result,
+  }) async {
+    while (route.current()) {
+      final cached = _subscriptionMembership;
+      if (useSnapshot &&
+          cached != null &&
+          cached.scope == route.scope &&
+          cached.expires.isAfter(_now())) {
+        return result(cached.list);
+      }
+      final revision = _subscriptionWriteRevision;
+      try {
+        final list = await _readSubscriptions(route, revision);
+        if (list != null &&
+            route.current() &&
+            revision == _subscriptionWriteRevision) {
+          return result(list);
+        }
+      } on Object {
+        if (!route.current() || revision == _subscriptionWriteRevision) {
+          rethrow;
+        }
+      }
+      // Share the replacement read after a write, but keep the original owner.
+      await route.check(route.scope.server);
+    }
+    throw StateError('The subscription account changed.');
+  }
+
+  void _checkSubscriptionRead(_SubscriptionRoute route, int revision) {
+    if (!route.current()) throw StateError('The subscription account changed.');
+    if (revision != _subscriptionWriteRevision) {
+      throw StateError('The subscriptions changed during the read.');
+    }
+  }
+
+  Future<_SubscriptionList?> _readSubscriptions(
+      _SubscriptionRoute route, int revision) {
+    final active = _subscriptionRead;
+    if (active != null && active.scope == route.scope) return active.result;
+    _subscriptionMembership = null;
+    final read = _SubscriptionRead(route.scope);
+    _subscriptionRead = read;
+    return read.result = Future.any([
+      read.superseded.future,
+      _fetchSubscriptions(route, read, revision).whenComplete(() {
+        if (identical(_subscriptionRead, read)) _subscriptionRead = null;
+      }),
+    ]);
+  }
+
+  Future<_SubscriptionList> _fetchSubscriptions(
+      _SubscriptionRoute route, _SubscriptionRead read, int revision) async {
+    final server = route.scope.server;
     final req = await buildRequest(urlGetSubscriptions,
-        authenticated: true, serverOverride: route.server);
-    Future<void> check() => route.check(req.server ?? route.server);
+        authenticated: true, serverOverride: server);
+    Future<void> check() async {
+      await route.check(req.server ?? server);
+      _checkSubscriptionRead(route, revision);
+    }
+
     final response = await _get(req, beforeRequest: check);
     await check();
+    _checkSubscriptionRead(route, revision);
     final Iterable result = handleResponse(response);
-    return result.map((entry) => Subscription.fromJson(entry)).toList();
+    final entries =
+        result.map((entry) => Subscription.fromJson(entry)).toList();
+    final list =
+        (entries: entries, ids: {for (final entry in entries) entry.authorId});
+    // Reuse a recent successful snapshot for status checks and share live reads.
+    if (identical(_subscriptionRead, read) &&
+        _mayRetainResponse(response) &&
+        !_subscriptionRevalidationRequired
+            .hasMatch(response.headers['cache-control'] ?? '')) {
+      _subscriptionMembership = (
+        scope: route.scope,
+        expires: _now().add(const Duration(seconds: 15)),
+        list: list,
+      );
+    }
+    return list;
   }
 
   /// Reads the follows of one already-admitted Invidious account. The caller

@@ -6,6 +6,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/subscription_management/models/subscription.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
@@ -13,9 +14,9 @@ import 'package:clipious/subscription_management/states/manage_subscriptions.dar
 import 'package:clipious/subscription_management/states/subscribe_button.dart';
 import 'package:clipious/subscription_management/view/components/subscribe_button.dart';
 import 'package:clipious/subscription_management/view/screens/manage_subscriptions.dart';
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
-import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 class _RetryDetectingService extends Service {
@@ -24,10 +25,13 @@ class _RetryDetectingService extends Service {
   bool subscribed = false;
   bool loggedIn = false;
   bool failStatus = false;
+  bool accountRouteAvailable = true;
   Completer<bool>? login;
+  Completer<bool>? subscribeWrite;
   Completer<bool>? subscription;
   Completer<Channel>? channel;
   int channelReads = 0;
+  int statusReads = 0;
   bool failSubscriptions = false;
   bool unsubscribeAccepted = true;
   List<Subscription> accountRows = [];
@@ -50,7 +54,7 @@ class _RetryDetectingService extends Service {
   Future<bool> subscribe(String channelId) async {
     subscribeCalls++;
     if (subscribeCalls > 1) throw StateError('subscribe retried');
-    return true;
+    return subscribeWrite?.future ?? Future.value(true);
   }
 
   @override
@@ -62,6 +66,10 @@ class _RetryDetectingService extends Service {
 
   @override
   Future<bool> isSubscribedToChannel(String channelId) {
+    statusReads++;
+    if (!accountRouteAvailable) {
+      return Future.error(StateError('The subscription account changed.'));
+    }
     if (failStatus) return Future.error(StateError('Instance unavailable'));
     return subscription?.future ?? Future.value(subscribed);
   }
@@ -72,6 +80,39 @@ class _RetryDetectingService extends Service {
     channelReads++;
     return channel?.future ?? Future.error(StateError('Channel unavailable'));
   }
+}
+
+class _SubscriptionWriteGate extends IDbClient {
+  _SubscriptionWriteGate(this._database, this._beforeWrite);
+
+  final IDbClient _database;
+  final Future<void> Function() _beforeWrite;
+
+  @override
+  String get profileId => _database.profileId;
+
+  @override
+  SettingsValue? getSettings(String name) => _database.getSettings(name);
+
+  @override
+  IDbClient forProfile(String id) =>
+      _SubscriptionWriteGate(_database.forProfile(id), _beforeWrite);
+
+  @override
+  Future<void> close() async => await _database.close();
+
+  @override
+  Future<bool> isOfflineSubscribed(String channelId) =>
+      _database.isOfflineSubscribed(channelId);
+
+  @override
+  Future<void> addOfflineSubscription(OfflineSubscription subscription) async {
+    await _beforeWrite();
+    await _database.addOfflineSubscription(subscription);
+  }
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
 class _ManualSubscribeButton extends SubscribeButtonCubit {
@@ -106,6 +147,7 @@ void main() {
   });
 
   test('subscribe button reports a state mismatch without retrying', () async {
+    fakeService.loggedIn = true;
     final cubit = SubscribeButtonCubit(SubscribeButtonState.init('UC123'));
     if (cubit.state.loading) {
       await cubit.stream.firstWhere((state) => !state.loading);
@@ -118,6 +160,7 @@ void main() {
 
     expect(fakeService.subscribeCalls, 1);
     expect(cubit.state.loading, isFalse);
+    expect(cubit.state.accountStatus, SubscriptionStatus.unavailable);
     await cubit.close();
   });
 
@@ -291,40 +334,38 @@ void main() {
   testWidgets('an open subscribe chooser cannot cross account credentials',
       (tester) async {
     fakeService.loggedIn = true;
-    fakeService.login = Completer<bool>();
-    fakeService.channel = Completer<Channel>();
-    await tester.pumpWidget(MaterialApp(
+    await tester.pumpWidget(const MaterialApp(
       localizationsDelegates: AppLocalizations.localizationsDelegates,
       supportedLocales: AppLocalizations.supportedLocales,
-      home: BlocProvider(
-        lazy: false,
-        create: (_) => SubscribeButtonCubit(SubscribeButtonState.init('UC123')),
-        child: Builder(
-            builder: (context) => Scaffold(
-                  body: TextButton(
-                      onPressed: () =>
-                          SubscribeButton.showSubscriptionSheet(context),
-                      child: const Text('Open subscription options')),
-                )),
+      locale: Locale('en'),
+      home: Scaffold(
+        body: Center(
+          child: SubscriptionControl(
+            channelId: 'UC123',
+            channelName: 'Channel',
+            subCount: '',
+          ),
+        ),
       ),
     ));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Open subscription options'));
-    await tester.pump();
-    expect(fakeService.channelReads, 0);
-    fakeService.login!.complete(true);
+    await tester.tap(find.text('Subscribe'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Open subscription options'));
-    await tester.pumpAndSettle();
+    final accountAction =
+        find.widgetWithText(TextButton, 'Subscribe in account');
+    final stale = tester.widget<TextButton>(accountAction).onPressed!;
     SubscriptionAccount.revision.value++;
     await tester.pumpAndSettle();
-    fakeService.subscribed = true;
-    await tester.tap(find.text('Invidious account'));
-    await tester.pumpAndSettle();
+    stale();
+    expect(accountAction, findsNothing);
+    expect(find.text('Subscribe on this device'), findsOneWidget);
     expect(fakeService.subscribeCalls, 0);
-    await tester.tap(find.text('Open subscription options'));
+    await tester.tap(find.text('Close'));
     await tester.pumpAndSettle();
-    await tester.tap(find.text('Invidious account'));
+    await tester.tap(find.text('Subscribe'));
+    await tester.pumpAndSettle();
+    fakeService.subscribed = true;
+    await tester.tap(accountAction);
     await tester.pumpAndSettle();
     expect(fakeService.subscribeCalls, 1);
     await tester.pumpWidget(const SizedBox.shrink());
@@ -376,8 +417,13 @@ void main() {
     expect(cubit.state.isOfflineSubscribed, isTrue);
     expect(cubit.state.isLoggedIn, isTrue);
     expect(cubit.state.isAccountSubscribed, isFalse);
+    expect(cubit.state.accountStatus, SubscriptionStatus.unavailable);
+    expect(cubit.state.canChangeAccount, isFalse);
 
     fakeService.failStatus = false;
+    await cubit.retryAccountStatus();
+    expect(cubit.state.accountStatus, SubscriptionStatus.ready);
+    expect(cubit.state.isAccountSubscribed, isFalse);
     fakeService.subscribed = true;
     await cubit.setAccountSubscription(true);
     expect(cubit.state.isAccountSubscribed, isTrue);
@@ -386,8 +432,12 @@ void main() {
 
   test('account subscription can finish after leaving the screen', () async {
     final cubit = _ManualSubscribeButton();
+    fakeService.loggedIn = true;
+    await cubit.load();
     fakeService.subscription = Completer<bool>();
     final changing = cubit.setAccountSubscription(true);
+    await Future<void>.delayed(Duration.zero);
+    expect(fakeService.statusReads, 2);
     await cubit.close();
     fakeService.subscription!.complete(true);
     await expectLater(changing, completes);
@@ -395,47 +445,46 @@ void main() {
 
   test('offline subscription can finish after leaving the screen', () async {
     final cubit = _ManualSubscribeButton();
-    fakeService.channel = Completer<Channel>();
+    await cubit.load();
     final changing = cubit.setOfflineSubscription(true);
     await cubit.close();
-    fakeService.channel!.complete(Channel('Channel', 'UC123', '', null, [], 0,
-        null, null, false, null, '', null, null));
     await expectLater(changing, completes);
     expect(await db.isOfflineSubscribed('UC123'), isTrue);
+    expect((await db.getOfflineSubscriptions()).single.channelName, 'UC123');
   });
 
   test('a pending offline follow keeps its original profile', () async {
+    final database = db;
+    final original = database.forProfile(database.profileId);
+    final next = await database.createProfile('Another person');
+    final write = Completer<void>();
+    db = _SubscriptionWriteGate(database, () => write.future);
     final cubit = _ManualSubscribeButton();
     addTearDown(cubit.close);
-    final original = db.forProfile(db.profileId);
-    final next = await db.createProfile('Another person');
-    fakeService.channel = Completer<Channel>();
+    await cubit.load();
     final changing = cubit.setOfflineSubscription(true);
-    await db.useProfile(next.id);
-    fakeService.channel!.complete(Channel('Channel', 'UC123', '', null, [], 0,
-        null, null, false, null, '', null, null));
+    await database.useProfile(next.id);
+    write.complete();
 
     await changing;
 
     expect(await original.isOfflineSubscribed('UC123'), isTrue);
-    expect(await db.isOfflineSubscribed('UC123'), isFalse);
+    expect(await database.isOfflineSubscribed('UC123'), isFalse);
     expect(cubit.state.isOfflineSubscribed, isFalse);
-    expect(cubit.state.loading, isFalse);
   });
 
   test('account and offline unsubscribe share the original profile', () async {
-    final cubit = _ManualSubscribeButton(const SubscribeButtonState(
-        channelId: 'UC123',
-        isLoggedIn: true,
-        isAccountSubscribed: true,
-        isOfflineSubscribed: true));
-    addTearDown(cubit.close);
     final original = db.forProfile(db.profileId);
     final next = await db.createProfile('Another person');
     const follow =
         OfflineSubscription(channelId: 'UC123', channelName: 'Channel');
     await original.addOfflineSubscription(follow);
     await db.forProfile(next.id).addOfflineSubscription(follow);
+    fakeService.loggedIn = true;
+    fakeService.subscribed = true;
+    final cubit = _ManualSubscribeButton();
+    addTearDown(cubit.close);
+    await cubit.load();
     fakeService.subscription = Completer<bool>();
     final changing = cubit.unsubscribe();
     await db.useProfile(next.id);
@@ -448,10 +497,166 @@ void main() {
   });
 
   test('failed offline subscription stops loading and allows retry', () async {
+    var fail = true;
+    db = _SubscriptionWriteGate(db, () async {
+      if (fail) throw StateError('Write failed');
+    });
     final cubit = _ManualSubscribeButton();
+    addTearDown(cubit.close);
+    await cubit.load();
     await expectLater(cubit.setOfflineSubscription(true), throwsStateError);
     expect(cubit.state.loading, isFalse);
     expect(cubit.state.isOfflineSubscribed, isFalse);
-    await cubit.close();
+    fail = false;
+    await cubit.setOfflineSubscription(true);
+    expect(cubit.state.isOfflineSubscribed, isTrue);
+  });
+
+  test('local follows update both controls while account status is pending',
+      () async {
+    fakeService.loggedIn = true;
+    fakeService.subscription = Completer<bool>();
+    final first = _ManualSubscribeButton(
+        SubscribeButtonState.init('UC123', channelName: '  Channel name  '));
+    final second = _ManualSubscribeButton();
+    addTearDown(first.close);
+    addTearDown(second.close);
+    final loading = Future.wait([first.load(), second.load()]);
+    await Future.wait([
+      first.stream.firstWhere((state) => state.canChangeOffline),
+      second.stream.firstWhere((state) => state.canChangeOffline),
+    ]);
+    expect(first.state.accountStatus, SubscriptionStatus.checking);
+    expect(fakeService.statusReads, 2);
+
+    final secondFollowed =
+        second.stream.firstWhere((state) => state.isOfflineSubscribed);
+    await first.setOfflineSubscription(true);
+    await secondFollowed;
+    expect(first.state.isSubscribed, isTrue);
+    expect(second.state.isSubscribed, isTrue);
+    expect((await db.getOfflineSubscriptions()).single.channelName,
+        'Channel name');
+
+    final firstUnfollowed =
+        first.stream.firstWhere((state) => !state.isOfflineSubscribed);
+    await second.setOfflineSubscription(false);
+    await firstUnfollowed;
+    expect(first.state.isSubscribed, isFalse);
+    expect(second.state.isSubscribed, isFalse);
+    expect(fakeService.channelReads, 0);
+    expect(fakeService.statusReads, 2);
+
+    fakeService.subscription!.complete(true);
+    await loading;
+    expect(first.state.isAccountSubscribed, isTrue);
+    expect(second.state.isAccountSubscribed, isTrue);
+  });
+
+  test('duplicate writes are ignored while each destination is busy', () async {
+    final write = Completer<void>();
+    var deviceWrites = 0;
+    db = _SubscriptionWriteGate(db, () async {
+      deviceWrites++;
+      await write.future;
+    });
+    fakeService.loggedIn = true;
+    final cubit = _ManualSubscribeButton();
+    addTearDown(cubit.close);
+    await cubit.load();
+    fakeService.subscribeWrite = Completer<bool>();
+
+    final account = cubit.setAccountSubscription(true);
+    final offline = cubit.setOfflineSubscription(true);
+    expect(cubit.state.accountBusy, isTrue);
+    expect(cubit.state.localBusy, isTrue);
+    await cubit.setAccountSubscription(true);
+    await cubit.setOfflineSubscription(true);
+    expect(fakeService.subscribeCalls, 1);
+    expect(deviceWrites, 1);
+
+    write.complete();
+    await offline;
+    expect(cubit.state.isOfflineSubscribed, isTrue);
+    expect(cubit.state.localBusy, isFalse);
+    expect(cubit.state.accountBusy, isTrue);
+
+    fakeService.subscribed = true;
+    fakeService.subscribeWrite!.complete(true);
+    await account;
+    expect(cubit.state.isAccountSubscribed, isTrue);
+    expect(cubit.state.accountBusy, isFalse);
+  });
+
+  test('an old account write does not update the current account status',
+      () async {
+    fakeService.loggedIn = true;
+    final cubit = _ManualSubscribeButton();
+    addTearDown(cubit.close);
+    await cubit.load();
+    fakeService.subscribeWrite = Completer<bool>();
+    final following = cubit.setAccountSubscription(true);
+    final newStatus = cubit.stream
+        .firstWhere((state) => state.accountStatus == SubscriptionStatus.ready);
+    SubscriptionAccount.revision.value++;
+    await newStatus;
+    expect(cubit.state.isAccountSubscribed, isFalse);
+    final statusReads = fakeService.statusReads;
+
+    fakeService.subscribeWrite!.complete(true);
+    await following;
+    expect(cubit.state.isAccountSubscribed, isFalse);
+    expect(fakeService.statusReads, statusReads);
+  });
+
+  test('remote changes refresh the matching channel controls', () async {
+    fakeService.loggedIn = true;
+    final matching = _ManualSubscribeButton();
+    final other = _ManualSubscribeButton(SubscribeButtonState.init('UC456'));
+    addTearDown(matching.close);
+    addTearDown(other.close);
+    await Future.wait([matching.load(), other.load()]);
+    final selection = SubscriptionAccount.currentSelection;
+    final membership = SubscriptionAccount.membershipChanged;
+    final change = (membership.value?.change ?? 0) + 1;
+
+    membership.value = (
+      profile: selection.profile,
+      session: selection.session,
+      revision: selection.revision - 1,
+      preference: selection.preference,
+      accountId: 'account',
+      channelId: 'UC123',
+      change: change,
+    );
+    await Future<void>.delayed(Duration.zero);
+    expect(fakeService.statusReads, 2);
+
+    fakeService.subscribed = true;
+    final updated = matching.stream.firstWhere((s) => s.isAccountSubscribed);
+    membership.value = (
+      profile: selection.profile,
+      session: selection.session,
+      revision: selection.revision,
+      preference: selection.preference,
+      accountId: 'account',
+      channelId: 'UC123',
+      change: change + 1,
+    );
+    await updated;
+    expect(fakeService.statusReads, 3);
+    expect(other.state.isAccountSubscribed, isFalse);
+  });
+
+  test('missing account cannot verify an unsubscribe', () async {
+    fakeService.loggedIn = true;
+    fakeService.subscribed = true;
+    final cubit = _ManualSubscribeButton();
+    addTearDown(cubit.close);
+    await cubit.load();
+
+    fakeService.accountRouteAvailable = false;
+    await expectLater(cubit.setAccountSubscription(false), throwsStateError);
+    expect(cubit.state.accountStatus, SubscriptionStatus.unavailable);
   });
 }

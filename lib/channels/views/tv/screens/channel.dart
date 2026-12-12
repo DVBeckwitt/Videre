@@ -175,6 +175,7 @@ class TvChannelScreen extends StatelessWidget {
                                         TvSubscribeButton(
                                           autoFocus: true,
                                           channelId: channelId,
+                                          channelName: channel.channel!.author,
                                           subCount: compactCurrency.format(
                                               channel.channel!.subCount),
                                           onFocusChanged: (focused) => tvCubit

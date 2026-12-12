@@ -28,7 +28,10 @@ class SearchChannelHeroCard extends StatelessWidget {
           SingleChildScrollView(
             scrollDirection: Axis.horizontal,
             child: SubscribeButton(
-                channelId: channel.authorId, subCount: '', watchStyle: true),
+                channelId: channel.authorId,
+                channelName: channel.author,
+                subCount: '',
+                watchStyle: true),
           ),
         ]),
       ),

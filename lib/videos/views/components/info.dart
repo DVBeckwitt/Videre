@@ -130,6 +130,7 @@ class VideoInfo extends StatelessWidget {
                         scrollDirection: Axis.horizontal,
                         child: SubscribeButton(
                           channelId: video.authorId!,
+                          channelName: video.author,
                           subCount: video.subCountText ?? '',
                         ),
                       ),

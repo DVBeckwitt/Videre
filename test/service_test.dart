@@ -1836,6 +1836,203 @@ void main() {
       expect(await testService.unSubscribe('UC123'), isTrue);
     });
 
+    test('shares membership reads and keeps explicit refresh live', () async {
+      var now = DateTime.utc(2026, 12, 12);
+      var gets = 0;
+      const followed = '[{"author":"Followed","authorId":"UC123"}]';
+      var body = followed;
+      final client = MockClient((request) async {
+        expect(request.method, 'GET');
+        gets++;
+        return http.Response(body, 200);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+
+      expect(
+          await Future.wait([
+            api.isSubscribedToChannel('UC123'),
+            api.isSubscribedToChannel('UC456'),
+          ]),
+          [true, false]);
+      expect(await api.isSubscribedToChannel('UC123'), isTrue);
+      expect(gets, 1);
+
+      body = '[]';
+      expect(await api.getSubscriptions(), isEmpty);
+      expect(await api.isSubscribedToChannel('UC123'), isFalse);
+      expect(gets, 2);
+
+      now = now.add(const Duration(seconds: 16));
+      body = followed;
+      expect(await api.isSubscribedToChannel('UC123'), isTrue);
+      expect(gets, 3);
+    });
+
+    test('membership honors cache restrictions and does not retain failures',
+        () async {
+      final responses = [
+        http.Response('{"error":"Invalid token"}', 403),
+        http.Response('[{"author":"Missing ID"}]', 200),
+        for (final directive in ['no-store', 'private, no-cache', 'max-age=0'])
+          http.Response('[]', 200, headers: {'cache-control': directive}),
+        http.Response('[{"author":"Followed","authorId":"UC123"}]', 200),
+      ];
+      final client = MockClient((_) async => responses.removeAt(0));
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+
+      await expectLater(api.isSubscribedToChannel('UC123'),
+          throwsA(isA<InvidiousServiceError>()));
+      await expectLater(
+          api.isSubscribedToChannel('UC123'), throwsA(isA<TypeError>()));
+      for (var i = 0; i < 3; i++) {
+        expect(await api.isSubscribedToChannel('UC123'), isFalse);
+      }
+      expect(await api.isSubscribedToChannel('UC123'), isTrue);
+      expect(responses, isEmpty);
+    });
+
+    test('a write replaces held status reads for both channels', () async {
+      final staleRequest = Completer<void>();
+      final staleReply = Completer<http.Response>();
+      var gets = 0;
+      var writes = 0;
+      final client = MockClient((request) async {
+        if (request.method == 'POST') {
+          writes++;
+          expect(request.url.path, '$urlGetSubscriptions/UC123');
+          return http.Response('', 204);
+        }
+        if (++gets == 1) {
+          staleRequest.complete();
+          return staleReply.future;
+        }
+        return http.Response(
+            '[{"author":"Changed","authorId":"UC123"},'
+            '{"author":"Unchanged","authorId":"UC456"}]',
+            200);
+      });
+      addTearDown(client.close);
+      addTearDown(() {
+        if (!staleReply.isCompleted) {
+          staleReply.complete(http.Response('[]', 200));
+        }
+      });
+      final api = Service(httpClient: client);
+      final status = api.isSubscribedToChannel('UC456');
+      await staleRequest.future;
+      expect(await api.subscribe('UC123'), isTrue);
+      final change = SubscriptionAccount.membershipChanged.value!;
+      expect(change.channelId, 'UC123');
+      expect(change.profile, db.profileId);
+      expect(
+          change.accountId, (await db.getCurrentlySelectedServer()).accountId);
+      expect(await api.isSubscribedToChannel('UC123'), isTrue);
+      expect(await status, isTrue);
+      expect(writes, 1);
+      expect(gets, 2);
+
+      staleReply.complete(http.Response('[]', 200));
+      await Future<void>.delayed(Duration.zero);
+      expect(await api.isSubscribedToChannel('UC123'), isTrue);
+      expect(await api.isSubscribedToChannel('UC456'), isTrue);
+      expect(gets, 2);
+    });
+
+    test('membership is scoped to the profile and the saved credentials',
+        () async {
+      final original = await db.getCurrentlySelectedServer();
+      final firstProfile = db.profileId;
+      final nextProfile = await db.createProfile('Another person');
+      final owner = db.forProfile(nextProfile.id);
+      final alternate = original.copyWith(
+          profileId: nextProfile.id, authToken: 'other-token');
+      await owner.upsertServer(alternate);
+      final requests = <String?>[];
+      final client = MockClient((request) async {
+        final auth = request.headers['Authorization'];
+        requests.add(auth);
+        return http.Response(
+            auth == 'Bearer invidious-token'
+                ? '[{"author":"Followed","authorId":"UC123"}]'
+                : '[]',
+            200);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+
+      expect(await api.isSubscribedToChannel('UC123'), isTrue);
+      await db.useProfile(nextProfile.id);
+      expect(await api.isSubscribedToChannel('UC123'), isFalse);
+      await db.useProfile(firstProfile);
+      expect(await api.isSubscribedToChannel('UC123'), isTrue);
+      await db.upsertServer(original.copyWith(authToken: null));
+      expect(await api.hasSubscriptionAccount(), isFalse);
+      expect(await api.getSubscriptions(), isEmpty);
+      await expectLater(api.isSubscribedToChannel('UC123'), throwsStateError);
+      await db.upsertServer(original.copyWith(authToken: 'new-token'));
+      expect(await api.isSubscribedToChannel('UC123'), isFalse);
+      expect(requests, [
+        'Bearer invidious-token',
+        'Bearer other-token',
+        'Bearer invidious-token',
+        'Bearer new-token',
+      ]);
+    });
+
+    test('logout retires a pending private membership read', () async {
+      final request = Completer<void>();
+      final reply = Completer<http.Response>();
+      final client = MockClient((_) {
+        request.complete();
+        return reply.future;
+      });
+      addTearDown(client.close);
+      addTearDown(() {
+        if (!reply.isCompleted) reply.complete(http.Response('[]', 200));
+      });
+      final api = Service(httpClient: client);
+      final pending =
+          expectLater(api.isSubscribedToChannel('UC123'), throwsStateError);
+      await request.future;
+      final account = await db.getCurrentlySelectedServer();
+      await db.upsertServer(account.copyWith(authToken: null));
+      api.clearSessionCaches();
+      await pending;
+
+      reply.complete(
+          http.Response('[{"author":"Private","authorId":"UC123"}]', 200));
+      await Future<void>.delayed(Duration.zero);
+      await expectLater(api.isSubscribedToChannel('UC123'), throwsStateError);
+    });
+
+    test('persisted source changes retire reads before the revision event',
+        () async {
+      final account = await db.getCurrentlySelectedServer();
+      final original = SubscriptionAccount.currentSelection;
+      final request = Completer<void>();
+      final reply = Completer<http.Response>();
+      final client = MockClient((_) {
+        request.complete();
+        return reply.future;
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      final pending =
+          expectLater(api.isSubscribedToChannel('UC123'), throwsStateError);
+      await request.future;
+
+      await db.saveSetting(
+          SettingsValue(subscriptionAccountSetting, account.accountId));
+      final pinned = SubscriptionAccount.currentSelection;
+      expect(pinned.revision, original.revision);
+      expect(pinned.preference, account.accountId);
+      expect(pinned, isNot(original));
+      reply.complete(http.Response('[]', 200));
+      await pending;
+    });
+
     test('redirects subscription operations only to the explicit account',
         () async {
       const saved = Server(

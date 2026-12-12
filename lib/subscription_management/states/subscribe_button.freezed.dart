@@ -15,10 +15,14 @@ T _$identity<T>(T value) => value;
 /// @nodoc
 mixin _$SubscribeButtonState {
   String get channelId;
+  String? get channelName;
   bool get isOfflineSubscribed;
   bool get isAccountSubscribed;
-  bool get loading;
   bool get isLoggedIn;
+  SubscriptionStatus get localStatus;
+  SubscriptionStatus get accountStatus;
+  bool get localBusy;
+  bool get accountBusy;
 
   /// Create a copy of SubscribeButtonState
   /// with the given fields replaced by the non-null parameter values.
@@ -35,22 +39,40 @@ mixin _$SubscribeButtonState {
             other is SubscribeButtonState &&
             (identical(other.channelId, channelId) ||
                 other.channelId == channelId) &&
+            (identical(other.channelName, channelName) ||
+                other.channelName == channelName) &&
             (identical(other.isOfflineSubscribed, isOfflineSubscribed) ||
                 other.isOfflineSubscribed == isOfflineSubscribed) &&
             (identical(other.isAccountSubscribed, isAccountSubscribed) ||
                 other.isAccountSubscribed == isAccountSubscribed) &&
-            (identical(other.loading, loading) || other.loading == loading) &&
             (identical(other.isLoggedIn, isLoggedIn) ||
-                other.isLoggedIn == isLoggedIn));
+                other.isLoggedIn == isLoggedIn) &&
+            (identical(other.localStatus, localStatus) ||
+                other.localStatus == localStatus) &&
+            (identical(other.accountStatus, accountStatus) ||
+                other.accountStatus == accountStatus) &&
+            (identical(other.localBusy, localBusy) ||
+                other.localBusy == localBusy) &&
+            (identical(other.accountBusy, accountBusy) ||
+                other.accountBusy == accountBusy));
   }
 
   @override
-  int get hashCode => Object.hash(runtimeType, channelId, isOfflineSubscribed,
-      isAccountSubscribed, loading, isLoggedIn);
+  int get hashCode => Object.hash(
+      runtimeType,
+      channelId,
+      channelName,
+      isOfflineSubscribed,
+      isAccountSubscribed,
+      isLoggedIn,
+      localStatus,
+      accountStatus,
+      localBusy,
+      accountBusy);
 
   @override
   String toString() {
-    return 'SubscribeButtonState(channelId: $channelId, isOfflineSubscribed: $isOfflineSubscribed, isAccountSubscribed: $isAccountSubscribed, loading: $loading, isLoggedIn: $isLoggedIn)';
+    return 'SubscribeButtonState(channelId: $channelId, channelName: $channelName, isOfflineSubscribed: $isOfflineSubscribed, isAccountSubscribed: $isAccountSubscribed, isLoggedIn: $isLoggedIn, localStatus: $localStatus, accountStatus: $accountStatus, localBusy: $localBusy, accountBusy: $accountBusy)';
   }
 }
 
@@ -62,10 +84,14 @@ abstract mixin class $SubscribeButtonStateCopyWith<$Res> {
   @useResult
   $Res call(
       {String channelId,
+      String? channelName,
       bool isOfflineSubscribed,
       bool isAccountSubscribed,
-      bool loading,
-      bool isLoggedIn});
+      bool isLoggedIn,
+      SubscriptionStatus localStatus,
+      SubscriptionStatus accountStatus,
+      bool localBusy,
+      bool accountBusy});
 }
 
 /// @nodoc
@@ -82,16 +108,24 @@ class _$SubscribeButtonStateCopyWithImpl<$Res>
   @override
   $Res call({
     Object? channelId = null,
+    Object? channelName = freezed,
     Object? isOfflineSubscribed = null,
     Object? isAccountSubscribed = null,
-    Object? loading = null,
     Object? isLoggedIn = null,
+    Object? localStatus = null,
+    Object? accountStatus = null,
+    Object? localBusy = null,
+    Object? accountBusy = null,
   }) {
     return _then(_self.copyWith(
       channelId: null == channelId
           ? _self.channelId
           : channelId // ignore: cast_nullable_to_non_nullable
               as String,
+      channelName: freezed == channelName
+          ? _self.channelName
+          : channelName // ignore: cast_nullable_to_non_nullable
+              as String?,
       isOfflineSubscribed: null == isOfflineSubscribed
           ? _self.isOfflineSubscribed
           : isOfflineSubscribed // ignore: cast_nullable_to_non_nullable
@@ -100,13 +134,25 @@ class _$SubscribeButtonStateCopyWithImpl<$Res>
           ? _self.isAccountSubscribed
           : isAccountSubscribed // ignore: cast_nullable_to_non_nullable
               as bool,
-      loading: null == loading
-          ? _self.loading
-          : loading // ignore: cast_nullable_to_non_nullable
-              as bool,
       isLoggedIn: null == isLoggedIn
           ? _self.isLoggedIn
           : isLoggedIn // ignore: cast_nullable_to_non_nullable
+              as bool,
+      localStatus: null == localStatus
+          ? _self.localStatus
+          : localStatus // ignore: cast_nullable_to_non_nullable
+              as SubscriptionStatus,
+      accountStatus: null == accountStatus
+          ? _self.accountStatus
+          : accountStatus // ignore: cast_nullable_to_non_nullable
+              as SubscriptionStatus,
+      localBusy: null == localBusy
+          ? _self.localBusy
+          : localBusy // ignore: cast_nullable_to_non_nullable
+              as bool,
+      accountBusy: null == accountBusy
+          ? _self.accountBusy
+          : accountBusy // ignore: cast_nullable_to_non_nullable
               as bool,
     ));
   }
@@ -117,14 +163,20 @@ class _$SubscribeButtonStateCopyWithImpl<$Res>
 class _SubscribeButtonState extends SubscribeButtonState {
   const _SubscribeButtonState(
       {required this.channelId,
+      this.channelName,
       this.isOfflineSubscribed = false,
       this.isAccountSubscribed = false,
-      this.loading = true,
-      required this.isLoggedIn})
+      this.isLoggedIn = false,
+      this.localStatus = SubscriptionStatus.checking,
+      this.accountStatus = SubscriptionStatus.checking,
+      this.localBusy = false,
+      this.accountBusy = false})
       : super._();
 
   @override
   final String channelId;
+  @override
+  final String? channelName;
   @override
   @JsonKey()
   final bool isOfflineSubscribed;
@@ -133,9 +185,19 @@ class _SubscribeButtonState extends SubscribeButtonState {
   final bool isAccountSubscribed;
   @override
   @JsonKey()
-  final bool loading;
-  @override
   final bool isLoggedIn;
+  @override
+  @JsonKey()
+  final SubscriptionStatus localStatus;
+  @override
+  @JsonKey()
+  final SubscriptionStatus accountStatus;
+  @override
+  @JsonKey()
+  final bool localBusy;
+  @override
+  @JsonKey()
+  final bool accountBusy;
 
   /// Create a copy of SubscribeButtonState
   /// with the given fields replaced by the non-null parameter values.
@@ -153,22 +215,40 @@ class _SubscribeButtonState extends SubscribeButtonState {
             other is _SubscribeButtonState &&
             (identical(other.channelId, channelId) ||
                 other.channelId == channelId) &&
+            (identical(other.channelName, channelName) ||
+                other.channelName == channelName) &&
             (identical(other.isOfflineSubscribed, isOfflineSubscribed) ||
                 other.isOfflineSubscribed == isOfflineSubscribed) &&
             (identical(other.isAccountSubscribed, isAccountSubscribed) ||
                 other.isAccountSubscribed == isAccountSubscribed) &&
-            (identical(other.loading, loading) || other.loading == loading) &&
             (identical(other.isLoggedIn, isLoggedIn) ||
-                other.isLoggedIn == isLoggedIn));
+                other.isLoggedIn == isLoggedIn) &&
+            (identical(other.localStatus, localStatus) ||
+                other.localStatus == localStatus) &&
+            (identical(other.accountStatus, accountStatus) ||
+                other.accountStatus == accountStatus) &&
+            (identical(other.localBusy, localBusy) ||
+                other.localBusy == localBusy) &&
+            (identical(other.accountBusy, accountBusy) ||
+                other.accountBusy == accountBusy));
   }
 
   @override
-  int get hashCode => Object.hash(runtimeType, channelId, isOfflineSubscribed,
-      isAccountSubscribed, loading, isLoggedIn);
+  int get hashCode => Object.hash(
+      runtimeType,
+      channelId,
+      channelName,
+      isOfflineSubscribed,
+      isAccountSubscribed,
+      isLoggedIn,
+      localStatus,
+      accountStatus,
+      localBusy,
+      accountBusy);
 
   @override
   String toString() {
-    return 'SubscribeButtonState(channelId: $channelId, isOfflineSubscribed: $isOfflineSubscribed, isAccountSubscribed: $isAccountSubscribed, loading: $loading, isLoggedIn: $isLoggedIn)';
+    return 'SubscribeButtonState(channelId: $channelId, channelName: $channelName, isOfflineSubscribed: $isOfflineSubscribed, isAccountSubscribed: $isAccountSubscribed, isLoggedIn: $isLoggedIn, localStatus: $localStatus, accountStatus: $accountStatus, localBusy: $localBusy, accountBusy: $accountBusy)';
   }
 }
 
@@ -182,10 +262,14 @@ abstract mixin class _$SubscribeButtonStateCopyWith<$Res>
   @useResult
   $Res call(
       {String channelId,
+      String? channelName,
       bool isOfflineSubscribed,
       bool isAccountSubscribed,
-      bool loading,
-      bool isLoggedIn});
+      bool isLoggedIn,
+      SubscriptionStatus localStatus,
+      SubscriptionStatus accountStatus,
+      bool localBusy,
+      bool accountBusy});
 }
 
 /// @nodoc
@@ -202,16 +286,24 @@ class __$SubscribeButtonStateCopyWithImpl<$Res>
   @pragma('vm:prefer-inline')
   $Res call({
     Object? channelId = null,
+    Object? channelName = freezed,
     Object? isOfflineSubscribed = null,
     Object? isAccountSubscribed = null,
-    Object? loading = null,
     Object? isLoggedIn = null,
+    Object? localStatus = null,
+    Object? accountStatus = null,
+    Object? localBusy = null,
+    Object? accountBusy = null,
   }) {
     return _then(_SubscribeButtonState(
       channelId: null == channelId
           ? _self.channelId
           : channelId // ignore: cast_nullable_to_non_nullable
               as String,
+      channelName: freezed == channelName
+          ? _self.channelName
+          : channelName // ignore: cast_nullable_to_non_nullable
+              as String?,
       isOfflineSubscribed: null == isOfflineSubscribed
           ? _self.isOfflineSubscribed
           : isOfflineSubscribed // ignore: cast_nullable_to_non_nullable
@@ -220,13 +312,25 @@ class __$SubscribeButtonStateCopyWithImpl<$Res>
           ? _self.isAccountSubscribed
           : isAccountSubscribed // ignore: cast_nullable_to_non_nullable
               as bool,
-      loading: null == loading
-          ? _self.loading
-          : loading // ignore: cast_nullable_to_non_nullable
-              as bool,
       isLoggedIn: null == isLoggedIn
           ? _self.isLoggedIn
           : isLoggedIn // ignore: cast_nullable_to_non_nullable
+              as bool,
+      localStatus: null == localStatus
+          ? _self.localStatus
+          : localStatus // ignore: cast_nullable_to_non_nullable
+              as SubscriptionStatus,
+      accountStatus: null == accountStatus
+          ? _self.accountStatus
+          : accountStatus // ignore: cast_nullable_to_non_nullable
+              as SubscriptionStatus,
+      localBusy: null == localBusy
+          ? _self.localBusy
+          : localBusy // ignore: cast_nullable_to_non_nullable
+              as bool,
+      accountBusy: null == accountBusy
+          ? _self.accountBusy
+          : accountBusy // ignore: cast_nullable_to_non_nullable
               as bool,
     ));
   }

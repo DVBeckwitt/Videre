@@ -75,6 +75,12 @@ instance** follows the profile's current account. Background subscription
 alerts are available when the subscription account is also the current
 instance account.
 
+On a channel or video, the Subscribe button shows **Device**, **Account**, or
+**Both** when you follow that channel. Device follows belong to the current
+Videre profile. You can change them while the instance is checking your
+account. When signed in, open the button to add or remove either follow
+independently. When signed out, pressing it toggles the on-device follow.
+
 ## Storage and migration
 
 The existing library stays in its original stores and becomes the `default`

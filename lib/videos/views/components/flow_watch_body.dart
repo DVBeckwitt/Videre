@@ -209,6 +209,7 @@ class FlowWatchBody extends StatelessWidget {
             child: SubscribeButton(
               key: ValueKey(channelId),
               channelId: channelId,
+              channelName: video.author,
               subCount: '',
               watchStyle: true,
             ),

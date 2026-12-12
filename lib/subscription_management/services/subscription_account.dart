@@ -14,12 +14,26 @@ import '../../videos/services/watch_history.dart';
 abstract final class SubscriptionAccount {
   static final revision = ValueNotifier<int>(0);
 
+  /// Identifies a channel whose selected account accepted a membership write.
+  static final membershipChanged = ValueNotifier<
+      ({
+        String profile,
+        int session,
+        int revision,
+        String? preference,
+        String accountId,
+        String channelId,
+        int change,
+      })?>(null);
+
   /// Identifies the subscription source presented by an open confirmation.
-  static ({String profile, int session, int revision}) get currentSelection => (
-        profile: db.profileId,
-        session: service.sessionRevision,
-        revision: revision.value
-      );
+  static ({String profile, int session, int revision, String? preference})
+      get currentSelection => (
+            profile: db.profileId,
+            session: service.sessionRevision,
+            revision: revision.value,
+            preference: db.getSettings(subscriptionAccountSetting)?.value,
+          );
 
   /// Null follows the playback account. A saved ID remains explicit even if
   /// the account was removed or signed out.

@@ -121,6 +121,22 @@
   "@subscribe": {
     "description": "Label for user to subscribe to a channel"
   },
+  "subscribedOnDevice": "Subscribed · Device",
+  "subscribedInAccount": "Subscribed · Account",
+  "subscribedOnBoth": "Subscribed · Both",
+  "notSubscribed": "Not subscribed",
+  "subscribeOnDevice": "Subscribe on this device",
+  "unsubscribeOnDevice": "Unsubscribe on this device",
+  "subscribeInAccount": "Subscribe in account",
+  "unsubscribeInAccount": "Unsubscribe in account",
+  "subscriptionOptions": "Subscription options",
+  "subscribeToBoth": "Subscribe to both",
+  "checkingSubscription": "Checking subscription…",
+  "updatingSubscription": "Updating subscription…",
+  "checkingSubscriptionFailed": "Could not check this subscription.",
+  "deviceSubscriptionChangeFailed": "Could not update the on-device subscription. Try again.",
+  "accountSubscriptionChangeFailed": "Could not confirm the account change. Retry to check its status.",
+  "subscriptionOptionsChanged": "The subscription selection changed. Reopen these options to continue.",
   "nSubscribers": "{count, select, no{No subscribers} other{{count} subscribers}}",
   "@nSubscribers": {
     "description": "number of subscribers",
