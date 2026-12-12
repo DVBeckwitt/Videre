@@ -2583,13 +2583,15 @@ void main() {
     });
   }
 
-  for (final (music, missingAdaptive) in [
-    (false, false),
-    (true, false),
-    (true, true)
+  for (final (music, missingAdaptive, fixedMp4) in [
+    (false, false, false),
+    (true, false, false),
+    (true, true, false),
+    (false, false, true),
+    (true, true, true),
   ]) {
     test(
-        'extracts only audio from the selected instance progressive MP4 (Music=$music, unavailable adaptive=$missingAdaptive)',
+        'extracts only audio from the selected instance progressive MP4 (Music=$music, unavailable adaptive=$missingAdaptive, fixed MP4=$fixedMp4)',
         () async {
       final requests = <String>[];
       mediaServer!.listen((request) async {
@@ -2608,8 +2610,35 @@ void main() {
           dashUrl: '$origin/manifest',
           adaptiveFormats: [
             if (missingAdaptive)
-              AdaptiveFormat(null, '128000', null, '$origin/unavailable', '251',
-                  'audio/webm', '4', '1', '', 'webm', 'opus', null, null)
+              AdaptiveFormat(
+                  null,
+                  '128000',
+                  null,
+                  '$origin/unavailable',
+                  fixedMp4 ? '140' : '251',
+                  fixedMp4 ? 'audio/mp4' : 'audio/webm',
+                  '4',
+                  '1',
+                  '',
+                  fixedMp4 ? 'mp4' : 'webm',
+                  fixedMp4 ? 'aac' : 'opus',
+                  null,
+                  null),
+            if (fixedMp4)
+              AdaptiveFormat(
+                  null,
+                  '96000',
+                  null,
+                  '$origin/other-container',
+                  '251',
+                  'audio/webm',
+                  '4',
+                  '1',
+                  '',
+                  'webm',
+                  'opus',
+                  null,
+                  null),
           ],
           formatStreams: [
             FormatStream('$origin/combined', '18', 'video/mp4', 'medium', 'mp4',
@@ -2649,6 +2678,7 @@ void main() {
       await manager.addDownload(video.videoId,
           audioOnly: true,
           quality: music ? highestAudioDownloadQuality : '720p',
+          container: fixedMp4 ? DownloadContainer.mp4 : null,
           musicPolicy: const MusicOfflinePolicy(removeSponsorSegments: false),
           video: music
               ? remote.copyWith(
@@ -2663,7 +2693,7 @@ void main() {
       expect(completed.downloadComplete, isTrue);
       expect(completed.extension, music ? 'mp3' : 'm4a');
       expect(completed.playbackProvenance, isNull);
-      if (missingAdaptive) {
+      if (missingAdaptive || fixedMp4) {
         expect(manifestRequests, isEmpty);
       } else {
         expect(manifestRequests.single.origin, origin);

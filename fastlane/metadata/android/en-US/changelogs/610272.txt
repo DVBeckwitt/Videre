@@ -1,0 +1,3 @@
+- Manage on-device and account subscriptions separately. Switching profiles while confirming a removal protects the newly selected profile.
+- Offline Music recognizes saved language tracks and checks the selected cached rendition.
+- Audio downloads recover from unavailable AAC streams and handle interrupted transfers more reliably.

@@ -218,6 +218,8 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                   children: [
                                     Text(
                                       currentlyPlaying?.title ?? '',
+                                      maxLines: 2,
+                                      overflow: TextOverflow.ellipsis,
                                       style: textTheme.headlineLarge
                                           ?.copyWith(color: Colors.white),
                                     ),
@@ -248,14 +250,19 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                               size: 40,
                                             ),
                                           ),
-                                          Padding(
-                                            padding: const EdgeInsets.only(
-                                                left: 8.0, right: 20),
-                                            child: Text(
-                                              currentlyPlaying?.author ?? '',
-                                              style: textTheme.headlineSmall
-                                                  ?.copyWith(
-                                                      color: Colors.white),
+                                          Flexible(
+                                            child: Padding(
+                                              padding:
+                                                  const EdgeInsetsDirectional
+                                                      .only(start: 8, end: 20),
+                                              child: Text(
+                                                currentlyPlaying?.author ?? '',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                style: textTheme.headlineSmall
+                                                    ?.copyWith(
+                                                        color: Colors.white),
+                                              ),
                                             ),
                                           )
                                         ],

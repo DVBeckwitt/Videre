@@ -383,12 +383,56 @@ void main() {
     respond = (request) async {
       request.response.statusCode = 416;
       request.response.headers
-          .set(HttpHeaders.contentRangeHeader, 'bytes */12');
+          .set(HttpHeaders.contentRangeHeader, 'Bytes */12');
       await request.response.close();
     };
     await download(size: null);
     expect(await File(path).readAsBytes(), content);
   });
+
+  test('a bare length on a 416 cannot mark a partial download complete',
+      () async {
+    await partial(4);
+    var requests = 0;
+    respond = (request) async {
+      if (requests++ == 0) {
+        request.response
+          ..statusCode = 416
+          ..headers.set(HttpHeaders.contentRangeHeader, '4');
+      } else {
+        expect(request.headers.value(HttpHeaders.rangeHeader), isNull);
+        request.response.add(content);
+      }
+      await request.response.close();
+    };
+    await download(size: null);
+    expect(await File(path).readAsBytes(), content);
+    expect(requests, 2);
+  });
+
+  for (final whole in [false, true]) {
+    test(
+        'checks Content-Range before replacing a part with a 200 (whole=$whole)',
+        () async {
+      await partial(4);
+      respond = (request) async {
+        expect(request.headers.value(HttpHeaders.rangeHeader), 'bytes=4-');
+        request.response
+          ..headers.set(HttpHeaders.contentRangeHeader,
+              whole ? 'Bytes 0-11/12' : 'bytes 4-11/12')
+          ..add(whole ? content : content.sublist(4));
+        await request.response.close();
+      };
+      if (whole) {
+        await download(size: null);
+        expect(await File(path).readAsBytes(), content);
+      } else {
+        await expectLater(
+            download(size: null), throwsA(isA<InvalidDownloadRange>()));
+        expect(await File(path).readAsBytes(), content.take(4));
+      }
+    });
+  }
 
   test('repeated range rejections report the actual HTTP status', () async {
     respond = (request) async {

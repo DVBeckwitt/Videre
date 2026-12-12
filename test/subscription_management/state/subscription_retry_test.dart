@@ -331,6 +331,60 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
+  testWidgets(
+      'an open device unsubscribe cannot remove another profile\'s follow',
+      (tester) async {
+    const channel =
+        OfflineSubscription(channelId: 'same', channelName: 'Channel');
+    final original = db.forProfile(db.profileId);
+    final next = (await tester.runAsync(() => db.createProfile('Second')))!;
+    await tester.runAsync(() async {
+      await original.addOfflineSubscription(channel);
+      await db.forProfile(next.id).addOfflineSubscription(channel);
+    });
+    await tester.pumpWidget(const MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: ManageSubscriptionsScreen(),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.byIcon(Icons.clear));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => db.useProfile(next.id));
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    await tester.runAsync(() async {
+      expect(await original.isOfflineSubscribed('same'), isTrue);
+      expect(await db.isOfflineSubscribed('same'), isTrue);
+    });
+  });
+
+  testWidgets('long channel names leave both unsubscribe buttons reachable',
+      (tester) async {
+    await tester.binding.setSurfaceSize(const Size(320, 640));
+    addTearDown(() => tester.binding.setSurfaceSize(null));
+    final longName = 'Wide Channel Name ' * 3;
+    fakeService.loggedIn = true;
+    fakeService.accountRows = [Subscription(longName, 'same')];
+    await tester.runAsync(() => db.addOfflineSubscription(
+        OfflineSubscription(channelId: 'same', channelName: longName)));
+    await tester.pumpWidget(const MaterialApp(
+      localizationsDelegates: AppLocalizations.localizationsDelegates,
+      supportedLocales: AppLocalizations.supportedLocales,
+      home: ManageSubscriptionsScreen(),
+    ));
+    await tester.pumpAndSettle();
+    for (final tab in ['Invidious account', 'On device']) {
+      await tester.tap(find.text(tab));
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      await tester.tap(find.byIcon(Icons.clear));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Cancel'));
+      await tester.pumpAndSettle();
+    }
+  });
+
   testWidgets('an open subscribe chooser cannot cross account credentials',
       (tester) async {
     fakeService.loggedIn = true;

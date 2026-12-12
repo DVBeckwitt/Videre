@@ -233,11 +233,44 @@ try {
                 $Checkout = Join-Path $FixtureWork "checkout"
                 Assert-True (Test-Path -LiteralPath (Join-Path $Checkout "pubspec.yaml")) "Source archive lost its root pubspec.yaml."
                 Assert-True (Test-Path -LiteralPath (Join-Path $Checkout "lib\main.dart")) "Source archive changed its lib directory layout."
+                Save-DartSymbols $Checkout
             }
         }
     }
 
     $Source = Get-Content -LiteralPath $ScriptPath -Raw
+
+    Invoke-Test "requires the archiver when a source archive produces split symbols" {
+        $Checkout = Join-Path $TestRoot "split-symbols"
+        . $ScriptPath -ValidateOnly -SourceArchive (Join-Path $TestRoot "source-code.zip") `
+            -WorkDir (Join-Path $TestRoot "split-work") `
+            -OutputDir (Join-Path $TestRoot "split-output") `
+            -ToolDir (Join-Path $TestRoot "split-tools") | Out-Null
+        New-Item -ItemType Directory -Path (Join-Path $Checkout "build/dart-symbols") -Force | Out-Null
+        $Message = ""
+        try { Save-DartSymbols $Checkout }
+        catch { $Message = $_.Exception.Message }
+        Assert-Matches $Message "Missing tools/archive_dart_symbols" "Skipped split symbols without an archiver."
+    }
+
+    Invoke-Test "checksums APKs and versioned Dart symbols without changing source archives" {
+        $Assets = Join-Path $TestRoot "release assets"
+        . $ScriptPath -ValidateOnly -OutputDir $Assets `
+            -WorkDir (Join-Path $TestRoot "symbol-work") `
+            -ToolDir (Join-Path $TestRoot "symbol-tools") | Out-Null
+        New-Item -ItemType Directory -Path $Assets | Out-Null
+        $Packages = @("app-release.apk", "dart-symbols-1.0-42-0123456789ab.zip")
+        foreach ($Name in $Packages + "source-code.zip") {
+            Set-Content -LiteralPath (Join-Path $Assets $Name) -Value $Name
+        }
+        Write-Sha256Sidecars $Assets
+        foreach ($Name in $Packages) {
+            $Path = Join-Path $Assets $Name
+            $Expected = (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash
+            Assert-True ((Get-Content -LiteralPath "$Path.sha256" -Raw) -eq $Expected) "Wrong checksum for $Name."
+        }
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $Assets "source-code.zip.sha256"))) "Unexpected source sidecar."
+    }
 
     Invoke-Test "contains no embedded or inline signing passwords" {
         Assert-DoesNotMatch $Source "videre-local-(store|key)-password" "Embedded signing password found."

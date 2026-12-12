@@ -1,6 +1,7 @@
 import 'package:auto_route/auto_route.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:clipious/globals.dart' show db;
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/router.dart';
@@ -25,14 +26,20 @@ class ManageSubscriptionsScreen extends StatelessWidget {
     }
   }
 
-  void _confirmAccountUnsubscribe(
-      BuildContext context, ManageSubscriptionCubit cubit, String channelId) {
+  void _confirmUnsubscribe(
+      BuildContext context, ManageSubscriptionCubit cubit, String channelId,
+      {required bool onDevice}) {
     final locals = AppLocalizations.of(context)!;
-    final selection = SubscriptionAccount.currentSelection;
+    final database = db;
+    final profile = database.profileId;
+    final selection = onDevice ? null : SubscriptionAccount.currentSelection;
     okCancelDialog(
         context, locals.unSubscribeQuestion, locals.youCanSubscribeAgainLater,
         () {
-      if (selection == SubscriptionAccount.currentSelection) {
+      if (!identical(db, database) || db.profileId != profile) return;
+      if (onDevice) {
+        _changeSubscription(cubit.unsubscribeOffline(channelId));
+      } else if (selection == SubscriptionAccount.currentSelection) {
         _changeSubscription(cubit.unsubscribe(channelId));
       }
     });
@@ -136,17 +143,22 @@ class ManageSubscriptionsScreen extends StatelessWidget {
                                                             MainAxisAlignment
                                                                 .spaceBetween,
                                                         children: [
-                                                          Text(sub.author),
+                                                          Expanded(
+                                                              child: Text(
+                                                                  sub.author)),
                                                           IconButton
                                                               .filledTonal(
                                                             visualDensity:
                                                                 VisualDensity
                                                                     .compact,
                                                             onPressed: () =>
-                                                                _confirmAccountUnsubscribe(
+                                                                _confirmUnsubscribe(
                                                                     context,
                                                                     cubit,
-                                                                    sub.authorId),
+                                                                    sub
+                                                                        .authorId,
+                                                                    onDevice:
+                                                                        false),
                                                             icon: const Icon(
                                                               Icons.clear,
                                                               size: 15,
@@ -194,22 +206,20 @@ class ManageSubscriptionsScreen extends StatelessWidget {
                                                           MainAxisAlignment
                                                               .spaceBetween,
                                                       children: [
-                                                        Text(sub.channelName),
+                                                        Expanded(
+                                                            child: Text(sub
+                                                                .channelName)),
                                                         IconButton.filledTonal(
                                                           visualDensity:
                                                               VisualDensity
                                                                   .compact,
-                                                          onPressed: () {
-                                                            okCancelDialog(
-                                                                context,
-                                                                locals
-                                                                    .unSubscribeQuestion,
-                                                                locals
-                                                                    .youCanSubscribeAgainLater,
-                                                                () => _changeSubscription(
-                                                                    cubit.unsubscribeOffline(
-                                                                        sub.channelId)));
-                                                          },
+                                                          onPressed: () =>
+                                                              _confirmUnsubscribe(
+                                                                  context,
+                                                                  cubit,
+                                                                  sub.channelId,
+                                                                  onDevice:
+                                                                      true),
                                                           icon: const Icon(
                                                             Icons.clear,
                                                             size: 15,

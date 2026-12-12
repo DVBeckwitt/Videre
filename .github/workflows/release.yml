@@ -90,12 +90,14 @@ jobs:
           VIDERE_COMPRESS_UNIVERSAL_APK=1 ./submodules/flutter/bin/flutter build apk --release
           VIDERE_COMPRESS_UNIVERSAL_APK=0 ./submodules/flutter/bin/flutter build appbundle --release
           cp /tmp/videre-split-apks/*.apk build/app/outputs/flutter-apk/
+          ./submodules/flutter/bin/dart tools/archive_dart_symbols.dart build/app/outputs
       - name: Moving build artifacts
         run: | 
           mkdir -p build/app/outputs/flutter-apk
           mkdir -p build/app/outputs/bundle/release
           cp /tmp/build/build/app/outputs/flutter-apk/* build/app/outputs/flutter-apk/
           cp /tmp/build/build/app/outputs/bundle/release/* build/app/outputs/bundle/release/
+          cp /tmp/build/build/app/outputs/dart-symbols-*.zip build/app/outputs/
       - name: Create apks file for accrescent
         env:
           BUNDLETOOL_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
@@ -112,11 +114,12 @@ jobs:
             build/app/outputs/flutter-apk/app-x86_64-release.apk \
             build/app/outputs/bundle/release/app-release.aab \
             build/app/outputs/bundle/release/app-release.apks \
+            build/app/outputs/dart-symbols-*.zip \
             build/release-assets/
           git archive --format=zip --output=build/release-assets/source-code.zip HEAD
           git archive --format=tar.gz --output=build/release-assets/source-code.tar.gz HEAD
           cd build/release-assets
-          sha256sum *.apk *.aab *.apks source-code.zip source-code.tar.gz > SHA256SUMS
+          sha256sum *.apk *.aab *.apks dart-symbols-*.zip source-code.zip source-code.tar.gz > SHA256SUMS
       - name: Verify release APKs
         run: |
           build_tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -n 1)
@@ -175,6 +178,14 @@ jobs:
                           sys.exit(f"{path}: expected {compression} JNI entry {entry.filename}")
           PY
             "$build_tools/zipalign" -c -P 16 4 "$apk"
+            # Dart passes these notification and media action icons by name.
+            resources=$("$build_tools/aapt2" dump resources "$apk" | awk '$1 == "resource" {print $3}')
+            for icon in app_icon music_widget_like music_widget_liked audio_service_{playlist_add,radio,fast_forward,fast_rewind,pause,play_arrow,skip_next,skip_previous,stop}; do
+              if ! grep -Fxq "drawable/$icon" <<< "$resources"; then
+                echo "Missing dynamically resolved icon $icon in $apk" >&2
+                exit 1
+              fi
+            done
             entries=$(unzip -Z1 "$apk")
             actual_abis=$(printf '%s\n' "$entries" | awk -F/ '$1 == "lib" && $3 ~ /\.so$/ {print $2}' | LC_ALL=C sort -u | paste -sd' ')
             if [[ "$actual_abis" != "$expected_abis" ]]; then
@@ -202,6 +213,7 @@ jobs:
           path: |
             build/release-assets/*.apk
             build/release-assets/SHA256SUMS
+            build/release-assets/dart-symbols-*.zip
       - name: Publish GitHub release
         if: startsWith(github.ref, 'refs/tags/')
         env:

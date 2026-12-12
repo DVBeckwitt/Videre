@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Notification and playback plugins look up these resource names at runtime. -->
 <resources xmlns:tools="http://schemas.android.com/tools"
-    tools:keep="@drawable/app_icon,@drawable/audio_service_*,@drawable/ic_bg_service_small,@mipmap/ic_bg_service_small,@mipmap/ic_launcher*" />
+    tools:shrinkMode="strict"
+    tools:keep="@drawable/app_icon,@drawable/music_widget_like,@drawable/music_widget_liked,@drawable/audio_service_*,@drawable/ic_bg_service_small,@mipmap/ic_bg_service_small,@mipmap/ic_launcher*" />

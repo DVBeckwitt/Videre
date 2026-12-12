@@ -387,7 +387,9 @@ function Initialize-BuildWorkspace {
 function Write-Sha256Sidecars {
     param([Parameter(Mandatory)][string]$Directory)
 
-    foreach ($File in Get-ChildItem -LiteralPath $Directory -File | Where-Object { $_.Extension -ieq ".apk" }) {
+    foreach ($File in Get-ChildItem -LiteralPath $Directory -File | Where-Object {
+        $_.Extension -ieq ".apk" -or $_.Name -like "dart-symbols-*.zip"
+    }) {
         Remove-Item -LiteralPath "$($File.FullName).sha1" -Force -ErrorAction SilentlyContinue
         $Hash = (Get-FileHash -LiteralPath $File.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
         [System.IO.File]::WriteAllText(
@@ -576,6 +578,22 @@ function New-SourceArchives {
     Remove-Item -LiteralPath $TarPath -Force
 }
 
+function Save-DartSymbols {
+    param([Parameter(Mandatory)][string]$Checkout)
+
+    $Archiver = "tools/archive_dart_symbols.dart"
+    if (-not (Test-Path -LiteralPath (Join-Path $Checkout $Archiver) -PathType Leaf)) {
+        # Older source archives built APKs with the symbols still embedded.
+        if ($SourceArchive -and -not (Test-Path -LiteralPath (Join-Path $Checkout "build/dart-symbols"))) {
+            return
+        }
+        throw "Missing $Archiver for this release build."
+    }
+
+    $Dart = Join-Path $script:FlutterSdkRoot "bin\dart.bat"
+    Invoke-External $Dart @($Archiver, $OutputDir) $Checkout
+}
+
 function Copy-ReleaseArtifacts {
     param([Parameter(Mandatory)][string]$Directory)
 
@@ -707,6 +725,7 @@ else {
         $env:VIDERE_COMPRESS_UNIVERSAL_APK = $PreviousCompressionSetting
     }
 
+    Save-DartSymbols $RepoRoot
     Copy-ReleaseArtifacts $OutputDir
     New-ApksArchive $OutputDir
     New-SourceArchives $OutputDir

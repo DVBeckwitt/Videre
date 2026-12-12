@@ -62,6 +62,10 @@ bool _canResume(int bytes, {int? expectedSize, int? maximumBytes}) =>
     (expectedSize == null || expectedSize <= 0 || bytes <= expectedSize) &&
     (maximumBytes == null || bytes <= maximumBytes);
 
+final _byteRange =
+    RegExp(r'^bytes (\d+)-(\d+)/(\d+|\*)$', caseSensitive: false);
+final _unsatisfiedRange = RegExp(r'^bytes \*/(\d+)$', caseSensitive: false);
+
 /// Reads the resumable length, optionally releasing an incompatible part.
 Future<int> compatibleDownloadBytes(String path,
     {required String identity,
@@ -146,7 +150,8 @@ Future<void> downloadResumable(Dio dio, String url, String path,
     final range = response.headers.value(HttpHeaders.contentRangeHeader) ?? '';
     if (response.statusCode == 416) {
       await body.stream.listen(null).cancel();
-      final total = int.tryParse(range.replaceFirst('bytes */', ''));
+      final match = _unsatisfiedRange.firstMatch(range);
+      final total = match == null ? null : int.tryParse(match[1]!);
       if (total != null &&
           total > 0 &&
           offset == total &&
@@ -164,23 +169,30 @@ Future<void> downloadResumable(Dio dio, String url, String path,
 
     var total = knownSize ?? -1;
     int? responseEnd;
-    if (response.statusCode == 206) {
-      final match = RegExp(r'^bytes (\d+)-(\d+)/(\d+|\*)$').firstMatch(range);
+    if (response.statusCode == 206 || range.isNotEmpty) {
+      final match = _byteRange.firstMatch(range);
       final start = match == null ? null : int.tryParse(match[1]!);
       final end = match == null ? null : int.tryParse(match[2]!);
       final size = match == null ? null : int.tryParse(match[3]!);
-      if (start != offset ||
+      // A 200 with Content-Range can replace the existing bytes only when
+      // the range describes the entire recording.
+      final wholeResponse = response.statusCode == 200;
+      final wholeSize = knownSize ?? size;
+      final writeOffset = wholeResponse ? 0 : offset;
+      if (start != writeOffset ||
           end == null ||
-          end < offset ||
+          end < writeOffset ||
+          (wholeResponse && (wholeSize == null || end != wholeSize - 1)) ||
           (match?[3] != '*' && size == null) ||
           (size != null && end >= size) ||
           (knownSize != null && end >= knownSize) ||
           (knownSize != null && size != null && knownSize != size)) {
         await body.stream.listen(null).cancel();
-        await file.writeAsBytes([]);
+        if (!wholeResponse) await file.writeAsBytes([]);
         throw InvalidDownloadRange(response.statusCode,
             expected: knownSize, received: size);
       }
+      offset = writeOffset;
       knownSize ??= size;
       total = knownSize ?? -1;
       responseEnd = end + 1;

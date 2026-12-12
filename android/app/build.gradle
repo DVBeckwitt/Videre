@@ -116,6 +116,15 @@ tasks.withType(Copy).configureEach {
 // Use the base code for the universal APK and app bundle. Split codes are
 // higher so an existing universal APK can switch to the matching split.
 android.applicationVariants.all { variant ->
+    // Keep release stack traces decodable while excluding debug information
+    // from installed snapshots. Flutter's size analyzer has its own outputs.
+    if (variant.name == 'release') {
+        def compile = tasks.findByName('compileFlutterBuildRelease')
+        if (compile && !compile.splitDebugInfo && !compile.codeSizeDirectory) {
+            compile.splitDebugInfo = "build/dart-symbols/${flutterVersionName}+${buildNumber}"
+        }
+    }
+
     variant.outputs.each { output ->
         def abi = output.getFilter(com.android.build.VariantOutput.FilterType.ABI)
         if (abi != null && !abiVersionOffsets.containsKey(abi)) {

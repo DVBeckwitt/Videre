@@ -128,6 +128,16 @@ Use `armeabi-v7a` with `android-arm` or `x86_64` with `android-x64` for the othe
 
 For a signed release on Windows, build FFmpeg on Linux or WSL and point `VIDERE_FFMPEG_DIR` at that output directory. Point `ANDROID_KEY_FILE` at your external Gradle signing properties file and run `pwsh -NoProfile -File ./tools/build_android_release.ps1`. The helper installs its pinned Android toolchain and expects `storeFile` to be an absolute path. Keep the keystore and passwords outside the checkout. [Release helper](../tools/build_android_release.ps1) · [Repository checks](../AGENTS.md)
 
+### Reading release stack traces
+
+Android release builds write Dart debug symbols to `build/dart-symbols/<version>+<build>/`. The Windows release helper and GitHub release workflow verify the build IDs in the split APKs, universal APK and app bundle, then save a checksummed `dart-symbols-*.zip` with the release assets.
+
+To decode a trace from App Logs, extract the symbols ZIP from the matching release and find the trace's `build_id` in `build-ids.json`. Use `app.android-arm.symbols` for ARMv7, `app.android-arm64.symbols` for ARM64 and `app.android-x64.symbols` for x86_64. For an ARMv7 trace saved in `trace.txt`, run
+
+```sh
+./submodules/flutter/bin/flutter symbolize -i trace.txt -d app.android-arm.symbols
+```
+
 ### Persistent NerdVPN test emulator
 
 The Windows acceptance setup uses the saved `Videre_NerdVPN_Test` Android virtual device in `%LOCALAPPDATA%\Videre\testing\avd-home`. Run `pwsh -NoProfile -File ./tools/start_test_emulator.ps1` to start it or reconnect to it on port 5596. To install an update with the same signing key and preserve the account, pass `-ApkPath` followed by the APK path. The launcher expects an existing device and reports its registration path if it cannot find one. Offline validation runs without the emulator. [Emulator launcher](../tools/start_test_emulator.ps1)

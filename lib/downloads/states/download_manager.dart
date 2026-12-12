@@ -1810,14 +1810,14 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                   admitsCompanion: canUseCompanion,
                   musicTrackUrls: musicTrack?.combined)
               : null;
-          final combinedAudio = automaticAudio == null ? progressive : null;
-          final container = savedContainer ??
+          final adaptiveContainer = savedContainer ??
               (selectedVideo == null
-                  ? (combinedAudio == null
-                      ? automaticAudio
-                      : DownloadContainer.mp4)
+                  ? automaticAudio
                   : DownloadContainer.forVideo(selectedVideo));
-          final audio = reusableAudio ?? formats.audioFor(container);
+          final audio = reusableAudio ?? formats.audioFor(adaptiveContainer);
+          final combinedAudio = audio == null ? progressive : null;
+          final container =
+              combinedAudio == null ? adaptiveContainer : DownloadContainer.mp4;
           if (container == null ||
               (audio == null && combinedAudio == null) ||
               (!video.audioOnly && selectedVideo == null)) {
@@ -2020,8 +2020,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               return hasAdaptive ||
                   (progressive != null &&
                       (musicTrack != null ||
-                          audio.audioTrack?.audioIsDefault != false) &&
-                      remaining.audioContainer == null);
+                          audio.audioTrack?.audioIsDefault != false));
             };
           }
           for (var step = 0; step < parts.length; step++) {

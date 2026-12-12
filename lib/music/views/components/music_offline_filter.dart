@@ -82,25 +82,29 @@ class _MusicOfflineFilterState extends State<MusicOfflineFilter>
           first.filterHide != next.filterHide ||
           first.isUpcoming != next.isUpcoming ||
           first.liveNow != next.liveNow ||
+          first.lengthSeconds != next.lengthSeconds ||
           first.watchSource != next.watchSource ||
           first.explicitMusicDownload != next.explicitMusicDownload ||
           firstCache?.owner != nextCache?.owner ||
           firstCache?.rendition != nextCache?.rendition ||
           firstCache?.account != nextCache?.account ||
           firstCache?.currentRangesOnly != nextCache?.currentRangesOnly ||
-          (!listEquals(first.adaptiveFormats, next.adaptiveFormats) &&
-              jsonEncode(first.adaptiveFormats) !=
-                  jsonEncode(next.adaptiveFormats))) {
+          !_sameFormats(first.adaptiveFormats, next.adaptiveFormats) ||
+          !_sameFormats(first.formatStreams, next.formatStreams)) {
         return false;
       }
     }
     return true;
   }
 
+  bool _sameFormats(List<Object>? before, List<Object>? after) =>
+      listEquals(before, after) || jsonEncode(before) == jsonEncode(after);
+
   List<Video?> _currentEntries(List<Video?>? verified) => [
         for (final (index, video) in widget.videos.indexed)
           if (verified?[index] case final offline?)
             video.copyWith(
+              lengthSeconds: offline.lengthSeconds,
               explicitMusicDownload: offline.explicitMusicDownload,
               playbackSourceId:
                   CachedMusicPlayback.of(offline) ?? video.playbackSourceId,

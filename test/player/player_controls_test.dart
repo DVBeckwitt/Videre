@@ -2475,19 +2475,23 @@ void main() {
     await tester.pumpWidget(const SizedBox.shrink());
   });
 
-  testWidgets('TV Up reaches the Watch title instance control', (tester) async {
+  testWidgets('TV Up reaches the Watch instance control with long metadata',
+      (tester) async {
     final formerTv = app_main.isTv;
     app_main.isTv = true;
     addTearDown(() => app_main.isTv = formerTv);
-    tester.view.physicalSize = const Size(1280, 720);
+    tester.view.physicalSize = const Size(720, 400);
     tester.view.devicePixelRatio = 1;
     addTearDown(tester.view.resetPhysicalSize);
     addTearDown(tester.view.resetDevicePixelRatio);
+    final title = 'Concert live in the city ' * 4;
+    final channel = 'World Music Performances ' * 2;
     await createPlayingVideo(tester,
         playing: false,
         source: Video(
             videoId: 'ABCDEFGHIJK',
-            title: 'Public recording',
+            title: title,
+            author: channel,
             isListed: true,
             lengthSeconds: 60,
             playbackConnection: BackendPlayback(otherInstance)));
@@ -2503,6 +2507,9 @@ void main() {
         of: find.byKey(const ValueKey('player-video-display-cycle')),
         matching: find.text('Fit'));
     final transportFocus = Focus.of(tester.element(displayMode));
+    expect(tester.getRect(find.text(channel)).right, lessThanOrEqualTo(720));
+    expect(tester.getRect(find.text(channel)).bottom,
+        lessThan(tester.getRect(displayMode).top));
     transportFocus.requestFocus();
     await tester.pump();
     expect(transportFocus.hasPrimaryFocus, isTrue);
