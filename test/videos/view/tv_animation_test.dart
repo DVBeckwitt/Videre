@@ -311,12 +311,15 @@ void main() {
           child: const TvVideoScreen(
               videoId: 'video', startAt: Duration(seconds: 12)),
         ),
-        const Size(1280, 900),
+        autoplay ? const Size(1280, 900) : const Size(720, 360),
         settings: _Settings(app,
             autoplay: autoplay, distractionFree: distractionFree),
       );
 
-      Focus.of(tester.element(find.byIcon(Icons.play_arrow))).requestFocus();
+      final play = find.byIcon(Icons.play_arrow);
+      expect(play.hitTestable(), findsOneWidget);
+      expect(find.text('A video').hitTestable(), findsOneWidget);
+      Focus.of(tester.element(play)).requestFocus();
       await tester.pump();
       await tester.sendKeyEvent(LogicalKeyboardKey.select);
       await tester.pumpAndSettle();
