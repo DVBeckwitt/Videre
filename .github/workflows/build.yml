@@ -52,6 +52,10 @@ jobs:
           SOURCE_SHA: ${{ inputs.source_sha }}
           ARTIFACT_ID: ${{ inputs.artifact_id }}
         run: bash .github/verification/apk-source.sh
+      - name: Install FFmpeg for synthetic host fixtures
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends ffmpeg
       - name: Exercise original signed APK, profile upgrade and FFmpeg
         run: bash .github/verification/android-smoke.sh
       - name: Save verification evidence
@@ -105,5 +109,34 @@ jobs:
           path: |
             ${{ runner.temp }}/size-evidence
             smoke-evidence
+          retention-days: 7
+          if-no-files-found: warn
+
+  universal:
+    name: Install and exercise the exact signed universal APK
+    if: inputs.source != 'benchmark'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      RELEASE_VERSION: ${{ inputs.version }}
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Verify the release artifact and signers
+        env:
+          GH_TOKEN: ${{ github.token }}
+          SOURCE: ${{ inputs.source }}
+          SOURCE_SHA: ${{ inputs.source_sha }}
+          ARTIFACT_ID: ${{ inputs.artifact_id }}
+        run: bash .github/verification/apk-source.sh
+      - name: Launch the original universal APK and probe its native media libraries
+        run: bash .github/verification/android-universal.sh
+      - name: Save universal Android evidence
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: signed-universal-${{ inputs.source }}-${{ github.run_attempt }}
+          path: smoke-evidence
           retention-days: 7
           if-no-files-found: warn

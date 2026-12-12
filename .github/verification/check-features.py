@@ -102,7 +102,8 @@ def read_window():
 
 
 def labels(node):
-    return [line.strip() for label in node_labels(node) for line in label.splitlines() if line.strip()]
+    return [line.strip().replace("’", "'")
+            for label in node_labels(node) for line in label.splitlines() if line.strip()]
 
 
 def matches(node, label, exact, android):
@@ -124,9 +125,10 @@ def wait_for(message, check, seconds=30):
     raise RuntimeError(message)
 
 
-def find(label, *, exact=True, android=False, seconds=30):
+def find(label, *, exact=True, android=False, seconds=30, actionable=False):
     return wait_for(f"Expected {label!r} in Android accessibility hierarchy",
-                    lambda: next((node for node in read_window() if matches(node, label, exact, android)), None),
+                    lambda: next((node for node in read_window() if matches(node, label, exact, android)
+                                  and (not actionable or node.get("clickable") == "true")), None),
                     seconds)
 
 
@@ -143,7 +145,7 @@ def touch(node, *, hold=False):
 
 
 def click(label, **options):
-    touch(find(label, **options))
+    touch(find(label, actionable=True, **options))
 
 
 def key(*keys):
@@ -209,6 +211,11 @@ def add_instance(label, port):
     fill(f"http://127.0.0.1:{port}", clear=len("https://"))
     fill(label, index=1)
     key("KEYCODE_BACK")
+    checkbox = next((node for node in read_window() if
+                     matches(node, "Also test server configuration", False, False)
+                     and node.get("checked") == "true"), None)
+    if checkbox is not None:
+        touch(checkbox)
     click("Test and add server")
     outcome = wait_for(f"Expected {label} to finish server setup", lambda: next((
         text for node in read_window() for text in labels(node) if text in
@@ -228,15 +235,15 @@ def configure_instances():
     if matches(first, "Start using Videre", True, False):
         touch(first)
     click("Settings")
-    click("Instances", exact=False)
-    click("Manage saved accounts", exact=False)
+    click("Instances")
+    click("Manage saved accounts")
     click("Add instance")
     add_instance("Smoke Backup", BACKUP)
     key("KEYCODE_BACK")
-    click("Music", exact=False)
-    click("First choice", exact=False)
+    click("Music")
+    click("First choice")
     click("Smoke Primary", exact=False)
-    click("Add backup", exact=False)
+    click("Add backup")
     click("Smoke Backup", exact=False)
     click("Save")
     capture("music-instances")
@@ -315,14 +322,19 @@ def start_download(clip):
     title = TITLES[clip]
     touch(open_search(title), hold=True)
     click("Download audio")
-    if any(matches(node, "Download", True, False) for node in read_window()):
-        click("Download")
+    action = find("Download", actionable=True)
+    choice = next((node for node in read_window() if matches(node, "Remove SponsorBlock segments", True, False)
+                   and node.get("checked") == "true"), None)
+    if choice is not None:
+        touch(choice)
+        action = find("Download", actionable=True)
+    touch(action)
     return title
 
 
 def check_downloads():
     denied = start_download(DENIED)
-    click("Don’t allow", android=True)
+    click("Don't allow", android=True)
     wait_for("Expected actual media transfer without permission", lambda: any(
         request_seen(event="media", clip=DENIED, status=status, method="GET") for status in (200, 206)), 45)
     if posted_download(denied):
