@@ -329,6 +329,8 @@ extension _MusicUploadRecovery on PlayerCubit {
         final route = ActivityInstanceRoute.forPlaybackChoice(
             db, InstanceActivity.music, choice.server);
         final request = _playbackChoiceRequest(route);
+        selection.trackNadekoAttempt(
+            video, choice.server, RecordingFailureStage.metadata);
         // The refused decoder had freshly resolved public metadata. A Music
         // row may still carry unknown visibility before that resolution.
         return await _resolveOriginalPlaybackVideo(
@@ -339,10 +341,12 @@ extension _MusicUploadRecovery on PlayerCubit {
             preserveWatchDetails: false);
       } catch (error) {
         if (current()) {
-          selection.failure = RecordingPlaybackFailure(
-              error: error,
-              instance: choice.server,
-              stage: RecordingFailureStage.metadata);
+          selection.recordFailure(
+              choice.video,
+              RecordingPlaybackFailure(
+                  error: error,
+                  instance: choice.server,
+                  stage: RecordingFailureStage.metadata));
         }
         rethrow;
       }
@@ -365,17 +369,19 @@ extension _MusicUploadRecovery on PlayerCubit {
         throw StateError('The saved recording backup is unavailable.');
       } catch (error) {
         if (active() && tap.current) {
-          tap.failure = RecordingPlaybackFailure(
-              error: error,
-              instance: backup.target,
-              stage: RecordingFailureStage.metadata);
+          tap.recordFailure(
+              video,
+              RecordingPlaybackFailure(
+                  error: error,
+                  instance: backup.target,
+                  stage: RecordingFailureStage.metadata));
         }
         rethrow;
       }
     }
     BackendPlayback? attempt;
     try {
-      return await _resolveOriginalPlaybackVideo(video,
+      final resolved = await _resolveOriginalPlaybackVideo(video,
           audio: audio,
           active: active,
           retainOnFailure: retainOnFailure,
@@ -384,8 +390,18 @@ extension _MusicUploadRecovery on PlayerCubit {
           onPrepared: onPrepared,
           onRetry: onRetry, onBackendRequest: (request) {
         attempt = request;
+        if (tap?.current == true && active()) {
+          tap!.trackNadekoAttempt(
+              video, request.server, RecordingFailureStage.metadata);
+        }
         onBackendRequest?.call(request);
       });
+      if (resolved != null && tap?.current == true && active()) {
+        final route = resolved.playbackConnection ?? resolved.backendPlayback;
+        tap!.trackNadekoAttempt(
+            resolved, route?.server, RecordingFailureStage.audio);
+      }
+      return resolved;
     } catch (error) {
       if (!audio || video.musicMetadata == null || backendRequest != null) {
         rethrow;
@@ -393,15 +409,19 @@ extension _MusicUploadRecovery on PlayerCubit {
       if (tap != null &&
           tap.current &&
           active() &&
-          !isUnavailableMusicVideo(error)) {
-        final primary =
-            attempt?.preferredServer ?? settings.appCubit.state.server;
-        tap.failure = RecordingPlaybackFailure(
-            error: error,
-            instance: primary,
-            stage: RecordingFailureStage.metadata,
-            reason: musicUploadFailureReasonFor(
-                classifyMusicAlternateFailure(error)));
+          (!isUnavailableMusicVideo(error) ||
+              isNadekoPlaybackOrigin(attempt?.server))) {
+        final selected = settings.appCubit.state.server;
+        final primary = attempt?.server ??
+            (isNadekoPlaybackOrigin(selected) ? null : selected);
+        tap.recordFailure(
+            video,
+            RecordingPlaybackFailure(
+                error: error,
+                instance: primary,
+                stage: RecordingFailureStage.metadata,
+                reason: musicUploadFailureReasonFor(
+                    classifyMusicAlternateFailure(error))));
         final request = attempt;
         if (request != null &&
             canOfferRecordingBackupFor(error) &&

@@ -59,22 +59,28 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
     final changedAccount = previous.profileId != account.profileId ||
         previous.accountId != account.accountId ||
         previous.url != account.url;
-    final finishedOtherAction =
-        oldWidget.authenticating && !widget.authenticating && !_busy;
-    if (changedAccount || finishedOtherAction) {
-      _failed = false;
-      _keyVerified = false;
-      _savedCheckFailed = false;
-      _checkLimit = null;
-      _probeFailure = null;
-    }
+    // Invalidate old feedback when an external action starts. By the time the
+    // parent renders the end of our own action, _run may already have its result.
+    final startedOtherAction =
+        !oldWidget.authenticating && widget.authenticating && !_busy;
+    if (changedAccount || startedOtherAction) _clearFeedback();
     if (changedAccount) {
       _operation++;
       _busy = false;
     }
-    if (oldWidget.account != widget.account || finishedOtherAction) {
+    final finishedAuthentication =
+        oldWidget.authenticating && !widget.authenticating;
+    if (oldWidget.account != widget.account || finishedAuthentication) {
       _status = NerdVpnAccess.instance.status(widget.account);
     }
+  }
+
+  void _clearFeedback() {
+    _failed = false;
+    _keyVerified = false;
+    _savedCheckFailed = false;
+    _checkLimit = null;
+    _probeFailure = null;
   }
 
   Future<void> _run(Future<bool> Function() action,
@@ -98,6 +104,7 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
       }
     } on InstanceConnectionProbeCancelled {
       // A newer account, credential or connection owns this result.
+      if (current()) _clearFeedback();
     } on InstanceConnectionProbeFailure catch (error) {
       if (current()) {
         _probeFailure = (failure: error, checking: checking);
@@ -107,7 +114,9 @@ class _NerdVpnAccessSettingsState extends State<NerdVpnAccessSettings> {
       if (current()) {
         if (error.state == 'rateLimited' || error.retryAt != null) {
           _checkLimit = error;
-        } else if (error.state != 'superseded') {
+        } else if (error.state == 'superseded') {
+          _clearFeedback();
+        } else {
           _failed = true;
         }
       }

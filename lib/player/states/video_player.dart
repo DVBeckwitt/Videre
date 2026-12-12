@@ -1035,14 +1035,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       value: route != null &&
               (startFailure ||
                   blocked ||
+                  (!_playbackOffline && isNadekoPlaybackOrigin(route.server)) ||
                   reason == PlaybackFailureReason.nadekoMediaRefused)
           ? RecordingPlaybackFailure(
               error: blocked
                   ? PlaybackFailureReason.separateMediaHost
-                  : cause ??
-                      reason ??
-                      _lastManifestHttpFailure ??
-                      StateError('Video source did not start'),
+                  : cause ?? reason ?? _lastManifestHttpFailure,
               instance: route.server,
               stage: stage,
               reason: failureReason,

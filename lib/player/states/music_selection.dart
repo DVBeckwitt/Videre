@@ -42,6 +42,29 @@ class _MusicTap {
       owner._playbackSessionScope == scope &&
       (committed || isCurrent?.call() != false);
 
+  void recordFailure(Video? entry, RecordingPlaybackFailure details) {
+    failure = details;
+    refusedInstanceEntry = details.offersNadekoInstanceChoice ? entry : null;
+  }
+
+  void trackNadekoAttempt(
+      Video entry, Server? instance, RecordingFailureStage stage) {
+    if (failure?.error != null) return;
+    if (!isNadekoPlaybackOrigin(instance) ||
+        entry.downloadPlaybackOnly ||
+        entry.explicitMusicDownload != null ||
+        CachedMusicPlayback.of(entry) != null ||
+        isLocalMusicPlaybackId(entry.videoId)) {
+      failure = null;
+      refusedInstanceEntry = null;
+      return;
+    }
+    recordFailure(
+        entry,
+        RecordingPlaybackFailure(
+            error: null, instance: instance, stage: stage));
+  }
+
   void finish() {
     if (!done.isCompleted) done.complete();
   }

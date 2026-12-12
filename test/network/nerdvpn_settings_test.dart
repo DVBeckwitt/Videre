@@ -126,7 +126,8 @@ void main() {
       {Future<void> Function()? onCheck,
       Future<void> Function(String)? onSaveKey,
       Server account = _account,
-      bool authenticating = false}) async {
+      bool authenticating = false,
+      bool verifiedAfterCheck = false}) async {
     await tester.pumpWidget(MaterialApp(
       locale: const Locale('en'),
       localizationsDelegates: AppLocalizations.localizationsDelegates,
@@ -138,7 +139,7 @@ void main() {
             authenticating: authenticating,
             onCheck: () async {
               await onCheck?.call();
-              return false;
+              return verifiedAfterCheck;
             },
             onSaveKey: onSaveKey ?? (_) async {},
           ),
@@ -480,6 +481,23 @@ void main() {
     }
   });
 
+  testWidgets('external authentication clears feedback and refreshes status',
+      (tester) async {
+    await showPanel(tester, verifiedAfterCheck: true);
+    final panel = find.byType(NerdVpnAccessSettings);
+    final locals = AppLocalizations.of(tester.element(panel))!;
+    await tester.tap(find.text(locals.nerdVpnCheckAccess));
+    await tester.pumpAndSettle();
+    expect(find.text(locals.nerdVpnKeyVerified), findsOneWidget);
+
+    await showPanel(tester, authenticating: true);
+    expect(find.text(locals.nerdVpnKeyVerified), findsNothing);
+    nativeStatus = {'state': 'missing'};
+    await showPanel(tester);
+    expect(find.text(locals.nerdVpnAccessSignIn), findsOneWidget);
+    expect(find.text(locals.nerdVpnAccessReady), findsNothing);
+  });
+
   testWidgets('Check again validates the edited account and reports rejection',
       (tester) async {
     nativeStatus = {..._savedKeyStatus};
@@ -488,12 +506,14 @@ void main() {
         .encoded;
     final paths = <String>[];
     var rejectVideo = true;
+    var releaseStats = Completer<void>();
     mockService((request) async {
       expect(request.headers[gatewayContextHeader], context);
       expect(request.url.origin, _account.url);
-      expect(request.followRedirects, isFalse);
       final path = request.url.path;
+      expect(request.followRedirects, isFalse);
       paths.add(path);
+      if (path == urlStats) await releaseStats.future;
       if (path != urlStats && rejectVideo) {
         return http.Response('{"message":"private $_manualKey"}', 401,
             headers: {'content-type': 'application/json'});
@@ -512,13 +532,18 @@ void main() {
     await showManager(tester, television: false);
     await tester.runAsync(() => db.upsertServer(_account.copyWith(
         id: 'different-account', name: 'Selected', inUse: true)));
-    final locals = AppLocalizations.of(
-        tester.element(find.byType(NerdVpnAccessSettings)))!;
+    final panel = find.byType(NerdVpnAccessSettings);
+    final panelState = tester.state(panel);
+    final locals = AppLocalizations.of(tester.element(panel))!;
     final check = find.text(locals.nerdVpnCheckAccess);
     expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
     expect(find.text(locals.nerdVpnKeyVerified), findsNothing);
     await tester.tap(check);
+    await tester.pump();
+    expect(tester.widget<NerdVpnAccessSettings>(panel).authenticating, isTrue);
+    releaseStats.complete();
     await tester.pumpAndSettle();
+    expect(tester.state(panel), same(panelState));
     final expectedPaths = [urlStats, '/api/v1/videos/$setupSampleVideoId'];
     expect(paths, expectedPaths);
     expect(calls, isNot(contains('check')));
@@ -528,8 +553,13 @@ void main() {
     expect(find.text(locals.nerdVpnAccessReady), findsNothing);
 
     rejectVideo = false;
+    releaseStats = Completer<void>();
     await tester.tap(check);
+    await tester.pump();
+    expect(tester.widget<NerdVpnAccessSettings>(panel).authenticating, isTrue);
+    releaseStats.complete();
     await tester.pumpAndSettle();
+    expect(tester.state(panel), same(panelState));
     expect(paths, [...expectedPaths, ...expectedPaths]);
     expect(calls.where((method) => method == 'markKeyChecked'), hasLength(1));
     expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
@@ -542,8 +572,11 @@ void main() {
     nativeStatus = {..._savedKeyStatus};
     var rejectVideo = true;
     var videoAccepted = false;
+    var releaseStats = Completer<void>();
     mockService((request) async {
-      if (request.url.path != urlStats) {
+      if (request.url.path == urlStats) {
+        await releaseStats.future;
+      } else {
         if (rejectVideo) {
           return http.Response('{"error":"invalid_credentials"}', 401,
               headers: {'content-type': 'application/json'});
@@ -564,23 +597,37 @@ void main() {
       return nativeStatus;
     });
     await showManager(tester, television: false);
-    final cubit = tester
-        .element(find.byType(NerdVpnAccessSettings))
-        .read<ServerSettingsCubit>();
-    await tester.runAsync(() async {
-      await expectLater(
-          cubit.setApiKey(_replacementKey),
-          throwsA(isA<InstanceConnectionProbeFailure>().having((e) => e.stage,
-              'stage', InstanceConnectionProbeStage.videoMetadata)));
-      expect(nativeStatus, _savedKeyStatus);
-      expect(calls, isNot(contains('replaceKey')));
-      rejectVideo = false;
-      await cubit.setApiKey(_replacementKey);
-    });
+    final panel = find.byType(NerdVpnAccessSettings);
+    final locals = AppLocalizations.of(tester.element(panel))!;
+    Future<void> enterReplacement() async {
+      await tester.tap(find.text(locals.nerdVpnManualKey));
+      await tester.pumpAndSettle();
+      await tester.enterText(find.byType(TextFormField), _replacementKey);
+      await tester.tap(find.text(locals.ok));
+      await tester.pump();
+      expect(
+          tester.widget<NerdVpnAccessSettings>(panel).authenticating, isTrue);
+      releaseStats.complete();
+      await tester.pumpAndSettle();
+    }
+
+    await enterReplacement();
+    expect(nativeStatus, _savedKeyStatus);
+    expect(calls, isNot(contains('replaceKey')));
+    expect(
+        find.textContaining(locals.nerdVpnNewKeyCheckFailed), findsOneWidget);
+    expect(find.text(locals.nerdVpnAccessReady), findsOneWidget);
+    expect(find.text(locals.nerdVpnKeyVerified), findsNothing);
+    expect(find.textContaining(_replacementKey), findsNothing);
+
+    rejectVideo = false;
+    releaseStats = Completer<void>();
+    await enterReplacement();
     expect(calls.where((method) => method == 'replaceKey'), hasLength(1));
     expect(nativeStatus['revision'], 8);
     expect(db.getAccount(_account.accountId)?.customHeaders, isEmpty);
-    await tester.pumpAndSettle();
+    expect(find.text(locals.nerdVpnKeyVerified), findsOneWidget);
+    expect(find.textContaining(locals.nerdVpnNewKeyCheckFailed), findsNothing);
   });
 
   testWidgets('a late rejected probe is discarded after credentials change',

@@ -3742,78 +3742,114 @@ void main() {
         expect(player.musicSelectionFeedback.value, isNull);
       });
 
-      test('a staged Nadeko refusal can open the original queue on a choice',
-          () async {
-        const nadeko = Server(id: 'nadeko', url: 'https://inv.nadeko.net');
-        const choice = Server(id: 'manual', url: 'https://manual.example');
-        await db.upsertServer(nadeko);
-        await db.upsertServer(choice);
-        await InstanceActivityPreferences.save(
-            db,
-            InstanceActivity.music,
-            InstanceActivityPreference(
-              primaryChoice: InstanceActivityPreferences.choiceId(nadeko),
-              backups: [InstanceActivityPreferences.choiceId(choice)],
-            ));
-        const id = 'refusedsong';
-        final destinations = <String>[];
-        final client = MockClient((request) async {
-          const headers = {'content-type': 'application/json'};
-          if (request.url.path != '/api/v1/videos/$id') {
-            return http.Response('[]', 200, headers: headers, request: request);
+      for (final (failureKind, eligible, advice) in [
+        ('confirmed media refusal', true, false),
+        ('generic decoder failure', true, true),
+        ('metadata refusal', true, true),
+        ('private recording', false, true),
+        ('unavailable recording', false, false),
+      ]) {
+        test(
+            'staged Nadeko $failureKind keeps the original queue until admission',
+            () async {
+          const nadeko = Server(id: 'nadeko', url: 'https://inv.nadeko.net');
+          const choice = Server(id: 'manual', url: 'https://manual.example');
+          await db.upsertServer(nadeko);
+          await db.upsertServer(choice);
+          await InstanceActivityPreferences.save(
+              db,
+              InstanceActivity.music,
+              InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(nadeko),
+                backups: [InstanceActivityPreferences.choiceId(choice)],
+              ));
+          const id = 'refusedsong';
+          final destinations = <String>[];
+          final client = MockClient((request) async {
+            const headers = {'content-type': 'application/json'};
+            if (request.url.path != '/api/v1/videos/$id') {
+              return http.Response('[]', 200,
+                  headers: headers, request: request);
+            }
+            destinations.add(request.url.origin);
+            if (request.url.origin == nadeko.url) {
+              if (failureKind == 'metadata refusal') {
+                return http.Response('Forbidden', 403, request: request);
+              }
+              if (failureKind == 'unavailable recording') {
+                return http.Response('{"error":"Video unavailable"}', 404,
+                    headers: headers, request: request);
+              }
+            }
+            return http.Response(
+                jsonEncode(Video(
+                  videoId: id,
+                  isListed: failureKind != 'private recording',
+                  formatStreams: const [],
+                  adaptiveFormats: const [],
+                ).toJson()),
+                200,
+                headers: headers,
+                request: request);
+          });
+          addTearDown(client.close);
+          service = Service(httpClient: client, wait: (_) async {});
+
+          final target = song(id).copyWith(isListed: true);
+          final expectedQueue = [target, song('nextsong001')];
+          final occurrence = player.musicQueueSelectionOccurrence(target);
+          final original = player.state.currentlyPlaying;
+          final selecting = player.selectMusicOccurrence(
+              occurrence,
+              (_) => player.playVideo(expectedQueue,
+                  audio: true, fromMusic: true, songTap: true));
+          Completer<bool>? first;
+          if (failureKind != 'metadata refusal' &&
+              failureKind != 'unavailable recording') {
+            await until(() => preparer.requests.containsKey(id));
+            first = preparer.requests[id]!;
+            // A native refusal includes explicit evidence. Other terminal paths
+            // can return without a classified HTTP or decoder error.
+            if (failureKind == 'confirmed media refusal') {
+              preparer.sourceFailureCallbacks[id]!(ManualMusicSourceFailure(
+                  PlayerException(2004, 'Response code: 403', 0,
+                      nadekoMediaRefused: true)));
+            }
+            first.complete(false);
           }
-          destinations.add(request.url.origin);
-          return http.Response(
-              jsonEncode(Video(
-                videoId: id,
-                isListed: true,
-                formatStreams: const [],
-                adaptiveFormats: const [],
-              ).toJson()),
-              200,
-              headers: headers,
-              request: request);
+          await selecting;
+
+          final failure = player.musicSelectionFeedback.value!;
+          expect(failure.failure?.showsNadekoAdvice, advice);
+          expect(
+              failure.failure?.reason ==
+                  PlaybackFailureReason.nadekoMediaRefused,
+              failureKind == 'confirmed media refusal');
+          expect(player.musicSelectionInstanceEntry(failure)?.videoId,
+              eligible ? id : isNull);
+          expect(player.state.currentlyPlaying, same(original));
+          expect(destinations, [nadeko.url]);
+
+          final switching = player.selectMusicSelectionInstance(failure, choice,
+              expectedGeneration: player.playbackInstanceChoiceGeneration);
+          if (!eligible) {
+            await switching;
+            expect(destinations, [nadeko.url]);
+            return;
+          }
+          await until(() => !identical(preparer.requests[id], first));
+          expect(player.state.currentlyPlaying, same(original));
+          expect(destinations, [nadeko.url, choice.url]);
+          preparer.requests[id]!.complete(true);
+          await switching;
+          expect(player.state.currentlyPlaying?.videoId, id);
+          expect(player.state.currentlyPlaying?.playbackConnection?.server,
+              choice);
+          expect(player.state.videos.map((video) => video.videoId),
+              expectedQueue.map((video) => video.videoId));
+          expect(player.musicSelectionInstanceEntry(failure), isNull);
         });
-        addTearDown(client.close);
-        service = Service(httpClient: client, wait: (_) async {});
-
-        final target = song(id).copyWith(isListed: true);
-        final expectedQueue = [target, song('nextsong001')];
-        final occurrence = player.musicQueueSelectionOccurrence(target);
-        final original = player.state.currentlyPlaying;
-        final selecting = player.selectMusicOccurrence(
-            occurrence,
-            (_) => player.playVideo(expectedQueue,
-                audio: true, fromMusic: true, songTap: true));
-        await until(() => preparer.requests.containsKey(id));
-        final first = preparer.requests[id]!;
-        preparer.sourceFailureCallbacks[id]!(ManualMusicSourceFailure(
-            PlayerException(2004, 'Response code: 403', 0,
-                nadekoMediaRefused: true)));
-        first.complete(false);
-        await selecting;
-
-        final failure = player.musicSelectionFeedback.value!;
-        expect(
-            failure.failure?.reason, PlaybackFailureReason.nadekoMediaRefused);
-        expect(player.musicSelectionInstanceEntry(failure)?.videoId, id);
-        expect(player.state.currentlyPlaying, same(original));
-        expect(destinations, [nadeko.url]);
-
-        final switching = player.selectMusicSelectionInstance(failure, choice,
-            expectedGeneration: player.playbackInstanceChoiceGeneration);
-        await until(() => !identical(preparer.requests[id], first));
-        expect(player.state.currentlyPlaying, same(original));
-        expect(destinations, [nadeko.url, choice.url]);
-        preparer.requests[id]!.complete(true);
-        await switching;
-        expect(player.state.currentlyPlaying?.videoId, id);
-        expect(
-            player.state.currentlyPlaying?.playbackConnection?.server, choice);
-        expect(player.state.videos.map((video) => video.videoId),
-            expectedQueue.map((video) => video.videoId));
-        expect(player.musicSelectionInstanceEntry(failure), isNull);
-      });
+      }
 
       for (final staleSuccess in [false, true]) {
         test(

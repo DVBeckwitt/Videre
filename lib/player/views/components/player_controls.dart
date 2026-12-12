@@ -9,7 +9,6 @@ import 'package:clipious/main.dart';
 import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/backend_recovery.dart';
-import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/player_backend_picker.dart';
@@ -1528,9 +1527,9 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                           player: player),
                                                   icon: const Icon(
                                                       Icons.language),
-                                                  label: Text(failureReason ==
-                                                          PlaybackFailureReason
-                                                              .nadekoMediaRefused
+                                                  label: Text(recordingFailure
+                                                              ?.offersNadekoInstanceChoice ==
+                                                          true
                                                       ? locals.chooseInstance
                                                       : locals
                                                           .switchPlaybackInstance),

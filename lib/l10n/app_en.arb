@@ -170,6 +170,7 @@
   "playbackAudioTrackSwitchFailed": "Could not switch audio tracks.",
   "playbackSeparateMediaHost": "This stream requested a different media host. Videre blocked that connection.",
   "playbackNadekoMediaRefusal": "Nadeko has disabled this media endpoint for third-party clients.",
+  "playbackNadekoContext": "Nadeko limits playback in third-party apps. You can change your instance in Settings under Instances.",
   "@playbackSeparateMediaHost": {
     "description": "Shown when the player's media host restriction prevents playback."
   },

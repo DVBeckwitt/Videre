@@ -23,7 +23,7 @@ bool isUnavailableMusicVideo(Object error) =>
     !error.retryAfterIsInvalid &&
     error.retryAfter == null;
 
-bool isPrivateRecordingPlaceholder(Object error) =>
+bool isPrivateRecordingPlaceholder(Object? error) =>
     error is PrivateRecordingPlaceholder;
 
 bool isUnexplainedRecordingNotFound(Object error) =>
@@ -117,7 +117,7 @@ String recordingBackupActionLabel(AppLocalizations l10n, Server instance) {
   return name.isEmpty ? l10n.playbackTryBackup : l10n.playbackTryOn(name);
 }
 
-bool recordingRequiresSignIn(Object error, RecordingFailureStage stage) {
+bool recordingRequiresSignIn(Object? error, RecordingFailureStage stage) {
   if (error is GatewayAuthenticationRequired) return true;
   if (error is NerdVpnAccessRequired) {
     return const {'signInRequired', 'missing'}.contains(error.state);
@@ -134,7 +134,7 @@ bool recordingRequiresSignIn(Object error, RecordingFailureStage stage) {
               .contains(code));
 }
 
-String getRecordingFailureMessage(AppLocalizations l10n, Object error,
+String getRecordingFailureMessage(AppLocalizations l10n, Object? error,
     {required String instance, required RecordingFailureStage stage}) {
   if (error is NerdVpnAccessRequired || error is GatewayTransportUnavailable) {
     return error.toString();
@@ -159,7 +159,7 @@ String getRecordingFailureMessage(AppLocalizations l10n, Object error,
 }
 
 String recordingFailureDetails(
-    AppLocalizations l10n, Object error, RecordingFailureStage stage) {
+    AppLocalizations l10n, Object? error, RecordingFailureStage stage) {
   final operation = switch (stage) {
     RecordingFailureStage.metadata => l10n.playbackFailureMetadata,
     RecordingFailureStage.audio => l10n.playbackFailureAudio,
@@ -179,7 +179,7 @@ String recordingFailureDetails(
       l10n.playbackFailurePrivatePlaceholder
     else if (error is InvidiousServiceError && error.responseWasHtml)
       l10n.playbackFailureHtmlResponse
-    else if (isUnavailableMusicVideo(error))
+    else if (error != null && isUnavailableMusicVideo(error))
       l10n.playbackFailureUnavailableResponse,
   ].join('\n');
 }

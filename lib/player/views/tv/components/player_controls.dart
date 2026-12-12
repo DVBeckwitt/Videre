@@ -633,9 +633,9 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                                             showPlayerInstancePicker(context,
                                                 player: player),
                                         icon: const Icon(Icons.language),
-                                        label: Text(failureReason ==
-                                                PlaybackFailureReason
-                                                    .nadekoMediaRefused
+                                        label: Text(recordingFailure
+                                                    ?.offersNadekoInstanceChoice ==
+                                                true
                                             ? locals.chooseInstance
                                             : locals.switchPlaybackInstance),
                                       ),

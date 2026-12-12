@@ -414,16 +414,23 @@ void main() {
         settings);
   }
 
-  for (final (duringStartup, listed) in [(true, true), (false, false)]) {
+  for (final (duringStartup, listed, marked, knownOrigin) in [
+    (true, true, true, true),
+    (false, false, true, true),
+    (false, true, false, true),
+    (false, true, false, false),
+  ]) {
     test(
-        'Watch Nadeko refusal stops recovery (startup=$duringStartup, listed=$listed)',
+        'Watch Nadeko advice uses the attempted origin (startup=$duringStartup, listed=$listed, marked=$marked, knownOrigin=$knownOrigin)',
         () async {
-      final nadeko = preferred.copyWith(url: 'https://inv.nadeko.net');
-      await db.upsertServer(nadeko);
-      await db.useServer(nadeko);
+      final origin = knownOrigin
+          ? preferred.copyWith(url: 'https://inv.nadeko.net')
+          : preferred;
+      await db.upsertServer(origin);
+      await db.useServer(origin);
       final recording =
-          _video('video', BackendPlayback(nadeko)).copyWith(isListed: listed);
-      final uri = '${nadeko.url}/videoplayback?itag=18';
+          _video('video', BackendPlayback(origin)).copyWith(isListed: listed);
+      final uri = '${origin.url}/videoplayback?itag=18';
       recording.formatStreams!.single.url = uri;
       player.emit(player.state.copyWith(
           currentlyPlaying: recording, videos: [recording], isHidden: false));
@@ -447,14 +454,20 @@ void main() {
           await error(
               retryable: false,
               instanceRetryDisallowed: true,
-              nadekoMediaRefused: true);
+              nadekoMediaRefused: marked);
         }
         await _flush();
         expect(player.playbackFailureReason,
-            PlaybackFailureReason.nadekoMediaRefused);
-        expect(player.recordingPlaybackFailure?.stage,
-            RecordingFailureStage.video);
-        expect(player.recordingPlaybackFailure?.instance?.url, nadeko.url);
+            marked ? PlaybackFailureReason.nadekoMediaRefused : isNull);
+        final failure = player.recordingPlaybackFailure;
+        if (knownOrigin) {
+          expect(failure?.stage, RecordingFailureStage.video);
+          expect(failure?.instance?.url, origin.url);
+          expect(failure?.showsNadekoAdvice, !marked);
+          expect(failure?.offersNadekoInstanceChoice, isTrue);
+        } else {
+          expect(failure?.showsNadekoAdvice, isNot(true));
+        }
         expect(player.canChangePlaybackInstance, listed);
         expect(nativePlaying, isFalse);
         expect(sources, hasLength(1));

@@ -958,9 +958,9 @@ class _MusicPlayerState extends State<MusicPlayer>
                                                   player: player),
                                           icon: const Icon(Icons.language),
                                           label: Text(player
-                                                      .playbackFailureReason ==
-                                                  PlaybackFailureReason
-                                                      .nadekoMediaRefused
+                                                      .recordingPlaybackFailure
+                                                      ?.offersNadekoInstanceChoice ==
+                                                  true
                                               ? locals.chooseInstance
                                               : locals.switchPlaybackInstance),
                                         ),
