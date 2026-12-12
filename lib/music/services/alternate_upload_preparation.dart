@@ -90,26 +90,17 @@ extension on InvidiousMusicCatalogService {
             check,
           );
           await check();
-          final preferred = <String>{};
-          final possible = <String>{};
-          for (final row in results.videos.take(12)) {
-            if (row.videoId == original.videoId ||
-                !InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) ||
-                !musicVideoAllowed(row)) {
-              continue;
-            }
-            switch (recording.matchAudio(row, fullMetadata: false)) {
-              case AudioUploadMatch.preferred:
-                preferred.add(row.videoId);
-              case AudioUploadMatch.possible:
-                possible.add(row.videoId);
-              case AudioUploadMatch.rejected:
-                break;
-            }
-          }
+          final eligible = results.videos.take(12).where((row) =>
+              row.videoId != original.videoId &&
+              InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) &&
+              musicVideoAllowed(row));
+          final ids = {
+            for (final row in recording.rankAudioSearchRows(eligible))
+              row.videoId,
+          };
           final choices = <Video>[];
           var blocked = false;
-          for (final id in {...preferred, ...possible}.take(3)) {
+          for (final id in ids.take(3)) {
             await check();
             final Video detail;
             try {

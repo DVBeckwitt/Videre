@@ -927,6 +927,41 @@ void main() {
       },
     );
 
+    for (final reverse in [false, true]) {
+      test('checks the strongest search row ahead of weaker rows ($reverse)',
+          () async {
+        final exact = candidate(alternate);
+        final rows = [
+          candidate(_discoveryId(2))..remove('lengthSeconds'),
+          {...candidate(_discoveryId(3)), 'lengthSeconds': 213},
+          _musicVideo(_discoveryId(4)),
+          exact,
+        ];
+        respond = (request) async {
+          if (request.url.path.endsWith('/search')) {
+            return _json(reverse ? rows.reversed.toList() : rows, request);
+          }
+          final id = request.url.pathSegments.last;
+          return _json(
+              id == alternate
+                  ? exact
+                  : {...candidate(id), 'title': 'Test song (Live)'},
+              request);
+        };
+
+        final result = await catalog.prepareAlternateUpload(
+          await _playingSong(),
+          isCurrent: () => true,
+        );
+        expect(result.status, MusicAlternateUploadStatus.ready);
+        expect(result.automatic?.videoId, alternate);
+        expect(requests.map((request) => request.url.path), [
+          '/api/v1/search',
+          '/api/v1/videos/$alternate',
+        ]);
+      });
+    }
+
     test('manual search uses sparse playlist labels on their owning account',
         () async {
       await setMusicSource();

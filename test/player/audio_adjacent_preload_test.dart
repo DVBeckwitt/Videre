@@ -1823,14 +1823,23 @@ void main() {
     });
   }
 
-  for (final shorten in [true, false]) {
-    test(
-        '${shorten ? 'shorter transition' : 'slower playback'} preserves an audible crossfade opening',
-        () async {
+  for (final scenario in [
+    'shorter transition',
+    'slower playback',
+    'a temporarily unavailable successor',
+    'slower playback with a short successor',
+  ]) {
+    test('$scenario preserves an audible crossfade opening', () async {
       final (outgoing, incoming) =
           await prepareTransition(SongTransitionMode.crossfade, seconds: 6);
-      await outgoing.report(
-          ProcessingStateMessage.ready, const Duration(seconds: 115));
+      final shortSuccessor =
+          scenario == 'slower playback with a short successor';
+      final outgoingPosition = Duration(seconds: shortSuccessor ? 116 : 115);
+      if (shortSuccessor) {
+        incoming.nativeDuration = const Duration(seconds: 9);
+        await incoming.report(ProcessingStateMessage.ready, Duration.zero);
+      }
+      await outgoing.report(ProcessingStateMessage.ready, outgoingPosition);
       await _until(
           () => incoming.playing && incoming.volume > 0 && outgoing.volume < 1,
           'The successor is audible');
@@ -1839,13 +1848,22 @@ void main() {
       await _until(() => incoming.lastNativePositionMs >= heard.inMilliseconds,
           'Native progress confirms the heard opening');
 
-      if (shorten) {
-        await settings.setSongTransitionSeconds(2);
-      } else {
-        audio.setSpeed(0.5);
+      switch (scenario) {
+        case 'shorter transition':
+          await settings.setSongTransitionSeconds(2);
+        case 'slower playback':
+          audio.setSpeed(0.5);
+        case 'a temporarily unavailable successor':
+          player.automaticMusicSuccessor = null;
+        case 'slower playback with a short successor':
+          // The remaining tail still fits the configured six seconds, but
+          // exceeds half the successor's duration at this speed.
+          audio.setSpeed(0.75);
+          await outgoing.report(ProcessingStateMessage.ready, outgoingPosition);
       }
       await _until(() => !incoming.playing && outgoing.volume == 1,
-          'The outgoing song has moved outside its new overlap window');
+          'The interrupted overlap stops and the outgoing gain is restored');
+      player.automaticMusicSuccessor = next;
       await outgoing.report(
           ProcessingStateMessage.ready, const Duration(seconds: 119));
       await Future<void>.delayed(const Duration(milliseconds: 450));

@@ -184,6 +184,7 @@ class _Catalog extends MusicCatalogService {
 
   final searches = <String>[];
   FutureOr<List<Server>> Function() readSearchBackups = () => const [];
+  FutureOr<MusicCatalogSearchPage> Function(Server)? onBackupSearch;
   final backupSearches = <(String, int, Server)>[];
 
   @override
@@ -200,6 +201,7 @@ class _Catalog extends MusicCatalogService {
     void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
   }) async {
     backupSearches.add((query, page, backup));
+    if (onBackupSearch case final search?) return search(backup);
     return const MusicCatalogSearchPage(hits: [
       MusicCatalogSongHit(first),
     ], rawKeys: [
@@ -797,6 +799,80 @@ void main() {
     await tester.tap(alternate);
     await tester.pumpAndSettle();
     expect(catalog.backupSearches, [('a public search', 1, backup)]);
+    expect(find.text(first.title), findsOneWidget);
+  });
+
+  testWidgets('Music keeps other search backups after one reaches a cooldown',
+      (tester) async {
+    const primary = Server(id: 'music-a', url: 'https://music-a.example');
+    const backupB =
+        Server(id: 'music-b', name: 'Music B', url: 'https://music-b.example');
+    const backupC =
+        Server(id: 'music-c', name: 'Music C', url: 'https://music-c.example');
+    Future<void> chooseBackups(List<Server> backups) =>
+        InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(
+                primaryChoice: InstanceActivityPreferences.choiceId(primary),
+                backups: backups.map(InstanceActivityPreferences.choiceId)));
+    await tester.runAsync(() async {
+      await db.useServer(primary);
+      await db.upsertServer(backupB);
+      await db.upsertServer(backupC);
+      await chooseBackups([backupB, backupC]);
+    });
+    app.setServer(primary);
+    catalog.readSearchBackups = () =>
+        InstanceActivityPreferences.resolveBackups(
+            db, InstanceActivity.music, primary, const [backupB, backupC]);
+    catalog.onBackupSearch = (backup) {
+      if (backup == backupB) {
+        throw InvidiousServiceError('Try later',
+            statusCode: 429, retryAfter: const Duration(seconds: 30));
+      }
+      return _page(const [MusicCatalogSongHit(first)]);
+    };
+
+    const query = 'a public search';
+    await show(tester);
+    await search(tester, query);
+    catalog.responses.single
+        .completeError(InvidiousServiceError('Unavailable', statusCode: 503));
+    await tester.pumpAndSettle();
+
+    final alternateB = find.text('Search on Music B');
+    final alternateC = find.text('Search on Music C');
+    expect(catalog.backupSearches, isEmpty);
+    expect(alternateC, findsOneWidget);
+    await tester.tap(alternateB);
+    await tester.pumpAndSettle();
+    expect(alternateB, findsNothing);
+    expect(alternateC, findsOneWidget);
+    final retry = find.ancestor(
+        of: find.text('Retry'),
+        matching: find.byWidgetPredicate((widget) => widget is FilledButton));
+    expect(tester.widget<FilledButton>(retry).onPressed, isNull);
+    expect(catalog.backupSearches, [(query, 1, backupB)]);
+    expect(catalog.searches, [query]);
+
+    final formerAction = tester
+        .widget<OutlinedButton>(
+            find.byKey(const ValueKey(('music-search-on', 'music-c'))))
+        .onPressed!;
+    await tester.runAsync(() => chooseBackups([backupB]));
+    formerAction();
+    await tester.pumpAndSettle();
+    expect(alternateC, findsNothing);
+    expect(catalog.backupSearches, [(query, 1, backupB)]);
+
+    await tester.runAsync(() => chooseBackups([backupC]));
+    await tester.pumpAndSettle();
+    expect(tester.widget<FilledButton>(retry).onPressed, isNotNull);
+    await tester.tap(alternateC);
+    await tester.pumpAndSettle();
+    expect(catalog.backupSearches, [(query, 1, backupB), (query, 1, backupC)]);
+    expect(catalog.searches, [query]);
     expect(find.text(first.title), findsOneWidget);
   });
 
@@ -2528,6 +2604,17 @@ void main() {
     opening.response.complete(_page([hit]));
     await tester.pumpAndSettle();
     await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+
+    expect(row, findsOneWidget);
+    await tester.tap(find.widgetWithText(TextButton, 'Load more'));
+    await tester.pump();
+    expect(catalog.pageRequests, hasLength(2));
+    final resumed = catalog.pageRequests.last;
+    expect(resumed.query, 'artist');
+    expect(resumed.type, MusicCatalogSearchType.artists);
+    expect(resumed.page, 1);
+    resumed.response.complete(_page([hit]));
     await tester.pumpAndSettle();
 
     await search(tester, 'artist again');

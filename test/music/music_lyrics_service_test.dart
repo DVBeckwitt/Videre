@@ -46,10 +46,8 @@ void main() {
     ],
     album: 'Example Album',
   );
-  const leadQuery = {
-    'track_name': 'Example Song',
-    'artist_name': 'Example Artist'
-  };
+  const songOnlyQuery = {'track_name': 'Example Song'};
+  const leadQuery = {...songOnlyQuery, 'artist_name': 'Example Artist'};
 
   test(
       'automatic lyrics use the lead credit and stop on a validated first match',
@@ -117,6 +115,7 @@ void main() {
         MusicLyricsKind.unavailable);
     expect(queries, [
       leadQuery,
+      songOnlyQuery,
       {...leadQuery, 'album_name': 'Example Album'},
       {...leadQuery, 'artist_name': duet.artist},
       guest,
@@ -161,10 +160,10 @@ void main() {
         artist: duet.artist,
         artistCredits: duet.artistCredits);
     for (final hasDuet in [true, false]) {
-      final artists = <String>[];
+      final artists = <String?>[];
       final service = LrclibMusicLyricsService(
           createClient: () => MockClient((request) async {
-                final artist = request.url.queryParameters['artist_name']!;
+                final artist = request.url.queryParameters['artist_name'];
                 artists.add(artist);
                 return _json([
                   if (artist == 'Example Artist')
@@ -183,6 +182,7 @@ void main() {
       expect(result.text, hasDuet ? 'Duet lyrics' : 'Solo lyrics');
       expect(artists, [
         'Example Artist',
+        null,
         duet.artist,
         if (!hasDuet) 'Guest Artist',
       ]);
@@ -206,6 +206,7 @@ void main() {
     expect(result.kind, MusicLyricsKind.synced);
     expect(queries, [
       leadQuery,
+      songOnlyQuery,
       {...leadQuery, 'album_name': 'Example Album'},
       {...leadQuery, 'artist_name': duet.artist},
     ]);
@@ -245,9 +246,9 @@ void main() {
     }
   });
 
-  test('retiring an album refinement skips every remaining credit lookup',
+  test('retiring the song-only fallback skips every remaining lookup',
       () async {
-    final narrowed = Completer<void>();
+    final fallbackStarted = Completer<void>();
     final response = Completer<http.Response>();
     final retired = Completer<void>();
     final queries = <Map<String, String>>[];
@@ -255,20 +256,17 @@ void main() {
         createClient: () => MockClient((request) async {
               queries.add(request.url.queryParameters);
               if (queries.length == 1) return http.Response('', 404);
-              narrowed.complete();
+              fallbackStarted.complete();
               return response.future;
             }));
     final result =
         service.load(duet, 180, isCurrent: () => true, retired: retired.future);
-    await narrowed.future;
+    await fallbackStarted.future;
     retired.complete();
     expect((await result).kind, MusicLyricsKind.unavailable);
     response.complete(_json([_recordData()]));
     await Future<void>.delayed(Duration.zero);
-    expect(queries, [
-      leadQuery,
-      {...leadQuery, 'album_name': 'Example Album'}
-    ]);
+    expect(queries, [leadQuery, songOnlyQuery]);
   });
 
   test('automatic lyrics recognize the complete byline of a nine-artist song',
@@ -281,10 +279,10 @@ void main() {
         artist: byline,
         artistCredits: credits,
         album: 'Example Album');
-    final requestedArtists = <String>[];
+    final requestedArtists = <String?>[];
     final service = LrclibMusicLyricsService(
         createClient: () => MockClient((request) async {
-              final artist = request.url.queryParameters['artist_name']!;
+              final artist = request.url.queryParameters['artist_name'];
               requestedArtists.add(artist);
               return artist == byline
                   ? _record(changes: {'artistName': byline})
@@ -293,7 +291,7 @@ void main() {
 
     final lyrics = await service.load(track, 180, isCurrent: () => true);
     expect(lyrics.kind, MusicLyricsKind.synced);
-    expect(requestedArtists, ['Artist 1', 'Artist 1', byline]);
+    expect(requestedArtists, ['Artist 1', null, 'Artist 1', byline]);
   });
 
   test('automatic queries stay sequential and bounded for a long credit list',
@@ -328,6 +326,7 @@ void main() {
     expect((await result).kind, MusicLyricsKind.unavailable);
     expect(queries, [
       leadQuery,
+      songOnlyQuery,
       {...leadQuery, 'album_name': 'Example Album'},
       {...leadQuery, 'artist_name': credits.artist},
       {
@@ -414,7 +413,8 @@ void main() {
     final service = LrclibMusicLyricsService(
         createClient: () => MockClient((request) async {
               expect(request.url.path, '/api/search');
-              if (request.url.queryParameters.containsKey('album_name')) {
+              if (request.url.queryParameters.containsKey('album_name') ||
+                  !request.url.queryParameters.containsKey('artist_name')) {
                 return _json([]);
               }
               expect(request.url.queryParameters, {
@@ -435,6 +435,186 @@ void main() {
     final lyrics = await service.load(_song, 180, isCurrent: () => true);
     expect(lyrics.kind, MusicLyricsKind.synced);
     expect(lyrics.cues.single.text, 'Single version');
+  });
+
+  test('ordinary misses retry with just the cleaned song title', () async {
+    for (final miss in [
+      _json([]),
+      http.Response('', 404),
+      _record(changes: {'plainLyrics': null, 'syncedLyrics': null}),
+    ]) {
+      final queries = <Map<String, String>>[];
+      final service = LrclibMusicLyricsService(
+          createClient: () => MockClient((request) async {
+                queries.add(request.url.queryParameters);
+                if (queries.length == 1) return miss;
+                return _json([
+                  _recordData({
+                    'id': 1,
+                    'artistName': 'Wrong artist',
+                    'trackName': 'Example Song (Acoustic)',
+                    'duration': 180,
+                  }),
+                  _recordData({
+                    'id': 2,
+                    'artistName': 'Wrong artist',
+                    'albumName': 'Other release (Live)',
+                    'duration': 180,
+                  }),
+                  _recordData({
+                    'id': 3,
+                    'artistName': 'Wrong artist',
+                    'albumName': 'Unrelated release',
+                    'duration': 185,
+                  }),
+                  _recordData({
+                    'id': 4,
+                    'artistName': 'Wrong artist',
+                    'duration': 180,
+                    'instrumental': true,
+                  }),
+                  _recordData({
+                    'id': 5,
+                    'artistName': 'Example Artist Tribute',
+                    'duration': 180,
+                  }),
+                  _recordData({
+                    'id': 6,
+                    'artistName': 'Original Performer',
+                    'albumName': 'Original Release',
+                    'duration': 181,
+                    'syncedLyrics': '[00:10.00]Right recording',
+                  }),
+                ]);
+              }));
+      final lyrics = await service.load(_song, 180, isCurrent: () => true);
+      expect(queries, [leadQuery, songOnlyQuery]);
+      expect(lyrics.kind, MusicLyricsKind.synced);
+      expect(lyrics.cues.single.text, 'Right recording');
+    }
+  });
+
+  test('an absent artist starts with the song and ranks release and timing',
+      () async {
+    for (final reverse in [false, true]) {
+      final queries = <Map<String, String>>[];
+      final records = [
+        _recordData({
+          'id': 1,
+          'duration': 180,
+          'albumName': 'Other release',
+          'plainLyrics': 'Different words',
+          'syncedLyrics': null,
+        }),
+        _recordData({
+          'id': 2,
+          'duration': 182,
+          'plainLyrics': 'Different words',
+          'syncedLyrics': null,
+        }),
+        _recordData({
+          'id': 3,
+          'plainLyrics': 'Right recording',
+          'syncedLyrics': null,
+        }),
+        _recordData({
+          'id': 4,
+          'plainLyrics': null,
+          'syncedLyrics': '[00:10.00]Right recording',
+        }),
+      ];
+      final service = LrclibMusicLyricsService(
+          createClient: () => MockClient((request) async {
+                queries.add(request.url.queryParameters);
+                return _json(reverse ? records.reversed.toList() : records);
+              }));
+      const track = MusicMetadata(
+        title: 'Example Song [Official Audio]',
+        artist: '',
+        album: 'Example Album',
+      );
+      final lyrics = await service.load(track, 180, isCurrent: () => true);
+      expect(queries, [songOnlyQuery]);
+      expect(lyrics.kind, MusicLyricsKind.synced);
+      expect(lyrics.cues.single.text, 'Right recording');
+    }
+  });
+
+  test('the song-only fallback can resolve an ambiguous first response',
+      () async {
+    final queries = <Map<String, String>>[];
+    final service = LrclibMusicLyricsService(
+        createClient: () => MockClient((request) async {
+              queries.add(request.url.queryParameters);
+              return _json(queries.length == 1
+                  ? [
+                      _recordData(
+                          {'plainLyrics': 'First', 'syncedLyrics': null}),
+                      _recordData({
+                        'id': 22,
+                        'plainLyrics': 'Second',
+                        'syncedLyrics': null,
+                      }),
+                    ]
+                  : [
+                      _recordData({
+                        'id': 23,
+                        'duration': 180,
+                        'syncedLyrics': '[00:10.00]Right recording',
+                      }),
+                    ]);
+            }));
+    final lyrics = await service.load(_song, 180, isCurrent: () => true);
+    expect(queries, [leadQuery, songOnlyQuery]);
+    expect(lyrics.kind, MusicLyricsKind.synced);
+    expect(lyrics.cues.single.text, 'Right recording');
+  });
+
+  test('unmatched artist requires close timing and unambiguous lyrics',
+      () async {
+    final queries = <Map<String, String>>[];
+    final service = LrclibMusicLyricsService(
+        createClient: () => MockClient((request) async {
+              final query = request.url.queryParameters;
+              queries.add(query);
+              return _json(query.containsKey('artist_name')
+                  ? []
+                  : [
+                      _recordData({
+                        'artistName': 'First Artist',
+                        'plainLyrics': 'First song',
+                        'syncedLyrics': null,
+                      }),
+                      _recordData({
+                        'id': 22,
+                        'artistName': 'Second Artist',
+                        'plainLyrics': 'Different song',
+                        'syncedLyrics': null,
+                      }),
+                    ]);
+            }));
+    for (final length in [180, null]) {
+      queries.clear();
+      final lyrics = await service.load(_song, length, isCurrent: () => true);
+      expect(lyrics.kind, MusicLyricsKind.unavailable);
+      expect(queries, [
+        leadQuery,
+        songOnlyQuery,
+        {...leadQuery, 'album_name': 'Example Album'},
+      ]);
+    }
+  });
+
+  test('a transport failure does not initiate a song-only fallback', () async {
+    final queries = <Map<String, String>>[];
+    final service = LrclibMusicLyricsService(
+        createClient: () => MockClient((request) async {
+              queries.add(request.url.queryParameters);
+              throw http.ClientException('Unavailable provider');
+            }));
+    await expectLater(service.load(_song, 180, isCurrent: () => true),
+        throwsA(isA<MusicLyricsRequestException>()));
+    expect(queries, [leadQuery]);
   });
 
   test('ignores upload labels and normalizes title and artist spelling',
@@ -572,26 +752,30 @@ void main() {
     expect(lyrics.kind, MusicLyricsKind.unavailable);
   });
 
-  test('an unmatched recording narrows the search by album', () async {
+  test('an unmatched song-only fallback can still refine by album', () async {
     final queries = <Map<String, String>>[];
     final service = LrclibMusicLyricsService(
         createClient: () => MockClient((request) async {
               expect(request.url.path, '/api/search');
               final query = request.url.queryParameters;
               queries.add(query);
-              return query.containsKey('album_name')
-                  ? _record()
-                  : _record(changes: {'trackName': 'Example Song (Live)'});
+              return switch (queries.length) {
+                1 => _record(changes: {
+                    'id': 22,
+                    'albumName': 'Other release',
+                    'syncedLyrics': '[00:10]Other release',
+                  }),
+                2 => _json([]),
+                _ => _record(),
+              };
             }));
     final lyrics = await service.load(_song, 180, isCurrent: () => true);
     expect(lyrics.kind, MusicLyricsKind.synced);
-    const broad = {
-      'track_name': 'Example Song',
-      'artist_name': 'Example Artist',
-    };
+    expect(lyrics.cues.first.text, 'Example line');
     expect(queries, [
-      broad,
-      {...broad, 'album_name': 'Example Album'},
+      leadQuery,
+      songOnlyQuery,
+      {...leadQuery, 'album_name': 'Example Album'},
     ]);
   });
 
@@ -745,10 +929,10 @@ void main() {
     now = now.add(const Duration(seconds: 10));
     final missing = await service.load(_song, 180, isCurrent: () => true);
     expect(missing.kind, MusicLyricsKind.unavailable);
-    expect(calls, 3);
+    expect(calls, 4);
   });
 
-  test('closing the reader during its first search prevents an album search',
+  test('closing the reader during its first search prevents the fallback',
       () async {
     final started = Completer<void>();
     final response = Completer<http.Response>();

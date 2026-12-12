@@ -434,7 +434,8 @@ class _SongTransitionPlayback {
     if (target == null ||
         owner.player.musicTransitionModeTo(target) ==
             SongTransitionMode.seamless) {
-      suspend(interrupted: target != null, keepPausedDecoder: true);
+      // A temporarily blocked handoff can enable the same successor again.
+      suspend(interrupted: true, keepPausedDecoder: true);
       return;
     }
     if (mode == SongTransitionMode.fade) {
@@ -458,7 +459,7 @@ class _SongTransitionPlayback {
     final nextDuration = slot.decoder.duration;
     if (nextDuration != null &&
         remainingMs > nextDuration.inMilliseconds / (2 * slot.decoder.speed)) {
-      suspend();
+      suspend(interrupted: identical(slot, incoming), keepPausedDecoder: true);
       return;
     }
     if (!identical(slot, incoming)) {

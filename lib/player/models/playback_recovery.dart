@@ -1,5 +1,8 @@
+import 'package:just_audio/just_audio.dart' show PlayerException;
+
 import '../../l10n/generated/app_localizations.dart';
 import '../../music/models/music_alternate_upload.dart';
+import '../../music/services/cached_music.dart';
 import '../../network/gateway_session_bridge.dart';
 import '../../network/nerdvpn_access.dart';
 import '../../settings/models/db/server.dart';
@@ -45,17 +48,42 @@ bool isKnownPublicRecording(Video video) =>
     video.explicitMusicDownload == null &&
     !video.downloadPlaybackOnly;
 
-bool canTryBackupForMissingRendition(Video? video, Object error) {
-  if (error is! NoPlayableMusicRendition ||
+/// Native upload unavailability identifies the same opened remote progressive
+/// source and excludes missing manifest children or access failures.
+bool isMissingMusicPlaybackSource(Object error) =>
+    error is NoPlayableMusicRendition ||
+    error is PlayerException &&
+        error.uploadUnavailable &&
+        !error.renditionUnplayable &&
+        !error.backendRetryable &&
+        !error.mediaOriginBlocked &&
+        !error.hasInstanceCooldown;
+
+bool _canRecoverMissingMusicRendition(Video? video, Object error) {
+  if (!isMissingMusicPlaybackSource(error) ||
       video == null ||
       video.musicMetadata == null ||
+      video.playbackSourceId is MusicAlternateUpload ||
+      CachedMusicPlayback.of(video) != null ||
       !isKnownPublicRecording(video)) {
     return false;
   }
   final route = video.playbackConnection ?? video.backendPlayback;
   return route?.manualSelection != true &&
-      route?.activityRoute?.hasBackups == true;
+      video.backendPlayback?.manualSelection != true &&
+      route?.activityRoute?.isPlaybackChoice != true;
 }
+
+bool canTryBackendForMissingRendition(Video? video, Object error) =>
+    _canRecoverMissingMusicRendition(video, error) &&
+    video?.backendPlayback?.canRetry == true;
+
+bool canTryBackupForMissingRendition(Video? video, Object error) =>
+    _canRecoverMissingMusicRendition(video, error) &&
+    (video?.playbackConnection ?? video?.backendPlayback)
+            ?.activityRoute
+            ?.hasBackups ==
+        true;
 
 enum RecordingFailureStage { metadata, audio, video }
 

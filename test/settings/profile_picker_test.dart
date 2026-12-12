@@ -33,8 +33,13 @@ class _ProfileApp extends AppCubit {
   final switches = <String>[];
   final accountSwitches = <String>[];
   final deletions = <String>[];
+  Future<void> Function()? beforeProfileSwitch;
   Future<void> Function()? afterProfileSwitch;
   Future<void> Function()? beforeProfileDelete;
+
+  Future<void> initialize() async {
+    await super.initState();
+  }
 
   @override
   void onReady() {
@@ -47,6 +52,7 @@ class _ProfileApp extends AppCubit {
   @override
   Future<void> switchProfile(String profileId) async {
     switches.add(profileId);
+    await beforeProfileSwitch?.call();
     await db.useProfile(profileId);
     await afterProfileSwitch?.call();
   }
@@ -417,6 +423,27 @@ void main() {
     });
   }
 
+  testWidgets('selecting the current profile closes without switching',
+      (tester) async {
+    final active = (await tester.runAsync(() async {
+      final profile = await db.createProfile('Current person');
+      await db.useProfile(profile.id);
+      await app.initialize();
+      return profile;
+    }))!;
+    await openPicker(tester);
+    final row = find.byKey(ValueKey('profile-${active.id}'));
+    expect((tester.widget<ListTile>(row).leading as Icon).icon,
+        Icons.check_circle);
+    await tester.tap(row);
+    await settle(tester);
+
+    expect(app.switches, isEmpty);
+    expect(db.profileId, active.id);
+    expect(find.byType(ProfilePicker), findsNothing);
+    expect(find.text('Open profiles'), findsOneWidget);
+  });
+
   testWidgets('picker switches people by ID and closes', (tester) async {
     final second =
         (await tester.runAsync(() => db.createProfile('Second person')))!;
@@ -446,6 +473,39 @@ void main() {
     expect(await tester.runAsync(() => db.getServers()), isEmpty);
   });
 
+  testWidgets('a newly saved profile remains selectable after a switch fails',
+      (tester) async {
+    app.beforeProfileSwitch = () async => throw StateError('Switch failed');
+    await openPicker(tester);
+    await tester.tap(find.text('Add profile'));
+    await settle(tester);
+    await tester.enterText(
+        find.byKey(const ValueKey('profile-name-input')), 'Family');
+    await tester.pump();
+    await tester.tap(find.text('Save'));
+    await settle(tester);
+
+    final people = (await tester.runAsync(db.getProfiles))!;
+    final created = people.singleWhere((p) => p.name == 'Family');
+    expect(db.profileId, 'default');
+    expect(app.switches, [created.id]);
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(ProfilePicker)))!;
+    expect(find.text(locals.profileActionFailed), findsOneWidget);
+    final row = find.byKey(ValueKey('profile-${created.id}'));
+    expect(row, findsOneWidget);
+
+    app.beforeProfileSwitch = null;
+    await tester.tap(row);
+    await settle(tester);
+
+    expect(app.switches, [created.id, created.id]);
+    expect(db.profileId, created.id);
+    expect(find.byType(ProfilePicker), findsNothing);
+    expect((await tester.runAsync(db.getProfiles))!.map((p) => p.name),
+        unorderedEquals(['Default', 'Family']));
+  });
+
   testWidgets('profile navigation reset does not pop the new page',
       (tester) async {
     final second =
@@ -466,6 +526,46 @@ void main() {
     expect(find.byType(ProfilePicker), findsNothing);
   });
 
+  testWidgets('selecting the current account closes without switching',
+      (tester) async {
+    const account = Server(id: 'current', url: 'https://current.example');
+    await tester.runAsync(() async {
+      await db.upsertServer(account);
+      await db.useServer(account);
+      await app.initialize();
+    });
+    await openPicker(tester);
+    final row = find.byKey(const ValueKey('account-current'));
+    expect((tester.widget<ListTile>(row).leading as Icon).icon,
+        Icons.check_circle);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await settle(tester);
+
+    expect(app.accountSwitches, isEmpty);
+    expect(find.byType(ProfilePicker), findsNothing);
+    expect(find.text('Open profiles'), findsOneWidget);
+  });
+
+  testWidgets('selecting a saved account initializes a missing session',
+      (tester) async {
+    const account = Server(id: 'saved', url: 'https://saved.example');
+    await tester.runAsync(() async {
+      await db.upsertServer(account);
+      await db.useServer(account);
+    });
+    await openPicker(tester);
+    final row = find.byKey(const ValueKey('account-saved'));
+    expect((tester.widget<ListTile>(row).leading as Icon).icon,
+        Icons.check_circle);
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await settle(tester);
+
+    expect(app.accountSwitches, [account.accountId]);
+    expect(find.byType(ProfilePicker), findsNothing);
+  });
+
   testWidgets('same-server accounts remain separately selectable',
       (tester) async {
     const first =
@@ -475,6 +575,8 @@ void main() {
     await tester.runAsync(() async {
       await db.upsertServer(first);
       await db.upsertServer(second);
+      await db.useServer(first);
+      await app.initialize();
     });
     await openPicker(tester);
     expect(find.text('Alice'), findsOneWidget);
@@ -487,6 +589,7 @@ void main() {
         (await tester.runAsync(() => db.getCurrentlySelectedServer()))!
             .accountId,
         'second');
+    expect(find.byType(ProfilePicker), findsNothing);
   });
 
   testWidgets('Profiles redirects its old backup row to Instances',

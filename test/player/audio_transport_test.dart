@@ -922,15 +922,38 @@ void main() {
     await setPausedPosition(a);
     expect(player.musicAbRepeat.value!.mark(), isTrue);
     await setPausedPosition(duration);
+    final beforeEndBoundedRewind = decoderSeeks.length;
     expect(player.musicAbRepeat.value!.mark(), isTrue);
     expect(player.musicAbRepeat.value!.end, duration);
+    await until(() => decoderSeeks.length > beforeEndBoundedRewind,
+        'The end-bounded passage must first rewind to A.');
+    native.report(ProcessingStateMessage.completed, duration);
+    await until(
+        () => audio.audioPlayer?.processingState == ProcessingState.completed,
+        'The decoder must report EOF while paused.');
+
+    final pendingSeek = native.nextSeek = Completer<void>();
+    addTearDown(() {
+      if (!pendingSeek.isCompleted) pendingSeek.complete();
+    });
     const inside = Duration(seconds: 5);
+    final beforeSeek = native.seeks.length;
     player.seek(inside);
     await until(() => native.seeks.lastOrNull == inside,
-        'Replay the end-bounded range from inside the passage.');
+        'Start the explicit seek away from EOF.');
+    final beforePlay = native.plays;
     player.play();
-    await until(() => audio.audioPlayer?.playing == true,
-        'Play must reach the decoder before reporting EOF.');
+    await until(() => native.plays > beforePlay,
+        'Play must reach the decoder while the explicit seek is held.');
+    expect(native.seeks.skip(beforeSeek), [inside]);
+    expect(audio.audioPlayer?.processingState, ProcessingState.completed);
+    expect(player.state.currentQueueId, occurrence);
+    expect(completed, isEmpty);
+
+    pendingSeek.complete();
+    await until(
+        () => audio.audioPlayer?.processingState == ProcessingState.ready,
+        'Native readiness must follow the explicit seek.');
     final seekCount = native.seeks.length;
     native.report(ProcessingStateMessage.completed, duration);
     await until(() => native.seeks.length > seekCount,

@@ -22,6 +22,7 @@ import '../../network/content_link.dart';
 import '../../network/network_proxy.dart';
 import '../../playlists/models/playlist.dart';
 import '../../playlists/models/playlist_reference.dart';
+import '../../player/models/playback_instance_fallback.dart';
 import '../../player/services/watch_local_subtitles.dart';
 import '../../podcasts/services/podcast_library_service.dart';
 import '../../settings/models/db/server.dart';
@@ -617,6 +618,24 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     }
   }
 
+  /// Whether the picker can dismiss and leave the active session in place.
+  bool isCurrentSelection(String profileId, {String? accountId}) {
+    if (isClosed ||
+        !_initialSessionReady ||
+        _pendingServerSwitch != null ||
+        state.globalLoading ||
+        state.sessionRecoveryRequired ||
+        state.profileId != profileId ||
+        db.profileId != profileId) {
+      return false;
+    }
+    if (accountId == null) return true;
+    final selected = state.server;
+    return selected?.profileId == profileId &&
+        selected?.accountId == accountId &&
+        db.getAccount(accountId)?.inUse == true;
+  }
+
   Future<Server?> switchServer(Server server) async {
     return _switchAccount(profileId: server.profileId, server: server);
   }
@@ -662,6 +681,9 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         throw StateError('Leave this profile before deleting it');
       }
       setGlobalLoading(true);
+      // Revalidate shared playback before retiring credentials or storage.
+      await PlaybackInstanceFallback.saveSharing(owner, false);
+      _requireOpen();
       // If artwork cleanup fails, the profile still has its sign-ins and
       // background mirror when it is selected again.
       await _artworkCache.removeProfile(profileId);

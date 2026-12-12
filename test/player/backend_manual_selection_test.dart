@@ -199,6 +199,30 @@ void main() {
 
   const watchFirst = Server(id: 'watch-first', url: 'https://watch.example');
 
+  void pinBackendAccount(Server account) {
+    final route = ActivityInstanceRoute.forPlaybackChoice(
+        db, InstanceActivity.video, account);
+    final request = BackendPlayback(route.primary, activityRoute: route);
+    final video = player.state.currentlyPlaying!.copyWith(
+        backendPlayback: request, playbackConnection: request, isListed: true);
+    player.seed(player.state.copyWith(
+        currentlyPlaying: video, videos: [video], requestedBackend: request));
+  }
+
+  Future<void> saveBehindAccountChange(
+      Future<void> Function() change, Future<void> Function() save) async {
+    final entered = Completer<void>();
+    final release = Completer<void>();
+    final blocker = (db as SembastSqfDb).db.transaction((_) async {
+      entered.complete();
+      await release.future;
+    });
+    await entered.future;
+    final pending = Future.wait([blocker, change(), save()]);
+    release.complete();
+    await pending;
+  }
+
   Future<BackendPlayback> watchHandoff(
       {List<Server> backups = const []}) async {
     for (final account in [watchFirst, ...backups]) {
@@ -533,6 +557,93 @@ void main() {
     expect(await fileDb.getCurrentlySelectedServer(), saved);
     expect(app.state.server, saved);
     expect(manualService.requested.single.matches(saved), isTrue);
+  });
+
+  test('saving a backend merges a queued login and header refresh', () async {
+    final refreshed = preferred.copyWith(
+      name: 'Renamed while saving',
+      authToken: 'fresh-token',
+      sidCookie: 'SID=fresh-session',
+      customHeaders: {...preferred.customHeaders, 'X-Custom': 'fresh'},
+    );
+
+    await saveBehindAccountChange(() async => db.upsertServer(refreshed),
+        () => player.selectBackend('b', saveAsPreferred: true));
+
+    final saved = preferred.backendSelector!.withSelection(refreshed, 'b');
+    expect(db.getAccount(preferred.accountId), saved);
+    expect(app.state.server, saved);
+    expect(await fileDb.getCurrentlySelectedServer(), saved);
+    expect(manualService.requested.single.server, saved);
+  });
+
+  test('save as preferred cannot recreate a deleted pinned account', () async {
+    final pinned = preferred.copyWith(id: 'pinned', inUse: false);
+    await db.upsertServer(pinned);
+    pinBackendAccount(pinned);
+
+    await saveBehindAccountChange(
+        () async => db.deleteServerById(pinned),
+        () => expectLater(player.selectBackend('b', saveAsPreferred: true),
+            throwsStateError));
+
+    expect(db.getAccount(pinned.accountId), isNull);
+    expect(db.getAccount(preferred.accountId), preferred);
+    expect(await fileDb.getCurrentlySelectedServer(), preferred);
+    expect(app.state.server, preferred);
+    expect(manualService.requested, isEmpty);
+  });
+
+  test('save as preferred updates only the pinned noncurrent account',
+      () async {
+    final pinned = preferred.copyWith(id: 'pinned', inUse: false);
+    await db.upsertServer(pinned);
+    pinBackendAccount(pinned);
+
+    await player.selectBackend('b', saveAsPreferred: true);
+
+    final saved = pinned.backendSelector!.withSelection(pinned, 'b');
+    expect(db.getAccount(pinned.accountId), saved);
+    expect(db.getAccount(preferred.accountId), preferred);
+    expect(await fileDb.getCurrentlySelectedServer(), preferred);
+    expect(app.state.server, preferred);
+    expect(manualService.requested.single.server, saved);
+    expect(
+        manualService.requested.single.activityRoute?.isPlaybackChoice, isTrue);
+  });
+
+  test('a shared backup cannot change either account backend preference',
+      () async {
+    final guest = await db.createProfile('Guest');
+    final guestDb = db.forProfile(guest.id);
+    final backup = preferred.copyWith(
+        profileId: guest.id, url: 'https://shared.example', inUse: false);
+    await guestDb.upsertServer(backup);
+    await PlaybackInstanceFallback.saveSharing(guestDb, true);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.video,
+        InstanceActivityPreference(
+            backups: [InstanceActivityPreferences.choiceId(backup)]));
+    final route = await ActivityInstanceRoute.resolve(
+        db, InstanceActivity.video,
+        publicContent: true);
+    final attempt = BackendPlayback(route.primary, activityRoute: route)
+        .nextInstance(route.takeNextBackup()!);
+    final video = player.state.currentlyPlaying!.copyWith(
+        backendPlayback: attempt, playbackConnection: attempt, isListed: true);
+    player.seed(player.state.copyWith(
+        currentlyPlaying: video, videos: [video], requestedBackend: attempt));
+    final guestBefore = guestDb.getAccount(backup.accountId);
+
+    await expectLater(
+        player.selectBackend('b', saveAsPreferred: true), throwsStateError);
+
+    expect(guestDb.getAccount(backup.accountId), guestBefore);
+    expect(db.getAccount(preferred.accountId), preferred);
+    expect(await fileDb.getCurrentlySelectedServer(), preferred);
+    expect(app.state.server, preferred);
+    expect(manualService.requested, isEmpty);
   });
 
   for (final activity in [InstanceActivity.video, InstanceActivity.music]) {

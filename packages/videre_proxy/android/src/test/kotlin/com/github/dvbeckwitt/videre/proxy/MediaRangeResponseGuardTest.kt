@@ -756,6 +756,53 @@ class MediaRangeResponseGuardTest {
         assertTrue(fixture.requests.last().cacheControl.noCache)
     }
 
+    @Test fun signedRedirectRetainsTheOriginalSliceCoordinatesOnResume() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7&clen=12")
+            .header("Range", "bytes=1-2").build()
+        for (total in listOf("12", "*")) {
+            val fixture = Fixture(206 to "bytes 1-2/$total", 206 to "bytes 5-6/12").apply {
+                finalUrl = { "https://companion.example/signed-audio?range=4-7&clen=12&ticket=fixture" }
+                bodyFor = { i -> (if (i == 0) "12" else "56").toResponseBody() }
+            }
+            fixture.client.newCall(slice).execute().use { assertEquals("56", it.body!!.string()) }
+            assertEquals(listOf(slice.url, slice.url), fixture.requests.map { it.url })
+            assertEquals(listOf("bytes=1-2", "bytes=1-2"), fixture.requests.map { it.header("Range") })
+            assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+        }
+    }
+
+    @Test fun signedRedirectCannotReplaceASliceWithAHeaderlessWholeBody() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7&clen=12")
+            .header("Range", "bytes=1-2").build()
+        for (chunked in listOf(false, true)) {
+            val fixture = Fixture(200 to null, 200 to null).apply {
+                finalUrl = { "https://companion.example/signed-audio?range=4-7&clen=12&ticket=fixture" }
+                bodyFor = { i ->
+                    val payload = if (i == 0) "0123456789ab" else "4567"
+                    if (chunked) unknownLengthBody(payload, "audio/mp4") else payload.toResponseBody("audio/mp4".toMediaType())
+                }
+            }
+            fixture.client.newCall(slice).execute().use {
+                val source = it.body!!.source()
+                source.skip(1)
+                assertEquals("56", source.readUtf8(2))
+            }
+            assertEquals(listOf("bytes=1-2", "bytes=1-2"), fixture.requests.map { it.header("Range") })
+            assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+        }
+    }
+
+    @Test fun aSameStartSignedRedirectRevalidatesAConflictingRecordingLength() {
+        val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7&clen=12")
+            .header("Range", "bytes=1-2").build()
+        val fixture = Fixture(200 to null, 200 to null).apply {
+            finalUrl = { i -> "https://companion.example/signed-audio?range=4-7&clen=${if (i == 0) 16 else 12}" }
+            bodyFor = { i -> (if (i == 0) "89ab" else "4567").toResponseBody() }
+        }
+        fixture.client.newCall(slice).execute().use { assertEquals("4567", it.body!!.string()) }
+        assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+    }
+
     @Test fun opaqueRedirectReturningTheWholeRecordingCannotReplaceASlice() {
         val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
             .header("Range", "bytes=1-2").build()
@@ -799,7 +846,7 @@ class MediaRangeResponseGuardTest {
         media.client.newCall(wholeSlice).execute().use { assertEquals("89ab", it.body!!.string()) }
         assertTrue(media.requests.last().cacheControl.noCache)
 
-        for (target in listOf("/authorize", "/signed-audio?sq=2", "/continue")) {
+        for (target in listOf("/authorize", "/signed-audio?sq=2", "/continue", "/signed-audio?range=8-15")) {
             val handoff = Fixture(200 to null).apply {
                 finalUrl = { "https://media.example$target" }
                 bodyFor = { "handoff document".toResponseBody("text/html".toMediaType()) }
@@ -812,7 +859,13 @@ class MediaRangeResponseGuardTest {
     @Test fun opaqueAccountAndExplicitlySegmentedRedirectsKeepTheirOwnCoordinates() {
         val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7")
             .header("Range", "bytes=1-2").build()
-        for (destination in listOf("/authorize", "/signed-audio?sq=2", "/signed-audio?range=8-11")) {
+        for (destination in listOf(
+            "/authorize",
+            "/authorize?range=4-7",
+            "/signed-audio?sq=2",
+            "/signed-audio?range=4-7&sq=2",
+            "/signed-audio?range=8-11",
+        )) {
             val fixture = Fixture(206 to "bytes 1-2/*").apply {
                 finalUrl = { "https://media.example$destination" }
                 bodyFor = { "12".toResponseBody() }

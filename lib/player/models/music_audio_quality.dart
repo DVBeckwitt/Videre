@@ -28,7 +28,7 @@ typedef MusicAudioQuality = ({
 MusicAudioQuality? musicAudioQualityOf(AdaptiveFormat format) {
   final bitrate = int.tryParse(format.bitrate ?? '');
   if (bitrate == null || bitrate <= 0 || format.itag.isEmpty) return null;
-  final mime = format.type.split(';').first.trim();
+  final mime = format.type.split(';').first.trim().toLowerCase();
   final encoding = format.encoding?.trim();
   return (
     itag: format.itag,

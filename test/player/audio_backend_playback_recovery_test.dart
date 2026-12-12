@@ -48,6 +48,7 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/settings/states/settings.dart';
+import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/videos/models/format_stream.dart';
@@ -1285,6 +1286,135 @@ void main() {
         expect(native.sourcePositions.last, const Duration(seconds: 37));
         expect(audio.state.video?.queueEntryId, source.queueEntryId);
       }
+    });
+  }
+
+  for (final (scenario, automatic, retries, useBackup, readyBackend, status)
+      in [
+    ('same instance', true, 2, false, '2', 200),
+    ('native 404', true, 2, false, '2', 200),
+    ('native 410 before backup', true, 2, true, null, 200),
+    ('disabled', false, 2, false, null, 200),
+    ('exhausted', true, 1, false, null, 200),
+    ('metadata outage', true, 1, false, null, 503),
+    ('before backup', true, 2, true, null, 200),
+    ('cooldown', true, 2, true, null, 429),
+    ('recovery in progress', true, 2, false, null, 200),
+  ]) {
+    test('missing Music audio uses the allowed routes ($scenario)', () async {
+      final previousCatalog = musicCatalogService;
+      final catalog = _MissingMusicCatalog();
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previousCatalog);
+      final selector = BackendSelector(
+          'ROUTE',
+          const [
+            BackendOption('0', 'First'),
+            BackendOption('1', 'Second'),
+            BackendOption('2', 'Third'),
+          ],
+          automaticFallback: automatic);
+      final primary = selector.withSelection(preferred, '0');
+      const backup = Server(id: 'music-backup', url: 'https://backup.example');
+      await db.upsertServer(primary);
+      await db.useServer(primary);
+      await db.upsertServer(backup);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice: InstanceActivityPreferences.choiceId(primary),
+              backups: [
+                if (useBackup) InstanceActivityPreferences.choiceId(backup)
+              ]));
+      final route = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: true);
+      final backend = BackendPlayback(primary,
+          activityRoute: route, backendRetries: retries);
+      final busy = scenario == 'recovery in progress';
+      if (busy) {
+        expect(backend.acquireRecovery(), isTrue);
+        addTearDown(backend.releaseRecovery);
+      }
+      const id = 'emptysong01';
+      const music = MusicMetadata(title: 'Original song', artist: 'Artist');
+      final missingStatus = switch (scenario) {
+        'native 404' => 404,
+        'native 410 before backup' => 410,
+        _ => null,
+      };
+      final original = _video(id, primary);
+      final source = original.copyWith(
+          formatStreams:
+              missingStatus == null ? const [] : original.formatStreams,
+          backendPlayback: backend,
+          playbackConnection: backend,
+          playbackSourceId: Object(),
+          queueEntryId: 'original-occurrence',
+          musicMetadata: music);
+      final requests = <(String, String?)>[];
+      final client = MockClient((request) async {
+        final origin = request.url.origin;
+        final choice = requestCookieValue(request.headers, 'ROUTE');
+        const json = {'content-type': 'application/json'};
+        expect(request.url.path, '/api/v1/videos/$id');
+        requests.add((origin, choice));
+        if (status != 200) {
+          return http.Response('{"error":"Metadata unavailable"}', status,
+              headers: {...json, if (status == 429) 'retry-after': '30'},
+              request: request);
+        }
+        return http.Response(
+            jsonEncode(Video(videoId: id, isListed: true, adaptiveFormats: [
+              if (origin == backup.url ||
+                  (readyBackend != null && choice == readyBackend))
+                _adaptive('$origin/audio.m4a'),
+            ], formatStreams: const []).toJson()),
+            200,
+            headers: json,
+            request: request);
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+      player.emit(player.state.copyWith(isHidden: false));
+      player.playlistTraversal = status == 503;
+      final native = _NativeAudio();
+      if (missingStatus != null) {
+        native.errors.add(PlayerException(
+            2004, 'Response code: $missingStatus', 0,
+            uploadUnavailable: true));
+      }
+      final audio = create(native, video: source);
+      const position = Duration(seconds: 21);
+      await audio.playVideo(false, startAt: position);
+
+      expect(requests, [
+        if (automatic && !busy) (primary.url, '1'),
+        if (status == 503) (primary.url, '1'),
+        if (automatic && !busy && retries > 1 && status == 200)
+          (primary.url, '2'),
+        if (useBackup && status == 200) (backup.url, null),
+      ]);
+      final ready = status == 200 && (readyBackend != null || useBackup);
+      expect(native.nativePlaying, ready);
+      if (ready) {
+        expect(native.sourcePositions,
+            [if (missingStatus != null) position, position]);
+        expect(audio.state.video?.musicMetadata, music);
+        expect(audio.state.video?.queueEntryId, source.queueEntryId);
+        expect(audio.state.video?.videoId, id);
+      }
+      final searched = !ready && !busy && status == 200;
+      expect(catalog.originals, hasLength(searched ? 1 : 0));
+      expect(player.unavailableOccurrences, isEmpty);
+      if (searched) {
+        expect(catalog.originals.single.musicMetadata, music);
+        expect(catalog.originals.single.queueEntryId, source.queueEntryId);
+        expect(catalog.originals.single.videoId, id);
+      }
+      expect(
+          selector.selectedValue(await db.getCurrentlySelectedServer()), '0');
     });
   }
 
@@ -3065,6 +3195,7 @@ void main() {
       final native = _NativeAudio();
       if (!duringPlayback) native.errors.add(missing);
       final source = _video('song', preferred).copyWith(
+          backendPlayback: BackendPlayback(preferred, backendRetries: 0),
           musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
           adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
       final audio = create(native, video: source);

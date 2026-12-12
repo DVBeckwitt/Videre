@@ -1692,6 +1692,10 @@ class Service {
             return null;
           }
           next.recordFailure(error);
+          // An outage on the last Music backend does not establish that the
+          // recording is missing there. Preserve the metadata error for the
+          // decoder so it can try a saved instance or report the outage.
+          if (video.musicMetadata != null && !next.canRetry) rethrow;
           continue;
         }
         if (!active() || !await _playbackRouteIsCurrent(next, database)) {

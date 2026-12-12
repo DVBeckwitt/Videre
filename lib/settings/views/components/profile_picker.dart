@@ -148,7 +148,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
     _load();
   }
 
-  Future<void> _load() async {
+  Future<void> _load({bool actionFailed = false}) async {
     try {
       final profiles = await db.getProfiles();
       profiles.sort((first, second) {
@@ -163,7 +163,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
           _profiles = profiles;
           _accounts = accounts;
           _busy = false;
-          _failed = false;
+          _failed = actionFailed;
         });
       }
     } catch (_) {
@@ -177,7 +177,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
   }
 
   Future<void> _run(Future<void> Function() action,
-      {bool closeOnSuccess = false}) async {
+      {bool closeOnSuccess = false, bool reloadOnFailure = false}) async {
     if (_busy) return;
     final route = ModalRoute.of(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
@@ -198,14 +198,34 @@ class _ProfilePickerState extends State<ProfilePicker> {
       }
     } catch (_) {
       if (mounted && (route?.isCurrent ?? false)) {
-        setState(() {
-          _busy = false;
-          _failed = true;
-        });
+        if (reloadOnFailure) {
+          await _load(actionFailed: true);
+        } else {
+          setState(() {
+            _busy = false;
+            _failed = true;
+          });
+        }
       } else if (messenger?.mounted ?? false) {
         messenger!.showSnackBar(SnackBar(content: Text(failureMessage)));
       }
     }
+  }
+
+  void _select(String profileId, {Server? account}) {
+    if (_busy || ModalRoute.of(context)?.isCurrent != true) return;
+    final app = context.read<AppCubit>();
+    if (app.isCurrentSelection(profileId, accountId: account?.accountId)) {
+      Navigator.of(context).pop();
+      return;
+    }
+    _run(() async {
+      if (account == null) {
+        await app.switchProfile(profileId);
+      } else {
+        await app.switchServer(account);
+      }
+    }, closeOnSuccess: true);
   }
 
   Future<void> _add() async {
@@ -217,7 +237,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
     await _run(() async {
       final profile = await db.createProfile(name);
       await app.switchProfile(profile.id);
-    }, closeOnSuccess: true);
+    }, closeOnSuccess: true, reloadOnFailure: true);
   }
 
   Future<void> _rename(PersonProfile profile) async {
@@ -271,7 +291,6 @@ class _ProfilePickerState extends State<ProfilePicker> {
   @override
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
-    final app = context.read<AppCubit>();
     return PopScope(
       canPop: !_busy,
       child: Shortcuts(
@@ -312,8 +331,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
                               : Icons.person_outline),
                           title: Text(profile.name),
                           enabled: !_busy,
-                          onTap: () => _run(() => app.switchProfile(profile.id),
-                              closeOnSuccess: true),
+                          onTap: () => _select(profile.id),
                           trailing:
                               Row(mainAxisSize: MainAxisSize.min, children: [
                             Focus(
@@ -384,9 +402,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
                         Text(account.name.isEmpty ? account.url : account.name),
                     subtitle: account.name.isEmpty ? null : Text(account.url),
                     enabled: !_busy,
-                    onTap: () => _run(() async {
-                      await app.switchServer(account);
-                    }, closeOnSuccess: true),
+                    onTap: () => _select(account.profileId, account: account),
                   ),
               ],
             ]),

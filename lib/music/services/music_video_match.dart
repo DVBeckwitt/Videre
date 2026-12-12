@@ -28,6 +28,8 @@ final _videoDescription = RegExp(
 final _audioLabel = RegExp(
     r'\b(?:lyrics?|lyric video|visuali[sz]er|audio only|official audio|full album|fan[- ]?(?:made|video|edit))\b|[\[(]\s*audio\s*[\])]|(?:\s[-–—|]\s*audio)$',
     caseSensitive: false);
+final _officialAudioLabel =
+    RegExp(r'\bofficial\s+audio\b', caseSensitive: false);
 final _uploadSuffix = RegExp(
     r'(?:\s*[\[(]\s*(?:official (?:music video|video|audio)|music video|audio|lyrics?(?: video)?|official lyrics?(?: video)?|(?:4k|hd)(?: remaster(?:ed)?)?)\s*[\])]|'
     r'\s+[-–—|]\s*(?:official (?:music video|video|audio)|music video|lyrics?))\s*$',
@@ -160,17 +162,84 @@ class MusicVideoRecording {
         _titleKey(title);
   }
 
+  /// Order candidates for detail verification within each search match tier.
+  List<Video> rankAudioSearchRows(Iterable<Video> candidates) {
+    final ranked = <({
+      Video video,
+      int index,
+      AudioUploadMatch match,
+      int channel,
+      num difference,
+      int audio
+    })>[];
+    for (final (index, video) in candidates.indexed) {
+      final match = matchAudio(video, fullMetadata: false);
+      if (match == AudioUploadMatch.rejected) continue;
+      final artistChannel = _matchesArtistChannel(video);
+      ranked.add((
+        video: video,
+        index: index,
+        match: match,
+        channel: artistChannel ? 1 : 0,
+        difference: _audioDurationDifference(video) ?? double.infinity,
+        audio: artistChannel ? _audioUploadEvidence(video) : 0,
+      ));
+    }
+    ranked.sort((a, b) {
+      if (a.match != b.match) return b.match.index.compareTo(a.match.index);
+      if (a.channel != b.channel) return b.channel.compareTo(a.channel);
+      if (a.difference != b.difference) {
+        return a.difference.compareTo(b.difference);
+      }
+      if (a.audio != b.audio) return b.audio.compareTo(a.audio);
+      return a.index.compareTo(b.index);
+    });
+    return [for (final row in ranked) row.video];
+  }
+
+  int _audioUploadEvidence(Video video) {
+    if (video.musicMetadata?.isArtTrack == true || video.isStockArtTrack) {
+      return 2;
+    }
+    return _officialAudioLabel.hasMatch(video.title ?? '') ||
+            (video.author ?? '').trim().toLowerCase().endsWith(' - topic')
+        ? 1
+        : 0;
+  }
+
+  int? _audioDurationDifference(Video candidate) {
+    final seconds = candidate.lengthSeconds;
+    final originalSeconds = _song.lengthSeconds ?? 0;
+    return seconds != null && originalSeconds > 0
+        ? (seconds - originalSeconds).abs()
+        : null;
+  }
+
+  bool _matchesArtistChannel(Video candidate) {
+    // Display names, including a "- Topic" or VEVO suffix, can be imitated.
+    // Match the actual uploader against an artist identity from the queue.
+    final uploader = normalizeChannelId(candidate.authorId) ??
+        channelIdFromAuthorUrl(candidate.authorUrl);
+    if (uploader == null) return false;
+    final creditedIds = _song.musicMetadata!.artistCredits
+        .map((credit) => normalizeChannelId(credit.id))
+        .whereType<String>()
+        .toSet();
+    if (creditedIds.isNotEmpty) return creditedIds.contains(uploader);
+    final sourceUploader = normalizeChannelId(_song.authorId) ??
+        channelIdFromAuthorUrl(_song.authorUrl);
+    return _artistNames.contains(_artistKey(_song.author)) &&
+        uploader == sourceUploader;
+  }
+
   /// Rank search rows, then classify the upload again using its raw detail.
   /// Playback URLs, instance origin and user/community filters are admitted
   /// by the caller before presenting or playing a candidate.
   AudioUploadMatch matchAudio(Video candidate, {required bool fullMetadata}) {
     final label = candidate.title?.trim() ?? '';
     final seconds = candidate.lengthSeconds;
-    final originalSeconds = _song.lengthSeconds;
-    final knownDuration = originalSeconds != null && originalSeconds > 0;
-    final difference = seconds != null && knownDuration
-        ? (seconds - originalSeconds).abs()
-        : null;
+    final knownDuration = (_song.lengthSeconds ?? 0) > 0;
+    final difference = _audioDurationDifference(candidate);
     if (candidate.videoId == _song.videoId ||
         candidate.filtered ||
         candidate.filterHide ||
@@ -204,26 +273,11 @@ class MusicVideoRecording {
       return AudioUploadMatch.rejected;
     }
 
-    // Display names, including a "- Topic" or VEVO suffix, can be imitated.
-    // Match the actual uploader against an artist identity from the queue.
-    final uploader = normalizeChannelId(candidate.authorId) ??
-        channelIdFromAuthorUrl(candidate.authorUrl);
-    final creditedIds = sourceMusic.artistCredits
-        .map((credit) => normalizeChannelId(credit.id))
-        .whereType<String>()
-        .toSet();
-    final sourceUploader = normalizeChannelId(_song.authorId) ??
-        channelIdFromAuthorUrl(_song.authorUrl);
-    final artistChannel = uploader != null &&
-        (creditedIds.isEmpty
-            ? _artistNames.contains(_artistKey(_song.author)) &&
-                uploader == sourceUploader
-            : creditedIds.contains(uploader));
     final confirmedMusic = !fullMetadata ||
         candidate.genre?.trim().toLowerCase() == 'music' ||
         music != null;
     if (knownDuration &&
-        artistChannel &&
+        _matchesArtistChannel(candidate) &&
         namedUploader &&
         confirmedMusic &&
         (sourceMusic.artistCredits.length <= 1 ||

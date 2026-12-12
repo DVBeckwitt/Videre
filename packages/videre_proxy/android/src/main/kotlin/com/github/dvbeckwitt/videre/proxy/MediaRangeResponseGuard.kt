@@ -63,7 +63,13 @@ internal class MediaRangeResponseGuard(
         val end = endText.toLongOrNull()
         val opaqueRedirect = originalSlice != null && destinationUrl != request.url &&
             !isAccountRoute(destinationUrl) && mediaSliceParameters(destinationUrl).isEmpty()
-        val destination = if (destinationUrl == request.url) original else standalonePlaybackSlice(destinationUrl)
+        val destination = if (destinationUrl == request.url) original else {
+            standalonePlaybackSlice(destinationUrl) ?: if (originalSlice != null && !isAccountRoute(destinationUrl) &&
+                (headers.isNotEmpty() || hasMediaBody(response))) {
+                // A signed media redirect can preserve the slice's byte zero on a different route.
+                parsePlaybackSlice(destinationFields)?.takeIf { it.bytes.first == originalSlice.first }
+            } else null
+        }
         val destinationSlice = destination?.bytes
         val noRequestedSlice = mediaSliceParameters(request.url).isEmpty()
         val wholePlaybackRoute = noRequestedSlice && isPlaybackRoute(request.url)

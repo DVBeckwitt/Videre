@@ -1187,11 +1187,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         }
         break;
       case ProcessingState.completed:
-        // Pausing at EOF also emits a completed player state. A queued event
-        // from a replaced source cannot advance the new occurrence.
+        // Play or Pause can emit another completed state while a seek is
+        // leaving EOF. Wait for Ready before handling another completion.
         if (!_sourceAdmitted ||
             _loadingGeneration != null ||
             audioPlayer?.processingState != ProcessingState.completed ||
+            _seekAwayFromEofRevision == _sourceLoadRevision ||
             _completedSourceRevision == _sourceLoadRevision) {
           return;
         }
@@ -1757,7 +1758,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     var reconnectDisabled = false;
     var eligibleBackupFailure = false;
     var triedBackupForMissingPrimaryRendition = false;
-    var missingRenditionBackupUnavailable = false;
+    var missingRenditionRecoveryUnavailable = false;
     if (queueId != null && active()) {
       player.reportMusicContentAdvisory(
           queueId: queueId, generation: parentGeneration, advisory: null);
@@ -1767,15 +1768,19 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         if (failure != null) {
           final source = instanceFallback ?? video;
           final route = source?.backendPlayback ?? source?.playbackConnection;
-          final canSwitchInstance = selectionRoute == null &&
+          final canRecoverRoute = selectionRoute == null &&
               requestedWatchTrack == null &&
               !failureFromDownload &&
               source?.downloadPlaybackOnly != true &&
               route?.manualSelection != true;
-          final missingBackupRendition = canSwitchInstance &&
+          final missingBackupRendition = canRecoverRoute &&
               canTryBackupForMissingRendition(source, failure);
+          final missingBackendRendition = canRecoverRoute &&
+              canTryBackendForMissingRendition(source, failure);
           if (_playbackOffline ||
-              (!_retryableAudioFailure(failure) && !missingBackupRendition) ||
+              (!_retryableAudioFailure(failure) &&
+                  !missingBackupRendition &&
+                  !missingBackendRendition) ||
               source?.playbackSourceId is MusicAlternateUpload ||
               source == null) {
             throw failure;
@@ -1824,7 +1829,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             }
             if (next == null &&
                 active() &&
-                canSwitchInstance &&
+                canRecoverRoute &&
                 (route?.isInstanceFallback != true ||
                     route?.activityRoute?.hasBackups == true) &&
                 (missingBackupRendition ||
@@ -1838,7 +1843,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     route?.isInstanceFallback != true;
                 // A rejected backup does not establish that this upload lacks
                 // a usable rendition on every admitted route.
-                missingRenditionBackupUnavailable = instanceFallback == null;
+                missingRenditionRecoveryUnavailable = instanceFallback == null;
               }
             }
           } finally {
@@ -1857,6 +1862,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 loading: true,
                 error: null));
           } else if (instanceFallback == null) {
+            // A busy or revoked route may return without spending its retry.
+            // Do not treat that as evidence to look for another recording.
+            missingRenditionRecoveryUnavailable |= missingBackendRendition &&
+                source.backendPlayback?.canRetry == true;
             throw metadataFailure ?? failure;
           }
           failure = null;
@@ -2393,7 +2402,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             _selectedSourceIsMusic &&
             selectionRoute == null &&
             requestedWatchTrack == null &&
-            !missingRenditionBackupUnavailable &&
+            !missingRenditionRecoveryUnavailable &&
             (_playbackOffline && error is UnavailableLocalMusicSource ||
                 classifyMusicAlternateFailure(error) ==
                     MusicAlternateUploadStatus.exhausted);
@@ -2406,7 +2415,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             !source.downloadPlaybackOnly &&
             (instanceFallback == null ||
                 (triedBackupForMissingPrimaryRendition &&
-                    error is NoPlayableMusicRendition)) &&
+                    isMissingMusicPlaybackSource(error))) &&
             (!allowStreamRefresh ||
                 (player.intendsPlayback && !player.playbackInterrupted));
         if (canFindAlternate && !player.skipAlternateMusicUpload) {
@@ -2739,9 +2748,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       return;
     }
     if (current != null &&
-        current.processingState == ProcessingState.completed) {
+        current.processingState == ProcessingState.completed &&
+        _seekAwayFromEofRevision != _sourceLoadRevision) {
       if (!_abRepeat.rewindIfActive(current) &&
-          _seekAwayFromEofRevision != _sourceLoadRevision &&
           current.position != Duration.zero) {
         seek(Duration.zero);
       }

@@ -83,6 +83,39 @@ class MediaRangePlaybackDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun media3ResumesAtTheRequestedByteAfterASignedSliceRedirect() {
+        val slice = Uri.parse("https://instance.example/videoplayback?range=4-7&clen=12")
+        val seek = DataSpec.Builder().setUri(slice).setPosition(1).setLength(2).build()
+        for (partial in listOf(false, true)) {
+            val ranges = mutableListOf<String?>()
+            val attempts = mutableListOf<Boolean>()
+            val client = OkHttpClient.Builder().addInterceptor(MediaRangeResponseGuard())
+                .addInterceptor { chain ->
+                    val request = chain.request()
+                    val retry = request.cacheControl.noCache
+                    ranges += request.header("Range")
+                    attempts += retry
+                    val target = request.newBuilder()
+                        .url("https://companion.example/signed-audio?range=4-7&clen=12&ticket=fixture").build()
+                    val payload = if (partial) {
+                        if (retry) "56" else "12"
+                    } else {
+                        if (retry) "4567" else "0123456789ab"
+                    }
+                    Response.Builder().request(target).protocol(Protocol.HTTP_1_1).message("fixture")
+                        .code(if (partial) 206 else 200)
+                        .apply {
+                            if (partial) header("Content-Range", if (retry) "bytes 5-6/12" else "bytes 1-2/12")
+                        }
+                        .body(payload.toResponseBody()).build()
+                }.build()
+            assertEquals("56", read(client, seek))
+            assertEquals(listOf("bytes=1-2", "bytes=1-2"), ranges)
+            assertEquals(listOf(false, true), attempts)
+        }
+    }
+
+    @Test(timeout = 15000)
     fun media3NeverReadsAnEarlierChunkThroughAnUnframedWholeResponse() {
         val whole = Uri.parse("https://instance.example/videoplayback?clen=12")
         val seek = DataSpec.Builder().setUri(whole).setPosition(4).setLength(4).build()

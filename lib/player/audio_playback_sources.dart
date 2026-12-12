@@ -8,7 +8,6 @@ import '../downloads/models/downloaded_video.dart';
 import '../downloads/services/download_playback_source.dart';
 import '../downloads/services/download_storage.dart';
 import '../downloads/services/explicit_music_download.dart';
-import '../extensions.dart';
 import '../globals.dart';
 import '../music/models/device_playlist_track.dart';
 import '../music/models/music_alternate_upload.dart';
@@ -21,6 +20,7 @@ import '../videos/models/adaptive_format.dart';
 import '../videos/models/ided_video.dart';
 import '../videos/models/video.dart';
 import 'media_source.dart';
+import 'models/audio_stream_sources.dart';
 import 'models/backend_playback.dart';
 import 'models/local_music_playback.dart';
 import 'models/music_audio_quality.dart';
@@ -343,47 +343,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     }
 
     final media = alternate is MusicAlternateUpload ? alternate.upload : video;
-    final audioByUrl = <String, AdaptiveFormat>{};
-    final watchMetadata = <String, List<AudioTrack?>>{};
-    void rememberTrack(String url, AudioTrack? track) {
-      if (watchAudio != null) {
-        (watchMetadata[url] ??= []).add(track);
-      }
-    }
-
-    final adaptive = (media.adaptiveFormats ?? <AdaptiveFormat>[])
-        .where((format) =>
-            (isAlternate ? format.type.toLowerCase() : format.type)
-                .startsWith('audio/'))
-        .sortByReversed((format) => int.tryParse(format.bitrate ?? '') ?? 0);
-    for (final format in adaptive) {
-      final url = admit(format.url);
-      if (url == null) continue;
-      audioByUrl.putIfAbsent(url, () => format);
-      rememberTrack(url, format.audioTrack);
-    }
-    final combined = <String>{};
-    if (!isAlternate) {
-      for (final stream in (media.formatStreams ?? []).reversed) {
-        if (stream.isLegacyHd720) continue;
-        final url = admit(stream.url);
-        if (url == null) continue;
-        combined.add(url);
-        rememberTrack(url, stream.audioTrack);
-      }
-    }
-    // Bitrate changes must keep the same audio language. Untagged
-    // streams are the original/default track on ordinary instances.
-    if (music && audioByUrl.isNotEmpty) {
-      final available = audioByUrl.values;
-      final primary = available.firstWhere(
-          (format) => format.audioTrack == null,
-          orElse: () => available.firstWhere(
-              (format) => format.audioTrack?.audioIsDefault == true,
-              orElse: () => available.first));
-      audioByUrl.removeWhere(
-          (_, format) => format.audioTrack?.id != primary.audioTrack?.id);
-    }
+    final (
+      adaptive: audioByUrl,
+      :combined,
+      tracks: watchMetadata,
+      :hasTrackLabels,
+    ) = collectAudioStreamSources(media, admit,
+        music: music,
+        includeCombined: !isAlternate,
+        identifyWatchTracks: watchAudio != null);
     final qualityByUrl = <String, MusicAudioQuality>{};
     if (music) {
       for (final entry in audioByUrl.entries) {
@@ -411,14 +379,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         };
     if (watchPlan != null) watchTracks = watchPlan.tracks;
     if (local != null) {
-      final download = local.playbackCache['download'];
-      final remote = download is Map ? download['remoteUri'] : null;
+      final remote = local.remoteUri;
       final useDownloadOnly = video.downloadPlaybackOnly &&
           watchAudio?.trackId == null &&
           watchAudio?.progressiveUrl == null;
-      // Ordinary Watch can use an opportunistic local copy when its proven
-      // remote rendition is among the chosen track's admitted candidates.
-      if (watchPlan == null || useDownloadOnly || candidates.contains(remote)) {
+      // Track-aware playback can reuse a file whose proven remote rendition
+      // is part of the chosen track. Metadata-free download openings still work.
+      if (useDownloadOnly ||
+          (watchPlan == null && !hasTrackLabels) ||
+          candidates.contains(remote)) {
         final source = ProgressiveAudioSource(Uri.parse(local.uri),
             playbackCache: local.playbackCache);
         sources.add(source);
@@ -473,9 +442,19 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         validatedMediaUrl(prepared, selectedServer) != null) {
       addRemote(prepared, null);
     }
+    const sourceLimit = 10;
+    final combinedFallback = music ? combined.firstOrNull : null;
     for (final url in candidates) {
+      // Keep one combined fallback even when the selected track advertises
+      // enough audio-only renditions to fill the bounded retry list.
+      if (sources.length == sourceLimit - 1 &&
+          combinedFallback != null &&
+          !combined.contains(url)) {
+        addRemote(combinedFallback, companions);
+        break;
+      }
       addRemote(url, companions);
-      if (sources.length >= 10) break;
+      if (sources.length >= sourceLimit) break;
     }
     if (sources.isEmpty && blockedMediaOrigin) onBlockedMediaOrigin?.call();
   }

@@ -9,6 +9,7 @@ import 'package:clipious/music/models/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_catalog_artwork_cache.dart';
 import 'package:clipious/music/services/music_community_cover_cache.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/podcasts/services/podcast_feed_service.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/service.dart';
@@ -312,16 +313,72 @@ void main() {
     expect(scheduled, [app.state.profileId]);
   });
 
-  test('deleting an inactive profile preserves the active runtime and account',
+  test('deleting an inactive profile revokes its shared backup before logout',
       () async {
+    final recipient = db.forProfile(first.profileId);
+    final provider = db.forProfile(second.profileId);
+    final other = db.forProfile((await db.createProfile('Other')).id);
+    final shared = Server(
+        url: 'https://backup.example',
+        id: 'backup',
+        profileId: provider.profileId,
+        authToken: 'shared-token');
+    final unrelated = shared.copyWith(
+        url: 'https://other.example',
+        profileId: other.profileId,
+        authToken: 'other-token');
+    await provider.upsertServer(shared);
+    await other.upsertServer(unrelated);
+    await PlaybackInstanceFallback.saveSharing(provider, true);
+    await PlaybackInstanceFallback.saveSharing(other, true);
+    final backupId = PlaybackInstanceFallback.choiceId(recipient, shared);
+    await PlaybackInstanceFallback.save(recipient, backupId);
+    expect(PlaybackInstanceFallback.admittedTarget(recipient, first, backupId),
+        shared);
+
+    final revision = PlaybackInstanceFallback.revision;
+    final startingRevision = revision.value;
+    final observed = <({int revision, bool sharing, Server? target})>[];
+    void observe() => observed.add((
+          revision: revision.value,
+          sharing: PlaybackInstanceFallback.sharingEnabled(provider),
+          target: PlaybackInstanceFallback.admittedTarget(
+              recipient, first, backupId),
+        ));
+    revision.addListener(observe);
+    addTearDown(() => revision.removeListener(observe));
+    sessionService.revoke = (account) async {
+      expect(account.profileId, provider.profileId);
+      expect(observed, [
+        (revision: startingRevision + 1, sharing: false, target: null),
+      ]);
+      expect(provider.getAccount(shared.accountId), shared);
+    };
     var stopped = false;
     app.beforeAccountSwitch = () async => stopped = true;
+
     await app.deleteProfile(second.profileId);
+
     expect(stopped, isFalse);
-    expect(sessionService.revokedAccounts,
-        ['${second.profileId}/${second.accountId}']);
-    expect((await db.getProfiles()).single.id, first.profileId);
+    expect(
+        sessionService.revokedAccounts,
+        unorderedEquals([
+          '${second.profileId}/${second.accountId}',
+          '${shared.profileId}/${shared.accountId}',
+        ]));
+    expect((await db.getProfiles()).map((p) => p.id),
+        unorderedEquals([first.profileId, other.profileId]));
     expect(() => db.forProfile(second.profileId), throwsStateError);
+    expect(PlaybackInstanceFallback.preference(recipient), backupId);
+    expect(PlaybackInstanceFallback.admittedTarget(recipient, first, backupId),
+        isNull);
+    expect(PlaybackInstanceFallback.sharingEnabled(other), isTrue);
+    expect(
+        other.getAccount(unrelated.accountId)?.authToken, unrelated.authToken);
+    expect(
+        (await PlaybackInstanceFallback.backupChoices(recipient))
+            .map((account) => account.profileId),
+        [other.profileId]);
     await expectSelected(first);
   });
 
@@ -363,11 +420,20 @@ void main() {
 
   test('failed native cleanup retains the profile for a later deletion retry',
       () async {
-    sessionService.revoke = (_) async => throw StateError('Cleanup failed');
+    final owner = db.forProfile(first.profileId);
+    await PlaybackInstanceFallback.saveSharing(owner, true);
+    app.beforeAccountSwitch = () async {
+      expect(PlaybackInstanceFallback.sharingEnabled(owner), isTrue);
+    };
+    sessionService.revoke = (_) async {
+      expect(db.profileId, second.profileId);
+      expect(PlaybackInstanceFallback.sharingEnabled(owner), isFalse);
+      throw StateError('Cleanup failed');
+    };
     await expectLater(app.deleteProfile(first.profileId), throwsStateError);
     expect(await db.getProfiles(), hasLength(2));
-    expect(
-        db.forProfile(first.profileId).getAccount(first.accountId), isNotNull);
+    expect(PlaybackInstanceFallback.sharingEnabled(owner), isFalse);
+    expect(owner.getAccount(first.accountId), isNotNull);
     await expectSelected(second);
     sessionService.revoke = null;
     await app.deleteProfile(first.profileId);

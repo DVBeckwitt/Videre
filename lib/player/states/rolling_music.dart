@@ -171,19 +171,18 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     return await player.awaitMusicStandby?.call(source) ?? false;
   }
 
-  Future<ProgressiveAudioSource?> _openingSource(
-      IdedVideo source, MusicPreparationToken token) async {
-    final plan = await resolveAudioPlaybackSources(
+  Future<AudioPlaybackSources?> _openingPlan(
+          IdedVideo source, MusicPreparationToken token,
+          {bool selectedOriginOnly = true}) =>
+      resolveAudioPlaybackSources(
         video: source is Video ? source : null,
         offlineVideo: source is DownloadedVideo ? source : null,
-        selectedOriginOnly: true,
+        selectedOriginOnly: selectedOriginOnly,
         skipDownload: source is Video && !source.downloadPlaybackOnly,
         sessionId: 'music-opening:${playbackQueueId(source)}',
         isCurrent: () => token.isCurrent && _canPrepare,
-        openedAudioTrack: player.openedAudioTrack);
-    final first = plan?.sources.firstOrNull;
-    return first is ProgressiveAudioSource ? first : null;
-  }
+        openedAudioTrack: player.openedAudioTrack,
+      );
 
   Future<MusicPreparationStatus?> _probeOpening(
       IdedVideo entry, MusicPreparationToken token) async {
@@ -285,9 +284,9 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         (known.playbackConnection ?? known.backendPlayback)
                 ?.matches(selected) ==
             true) {
-      final first = await _openingSource(known, token);
+      final first = (await _openingPlan(known, token))?.sources.firstOrNull;
       if (!current()) return MusicPreparationStatus.deferred;
-      if (first != null && first.playbackCache != null) {
+      if (first is ProgressiveAudioSource && first.playbackCache != null) {
         final exact = await PlaybackCache.warmMusicOpening(
             uri: first.uri.toString(),
             playbackCache: first.playbackCache!,
@@ -384,10 +383,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         opening = resolved;
         return await _warmSource(song, resolved, token);
       } catch (error) {
-        final missing = error is PlatformException &&
-                error.code == 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE' ||
-            classifyMusicAlternateFailure(error) ==
-                MusicAlternateUploadStatus.exhausted;
+        final missing = classifyMusicAlternateFailure(error) ==
+            MusicAlternateUploadStatus.exhausted;
         final source = opening ?? song.source;
         if (!missing ||
             source is Video &&
@@ -461,7 +458,9 @@ extension _RollingMusic on _AdjacentMusicPreparation {
 
   Future<MusicPreparationStatus> _warmSource(
       _AdjacentSong song, Video resolved, MusicPreparationToken token) async {
-    MusicPreparationStatus failedOpening() {
+    MusicPreparationStatus failedOpening(
+        [MusicPreparationStatus status =
+            MusicPreparationStatus.openingFailed]) {
       if (token.isCurrent) {
         // A failed stream URL can expire independently of its queue entry.
         // The next deliberate attempt must resolve it again.
@@ -471,46 +470,93 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         song.stage = false;
         _publish();
       }
-      return MusicPreparationStatus.openingFailed;
+      return status;
     }
 
-    final first = await _openingSource(resolved, token);
+    const missing = NoPlayableMusicRendition();
+    final isAlternate = resolved.playbackSourceId is MusicAlternateUpload;
+    bool canRecoverOriginal() =>
+        canTryBackendForMissingRendition(resolved, missing) ||
+        canTryBackupForMissingRendition(resolved, missing);
+
+    final plan = await _openingPlan(resolved, token);
+    final first = plan?.sources.firstOrNull;
     final route = resolved.playbackConnection ?? resolved.backendPlayback;
     if (!_mayWarm(token)) return _waiting;
-    if (first == null ||
-        route == null ||
-        !audioPlaybackRouteIsCurrent(route) ||
-        validatedMediaUrl(first.uri.toString(), route.server) == null) {
+    if (route == null || !audioPlaybackRouteIsCurrent(route)) {
       return failedOpening();
     }
-    if (_adjacent(song.entry) && first.mediaCompanions == null) {
-      // The mounted adjacent decoder buffers this song directly. Native
-      // playback enforces the source origin on every redirect.
-      final ready = await _stageOpening(song, resolved, token);
-      if (ready && token.isCurrent) song.preparedOpening = first.uri;
-      return ready ? MusicPreparationStatus.buffered : failedOpening();
+    if (first is! ProgressiveAudioSource ||
+        validatedMediaUrl(first.uri.toString(), route.server) == null) {
+      if (!isAlternate) {
+        if (canRecoverOriginal()) {
+          return failedOpening(MusicPreparationStatus.deferred);
+        }
+        // The speculative reader cannot use companion-only or
+        // non-progressive playback sources.
+        final foreground =
+            await _openingPlan(resolved, token, selectedOriginOnly: false);
+        if (!_mayWarm(token) || !audioPlaybackRouteIsCurrent(route)) {
+          return _waiting;
+        }
+        if (foreground?.sources.isNotEmpty == true) {
+          return failedOpening(MusicPreparationStatus.deferred);
+        }
+      }
+      return failedOpening();
     }
-    final identity = first.playbackCache;
-    if (identity == null) return MusicPreparationStatus.deferred;
-    final id = ++_AdjacentMusicPreparation._openingRequest;
-    token.onCancel(() => unawaited(PlaybackCache.cancelMusicOpening(id)));
     final MusicOpeningState result;
     try {
+      if (_adjacent(song.entry) && first.mediaCompanions == null) {
+        // The mounted adjacent decoder buffers this song directly. Native
+        // playback enforces the source origin on every redirect.
+        final ready = await _stageOpening(song, resolved, token);
+        if (ready && token.isCurrent) song.preparedOpening = first.uri;
+        return ready ? MusicPreparationStatus.buffered : failedOpening();
+      }
+      final identity = first.playbackCache;
+      if (identity == null) return MusicPreparationStatus.deferred;
+      final id = ++_AdjacentMusicPreparation._openingRequest;
+      token.onCancel(() => unawaited(PlaybackCache.cancelMusicOpening(id)));
       result = await PlaybackCache.warmMusicOpening(
           uri: first.uri.toString(),
           playbackCache: identity,
           headers: first.headers,
           requestId: id);
-    } on PlatformException catch (error) {
-      if (error.code == 'MUSIC_PREFETCH_FAILED') return failedOpening();
-      // Try a matched upload now, but a later user retry must obtain a fresh
-      // stream URL even when no alternate can be found.
-      if (error.code == 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE') failedOpening();
-      rethrow; // Preserve the instance cooldown or alternate-upload handling.
+    } catch (error) {
+      final prefetchCode = error is PlatformException ? error.code : null;
+      if (prefetchCode == 'MUSIC_PREFETCH_FAILED') return failedOpening();
+      if (prefetchCode != 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE' &&
+          classifyMusicAlternateFailure(error) !=
+              MusicAlternateUploadStatus.exhausted) {
+        rethrow;
+      }
+      failedOpening();
+      if (isAlternate) {
+        return MusicPreparationStatus.openingFailed;
+      }
+      // An untested original source is still eligible for automatic playback.
+      if (plan!.sources.length > 1 || canRecoverOriginal()) {
+        return MusicPreparationStatus.deferred;
+      }
+      if (!_mayWarm(token)) return _waiting;
+      // The foreground can also use granted media companion hosts. Check
+      // their admitted URLs while keeping speculation to one net read.
+      final foreground =
+          await _openingPlan(resolved, token, selectedOriginOnly: false);
+      if (!_mayWarm(token) || !audioPlaybackRouteIsCurrent(route)) {
+        return _waiting;
+      }
+      final onlySource = foreground?.sources.singleOrNull;
+      if (onlySource is! ProgressiveAudioSource ||
+          onlySource.uri != first.uri) {
+        return MusicPreparationStatus.deferred;
+      }
+      throw missing;
     }
     if (_openingStatus(result) != null && token.isCurrent) {
       song.preparedOpening = first.uri;
-      if (resolved.playbackSourceId is MusicAlternateUpload) {
+      if (isAlternate) {
         return MusicPreparationStatus.buffered;
       }
     }

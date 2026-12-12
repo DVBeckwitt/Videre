@@ -7205,60 +7205,65 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           }
           reportAudioFailure(failure);
           if (tap?.backupAttempt != null) break;
-          final canTryBackup =
-              canTryBackupForMissingRendition(failed, failure.cause);
+          final cause = failure.cause;
+          final canTryBackend = canTryBackendForMissingRendition(failed, cause);
+          final canTryBackup = canTryBackupForMissingRendition(failed, cause);
+          final uploadExhausted = classifyMusicAlternateFailure(cause) ==
+              MusicAlternateUploadStatus.exhausted;
           final route = failed.playbackConnection ?? failed.backendPlayback;
           if (canTryBackup && route?.isInstanceFallback != true) {
             primaryWithoutRendition ??= failed;
           }
-          if (!canTryBackup &&
-              classifyMusicAlternateFailure(failure.cause) ==
-                  MusicAlternateUploadStatus.exhausted) {
-            // When the saved routes all lacked this rendition, the alternate
-            // upload still belongs to the original Music connection.
-            final original = route?.isInstanceFallback == true &&
-                    failure.cause is NoPlayableMusicRendition
-                ? primaryWithoutRendition ?? failed
-                : failed;
-            final alternate = await _alternateAfterFailure(
-                original, failure.cause,
-                active: mayRecover, stagedChoice: onUnavailable == null);
-            if (alternate == null || !current()) break;
-            savedSponsors = const [];
-            skipDownload = true;
-            entry = alternate;
-            continue;
-          }
-          if (failed.playbackSourceId is MusicAlternateUpload) break;
-          // A saved-only candidate needs online metadata if its native open
-          // failed. Both retries leave the active song's playback intact.
-          final canTryInstanceFallback =
-              (failure.canTryInstanceFallback || canTryBackup) &&
-                  !failed.downloadPlaybackOnly;
-          Video? next;
-          Object? metadataFailure;
-          try {
-            next = failed.downloadPlaybackOnly
-                ? await service.refreshPlaybackVideo(failed, isCurrent: current)
-                : await service.retryVideoBackend(failed, isCurrent: current);
-          } catch (error) {
-            if (!canTryInstanceFallback ||
-                !isPlaybackMetadataRetryable(error)) {
-              rethrow;
+          if (!uploadExhausted || canTryBackend || canTryBackup) {
+            if (failed.playbackSourceId is MusicAlternateUpload) break;
+            // A saved-only candidate needs online metadata if its native open
+            // failed. Both retries leave the active song's playback intact.
+            final canTryInstanceFallback =
+                (failure.canTryInstanceFallback || canTryBackup) &&
+                    !failed.downloadPlaybackOnly;
+            Video? next;
+            Object? metadataFailure;
+            try {
+              next = failed.downloadPlaybackOnly
+                  ? await service.refreshPlaybackVideo(failed,
+                      isCurrent: current)
+                  : await service.retryVideoBackend(failed, isCurrent: current);
+            } catch (error) {
+              if (!canTryInstanceFallback ||
+                  !isPlaybackMetadataRetryable(error)) {
+                rethrow;
+              }
+              metadataFailure = error;
             }
-            metadataFailure = error;
-          }
-          if (next == null && canTryInstanceFallback && current()) {
-            next = await _loadPlaybackInstanceFallback(failed,
-                isCurrent: current, reserve: reserveInstanceFallback);
-          }
-          if (!current()) break;
-          if (next == null) {
+            if (next == null && canTryInstanceFallback && current()) {
+              next = await _loadPlaybackInstanceFallback(failed,
+                  isCurrent: current, reserve: reserveInstanceFallback);
+            }
+            if (!current()) break;
+            if (next != null) {
+              skipDownload = skipDownload || failed.downloadPlaybackOnly;
+              entry = next;
+              continue;
+            }
             if (metadataFailure != null) throw metadataFailure;
-            break;
+            if (!uploadExhausted ||
+                canTryInstanceFallback ||
+                failed.backendPlayback?.canRetry != false) {
+              break;
+            }
           }
-          skipDownload = skipDownload || failed.downloadPlaybackOnly;
-          entry = next;
+          // When the saved routes all lacked this rendition, the alternate
+          // upload still belongs to the original Music connection.
+          final original = route?.isInstanceFallback == true &&
+                  isMissingMusicPlaybackSource(cause)
+              ? primaryWithoutRendition ?? failed
+              : failed;
+          final alternate = await _alternateAfterFailure(original, cause,
+              active: mayRecover, stagedChoice: onUnavailable == null);
+          if (alternate == null || !current()) break;
+          savedSponsors = const [];
+          skipDownload = true;
+          entry = alternate;
         }
       }
     } catch (error) {
@@ -8875,6 +8880,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final video = state.currentlyPlaying;
     final request = state.requestedBackend ?? video?.backendPlayback;
     if (isClosed ||
+        _isDisposing ||
+        _switchingProfile ||
         state.isClosing ||
         _manualSelectionPending ||
         _backendSwitchPending ||
@@ -8882,6 +8889,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         video.explicitMusicDownload != null ||
         state.offlineCurrentlyPlaying != null ||
         request == null ||
+        request.isInstanceFallback ||
         request.server.backendSelector == null ||
         (expectedVideoId != null && expectedVideoId != video.videoId) ||
         (expectedRequest != null && !identical(expectedRequest, request))) {
@@ -8889,11 +8897,20 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     final generation = _videoSwitchGeneration;
     final instanceRevision = _instanceSelectionRevision;
-    final owner = db.forProfile(db.profileId);
+    final source = db;
+    final profile = source.profileId;
+    final owner = source.forProfile(profile);
+    final proxy = NetworkProxy.instance.config;
     final backendRetries = PlaybackInstanceFallback.backendRetries(owner);
+    bool sameProfile() => identical(db, source) && source.profileId == profile;
     bool active() =>
         !isClosed &&
+        !_isDisposing &&
+        !_switchingProfile &&
         !state.isClosing &&
+        sameProfile() &&
+        !NetworkProxy.instance.isChanging &&
+        identical(NetworkProxy.instance.config, proxy) &&
         instanceRevision == _instanceSelectionRevision &&
         generation == _videoSwitchGeneration &&
         state.currentlyPlaying?.videoId == video.videoId &&
@@ -8902,51 +8919,64 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             request);
     _manualSelectionPending = true;
     try {
-      final scoped = request.activityRoute != null;
-      var saved = scoped
-          ? request.activityRoute!.liveAccount(request.preferredServer)
-          : await db.getCurrentlySelectedServer();
+      final route = request.activityRoute;
+      var saved = owner.getAccount(request.preferredServer.accountId);
+      final expectedSelector = saved?.backendSelector;
       if (!active() ||
           saved == null ||
-          !(scoped ? request.isAdmitted(db) : request.matches(saved))) {
+          expectedSelector == null ||
+          saved.gatewayEnabled != request.preferredServer.gatewayEnabled ||
+          !request.isAdmitted(source)) {
         throw StateError('The current video or connection changed.');
       }
-      // Validation and merging are shared with server settings: no arbitrary
-      // cookie names or values, and unrelated preferences/login cookies survive.
-      final updated = saved.backendSelector!.withSelection(saved, value);
       if (saveAsPreferred) {
-        await db.upsertServer(updated);
-        if (!active()) throw StateError('The current video changed.');
-        final selected = await db.getCurrentlySelectedServer();
-        if (active() && selected.accountId == updated.accountId) {
-          await fileDb.useServer(selected);
+        final updated = await owner.updateBackendPreferences(saved, (latest) {
+          final selector = latest.backendSelector;
+          if (!active() ||
+              selector == null ||
+              selector != expectedSelector ||
+              latest.gatewayEnabled != request.preferredServer.gatewayEnabled ||
+              (route == null && !latest.inUse)) {
+            throw StateError('The current video or connection changed.');
+          }
+          return selector.withSelection(latest, value);
+        });
+        // A pinned playback account may differ from the app's selection.
+        if (sameProfile() && updated.inUse) {
+          await fileDb.refreshAccount(updated);
           final app = settings.appCubit;
-          if (active() &&
+          final selected =
+              sameProfile() ? owner.getAccount(updated.accountId) : null;
+          final current = app.state.server;
+          if (selected != null &&
+              selected.inUse &&
+              selected.url == updated.url &&
               !app.isClosed &&
-              app.state.server?.accountId == selected.accountId) {
+              current?.profileId == profile &&
+              current?.accountId == selected.accountId &&
+              current?.url == selected.url) {
             app.setServer(selected);
           }
         }
         saved = updated;
       }
       if (!active()) throw StateError('The current video changed.');
-      final scope = request.activityRoute?.isPlaybackChoice == true
-          ? ActivityInstanceRoute.forPlaybackChoice(
-              db, request.activityRoute!.activity, saved)
-          : scoped
-              ? await ActivityInstanceRoute.resolve(
-                  db, request.activityRoute!.activity,
-                  publicContent: false, originatingAccount: saved)
-              : null;
+      final scope = route == null
+          ? null
+          : route.isPlaybackChoice
+              ? ActivityInstanceRoute.forPlaybackChoice(
+                  source, route.activity, saved)
+              : await ActivityInstanceRoute.resolve(source, route.activity,
+                  publicContent: false, originatingAccount: saved);
       final selection = BackendPlayback.manual(saved, value,
           health: service.backendHealth,
           backendRetries: backendRetries,
           reliabilityOwner: owner,
           activityRoute: scope);
-      if (!(scope != null
-              ? selection.isAdmitted(db)
-              : selection.matches(await db.getCurrentlySelectedServer())) ||
-          !active()) {
+      if (!active() ||
+          owner.getAccount(saved.accountId)?.gatewayEnabled !=
+              saved.gatewayEnabled ||
+          !selection.isAdmitted(source)) {
         throw StateError('The playback connection changed.');
       }
       final startAt = state.position;

@@ -153,7 +153,27 @@ class _OnlineSearchListing {
   final bool verifiedSongsOnly;
   final Server? backup;
   InstanceActivityPreference? retryBackupPreference;
-  List<Server> retryBackups = const [];
+  List<Server>? eligibleBackups;
+
+  Server? get retryBackup {
+    final current = backup;
+    final eligible = eligibleBackups;
+    if (current == null || eligible == null) return current;
+    return eligible
+        .where((server) => server.accountId == current.accountId)
+        .firstOrNull;
+  }
+
+  Iterable<Server> get retryBackups {
+    final current = backup;
+    final eligible = eligibleBackups ?? const <Server>[];
+    return current == null
+        ? eligible
+        : eligible.where((server) =>
+            server.accountId != current.accountId &&
+            !InstanceActivityPreferences.sameOrigin(server, current));
+  }
+
   final String? country;
   final SocksProxyConfig proxy;
   final hits = <MusicCatalogSearchHit>[];
@@ -2000,10 +2020,14 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             connectionCurrent: listing.connectionCurrent &&
                 (backup != null || primary == _effectiveMusicPrimary(session)));
         if (!ownsResults()) return;
-        if (backup == null) unawaited(_refreshSearchBackups(listing, session));
+        unawaited(_refreshSearchBackups(listing, session));
         rethrow;
       }
-    }, () => _submit(retryQuery: query, backup: backup));
+    }, () async {
+      if (identical(_onlineListing, listing) && _sameSession(session)) {
+        await _submit(retryQuery: query, backup: listing.retryBackup);
+      }
+    });
   }
 
   Future<void> _refreshSearchBackups(
@@ -2021,8 +2045,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       return;
     }
     listing.retryBackupPreference = preference;
-    if (listing.retryBackups.isNotEmpty) {
-      setState(() => listing.retryBackups = const []);
+    if (listing.eligibleBackups != null) {
+      setState(() => listing.eligibleBackups = null);
     }
     try {
       final backups = await musicCatalogService.publicSearchBackups();
@@ -2031,7 +2055,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           identical(_onlineListing, listing) &&
           identical(listing.retryBackupPreference, preference) &&
           listing.connectionCurrent) {
-        setState(() => listing.retryBackups = backups);
+        setState(() => listing.eligibleBackups = backups);
       }
     } catch (_) {
       // Backup eligibility is optional. Keep the original search error visible.
@@ -3407,6 +3431,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     if (failure != null && !showingPreview) {
       final artistFailure = failure is _ArtistOverviewNotFound ? failure : null;
       final artistQuery = artistFailure?.query;
+      final retryServer =
+          _browseRequest ? listing?.backup : listing?.retryBackup;
+      final coolingDown = _onlineCooldownErrorFor(retryServer) != null;
       return Center(
         child: SingleChildScrollView(
           padding: const EdgeInsets.all(24),
@@ -3422,7 +3449,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               spacing: 8,
               children: [
                 FilledButton.icon(
-                  onPressed: _onlineCooldownErrorFor(listing?.backup) != null &&
+                  onPressed: coolingDown &&
                           (!_browseRequest ||
                               (failure is InvidiousServiceError &&
                                   failure.isRateLimited))
@@ -3444,25 +3471,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                     isMusicBrowseConnectionFailure(failure))
                   const BrowseOfflineMusicButton(),
                 if (!_browseRequest && listing != null)
-                  for (final backup in listing.retryBackups)
-                    OutlinedButton.icon(
-                        key: ValueKey(('music-search-on', backup.accountId)),
-                        onPressed: _onlineCooldownErrorFor(backup) != null
-                            ? null
-                            : () {
-                                if (identical(_onlineListing, listing) &&
-                                    listing.connectionCurrent &&
-                                    listing.retryBackups.contains(backup)) {
-                                  unawaited(_submit(
-                                      retryQuery: listing.query,
-                                      backup: backup));
-                                }
-                              },
-                        icon: const Icon(Icons.search),
-                        label: Text(locals.musicSearchOnInstance(
-                            backup.name.trim().isEmpty
-                                ? Uri.parse(backup.url).host
-                                : backup.name))),
+                  ..._searchBackupActions(listing, locals),
               ],
             ),
           ]),
@@ -3678,12 +3687,46 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           ? locals.instanceRateLimitedHelp
           : locals.musicCatalogError;
 
+  Iterable<Widget> _searchBackupActions(
+      _OnlineSearchListing listing, AppLocalizations locals) sync* {
+    for (final backup in listing.retryBackups) {
+      yield OutlinedButton.icon(
+        key: ValueKey(('music-search-on', backup.accountId)),
+        onPressed: _onlineCooldownErrorFor(backup) != null
+            ? null
+            : () {
+                if (identical(_onlineListing, listing) &&
+                    listing.connectionCurrent &&
+                    listing.retryBackups.contains(backup)) {
+                  unawaited(_submit(retryQuery: listing.query, backup: backup));
+                }
+              },
+        icon: const Icon(Icons.search),
+        label: Text(locals.musicSearchOnInstance(backup.name.trim().isEmpty
+            ? Uri.parse(backup.url).host
+            : backup.name)),
+      );
+    }
+  }
+
   Widget _onlinePageFooter(
       _OnlineSearchListing listing, AppLocalizations locals) {
     final preview = listing.artistPreview.isNotEmpty;
     final failure = preview ? _failure : listing.failure;
-    final coolingDown = _onlineCooldownErrorFor(listing.backup) != null;
+    final coolingDown = _onlineCooldownErrorFor(
+            preview ? listing.retryBackup : listing.backup) !=
+        null;
     final canAutoPage = !preview && listing.canAutoPage && !coolingDown;
+    void loadPage() {
+      if (!preview) {
+        unawaited(_loadMore(listing));
+      } else if (identical(_onlineListing, listing) &&
+          listing.connectionCurrent) {
+        unawaited(
+            _submit(retryQuery: listing.query, backup: listing.retryBackup));
+      }
+    }
+
     return MusicPaginationBoundary(
       onNearEnd: canAutoPage
           ? () => unawaited(_loadMore(listing, automatic: true))
@@ -3705,13 +3748,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                     spacing: 8,
                     children: [
                       TextButton(
-                        onPressed: coolingDown
-                            ? null
-                            : () => preview
-                                ? unawaited(_submit(
-                                    retryQuery: listing.query,
-                                    backup: listing.backup))
-                                : unawaited(_loadMore(listing)),
+                        onPressed: coolingDown ? null : loadPage,
                         child: Text(
                             failure == null ? locals.loadMore : locals.retry),
                       ),
@@ -3722,6 +3759,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                                 textAlign: TextAlign.center)),
                       if (isMusicBrowseConnectionFailure(failure))
                         const BrowseOfflineMusicButton(),
+                      if (preview && failure != null)
+                        ..._searchBackupActions(listing, locals),
                     ],
                   ),
           ),

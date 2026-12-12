@@ -1,6 +1,7 @@
 import 'package:flutter/foundation.dart';
 
 import '../../player/media_source.dart';
+import '../../player/models/audio_stream_sources.dart';
 import '../../music/models/song_artwork.dart';
 import '../../player/models/playback_cache_identity.dart';
 import '../../player/models/backend_playback.dart';
@@ -76,6 +77,11 @@ class DownloadPlaybackSource {
 
   const DownloadPlaybackSource(
       this.uri, this.videoQuality, this.download, this.playbackCache);
+
+  String? get remoteUri => switch (playbackCache['download']) {
+        {'remoteUri': final String url} => url,
+        _ => null,
+      };
 }
 
 /// The actual saved record admitted for this source. A queued video ID alone
@@ -121,7 +127,8 @@ Future<Video?> prepareDownloadedPlaybackVideo({
     }
     // This is an optional local probe. Do not make ordinary cached metadata
     // playback depend on a new account lookup when no saved source is usable.
-    server ??= await database.getCurrentlySelectedServer();
+    final selectedServer =
+        server ?? await database.getCurrentlySelectedServer();
     if (!isCurrent()) return null;
     final savedMusic = download.musicMetadata;
     final incomingArt = video.musicMetadata?.thumbnails ?? const [];
@@ -146,20 +153,31 @@ Future<Video?> prepareDownloadedPlaybackVideo({
         hlsUrl: null,
         adaptiveFormats: null,
         formatStreams: null,
-        playbackConnection: BackendPlayback(server),
+        playbackConnection: BackendPlayback(selectedServer),
         backendPlayback: null);
     final local = await resolveDownloadPlaybackSource(
         database: database,
         // Fresh known metadata may contradict an older saved rendition. Do not
         // discard that evidence merely to take the metadata-free shortcut.
         video: video.adaptiveFormats?.isNotEmpty == true ? video : candidate,
-        server: server,
+        server: selectedServer,
         audioOnly: audioOnly,
         requireSelectedAccount: requireSelectedAccount,
         sessionId: 'prepare:${DateTime.now().microsecondsSinceEpoch}',
         isCurrent: isCurrent,
         preferredQuality: preferredQuality);
     if (local == null || !isCurrent()) return null;
+    if (audioOnly && music != null && !video.downloadPlaybackOnly) {
+      // The saved-only candidate drops the remote formats. Check the current
+      // Music track before discarding any evidence of a language mismatch.
+      final streams = collectAudioStreamSources(
+          video, (url) => proxiedPlaybackMediaUrl(url, selectedServer),
+          music: true);
+      if (streams.hasTrackLabels &&
+          !streams.adaptive.containsKey(local.remoteUri)) {
+        return null;
+      }
+    }
     // Expose only the same admitted record that supplies the local rendition.
     // Playback can reuse its saved optional metadata without another lookup or
     // serializing source/credential state into the Video model.

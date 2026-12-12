@@ -3,9 +3,11 @@ import 'dart:convert';
 
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/playback_reliability.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter_test/flutter_test.dart';
 
 void main() {
@@ -115,6 +117,50 @@ void main() {
     expect(next.next()!.label, 'B');
     now = now.add(const Duration(seconds: 30));
     expect(fresh().next()!.label, 'B');
+  });
+
+  test('a recent upstream error temporarily outweighs decoder history',
+      () async {
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    await db.upsertServer(preferred);
+    final saved = await db.getCurrentlySelectedServer();
+    final recorded = Completer<void>();
+    final revision = PlaybackReliability.revision;
+    void onRecorded() {
+      if (!recorded.isCompleted &&
+          PlaybackReliability.backend(db, saved, 2).successes == 1) {
+        recorded.complete();
+      }
+    }
+
+    revision.addListener(onRecorded);
+    try {
+      PlaybackReliability.record(db, saved, backendIndex: 2, success: true);
+      await recorded.future.timeout(const Duration(seconds: 3));
+    } finally {
+      revision.removeListener(onRecorded);
+    }
+
+    BackendPlayback start() => BackendPlayback(saved,
+        health: health, backendRetries: 3, reliabilityOwner: db);
+    BackendPlayback select(String value) => BackendPlayback.manual(saved, value,
+        health: health, reliabilityOwner: db);
+
+    expect(start().next()?.label, 'C');
+    select('c')
+        .recordFailure(InvidiousServiceError('upstream', statusCode: 503));
+    select('d').recordSuccess();
+    final route = start();
+    expect(route.label, 'A');
+    expect(select('c').label, 'C');
+    expect(route.next()?.label, 'D');
+    expect(route.next()?.label, 'B');
+    expect(route.next()?.label, 'C');
+    expect(route.next(), isNull);
+
+    now = now.add(const Duration(seconds: 30));
+    expect(start().next()?.label, 'C');
   });
 
   test('late successes cannot replace newer backend outage evidence', () {

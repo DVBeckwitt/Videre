@@ -1,6 +1,6 @@
 # Music in Videre
 
-Music uses the selected Invidious instance for browsing, YouTube artwork, and playback
+Music uses Invidious for browsing, YouTube artwork, and playback
 metadata, together with Videre's queues, local library, and download engine.
 Opening Music does not contact `music.youtube.com`. It does not sign in to a
 Google account or synchronize a Google library.
@@ -12,7 +12,7 @@ to focus Music Search. The keyboard temporarily hides the rows, which return
 when it closes. From a video tab, the app-wide **Search** opens video search.
 In phone Music Search, choose **Online** or **Library** above the results.
 Choose **Songs**, **Albums**, **Artists**, or **Playlists** to narrow either
-source. Online searches the selected Invidious instance. Under **Songs**,
+source. Online searches Invidious. Under **Songs**,
 turn on **Music only** to show results the instance categorizes as Music.
 Use **Load more** if a page has no matches. Online search shows albums
 that the instance indexes as public release playlists and verifies artist
@@ -707,10 +707,12 @@ artwork, and audio continues playing during Clear.
 Expand Music Now Playing and tap **Lyrics** on the cover artwork to look up
 synced or plain lyrics from LRCLIB. The first lookup asks you to enable the
 provider. The same switch is available in **Settings → YT Music**. Videre sends
-the song's title, artist, and known album and duration when you open the panel.
-If the exact lookup misses, Videre can try one search by song and artist. It
-checks the recording before showing lyrics and can show plain text when the
-duration differs slightly from the matching release.
+the cleaned song title and lead artist when you open the panel. If the first
+search does not identify the recording, Videre searches by song title alone
+and uses the artist, album, and playback duration to check the results. When
+the artist is missing, the first search uses the song title alone. Videre can
+refine an unresolved search by album or other credited artists. A slightly
+different duration on the matching release can yield plain lyrics.
 The Videre network proxy applies when enabled. The active timed line is
 highlighted and follows playback. Scroll manually to read ahead or behind,
 then select **Follow lyrics** to resume following. With animations off, the
@@ -774,16 +776,23 @@ default. If the edit cannot be made, you can choose to export the original.
 ## Network boundary
 
 Music searches, channel details, public playlists, and song metadata
-use the selected server's standard Invidious API through the existing request
-and authentication layer. NerdVPN API-key access and protected-server gateway
+use the standard Invidious API through Videre's request and authentication
+layer. NerdVPN API-key access and protected-server gateway
 sessions follow the same rules as Videos. Missing access or a failed request
 does not switch to YouTube Music. Responses and playlist pagination are rejected
 after a profile, account, backend, server, or proxy change.
 
-Music and Watch share the profile's streaming recovery settings. Under
-**Profiles**, choose the alternate backend retry limit and, optionally, a
-**Playback backup instance**. Eligible Music playback errors also offer a
-shortcut to this setting. Choosing a backup keeps the primary account selected.
+In **Settings → Instances → Music**, choose the **First choice** for public
+Music browsing and playback and add backup instances. After a public Music
+search fails, choose **Search on** followed by an instance name to repeat the
+query on an eligible backup saved in the active profile. Other eligible
+backups stay available if that search fails. Choosing a backup keeps your
+current account selected.
+
+Music backups also apply to eligible public playback failures. In
+**Settings → Instances → Playback recovery**, use **Alternate backend
+attempts** to set how many alternative backends Videre can try on the same
+instance during playback.
 
 YouTube Music artwork uses the Invidious image proxy. Music discovery, playback,
 downloads, and notifications can use the selected instance for these images.

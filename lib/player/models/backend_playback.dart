@@ -287,24 +287,27 @@ class BackendPlayback {
     final recent = _budget.health?._recent(_proxyConfiguration);
     final owner = _budget.reliabilityOwner;
     String? best;
+    var bestTier = -1;
     var bestScore = -1.0;
-    var bestHealth = -1;
+    var bestHasRecentSuccess = false;
     for (final (index, option) in selector.options.indexed) {
       if (_budget.attempted.contains(option.value)) continue;
-      final health = switch (recent?[(_budget.healthScope!, index)]?.result) {
-        _BackendResult.success => 2,
-        null => 1,
-        _BackendResult.upstreamError => 0,
-        _BackendResult.unavailable => -1,
-      };
-      if (health < 0) continue;
+      final result = recent?[(_budget.healthScope!, index)]?.result;
+      if (result == _BackendResult.unavailable) continue;
+      // Recent upstream errors take precedence over historical reliability.
+      final tier = result == _BackendResult.upstreamError ? 0 : 1;
+      if (tier < bestTier) continue;
       final score = owner == null
           ? 0.5
           : PlaybackReliability.backend(owner, preferredServer, index).score;
-      if (score > bestScore || score == bestScore && health > bestHealth) {
+      final hasRecentSuccess = result == _BackendResult.success;
+      if (tier > bestTier ||
+          score > bestScore ||
+          score == bestScore && hasRecentSuccess && !bestHasRecentSuccess) {
         best = option.value;
+        bestTier = tier;
         bestScore = score;
-        bestHealth = health;
+        bestHasRecentSuccess = hasRecentSuccess;
       }
     }
     return best;

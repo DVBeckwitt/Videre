@@ -125,7 +125,7 @@ Map<String, Object?>? playbackCacheIdentity({
 
   for (final format in video.adaptiveFormats ?? const []) {
     if (alternateMusicUpload &&
-        !format.type.toLowerCase().startsWith('audio/')) {
+        !format.type.trim().toLowerCase().startsWith('audio/')) {
       continue;
     }
     final url = admit(format.url);
