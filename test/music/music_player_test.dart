@@ -73,6 +73,8 @@ import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/expanded_player.dart';
@@ -88,6 +90,7 @@ import 'package:clipious/settings/models/theme_palette.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/video_filter.dart';
+import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/utils/models/image_object.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -1013,6 +1016,87 @@ void main() {
     expect(find.text(locals.playbackSeparateMediaHost), findsNothing);
     expect(find.text(locals.musicPlaybackError), findsOneWidget);
     expect(find.text(locals.playbackBackupInstance), findsNothing);
+  });
+
+  for (final compact in [false, true]) {
+    testWidgets(
+        'failed Music selection opens Instances without replay (compact=$compact)',
+        (tester) async {
+      const primary = Server(id: 'primary', url: 'https://primary.example');
+      await tester.runAsync(() async {
+        await db.upsertServer(primary);
+        await db.useServer(primary);
+      });
+      await pump(tester, child: MusicSelectionNotice(compact: compact));
+      final occurrence = player.musicQueueSelectionOccurrence(next);
+      var attempts = 0;
+      await player.selectMusicOccurrence(occurrence, (_) async {
+        attempts++;
+        throw StateError('No failure evidence');
+      });
+      final failure = player.musicSelectionFeedback.value!;
+      expect(failure.failed, isTrue);
+      expect(failure.failure, isNull);
+      final mounted = player.state.currentlyPlaying;
+      final queue = player.state.playQueue.toList();
+      await tester.pump();
+
+      expect(find.text('Could not play Next.'), findsOneWidget);
+      final action =
+          compact ? find.byTooltip('Instances') : find.text('Instances');
+      expect(action, findsOneWidget);
+      await tester.tap(action);
+      await tester.pumpAndSettle();
+
+      final page = tester.widget<InstancesScreen>(find.byType(InstancesScreen));
+      expect(page.activity, InstanceActivity.music);
+      expect(attempts, 1);
+      expect(player.state.currentlyPlaying, same(mounted));
+      expect(player.state.playQueue, queue);
+      expect(player.musicSelectionFeedback.value, same(failure));
+      expect((await tester.runAsync(db.getCurrentlySelectedServer))!.accountId,
+          primary.accountId);
+      expect(
+          InstanceActivityPreferences.isConfigured(db, InstanceActivity.music),
+          isFalse);
+    });
+  }
+
+  testWidgets(
+      'online Music decoder failure without a picker can open Instances',
+      (tester) async {
+    await pump(tester);
+    expect(player.canChangePlaybackInstance, isFalse);
+    final failure = RecordingPlaybackFailure(
+        error: StateError('Audio open failed'),
+        instance: null,
+        stage: RecordingFailureStage.audio);
+    player.setEvent(MediaEvent(state: MediaState.error, value: failure));
+    await tester.pumpAndSettle();
+    expect(find.text('Details'), findsOneWidget);
+    expect(find.text('Choose instance'), findsNothing);
+    final action = find.text('Instances');
+    await tester.ensureVisible(action);
+    await tester.tap(action);
+    await tester.pumpAndSettle();
+    expect(
+        tester.widget<InstancesScreen>(find.byType(InstancesScreen)).activity,
+        InstanceActivity.music);
+    expect(player.state.currentlyPlaying, song);
+    expect(player.recordingPlaybackFailure, same(failure));
+  });
+
+  testWidgets('local Music selection failures omit Instances', (tester) async {
+    await pump(tester, child: const MusicSelectionNotice(compact: true));
+    final downloaded = next.copyWith(downloadPlaybackOnly: true);
+    final occurrence = player.musicQueueSelectionOccurrence(downloaded);
+    await player.selectMusicOccurrence(
+        occurrence, (_) async => throw StateError('Local file unavailable'));
+    await tester.pump();
+    expect(find.text('Could not play Next.'), findsOneWidget);
+    expect(find.byTooltip('Retry'), findsOneWidget);
+    expect(find.byTooltip('Instances'), findsNothing);
+    expect(find.text('Instances'), findsNothing);
   });
 
   Future<void> openBackupEditor(WidgetTester tester) async {

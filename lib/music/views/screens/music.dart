@@ -2719,7 +2719,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
               MusicSelectionOccurrence(
                   source: this,
                   id: playbackQueueId(selected),
-                  title: selected.musicMetadata!.title),
+                  title: selected.musicMetadata!.title,
+                  entry: selected),
               (_) => play(),
               isCurrent: current);
         }
@@ -4953,6 +4954,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     } else if (_failure != null && retry != null) {
       body = _MusicPlaybackFailure(
           onRetry: retry,
+          offerInstanceSettings: isOnlineMusicPlaybackEntry(song),
           failure: RecordingPlaybackFailure(
               error: _failure!,
               instance: _linkedSongAttempt,
@@ -5587,6 +5589,8 @@ class _MusicTvPlayer extends StatelessWidget {
                           ? _MusicPlaybackFailure(
                               reason: player.playbackFailureReason,
                               failure: player.recordingPlaybackFailure,
+                              offerInstanceSettings:
+                                  isOnlineMusicPlaybackEntry(requested),
                               showBackup: playbackInstance == null &&
                                   player.playbackFailureReason ==
                                       PlaybackFailureReason
@@ -5608,6 +5612,8 @@ class _MusicTvPlayer extends StatelessWidget {
                       (state.currentlyPlaying == null &&
                           state.mediaEvent.state == MediaState.error)) {
                     return _MusicPlaybackFailure(
+                        offerInstanceSettings: isOnlineMusicPlaybackEntry(
+                            videos.elementAtOrNull(collection.startIndex ?? 0)),
                         showBackup: player.playbackFailureReason ==
                                 PlaybackFailureReason.temporaryStreamFailure &&
                             PlayerCubit.supportsPlaybackBackup(videos
@@ -5651,6 +5657,8 @@ class _MusicTvPlayer extends StatelessWidget {
                 if (state.isClosing ||
                     (state.videos.isEmpty && state.offlineVideos.isEmpty)) {
                   return _MusicPlaybackFailure(
+                      offerInstanceSettings:
+                          isOnlineMusicPlaybackEntry(requested),
                       showBackup: player.playbackFailureReason ==
                               PlaybackFailureReason.temporaryStreamFailure &&
                           PlayerCubit.supportsPlaybackBackup(
@@ -5740,12 +5748,14 @@ class _MusicPlaybackFailure extends StatelessWidget {
   final VoidCallback onRetry;
   final PlaybackFailureReason? reason;
   final bool showBackup;
+  final bool offerInstanceSettings;
   final RecordingPlaybackFailure? failure;
 
   const _MusicPlaybackFailure(
       {required this.onRetry,
       this.reason,
       this.showBackup = false,
+      this.offerInstanceSettings = false,
       this.failure});
 
   @override
@@ -5770,7 +5780,9 @@ class _MusicPlaybackFailure extends StatelessWidget {
               icon: const Icon(Icons.language),
               label: Text(failure?.offersNadekoInstanceChoice == true
                   ? locals.chooseInstance
-                  : locals.switchPlaybackInstance)),
+                  : locals.switchPlaybackInstance))
+        else if (offerInstanceSettings && !showBackup)
+          const MusicInstanceSettingsButton(),
         if (reason == PlaybackFailureReason.chooseMusicUpload)
           MusicAlternateUploadButton(player: context.read<PlayerCubit>()),
         if (failure case final details?) ...[
@@ -5836,6 +5848,8 @@ class _MusicTvAudio extends StatelessWidget {
           return _MusicPlaybackFailure(
               reason: player.playbackFailureReason,
               failure: player.recordingPlaybackFailure,
+              offerInstanceSettings:
+                  offline == null && isOnlineMusicPlaybackEntry(current),
               showBackup: offline == null &&
                   player.playbackFailureReason ==
                       PlaybackFailureReason.temporaryStreamFailure &&

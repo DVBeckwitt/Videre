@@ -4949,7 +4949,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     return selectMusicOccurrence(
         MusicSelectionOccurrence(
-            source: this, id: index, title: video.musicMetadata!.title),
+            source: this,
+            id: index,
+            title: video.musicMetadata!.title,
+            entry: video),
         (_) => play());
   }
 
@@ -12235,7 +12238,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       MusicSelectionOccurrence(
           source: (this, _playlistGeneration),
           id: playbackQueueId(entry),
-          title: musicQueueLabels(entry).title);
+          title: musicQueueLabels(entry).title,
+          entry: entry);
 
   Future<bool> _selectQueueOccurrence(
     String id, {

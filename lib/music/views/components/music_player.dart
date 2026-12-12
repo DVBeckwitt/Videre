@@ -690,6 +690,10 @@ class _MusicPlayerState extends State<MusicPlayer>
                           final failed = pending == null &&
                               player.playbackStatus == MediaState.error;
                           final loading = player.isMusicPlaybackLoading;
+                          final showBackup = player.playbackFailureReason ==
+                                  PlaybackFailureReason
+                                      .temporaryStreamFailure &&
+                              PlayerCubit.supportsPlaybackBackup(video);
                           final noticeBudget = failed || recovery != null
                               ? 112 + metadataHeight
                               : 0.0;
@@ -963,7 +967,10 @@ class _MusicPlayerState extends State<MusicPlayer>
                                                   true
                                               ? locals.chooseInstance
                                               : locals.switchPlaybackInstance),
-                                        ),
+                                        )
+                                      else if (!showBackup &&
+                                          isOnlineMusicPlaybackEntry(entry))
+                                        const MusicInstanceSettingsButton(),
                                       if (!onDevice)
                                         MusicAlternateUploadButton(
                                             player: player),
@@ -976,11 +983,7 @@ class _MusicPlayerState extends State<MusicPlayer>
                                         RecordingConnectionActionButton(
                                             failure: failure),
                                       ],
-                                      if (player.playbackFailureReason ==
-                                              PlaybackFailureReason
-                                                  .temporaryStreamFailure &&
-                                          PlayerCubit.supportsPlaybackBackup(
-                                              video))
+                                      if (showBackup)
                                         const MusicPlaybackBackupButton(),
                                     ],
                                   ),
