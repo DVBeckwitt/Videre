@@ -181,7 +181,8 @@ void main() {
       ]);
     });
 
-    test('suggests only curated hosts regardless of API reporting', () async {
+    test('suggests only curated hosts even when the directory offers Nadeko',
+        () async {
       final requests = <Uri>[];
       final client = MockClient((request) async {
         requests.add(request.url);
@@ -189,6 +190,7 @@ void main() {
             jsonEncode([
               entry('https://invidious.f5.si'),
               entry('https://inv.nadeko.net', api: true),
+              entry('https://inv-ygg.nadeko.net', api: true),
               entry('https://invidious.dvbeckwitt.duckdns.org'),
               entry('https://invidious.nerdvpn.de', api: false),
               entry('https://yt.chocolatemoo53.com', api: true),
@@ -746,24 +748,25 @@ void main() {
       expect(cubit.state.loading, isFalse);
     });
 
-    test(
-        'another account on the same server has a distinct ID and no old login',
-        () async {
+    test('manual Nadeko setup keeps the saved account', () async {
       const saved =
-          Server(url: 'https://inv.example', authToken: 'saved-account');
+          Server(url: 'https://inv.nadeko.net', authToken: 'saved-account');
       await db.upsertServer(saved);
       final before = db.getServer(saved.url);
       service = Service(httpClient: MockClient((request) async {
+        expect(request.url.toString(), '${saved.url}/api/v1/stats');
         expect(request.headers.containsKey('Authorization'), isFalse);
         return http.Response('{"software":{"name":"invidious"}}', 200);
       }));
-      cubit.urlController.text = 'inv.example/';
+      cubit.urlController.text = 'inv.nadeko.net/';
       cubit.nameController.text = 'Other account';
+      expect(cubit.state.publicInstance, isNull);
 
       final added = await cubit.validateServer(
         prepareFirstInstance: () async => fail('Profile already has a server'),
       );
       expect(added!.accountId, isNot(saved.accountId));
+      expect(added.url, saved.url);
       expect(added.name, 'Other account');
       expect(added.authToken, isNull);
       expect(added.sidCookie, isNull);

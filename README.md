@@ -48,8 +48,6 @@ Videre suggests NerdVPN and ChocolateMoo from the official Invidious directory, 
 | [DVBeckwitt](https://invidious.dvbeckwitt.duckdns.org) | Search, Watch, and Music playback have passed on a credential-free account. [Watch verification](./docs/verification/issue-49-sign-in.md#https-and-saved-nerdvpn-follow-up) · [Music verification](./docs/verification/bug-regression-pass.md#final-apk-android-acceptance) |
 | [ChocolateMoo](https://yt.chocolatemoo53.com) | November 26, 2026 — Music search, Music and Watch playback, and a Watch request using Backend4 after approving the media hosts. [Operator status](https://status.chocolatemoo53.com/) |
 
-You can still enter an instance address manually, including F5 or Nadeko. Saved entries remain available. [Nadeko verification](./docs/verification/issue-38-nadeko.md)
-
 To run your own instance, follow the [Invidious installation guide](https://docs.invidious.io/installation/).
 
 ## Your connection and privacy
