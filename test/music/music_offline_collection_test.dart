@@ -10,6 +10,7 @@ import 'package:clipious/music/services/music_offline_collection.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -27,21 +28,23 @@ const _song = Video(
 final _sha = 'a' * 64;
 final _fileIdentity = 'b' * 64;
 
+AdaptiveFormat _unlabelledAudio() => AdaptiveFormat(
+    null,
+    '128000',
+    null,
+    '${_server.url}/videoplayback?itag=251',
+    '251',
+    'audio/webm; codecs="opus"',
+    '12345',
+    '1700000000000',
+    'RECTANGULAR',
+    'webm',
+    'opus',
+    null,
+    null);
+
 DownloadedVideo _download() {
-  final audio = AdaptiveFormat(
-      null,
-      '128000',
-      null,
-      '${_server.url}/videoplayback?itag=251',
-      '251',
-      'audio/webm; codecs="opus"',
-      '12345',
-      '1700000000000',
-      'RECTANGULAR',
-      'webm',
-      'opus',
-      null,
-      null);
+  final audio = _unlabelledAudio();
   return DownloadedVideo(
     videoId: _song.videoId,
     title: 'Original title',
@@ -276,6 +279,28 @@ void main() {
     await database
         .upsertDownload(edited.copyWith(sponsorEditSignature: 'c' * 64));
     expect(await resolve([pinned]), [null]);
+  });
+
+  test(
+      'a labelled original on combined streams excludes older unlabelled audio',
+      () async {
+    final original = FormatStream('${_server.url}/combined', '18', 'video/mp4',
+        'medium', 'mp4', null, null, null, null,
+        audioTrack: const AudioTrack(
+            id: 'fr.4', displayName: 'French', audioIsDefault: true));
+    final file = _download();
+    final song = _song.copyWith(formatStreams: [original]);
+    final withSeparateAudio =
+        song.copyWith(adaptiveFormats: [_unlabelledAudio()]);
+
+    for (final download in [
+      file,
+      file.copyWith(sponsorEditSignature: 'd' * 64),
+    ]) {
+      await database.upsertDownload(download);
+      expect(await resolve([withSeparateAudio, song]), [null, null]);
+      expect(downloadProbes, 0);
+    }
   });
 
   test('drops a device playlist occurrence after its folder grant is revoked',

@@ -28,11 +28,13 @@ class SubscribeButton extends StatelessWidget {
   Widget build(BuildContext context) => Row(
         mainAxisSize: MainAxisSize.min,
         children: [
-          SubscriptionControl(
-            channelId: channelId,
-            channelName: channelName,
-            subCount: subCount,
-            watchStyle: watchStyle,
+          Flexible(
+            child: SubscriptionControl(
+              channelId: channelId,
+              channelName: channelName,
+              subCount: subCount,
+              watchStyle: watchStyle,
+            ),
           ),
           if (channelId.trim().isNotEmpty)
             BellIcon(itemId: channelId, type: BellIconType.channel),
@@ -41,7 +43,7 @@ class SubscribeButton extends StatelessWidget {
 }
 
 /// Shares destination labels, account scoping and activation across devices.
-class SubscriptionControl extends StatelessWidget {
+class SubscriptionControl extends StatefulWidget {
   final String channelId;
   final String? channelName;
   final String subCount;
@@ -62,7 +64,13 @@ class SubscriptionControl extends StatelessWidget {
   });
 
   @override
+  State<SubscriptionControl> createState() => _SubscriptionControlState();
+}
+
+class _SubscriptionControlState extends State<SubscriptionControl> {
+  @override
   Widget build(BuildContext context) {
+    final channelId = widget.channelId;
     if (channelId.trim().isEmpty) return const SizedBox.shrink();
     final session = context.select((AppCubit? app) => (
           profile: app?.state.profileId,
@@ -74,9 +82,8 @@ class SubscriptionControl extends StatelessWidget {
     final inactive = session.changing ||
         (session.profile != null && session.profile != profile);
     return BlocProvider(
-      key: ValueKey((channelId, channelName, profile, session.revision)),
-      create: (_) => SubscribeButtonCubit(
-          SubscribeButtonState.init(channelId, channelName: channelName)),
+      key: ValueKey((channelId, profile, session.revision)),
+      create: (_) => SubscribeButtonCubit(SubscribeButtonState.init(channelId)),
       child: BlocBuilder<SubscribeButtonCubit, SubscribeButtonState>(
         builder: (context, state) {
           final locals = AppLocalizations.of(context)!;
@@ -103,7 +110,7 @@ class SubscriptionControl extends StatelessWidget {
           final progress = state.localBusy ||
               state.accountBusy ||
               state.localStatus == SubscriptionStatus.checking;
-          final count = subCount.trim();
+          final count = widget.subCount.trim();
           final content = Row(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -126,8 +133,8 @@ class SubscriptionControl extends StatelessWidget {
                 child: Text(
                   count.isEmpty ? label : '$label · $count',
                   semanticsLabel: count.isEmpty ? label : '$label, $count',
-                  maxLines: tv ? 2 : null,
-                  overflow: tv ? TextOverflow.ellipsis : null,
+                  maxLines: widget.tv ? 2 : null,
+                  overflow: widget.tv ? TextOverflow.ellipsis : null,
                 ),
               ),
             ],
@@ -136,13 +143,14 @@ class SubscriptionControl extends StatelessWidget {
               (state.accountStatus != SubscriptionStatus.signedOut ||
                   state.localStatus == SubscriptionStatus.unavailable ||
                   state.canChangeOffline);
-          void activate() => activateSubscription(context, state, tv: tv);
-          if (tv) {
+          void activate() => activateSubscription(context, state,
+              tv: widget.tv, channelName: () => widget.channelName);
+          if (widget.tv) {
             return Padding(
               padding: const EdgeInsets.symmetric(vertical: 16),
               child: TvButton(
-                autofocus: autofocus,
-                onFocusChanged: onFocusChanged,
+                autofocus: widget.autofocus,
+                onFocusChanged: widget.onFocusChanged,
                 unfocusedColor: colors.surface.withValues(alpha: 0),
                 onPressed: available ? (_) => activate() : null,
                 builder: (context, focused) => Semantics(
@@ -162,7 +170,7 @@ class SubscriptionControl extends StatelessWidget {
           }
 
           return FilledButton.tonal(
-            style: watchStyle
+            style: widget.watchStyle
                 ? FilledButton.styleFrom(
                     backgroundColor: colors.surfaceContainerHighest,
                     foregroundColor: colors.onSurface,

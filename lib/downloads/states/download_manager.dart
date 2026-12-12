@@ -1690,9 +1690,72 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             if (url != null) mediaUrls[format] = url;
           }
           final admitted = mediaUrls.keys.toList();
+          final staging = await video.stagingPath;
+          checkCurrent();
+          final audioPath = '$staging.audio.part';
+          ({int? size, String path, String url, String identity}) mediaPart(
+              AdaptiveFormat format, String path) {
+            final size = int.tryParse(format.clen);
+            final rendition =
+                RenditionIdentity.fromSelection(vid, format, server);
+            // Without immutable rendition proof, a refreshed URL (even on
+            // the same backend) must begin a new file.
+            final identity = rendition == null
+                ? const Uuid().v4()
+                : jsonEncode([
+                    video.profileId,
+                    server.accountId,
+                    Uri.parse(server.url).origin,
+                    video.videoId,
+                    rendition.toJson()
+                  ]);
+            return (
+              size: size != null && size > 0 ? size : null,
+              path: path,
+              url: mediaUrls[format]!,
+              identity: identity,
+            );
+          }
+
+          // Automatic Music jobs can already have staged bytes without a
+          // locked container. Reuse a proven unlabelled rendition before
+          // applying today's default track. Progressive parts use a nonce.
+          AdaptiveFormat? stagedAudio;
+          final automaticMusicRendition = video.storeAsMusic &&
+                  trackId == null &&
+                  lockedRendition == null &&
+                  video.storageUri == null
+              ? parseDownloadRenditionSelection(video.renditionSelection)
+              : null;
+          if (automaticMusicRendition
+              case (
+                container: final priorContainer?,
+                audioTrackId: null,
+                quality: _
+              )) {
+            for (final format in admitted) {
+              if (format.audioTrack != null ||
+                  DownloadContainer.forAudio(format) != priorContainer) {
+                continue;
+              }
+              final part = mediaPart(format, audioPath);
+              if (maximumBytes != null && (part.size ?? 0) > maximumBytes) {
+                continue;
+              }
+              final bytes = await compatibleDownloadBytes(audioPath,
+                  identity: part.identity,
+                  expectedSize: part.size,
+                  maximumBytes: maximumBytes);
+              checkCurrent();
+              if (bytes == 0) continue;
+              stagedAudio = format;
+              break;
+            }
+          }
           // A locked null track ID represents the unlabelled selection.
           final lockedUnlabelled =
-              video.storeAsMusic && previous != null && trackId == null;
+              (video.storeAsMusic && previous != null && trackId == null) ||
+                  stagedAudio != null;
           final musicTrack =
               video.storeAsMusic && trackId == null && !lockedUnlabelled
                   ? collectAudioStreamSources(
@@ -1722,8 +1785,13 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               : formats.videoFor(previous?.quality ?? video.quality,
                   container: savedContainer,
                   exactOnly: changedInstance || lockedRendition != null);
-          final automaticAudio =
-              video.audioOnly && video.quality == highestAudioDownloadQuality
+          final reusableAudio =
+              unavailableAudioItags.contains(stagedAudio?.itag)
+                  ? null
+                  : stagedAudio;
+          final automaticAudio = reusableAudio != null
+              ? DownloadContainer.forAudio(reusableAudio)
+              : video.audioOnly && video.quality == highestAudioDownloadQuality
                   ? formats.preferredBitrateAudioContainer
                   : formats.audioContainer;
           final acceptsDefaultMp4 = video.audioOnly &&
@@ -1749,7 +1817,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                       ? automaticAudio
                       : DownloadContainer.mp4)
                   : DownloadContainer.forVideo(selectedVideo));
-          final audio = formats.audioFor(container);
+          final audio = reusableAudio ?? formats.audioFor(container);
           if (container == null ||
               (audio == null && combinedAudio == null) ||
               (!video.audioOnly && selectedVideo == null)) {
@@ -1819,34 +1887,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           // second extractor may offer a different compatible container.
           final outputVideo = video.copyWith(container: container);
           final mediaPath = await outputVideo.downloadPath;
-          final staging = await video.stagingPath;
-          final audioPath = '$staging.audio.part';
           final videoPath = '$staging.video.part';
           final captionPath = '$staging.caption.vtt';
           final chapterPath = '$staging.chapters.ffmetadata';
-          ({int? size, String path, String url, String identity}) mediaPart(
-              AdaptiveFormat format, String path) {
-            final size = int.tryParse(format.clen);
-            final rendition =
-                RenditionIdentity.fromSelection(vid, format, server);
-            // Without immutable rendition proof, a refreshed URL (even on
-            // the same backend) must begin a new file.
-            final identity = rendition == null
-                ? const Uuid().v4()
-                : jsonEncode([
-                    video.profileId,
-                    server.accountId,
-                    Uri.parse(server.url).origin,
-                    video.videoId,
-                    rendition.toJson()
-                  ]);
-            return (
-              size: size != null && size > 0 ? size : null,
-              path: path,
-              url: mediaUrls[format]!,
-              identity: identity,
-            );
-          }
 
           final parts = [
             if (combinedAudio != null)

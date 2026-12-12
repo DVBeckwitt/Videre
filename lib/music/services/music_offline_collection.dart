@@ -75,8 +75,10 @@ Future<String?> verifyOfflineMusicDownload({
             server: server, contentId: song.videoId, audioOnly: true)) {
           return null;
         }
-        if (song.adaptiveFormats?.isNotEmpty == true &&
-            matchingMusicDownloadAudio(song, server, provenance) == null) {
+        final conflicts = song.adaptiveFormats?.isNotEmpty == true
+            ? matchingMusicDownloadAudio(song, server, provenance) == null
+            : hasMusicDownloadTrackLabels(song, server);
+        if (conflicts) {
           return null;
         }
         route = BackendPlayback(server);
@@ -170,6 +172,7 @@ Future<List<Video?>> resolveOfflineMusicCollection({
           videoId: video.videoId,
           liveNow: video.liveNow,
           adaptiveFormats: pinned == null ? video.adaptiveFormats : null,
+          formatStreams: pinned == null ? video.formatStreams : null,
         );
         final key = (descriptor, pinned, fingerprint, server);
         if (!verifiedDownloads.containsKey(key)) {

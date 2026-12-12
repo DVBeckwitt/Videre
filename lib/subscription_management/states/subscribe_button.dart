@@ -176,14 +176,15 @@ class SubscribeButtonCubit extends Cubit<SubscribeButtonState> {
     }
   }
 
-  Future<void> setOfflineSubscription(bool subscribed) async {
+  Future<void> setOfflineSubscription(bool subscribed,
+      {String? channelName}) async {
     if (!_profileCurrent ||
         !state.canChangeOffline ||
         state.isOfflineSubscribed == subscribed) {
       return;
     }
     final channelId = state.channelId;
-    final name = state.channelName?.trim();
+    final name = (channelName ?? state.channelName)?.trim();
     ++_localGeneration;
     emit(state.copyWith(localBusy: true));
     try {

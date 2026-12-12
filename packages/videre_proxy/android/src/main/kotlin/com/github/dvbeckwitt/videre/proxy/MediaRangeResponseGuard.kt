@@ -181,10 +181,15 @@ internal class MediaRangeResponseGuard(
             }
             else -> null
         }
-        // Absolute totals can prove that a narrower redirect would end this read
-        // before the requested bytes run out. A true EOF or a short finite read is fine.
+        // The recording length in either slice URL also rules out a premature
+        // end when the response omits its total or reports a slice-relative size.
+        val knownSliceRecordingLength = original?.recordingLength ?: destination?.recordingLength
+        val lastRecordingByte = (knownSliceRecordingLength ?: total)?.minus(1)
         val cutsOffKnownTail = urlSlice != null && originalSlice != null && urlSlice.last < originalSlice.last &&
-            total != null && urlSlice.last < total - 1 && (end == null || end > urlSlice.last - urlSlice.first)
+            lastRecordingByte != null && urlSlice.last < lastRecordingByte &&
+            (end == null || end > urlSlice.last - urlSlice.first)
+        if (knownSliceRecordingLength != null && cutsOffKnownTail) return null
+        val matchesAbsoluteTotal = knownSliceRecordingLength == null || total == null || total == knownSliceRecordingLength
         if (urlSlice != null && start != null && response.code == 206) {
             // Media3 resumes within a URL-addressed slice. Frontends can describe the reply
             // relative to that slice, or in the byte coordinates of the original recording.
@@ -199,7 +204,8 @@ internal class MediaRangeResponseGuard(
                     (destinationSlice != null && total - 1 <= destinationSlice.last - destinationSlice.first &&
                         total <= urlSlice.first + first))
             val absolute = first >= urlSlice.first && first - urlSlice.first == start &&
-                last <= urlSlice.last && (end == null || last - urlSlice.first <= end) && !cutsOffKnownTail
+                last <= urlSlice.last && (end == null || last - urlSlice.first <= end) &&
+                !cutsOffKnownTail && matchesAbsoluteTotal
             if (!relative && !absolute) return null
         } else if (urlSlice != null) {
             // A slice URL may describe a complete standalone resource in its own coordinates.
@@ -209,7 +215,8 @@ internal class MediaRangeResponseGuard(
             val completeSlice = first == 0L && total == length &&
                 (last == sliceEnd || (response.code == 200 && last < sliceEnd))
             val expectedLast = if (total == null) urlSlice.last else minOf(urlSlice.last, total - 1)
-            if (!completeSlice && (first != urlSlice.first || last != expectedLast || cutsOffKnownTail)) return null
+            if (!completeSlice &&
+                (first != urlSlice.first || last != expectedLast || cutsOffKnownTail || !matchesAbsoluteTotal)) return null
         } else if (response.code != 206 || start == null) {
             // A partial sent as 200, or sent without a range request, cannot be used as a full file.
             if (first != 0L || total != last + 1) return null

@@ -6,6 +6,7 @@ import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/states/player.dart';
@@ -36,6 +37,14 @@ class _TranscriptService extends Service {
   final transcriptServers = <Server?>[];
   final transcriptsByLanguage = <String, FutureOr<VideoTranscript>>{};
   Completer<VideoTranscript>? pendingTranscript;
+  String? followedChannel;
+
+  @override
+  Future<bool> hasSubscriptionAccount() async => followedChannel != null;
+
+  @override
+  Future<bool> isSubscribedToChannel(String channelId) async =>
+      channelId == followedChannel;
 
   @override
   Future<List<Playlist>> getUserPlaylists({bool postProcessing = true}) async =>
@@ -230,6 +239,7 @@ void main() {
       List<Caption> additionalCaptions = const [],
       Duration position = const Duration(seconds: 42),
       String? authorId,
+      Locale? locale,
       Server? playbackServer,
       Server? backendServer}) async {
     tester.view.physicalSize = Size(width, height);
@@ -285,6 +295,7 @@ void main() {
         BlocProvider<SettingsCubit>.value(value: settings),
       ],
       child: MaterialApp(
+        locale: locale,
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         builder: (context, child) => MediaQuery(
@@ -451,6 +462,38 @@ void main() {
     await tester.pumpAndSettle();
     expect(settings.state.playerRepeatMode, PlayerRepeat.noRepeat);
     expect(player.state.isAudio, isTrue);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Watch keeps both subscription touch targets full size in French',
+      (tester) async {
+    const channelId = 'test-channel';
+    (service as _TranscriptService).followedChannel = channelId;
+    await tester.runAsync(() => db.addOfflineSubscription(
+        const OfflineSubscription(
+            channelId: channelId, channelName: 'Test creator')));
+    await pumpWatch(tester,
+        width: 428, authorId: channelId, locale: const Locale('fr'));
+    await tester.runAsync(() async {
+      await db.isOfflineSubscribed(channelId);
+    });
+    await tester.pumpAndSettle();
+
+    final controls = find.byType(SubscribeButton);
+    final subscribe =
+        find.descendant(of: controls, matching: find.bySubtype<FilledButton>());
+    final bell = find.descendant(
+        of: controls, matching: find.byIcon(Icons.notifications));
+    final bellButton =
+        find.ancestor(of: bell, matching: find.bySubtype<IconButton>());
+    expect(find.text('Abonnement · Appareil et compte').hitTestable(),
+        findsOneWidget);
+    for (final target in [subscribe, bellButton]) {
+      expect(target.hitTestable(), findsOneWidget);
+      final size = tester.getRect(target).size;
+      expect(size.width, greaterThanOrEqualTo(kMinInteractiveDimension));
+      expect(size.height, greaterThanOrEqualTo(kMinInteractiveDimension));
+    }
     expect(tester.takeException(), isNull);
   });
 

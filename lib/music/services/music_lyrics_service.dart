@@ -151,7 +151,7 @@ class LrclibMusicLyricsService {
         if (matches.lyrics.kind == MusicLyricsKind.unavailable) rethrow;
         break;
       }
-      if (matches.canStop || (bySongOnly && matches.canUseSongOnlyMatch)) break;
+      if (matches.canStop) break;
     }
     return current() ? matches.lyrics : unavailable;
   }
@@ -538,32 +538,29 @@ class _AutomaticLyricsMatch {
       String title, List<String> artists, String album, this._duration)
       : _titleKey = _key(title),
         _lead = artists.firstOrNull ?? '',
-        _hasMultipleArtists = artists.length > 1,
         _artistMatch = _LyricsArtistMatch(artists),
         _albumKey = _key(album);
 
   final String _titleKey;
   final String _lead;
-  final bool _hasMultipleArtists;
   final _LyricsArtistMatch _artistMatch;
   final String _albumKey;
   final int? _duration;
   final _ids = <int>{};
-  final _nearbyInstrumentals = <({String artist, bool sameAlbum})>{};
+  bool _nearbyInstrumental = false;
+  bool _nearbyInstrumentalOnAlbum = false;
   MusicLyrics _best = const MusicLyrics.unavailable();
-  String? _bestArtist;
   _LyricsRank? _rank;
   bool _conflicting = false;
-  bool _acceptedSongOnlyMatch = false;
 
   bool get _ambiguous {
     if (_conflicting) return true;
     final rank = _rank;
     if (rank == null || rank.artist != _unmatchedArtistRank) return false;
-    // A near-duration instrumental by a different artist can be the actual
-    // recording. The vocal candidate needs a release match to rule it out.
-    return _nearbyInstrumentals.any((other) =>
-        other.artist != _bestArtist && (rank.album != 0 || other.sameAlbum));
+    // Without a confirmed artist, a near-duration instrumental can be the
+    // actual recording. A vocal on the known release rules out instrumentals
+    // from other releases.
+    return rank.album == 0 ? _nearbyInstrumentalOnAlbum : _nearbyInstrumental;
   }
 
   MusicLyrics get lyrics =>
@@ -578,16 +575,6 @@ class _AutomaticLyricsMatch {
             ? rank.artist == 0
             : rank.album == 0 && rank.artist < 2) &&
         rank.difference <= 2;
-  }
-
-  bool get canUseSongOnlyMatch {
-    final rank = _rank;
-    return _acceptedSongOnlyMatch &&
-        rank != null &&
-        !_ambiguous &&
-        rank.difference <= 2 &&
-        // Refine an incomplete byline when there could be a fully credited duet.
-        (!_hasMultipleArtists || rank.artist == 0);
   }
 
   void consider(Object json, {required bool bySongOnly}) {
@@ -623,8 +610,8 @@ class _AutomaticLyricsMatch {
     final conflictingArtist =
         artist == null && _artistMatch.conflictsWith(record.artist);
     if (instrumental && canSync && !conflictingArtist) {
-      _nearbyInstrumentals.add(
-          (artist: _key(_artistLabel(record.artist)), sameAlbum: sameAlbum));
+      _nearbyInstrumental = true;
+      if (sameAlbum) _nearbyInstrumentalOnAlbum = true;
     }
     // A title-only match can recover a catalog listing credited to an uploader.
     // Require the recording's length and exclude conflicting collaborations.
@@ -660,21 +647,16 @@ class _AutomaticLyricsMatch {
     final candidate = _parseLyrics(entry, canSync ? duration : null);
     if (candidate.kind == MusicLyricsKind.unavailable) return;
     _ids.add(record.id);
-    if (bySongOnly) _acceptedSongOnlyMatch = true;
     if (comparison == 0) {
       if ((_best.kind == MusicLyricsKind.instrumental) !=
               (candidate.kind == MusicLyricsKind.instrumental) ||
           !_sameLyricWords(_best, candidate)) {
         _conflicting = true;
       }
-      if (candidate.kind == MusicLyricsKind.synced) {
-        _best = candidate;
-        _bestArtist = _key(_artistLabel(record.artist));
-      }
+      if (candidate.kind == MusicLyricsKind.synced) _best = candidate;
     } else {
       _rank = rank;
       _best = candidate;
-      _bestArtist = _key(_artistLabel(record.artist));
       _conflicting = false;
     }
   }

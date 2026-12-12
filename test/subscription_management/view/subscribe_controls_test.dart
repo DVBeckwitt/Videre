@@ -305,4 +305,35 @@ void main() {
     expect(mainFocused, isTrue);
     expect(find.text('Subscribed · Account'), findsOneWidget);
   });
+
+  testWidgets('an open chooser survives a channel display-name refresh',
+      (tester) async {
+    api.signedIn = true;
+    final name = ValueNotifier('First creator');
+    addTearDown(name.dispose);
+    await tester.pumpWidget(_app(ValueListenableBuilder(
+      valueListenable: name,
+      builder: (context, channelName, _) => SubscriptionControl(
+        channelId: 'UCfirst',
+        channelName: channelName,
+        subCount: '',
+      ),
+    )));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Subscribe'));
+    await tester.pumpAndSettle();
+
+    name.value = 'Updated creator';
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Subscribe on this device'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unsubscribe on this device'), findsOneWidget);
+    final saved = await db.getOfflineSubscriptions();
+    expect(saved.single.channelName, 'Updated creator');
+
+    await tester.tap(find.text('Subscribe in account'));
+    await tester.pumpAndSettle();
+    expect(find.text('Unsubscribe in account'), findsOneWidget);
+    expect(api.subscribeCalls, ['UCfirst']);
+  });
 }

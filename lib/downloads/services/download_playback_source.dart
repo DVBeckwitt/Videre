@@ -119,6 +119,12 @@ AdaptiveFormat? matchingMusicDownloadAudio(
       .firstOrNull;
 }
 
+bool hasMusicDownloadTrackLabels(Video video, Server server) =>
+    collectAudioStreamSources(
+            video, (url) => proxiedPlaybackMediaUrl(url, server),
+            music: true)
+        .hasTrackLabels;
+
 /// Restores trustworthy saved metadata without fabricating an online stream.
 /// The queue remains online-owned; only its first source candidate is local.
 Future<Video?> prepareDownloadedPlaybackVideo({
@@ -191,16 +197,11 @@ Future<Video?> prepareDownloadedPlaybackVideo({
     if (audioOnly &&
         music != null &&
         !video.downloadPlaybackOnly &&
-        video.adaptiveFormats?.isNotEmpty != true) {
+        video.adaptiveFormats?.isNotEmpty != true &&
+        hasMusicDownloadTrackLabels(video, selectedServer)) {
       // Without adaptive formats, the saved-only probe cannot see a track
       // identified by the remaining combined formats.
-      final streams = collectAudioStreamSources(
-          video, (url) => proxiedPlaybackMediaUrl(url, selectedServer),
-          music: true);
-      if (streams.hasTrackLabels &&
-          !streams.adaptive.containsKey(local.remoteUri)) {
-        return null;
-      }
+      return null;
     }
     // Expose only the same admitted record that supplies the local rendition.
     // Playback can reuse its saved optional metadata without another lookup or

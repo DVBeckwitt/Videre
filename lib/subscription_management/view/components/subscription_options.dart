@@ -11,7 +11,7 @@ import '../../services/subscription_account.dart';
 import '../../states/subscribe_button.dart';
 
 void activateSubscription(BuildContext context, SubscribeButtonState presented,
-    {required bool tv}) {
+    {required bool tv, required String? Function() channelName}) {
   if (!context.mounted) return;
   final cubit = context.read<SubscribeButtonCubit>();
   final database = db;
@@ -49,7 +49,7 @@ void activateSubscription(BuildContext context, SubscribeButtonState presented,
         return;
       }
       try {
-        await cubit.setOfflineSubscription(target);
+        await cubit.setOfflineSubscription(target, channelName: channelName());
       } catch (_) {
         if (ownerCurrent() && messenger != null && messenger.mounted) {
           messenger.showSnackBar(SnackBar(
@@ -74,6 +74,7 @@ void activateSubscription(BuildContext context, SubscribeButtonState presented,
           accountCurrent: () =>
               ownerCurrent() &&
               SubscriptionAccount.currentSelection == selection,
+          channelName: channelName,
         ),
       );
 
@@ -139,10 +140,12 @@ class _SubscriptionOptions extends StatefulWidget {
   const _SubscriptionOptions({
     required this.ownerCurrent,
     required this.accountCurrent,
+    required this.channelName,
   });
 
   final bool Function() ownerCurrent;
   final bool Function() accountCurrent;
+  final String? Function() channelName;
 
   @override
   State<_SubscriptionOptions> createState() => _SubscriptionOptionsState();
@@ -173,7 +176,8 @@ class _SubscriptionOptionsState extends State<_SubscriptionOptions> {
     }
     if (_deviceChangeFailed) setState(() => _deviceChangeFailed = false);
     try {
-      await cubit.setOfflineSubscription(subscribed);
+      await cubit.setOfflineSubscription(subscribed,
+          channelName: widget.channelName());
     } catch (_) {
       if (mounted && widget.ownerCurrent()) {
         setState(() => _deviceChangeFailed = true);

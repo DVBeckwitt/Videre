@@ -2331,10 +2331,21 @@ void main() {
     });
   }
 
-  for (final (name, hasOriginal, hasProgressive) in [
-    ('resumes the locked unlabelled track', true, false),
-    ('rejects a labelled adaptive replacement', false, false),
-    ('rejects a labelled progressive replacement', false, true),
+  for (final (name, hasOriginal, hasProgressive, container) in [
+    ('resumes the locked unlabelled track', true, false, DownloadContainer.mp4),
+    ('resumes the automatic unlabelled track', true, false, null),
+    (
+      'rejects a labelled adaptive replacement',
+      false,
+      false,
+      DownloadContainer.mp4
+    ),
+    (
+      'rejects a labelled progressive replacement',
+      false,
+      true,
+      DownloadContainer.mp4
+    ),
   ]) {
     test('Music $name after restarting the download queue', () async {
       final requests = <(String, String?)>[];
@@ -2389,7 +2400,7 @@ void main() {
           await manager.addDownload(video.videoId,
               audioOnly: true,
               quality: highestAudioDownloadQuality,
-              container: DownloadContainer.mp4,
+              container: container,
               renditionSelection: selection),
           isTrue);
       final queued = db.getDownloadByVideoId(video.videoId)!;

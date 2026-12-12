@@ -653,6 +653,41 @@ class MediaRangeResponseGuardTest {
         }
     }
 
+    @Test fun signedRedirectCannotTruncateTheKnownOriginalSlice() {
+        for ((range, correctedRange, correctBody) in listOf(
+            Triple("bytes=1-", "bytes 5-7/12", "567"),
+            Triple("bytes=1-2", "bytes 5-6/*", "56"),
+        )) {
+            val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7&clen=12")
+                .header("Range", range).build()
+            for (stale in listOf("bytes 5-5/*", "bytes 5-5/6", "bytes 1-1/2")) {
+                val fixture = Fixture(206 to stale, 206 to correctedRange).apply {
+                    finalUrl = { i -> "https://companion.example/signed-audio?range=4-${if (i == 0) 5 else 7}" }
+                    bodyFor = { i -> (if (i == 0) "5" else correctBody).toResponseBody() }
+                }
+                fixture.client.newCall(slice).execute().use { assertEquals(stale, correctBody, it.body!!.string()) }
+                assertEquals(listOf(slice.url, slice.url), fixture.requests.map { it.url })
+                assertEquals(listOf(range, range), fixture.requests.map { it.header("Range") })
+                assertEquals(listOf(false, true), fixture.requests.map { it.cacheControl.noCache })
+            }
+        }
+    }
+
+    @Test fun signedRedirectCanCompleteAKnownFinalSliceOrAFiniteRead() {
+        for ((length, range) in listOf(6 to "bytes=1-", 12 to "bytes=1-1")) {
+            val slice = request.newBuilder().url("https://media.example/videoplayback?range=4-7&clen=$length")
+                .header("Range", range).build()
+            for (header in listOf("bytes 5-5/*", "bytes 5-5/$length", "bytes 1-1/2")) {
+                val fixture = Fixture(206 to header).apply {
+                    finalUrl = { "https://companion.example/signed-audio?range=4-5" }
+                    bodyFor = { "5".toResponseBody() }
+                }
+                fixture.client.newCall(slice).execute().use { assertEquals(header, "5", it.body!!.string()) }
+                assertEquals(1, fixture.requests.size)
+            }
+        }
+    }
+
     @Test fun finiteRangeWithinBothSlicesAcceptsTheFinalResourceLength() {
         for ((original, destination, total) in listOf(Triple("4-5", "4-7", 4), Triple("4-7", "4-5", 2))) {
             val slice = request.newBuilder().url("https://media.example/videoplayback?range=$original")

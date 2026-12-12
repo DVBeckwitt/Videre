@@ -173,7 +173,7 @@ void main() {
                       'artistName': byline,
                       'syncedLyrics': '[00:10.00]Song-only match',
                     }),
-                  _ => _record(),
+                  _ => isCollaboration ? _record() : _json([]),
                 };
               }));
       final result = await service.load(_song, 180, isCurrent: () => true);
@@ -182,7 +182,7 @@ void main() {
           [
             leadQuery,
             songOnlyQuery,
-            if (isCollaboration) {...leadQuery, 'album_name': 'Example Album'},
+            {...leadQuery, 'album_name': 'Example Album'},
           ],
           reason: byline);
       expect(result.cues.first.text,
@@ -486,6 +486,7 @@ void main() {
           createClient: () => MockClient((request) async {
                 queries.add(request.url.queryParameters);
                 if (queries.length == 1) return miss;
+                if (queries.length > 2) return _json([]);
                 return _json([
                   _recordData({
                     'id': 1,
@@ -526,7 +527,11 @@ void main() {
                 ]);
               }));
       final lyrics = await service.load(_song, 180, isCurrent: () => true);
-      expect(queries, [leadQuery, songOnlyQuery]);
+      expect(queries, [
+        leadQuery,
+        songOnlyQuery,
+        {...leadQuery, 'album_name': 'Example Album'},
+      ]);
       expect(lyrics.kind, MusicLyricsKind.synced);
       expect(lyrics.cues.single.text, 'Right recording');
     }
@@ -576,6 +581,29 @@ void main() {
       expect(lyrics.kind, MusicLyricsKind.synced);
       expect(lyrics.cues.single.text, 'Right recording');
     }
+  });
+
+  test('album refinement can replace a weaker song-only lyrics match',
+      () async {
+    const albumQuery = {...leadQuery, 'album_name': 'Example Album'};
+    final queries = <Map<String, String>>[];
+    final service = LrclibMusicLyricsService(
+        createClient: () => MockClient((request) async {
+              final query = request.url.queryParameters;
+              queries.add(query);
+              if (query.containsKey('album_name')) return _record();
+              if (query.containsKey('artist_name')) return _json([]);
+              return _record(changes: {
+                'id': 22,
+                'artistName': 'Unrelated Artist',
+                'albumName': 'Other release',
+                'duration': 180,
+                'syncedLyrics': '[00:10.00]Wrong recording',
+              });
+            }));
+    final lyrics = await service.load(_song, 180, isCurrent: () => true);
+    expect(lyrics.cues.first.text, 'Example line');
+    expect(queries, [leadQuery, songOnlyQuery, albumQuery]);
   });
 
   test('the song-only fallback can resolve an ambiguous first response',
@@ -650,6 +678,31 @@ void main() {
         final lyrics = await service.load(track, 357, isCurrent: () => true);
         expect(lyrics.kind, expected, reason: '$artist / $album');
       }
+    }
+  });
+
+  test('song-only vocals can conflict with an instrumental by the same artist',
+      () async {
+    final vocal = _recordData();
+    final instrumental = _recordData({
+      'id': 22,
+      'instrumental': true,
+      'plainLyrics': null,
+      'syncedLyrics': null,
+    });
+    for (final records in [
+      [instrumental, vocal],
+      [vocal, instrumental],
+    ]) {
+      final service = LrclibMusicLyricsService(
+          createClient: () => MockClient((_) async => _json(records)));
+      const track = MusicMetadata(
+        title: 'Example Song',
+        artist: '',
+        album: 'Example Album',
+      );
+      final lyrics = await service.load(track, 180, isCurrent: () => true);
+      expect(lyrics.kind, MusicLyricsKind.unavailable);
     }
   });
 
