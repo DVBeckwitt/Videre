@@ -1,5 +1,6 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/app/views/components/session_focus_guard.dart';
+import 'package:clipious/app/views/components/startup_storage.dart';
 import 'package:clipious/utils/motion_binding.dart';
 import 'dart:async';
 import 'dart:io';
@@ -57,13 +58,15 @@ late MediaHandler mediaHandler;
 final Logger log = Logger('main');
 
 Future<void> main() async {
+  var databaseReady = false;
   Logger.root.level =
       kDebugMode ? Level.FINEST : Level.INFO; // defaults to Level.INFO
   Logger.root.onRecord.listen((record) async {
     debugPrint(
         '[${record.level.name}] [${record.loggerName}] ${record.message}');
     // we don't want debug
-    if (record.level == Level.INFO || record.level == Level.SEVERE) {
+    if (databaseReady &&
+        (record.level == Level.INFO || record.level == Level.SEVERE)) {
       await db.insertLogs(AppLog(
           logger: record.loggerName,
           level: record.level.name,
@@ -79,12 +82,15 @@ Future<void> main() async {
   VidereRecommendations.registerLicenses();
   registerUpstreamUiLicenses();
 
-  packageInfo = await PackageInfo.fromPlatform();
-
-  // FlutterNativeSplash.preserve(widgetsBinding: widgetsBinding);
-  db = await SembastSqfDb.create();
-  await fileDb.syncWithDb();
-  await NetworkProxy.instance.initialize();
+  await openStartupStorage(() async {
+    packageInfo ??= await PackageInfo.fromPlatform();
+    if (!databaseReady) {
+      db = await SembastSqfDb.create();
+      databaseReady = true;
+    }
+    await fileDb.syncOnStartup();
+    await NetworkProxy.instance.initialize();
+  });
   unawaited(communityFilters.reloadForProfile());
 
   Server? selectedServer;

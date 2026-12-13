@@ -915,6 +915,26 @@ void main() {
     expect((await storage.getGenericSettings()).profileId, 'second');
   });
 
+  test('startup abandons a busy notification lock without a late write',
+      () async {
+    final storage = FileDB();
+    await storage.setSubscriptionNotifications(true);
+    final folder = p.join(documentsDirectory.path, 'fileDb');
+    final mirror = File(p.join(folder, 'generic_settings.json'));
+    final original = await mirror.readAsBytes();
+    await withFileDbLock(File(p.join(folder, 'generic_settings.lock')),
+        () async {
+      await expectLater(
+          storage.syncOnStartup().timeout(const Duration(seconds: 8),
+              onTimeout: () => fail('Startup waited for the full worker lock')),
+          throwsA(isA<TimeoutException>()));
+      expect(await mirror.readAsBytes(), original);
+    });
+    await storage.syncOnStartup();
+    expect(
+        (await storage.getGenericSettings()).subscriptionNotifications, isTrue);
+  });
+
   test('FileDB OS lock releases after an action throws', () async {
     final lock = File(p.join(documentsDirectory.path, 'fixture.lock'));
     await expectLater(

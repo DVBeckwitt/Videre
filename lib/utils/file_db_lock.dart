@@ -11,7 +11,9 @@ const _lockPoll = Duration(milliseconds: 10);
 /// Dart's POSIX RandomAccessFile locks belong to the process, so two isolates
 /// can both acquire them. flock instead belongs to each separately opened file
 /// description. Keep lock files in place: unlinking one would split the lock.
-Future<T> withFileDbLock<T>(File file, Future<T> Function() action) async {
+Future<T> withFileDbLock<T>(File file, Future<T> Function() action,
+    {Duration? wait}) async {
+  final limit = wait ?? _lockWait;
   if (Platform.isWindows) {
     final handle = await file.open(mode: FileMode.append);
     try {
@@ -23,7 +25,7 @@ Future<T> withFileDbLock<T>(File file, Future<T> Function() action) async {
         } on FileSystemException catch (error) {
           // ERROR_LOCK_VIOLATION, rather than a permission or storage failure.
           if (error.osError?.errorCode != 33) rethrow;
-          if (elapsed.elapsed >= _lockWait) {
+          if (elapsed.elapsed >= limit) {
             throw TimeoutException('Timed out waiting for FileDB storage');
           }
           await Future<void>.delayed(_lockPoll);
@@ -39,7 +41,7 @@ Future<T> withFileDbLock<T>(File file, Future<T> Function() action) async {
   }
   final handle = _PosixLock.open(file.path);
   try {
-    await handle.acquire();
+    await handle.acquire(limit);
     return await action();
   } finally {
     handle.close();
@@ -108,7 +110,7 @@ final class _PosixLock implements Finalizable {
     }
   }
 
-  Future<void> acquire() async {
+  Future<void> acquire(Duration limit) async {
     final descriptor = _fileno(_file);
     if (descriptor < 0) {
       throw FileSystemException('Cannot access FileDB lock', _path);
@@ -123,7 +125,7 @@ final class _PosixLock implements Finalizable {
         throw FileSystemException('Cannot acquire FileDB lock', _path,
             OSError('Native file lock failed', error));
       }
-      if (elapsed.elapsed >= _lockWait) {
+      if (elapsed.elapsed >= limit) {
         throw TimeoutException('Timed out waiting for FileDB storage');
       }
       await Future<void>.delayed(_lockPoll);

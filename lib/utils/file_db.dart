@@ -109,7 +109,8 @@ class FileDB extends IDbClient {
     }
   }
 
-  Future<T> _withStorageLock<T>(File file, Future<T> Function() action) async {
+  Future<T> _withStorageLock<T>(File file, Future<T> Function() action,
+      {Duration? wait}) async {
     final held = Zone.current[_heldLocks] as Set<String>? ?? const <String>{};
     final key = file.absolute.path;
     if (held.contains(key)) return action();
@@ -117,7 +118,8 @@ class FileDB extends IDbClient {
         file,
         () => runZoned(action, zoneValues: {
               _heldLocks: {...held, key}
-            }));
+            }),
+        wait: wait);
   }
 
   Future<T> _withProfileLock<T>(String id, Future<T> Function() action,
@@ -523,13 +525,15 @@ class FileDB extends IDbClient {
         if (update(contents)) await _writeMapToFile(file, contents);
       });
 
-  Future<void> _updateFile(String path, Future<void> Function(File) update) {
+  Future<void> _updateFile(String path, Future<void> Function(File) update,
+      {Duration? lockWait}) {
     final previous = _pendingUpdates[path] ?? Future<void>.value();
     final result = previous.then((_) async {
       final file = await _openAppFile(path);
       if (path == _genericSettings) {
         return _withStorageLock(
-            await _openAppFile('generic_settings.lock'), () => update(file));
+            await _openAppFile('generic_settings.lock'), () => update(file),
+            wait: lockWait);
       }
       final id = _fileProfile(file);
       if (id == null) throw StateError('FileDB write has no profile owner');
@@ -677,7 +681,14 @@ class FileDB extends IDbClient {
     throw UnimplementedError();
   }
 
-  Future<void> syncWithDb() async {
+  Future<void> syncWithDb() => _syncWithDb();
+
+  // Only bound acquiring the lock. A write that already owns it must finish
+  // before startup can proceed or offer a retry.
+  Future<void> syncOnStartup() =>
+      _syncWithDb(lockWait: const Duration(seconds: 3));
+
+  Future<void> _syncWithDb({Duration? lockWait}) async {
     _log.fine('Syncing file settings with DB');
     final id = _fixedProfileId ?? db.profileId;
     await _updateFile(_genericSettings, (file) async {
@@ -727,7 +738,7 @@ class FileDB extends IDbClient {
         return _savedSelectedAccount(publishing) == publishing;
       });
       if (db.profileId == id) _lastProfileId = id;
-    });
+    }, lockWait: lockWait);
   }
 
   /*
