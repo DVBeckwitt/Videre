@@ -110,13 +110,14 @@ class _Service extends Service {
   Future<bool> isLoggedIn() async => false;
 
   @override
-  Future<List<Video>> getTrending({String? type}) async {
+  Future<List<Video>> getTrending(
+      {String? type, bool enrichResults = true}) async {
     videoRequests++;
     return [];
   }
 
   @override
-  Future<List<Video>> getPopular() async {
+  Future<List<Video>> getPopular({bool enrichResults = true}) async {
     videoRequests++;
     return [];
   }

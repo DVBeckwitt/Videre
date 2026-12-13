@@ -1,11 +1,15 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/channels/models/channel_sort_by.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/notifications/models/db/channel_notifications.dart';
+import 'package:clipious/notifications/models/db/subscription_notifications.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
+import 'package:clipious/utils/file_db.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
@@ -16,7 +20,9 @@ import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/videos/models/db/progress.dart';
 import 'package:clipious/utils/states/item_list.dart';
+import 'package:clipious/utils/states/paginated_list_view.dart';
 import 'package:clipious/videos/services/watch_history.dart';
+import 'package:flutter/services.dart';
 
 class _PendingResponse<T> {
   final started = Completer<void>();
@@ -28,6 +34,8 @@ class _OfflineSubscriptionService extends Service {
   final feedPages = <int>[];
   final feedAccounts = <String?>[];
   final uploadAccounts = <String?>[];
+  final accountSaveLastSeen = <bool>[];
+  final channelSaveLastSeen = <bool>[];
   bool failNextFeed = false;
   bool repeatFirstLocalUpload = false;
   bool failNextChannel = false;
@@ -44,11 +52,13 @@ class _OfflineSubscriptionService extends Service {
       {int? maxResults,
       int? page,
       bool saveLastSeen = true,
+      bool enrichResults = true,
       Server? serverOverride,
       Future<void> Function(Server)? beforeRequest}) async {
     final requestedPage = page ?? 1;
     feedPages.add(requestedPage);
     feedAccounts.add(serverOverride?.accountId);
+    accountSaveLastSeen.add(saveLastSeen);
     final pending = pendingFeeds.remove(serverOverride?.accountId);
     if (pending != null) {
       pending.started.complete();
@@ -73,10 +83,13 @@ class _OfflineSubscriptionService extends Service {
     String channelId,
     String? continuation, {
     bool saveLastSeen = true,
+    bool enrichResults = true,
+    Future<void> Function()? beforeRequest,
     Server? serverOverride,
     ChannelSortBy sortBy = ChannelSortBy.newest,
   }) async {
     channelRequests.add((channelId, continuation));
+    channelSaveLastSeen.add(saveLastSeen);
     continuations.add(continuation);
     uploadAccounts.add(serverOverride?.accountId);
     final pending = pendingChannels.remove(channelId);
@@ -122,6 +135,168 @@ void main() {
   tearDown(() async {
     service = Service();
     await db.close();
+  });
+
+  Future<FileDB> openAccountMarkers() async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final directory =
+        await Directory.systemTemp.createTemp('videre-warm-feed-');
+    messenger.setMockMethodCallHandler(
+        pathProvider, (_) async => directory.path);
+    addTearDown(() async {
+      messenger.setMockMethodCallHandler(pathProvider, null);
+      await directory.delete(recursive: true);
+    });
+    await signIntoPlayback();
+    final server = await db.getCurrentlySelectedServer();
+    await fileDb.useServer(server);
+    final markers = fileDb.forAccount(server);
+    await markers.upsertChannelNotification(
+        ChannelNotification('UC123', 'Channel', 'previous', 123));
+    return markers;
+  }
+
+  test(
+      'a partial subscription page follows group changes while another source is pending',
+      () async {
+    await signIntoPlayback();
+    final account = fakeService.pendingFeeds[playback.accountId] =
+        _PendingResponse<UserFeed>();
+    final channel = fakeService.pendingChannels['UC123'] =
+        _PendingResponse<VideosWithContinuation>();
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(null);
+    addTearDown(filter.dispose);
+    final cubit = ItemListCubit<Video>(
+        ItemListState(itemList: SubscriptionVideoList(channelFilter: filter)));
+    addTearDown(cubit.close);
+    await Future.wait([channel.started.future, account.started.future]);
+    final partial = cubit.stream.firstWhere((state) => state.items.isNotEmpty);
+    channel.response.complete(VideosWithContinuation(const [
+      Video(videoId: 'old', authorId: 'UC123', published: 10),
+      Video(videoId: 'shared', authorId: 'UC123', published: 20),
+    ], 'next'));
+    expect(
+        (await partial.timeout(const Duration(seconds: 2)))
+            .items
+            .map((v) => v.videoId),
+        ['shared', 'old']);
+    filter.value = (channelIds: {'UC123'}, exclude: true);
+    expect(cubit.state.items, isEmpty);
+    expect(account.response.isCompleted, isFalse);
+    final settled = cubit.stream.firstWhere((state) => !state.loading);
+    account.response.complete(UserFeed([], const [
+      Video(videoId: 'new', authorId: 'UC456', published: 30),
+      Video(videoId: 'shared', authorId: 'UC123', published: 20),
+    ]));
+    expect((await settled).items.single.videoId, 'new');
+    filter.value = null;
+    expect(cubit.state.items.map((v) => v.videoId), ['new', 'shared', 'old']);
+    expect(fakeService.feedPages, [1]);
+  });
+
+  test(
+      'a grid joins a warmed first page without acknowledging its rows offscreen',
+      () async {
+    final markers = await openAccountMarkers();
+    final account = fakeService.pendingFeeds[playback.accountId] =
+        _PendingResponse<UserFeed>();
+    final channel = fakeService.pendingChannels['UC123'] =
+        _PendingResponse<VideosWithContinuation>();
+    final seed = SubscriptionVideoList();
+    final warming = seed.prewarm();
+    await Future.wait([account.started.future, channel.started.future]);
+    channel.response.complete(VideosWithContinuation(
+        const [Video(videoId: 'channel', published: 10)], 'next'));
+    await Future<void>.delayed(Duration.zero);
+    expect(fakeService.channelSaveLastSeen, [false]);
+    expect(fakeService.accountSaveLastSeen, [false]);
+    var visible = false;
+    final gridList = seed.fork(isVisible: () => visible);
+    final grid = PaginatedListCubit<Video>(
+        PaginatedListViewController<Video>(paginatedList: gridList));
+    addTearDown(grid.close);
+    final secondList = seed.fork(isVisible: () => false);
+    final secondPage = secondList.getItems();
+    if (grid.state.items.isEmpty) {
+      await grid.stream
+          .firstWhere((state) => state.items.isNotEmpty)
+          .timeout(const Duration(seconds: 2));
+    }
+    expect(grid.state.items.single.videoId, 'channel');
+    final settled = grid.stream.firstWhere((state) => !state.loading);
+    account.response.complete(
+        UserFeed([], const [Video(videoId: 'account', published: 20)]));
+    await warming;
+    expect((await settled).items.map((v) => v.videoId), ['account', 'channel']);
+    expect((await secondPage).map((v) => v.videoId), ['account', 'channel']);
+    expect(fakeService.channelRequests, [('UC123', null)]);
+    expect(fakeService.feedPages, [1]);
+    expect(await markers.getLastSubscriptionNotification(), isNull);
+    expect((await markers.getChannelNotification('UC123'))!.lastSeenVideoId,
+        'previous');
+    visible = true;
+    await gridList.acknowledgeVisible();
+    expect((await markers.getLastSubscriptionNotification())!.lastSeenVideoId,
+        'account');
+    expect((await markers.getChannelNotification('UC123'))!.lastSeenVideoId,
+        'channel');
+    await grid.getMoreItems();
+    expect(gridList.getHasMore(), isFalse);
+    expect(secondList.getHasMore(), isTrue);
+    await secondList.getMoreItems();
+    expect(fakeService.continuations, [null, 'next', 'next']);
+  });
+
+  test(
+      'warm receipts cannot overwrite newer foreground account and channel markers',
+      () async {
+    final markers = await openAccountMarkers();
+    final seed = SubscriptionVideoList();
+    await seed.prewarm();
+    final later =
+        DateTime.now().add(const Duration(minutes: 1)).millisecondsSinceEpoch;
+    await markers.setLastSubscriptionNotification(
+        SubscriptionNotification('newer-account', later));
+    await markers.upsertChannelNotification(
+        ChannelNotification('UC123', 'Channel', 'newer-channel', later));
+    final consumer = seed.fork(isVisible: () => true);
+    expect(await consumer.getItems(), hasLength(2));
+    await consumer.acknowledgeVisible();
+    final account = await markers.getLastSubscriptionNotification();
+    final channel = await markers.getChannelNotification('UC123');
+    expect(account!.lastSeenVideoId, 'newer-account');
+    expect(account.timestamp, later);
+    expect(channel!.lastSeenVideoId, 'newer-channel');
+    expect(channel.timestamp, later);
+  });
+
+  test('a channel recovered by one consumer is acknowledged only in that view',
+      () async {
+    final markers = await openAccountMarkers();
+    fakeService.failNextChannel = true;
+    final seed = SubscriptionVideoList();
+    await seed.prewarm();
+    var firstVisible = false;
+    var secondVisible = false;
+    final first = seed.fork(isVisible: () => firstVisible);
+    final second = seed.fork(isVisible: () => secondVisible);
+    for (final consumer in [first, second]) {
+      expect((await consumer.getItems()).single.videoId, 'online-1-0');
+    }
+    expect((await first.getMoreItems()).single.videoId, 'video-2');
+    secondVisible = true;
+    await second.acknowledgeVisible();
+    expect((await markers.getLastSubscriptionNotification())!.lastSeenVideoId,
+        'online-1-0');
+    expect((await markers.getChannelNotification('UC123'))!.lastSeenVideoId,
+        'previous');
+    firstVisible = true;
+    await first.acknowledgeVisible();
+    expect((await markers.getChannelNotification('UC123'))!.lastSeenVideoId,
+        'video-2');
   });
 
   test(
@@ -648,6 +823,84 @@ void main() {
       {'videoId': 'matching', 'authorId': 'UC456'},
     ],
   };
+
+  test('a newly sorted page must add a group match to end automatic paging',
+      () async {
+    await signIntoPlayback();
+    await db.deleteOfflineSubscription('UC123');
+    fakeService.accountResponses.addAll([
+      {
+        'videos': [
+          for (var i = 0; i < 50; i++)
+            {
+              'videoId': 'old-$i',
+              'authorId': i == 0 ? 'UC456' : 'UC123',
+              'published': 1
+            },
+        ],
+      },
+      {
+        'videos': [
+          for (var i = 0; i < 50; i++)
+            {'videoId': 'middle-$i', 'authorId': 'UC123', 'published': 2},
+        ],
+      },
+      {
+        'videos': [
+          {'videoId': 'new-match', 'authorId': 'UC456', 'published': 3},
+        ],
+      },
+    ]);
+    final filter = ValueNotifier<SubscriptionChannelFilter?>(
+        (channelIds: {'UC456'}, exclude: false));
+    addTearDown(filter.dispose);
+    final cubit = ItemListCubit<Video>(
+        ItemListState(itemList: SubscriptionVideoList(channelFilter: filter)));
+    addTearDown(cubit.close);
+    await cubit.stream.firstWhere((state) => !state.loading);
+    expect(cubit.state.items.single.videoId, 'old-0');
+    await cubit.getMoreItems();
+    expect(cubit.state.items.map((v) => v.videoId), ['new-match', 'old-0']);
+    expect(fakeService.feedPages, [1, 2, 3]);
+    filter.value = null;
+    expect(cubit.state.items, hasLength(101));
+  });
+
+  test('a grid clears a partial page when its subscription account changes',
+      () async {
+    await signIntoPlayback();
+    const other = Server(
+        id: 'alternate',
+        url: 'https://alternate.example',
+        authToken: 'alternate-fixture');
+    await db.upsertServer(other);
+    final oldFeed = fakeService.pendingFeeds[playback.accountId] =
+        _PendingResponse<UserFeed>();
+    final newFeed = fakeService.pendingFeeds[other.accountId] =
+        _PendingResponse<UserFeed>();
+    final grid = PaginatedListCubit<Video>(PaginatedListViewController<Video>(
+        paginatedList: SubscriptionVideoList()));
+    addTearDown(grid.close);
+    final initial = await grid.stream
+        .firstWhere((state) => state.items.isNotEmpty)
+        .timeout(const Duration(seconds: 2));
+    expect(initial.items.single.videoId, 'video-1');
+    final cleared =
+        grid.stream.firstWhere((state) => state.loading && state.items.isEmpty);
+    await SubscriptionAccount.save(db, other.accountId);
+    await cleared.timeout(const Duration(seconds: 2));
+    await newFeed.started.future.timeout(const Duration(seconds: 2));
+    final done = grid.stream.firstWhere((state) => !state.loading);
+    newFeed.response
+        .complete(UserFeed([], const [Video(videoId: 'new-account')]));
+    expect((await done).items.map((v) => v.videoId),
+        unorderedEquals(['new-account', 'video-2']));
+    oldFeed.response
+        .complete(UserFeed([], const [Video(videoId: 'retired-account')]));
+    await Future<void>.delayed(Duration.zero);
+    expect(grid.state.items.map((v) => v.videoId),
+        unorderedEquals(['new-account', 'video-2']));
+  });
 
   test('a synchronous group change during account revision resets to page one',
       () async {

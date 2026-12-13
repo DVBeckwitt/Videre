@@ -557,6 +557,19 @@ void main() {
       expect(stale.watchTrackIds.values, [english.id]);
     });
 
+    test('untagged original audio precedes muxed video and a labeled dub',
+        () async {
+      final formats = [
+        audio('dub', '256000', french),
+        audio('original', '128000'),
+      ];
+      final auto = await resolve(formats, video: [muxed('muxed')]);
+      expect(paths(auto), ['/original', '/muxed']);
+      final explicit =
+          await resolve(formats, video: [muxed('muxed')], trackId: french.id);
+      expect(paths(explicit), ['/dub']);
+    });
+
     test('untagged muxed fallback wins over ambiguous dubbed groups', () async {
       const other = AudioTrack(id: 'de.dub', displayName: 'German');
       final formats = [

@@ -36,6 +36,7 @@ import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_queue_shuffle.dart';
 import 'package:clipious/player/models/playback_queue.dart';
+import 'package:clipious/player/states/tv_player_controls.dart';
 import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
@@ -279,6 +280,67 @@ void main() {
     await db.close();
   });
 
+  test('Android repeat and shuffle commands update the active queue', () async {
+    await handler.setRepeatMode(AudioServiceRepeatMode.one);
+    expect(settings.state.playerRepeatMode, PlayerRepeat.repeatOne);
+    await handler.setRepeatMode(AudioServiceRepeatMode.group);
+    expect(settings.state.playerRepeatMode, PlayerRepeat.repeatOne);
+    await handler.setRepeatMode(AudioServiceRepeatMode.all);
+    expect(settings.state.playerRepeatMode, PlayerRepeat.repeatAll);
+    await handler.setRepeatMode(AudioServiceRepeatMode.none);
+    expect(settings.state.playerRepeatMode, PlayerRepeat.noRepeat);
+
+    await handler.setShuffleMode(AudioServiceShuffleMode.all);
+    expect(settings.state.playerShuffleMode, isTrue);
+    final shuffled = player.state.playQueue;
+    await handler.setShuffleMode(AudioServiceShuffleMode.all);
+    await handler.setShuffleMode(AudioServiceShuffleMode.group);
+    expect(player.state.playQueue, same(shuffled));
+    expect(settings.state.playerShuffleMode, isTrue);
+    player.playVideoNext(videos.last);
+    expect(player.state.playQueue.toList(), ['c', 'b']);
+    await handler.setShuffleMode(AudioServiceShuffleMode.none);
+    expect(settings.state.playerShuffleMode, isFalse);
+    expect(player.state.playQueue.toList(), ['b', 'c']);
+    expect(player.state.currentQueueId, 'a');
+    await Future.wait([
+      handler.setShuffleMode(AudioServiceShuffleMode.all),
+      handler.setShuffleMode(AudioServiceShuffleMode.none),
+    ]);
+    expect(settings.state.playerShuffleMode, isFalse);
+    expect(player.state.playQueue.toList(), ['b', 'c']);
+  });
+
+  test('Android session reflects queue modes while paused and after Play',
+      () async {
+    final playing = _SessionPlayer(PlayerState.init(null), settings);
+    playing.audioSession = await AudioSession.instance;
+    final session = app_main.mediaHandler = MediaHandler(playing);
+    try {
+      await playing.playVideo(videos);
+      playing.setEvent(const MediaEvent(
+          state: MediaState.pause, type: MediaEventType.pause));
+      await settings.setRepeatMode(PlayerRepeat.repeatAll);
+      await settings.setShuffle(true);
+      await Future<void>.delayed(Duration.zero);
+      expect(
+          session.playbackState.value.repeatMode, AudioServiceRepeatMode.all);
+      expect(
+          session.playbackState.value.shuffleMode, AudioServiceShuffleMode.all);
+      expect(session.playbackState.value.playing, isFalse);
+      expect(session.playbackState.value.systemActions,
+          containsAll([MediaAction.setRepeatMode, MediaAction.setShuffleMode]));
+      playing.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      expect(
+          session.playbackState.value.repeatMode, AudioServiceRepeatMode.all);
+      expect(
+          session.playbackState.value.shuffleMode, AudioServiceShuffleMode.all);
+    } finally {
+      await playing.close();
+    }
+  });
+
   const requestAlbumSong = Video(
     videoId: 'albumSong',
     musicMetadata: MusicMetadata(title: 'Album song', artist: 'Artist'),
@@ -427,6 +489,20 @@ void main() {
     player.playNext();
     await next.timeout(const Duration(seconds: 2));
     expect(player.state.playQueue.toList(), ['c']);
+  });
+
+  test('TV queue selection advances from the selected occurrence', () async {
+    await player.playVideo([videos[0], videos[1], videos[0], videos[2]]);
+    final controls =
+        TvPlayerControlsCubit(const TvPlayerControlsState(), player);
+    addTearDown(controls.close);
+    await controls.playFromQueue(player.state.videos[2]);
+    expect(player.currentIndex, 2);
+    final next =
+        player.stream.firstWhere((state) => state.currentQueueId == 'c');
+    player.playNext();
+    await next.timeout(const Duration(seconds: 2));
+    expect(player.currentIndex, 3);
   });
 
   for (final audio in [false, true]) {
@@ -674,6 +750,10 @@ void main() {
     expect(player.canToggleMusicQueueShuffle, isFalse);
     await player.toggleMusicQueueShuffle(expectedShuffled: false);
     expect(player.state.playQueue, ordered.skip(1).map((file) => file.videoId));
+    await handler.setShuffleMode(AudioServiceShuffleMode.all);
+    expect(player.musicQueueShuffled, isFalse);
+    expect(handler.playbackState.value.systemActions,
+        isNot(contains(MediaAction.setShuffleMode)));
 
     await settings
         .saveSetting(SettingsValue(musicQueueLockedSettingName, 'false'));
@@ -688,6 +768,13 @@ void main() {
     await player.toggleMusicQueueShuffle(expectedShuffled: true);
     expect(player.musicQueueShuffled, isFalse);
     expect(settings.state.playerShuffleMode, isFalse);
+    expect(player.state.playQueue, ordered.skip(1).map((file) => file.videoId));
+    await handler.setShuffleMode(AudioServiceShuffleMode.all);
+    expect(player.musicQueueShuffled, isTrue);
+    expect(
+        handler.playbackState.value.shuffleMode, AudioServiceShuffleMode.all);
+    await handler.setShuffleMode(AudioServiceShuffleMode.none);
+    expect(player.musicQueueShuffled, isFalse);
     expect(player.state.playQueue, ordered.skip(1).map((file) => file.videoId));
     expect(player.state.currentQueueId, currentId);
     expect(player.state.mediaCommand, same(command));

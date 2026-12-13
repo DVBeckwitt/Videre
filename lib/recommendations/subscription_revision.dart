@@ -12,16 +12,42 @@ const subscriptionRecommendationCacheSetting =
     'recommendation-subscription-cache-v1';
 
 final _pendingWrites = <String, Set<Future<void>>>{};
+final _credentialChanges = <String, int>{};
+
+bool subscriptionCredentialsChanging(String profile) =>
+    _credentialChanges.containsKey(profile);
+
+Future<T> duringSubscriptionCredentialChange<T>(
+    IDbClient database, Future<T> Function() change) async {
+  final profile = database.profileId;
+  _credentialChanges.update(profile, (count) => count + 1, ifAbsent: () => 1);
+  try {
+    await invalidateStoredSubscriptionRecommendations(database);
+    return await change();
+  } finally {
+    final pending = _credentialChanges[profile]! - 1;
+    if (pending == 0) {
+      _credentialChanges.remove(profile);
+    } else {
+      _credentialChanges[profile] = pending;
+    }
+    recommendationSubscriptionRevision.value++;
+  }
+}
 
 Future<void> writeSubscriptionRecommendationCache(
-    IDbClient database, String value) async {
+    IDbClient database, String? value) async {
   final profile = database.profileId;
   final writes = _pendingWrites.putIfAbsent(profile, () => {});
   final complete = Completer<void>();
   writes.add(complete.future);
   try {
-    await database.saveSetting(
-        SettingsValue(subscriptionRecommendationCacheSetting, value));
+    if (value == null) {
+      await database.deleteSetting(subscriptionRecommendationCacheSetting);
+    } else {
+      await database.saveSetting(
+          SettingsValue(subscriptionRecommendationCacheSetting, value));
+    }
   } finally {
     writes.remove(complete.future);
     if (writes.isEmpty) _pendingWrites.remove(profile);

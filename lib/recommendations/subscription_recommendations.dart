@@ -1,5 +1,3 @@
-import 'dart:convert';
-
 import '../content_filter/community_filter.dart';
 import '../globals.dart' as globals;
 import '../music/models/music_library_entry.dart';
@@ -13,19 +11,27 @@ import '../settings/models/db/server.dart';
 import '../settings/models/db/video_filter.dart';
 import '../settings/models/errors/invidious_service_error.dart';
 import '../settings/models/errors/no_server_selected.dart';
+import '../subscription_management/services/account_feed_fallback.dart';
 import '../subscription_management/services/subscription_account.dart';
+import '../subscription_management/services/subscription_roster_cache.dart';
 import '../utils/interfaces/db.dart';
 import '../utils/video_post_processing.dart';
 import '../videos/models/video.dart';
 import 'subscription_revision.dart';
 
 const _maximumChannels = 200;
-const _maximumCacheLength = 160000;
 const _cacheAge = Duration(minutes: 5);
 final _channelId = RegExp(r'^UC[A-Za-z0-9_-]{22}$');
 final _videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
+typedef RecommendationMembership = ({
+  Map<String, String> channels,
+  bool complete,
+  bool Function() reusable,
+});
+
 typedef SubscriptionRecommendationBatch = ({
+  RecommendationMembership membership,
   Map<String, String> channels,
   List<Video> videos,
   List<MusicTrack> music,
@@ -48,26 +54,9 @@ class SubscriptionRecommendationSource {
   final MusicCatalogService? _catalog;
   final DateTime Function() _clock;
 
-  static final _credentialChanges = <String, int>{};
-
-  /// Retire signed-in evidence while a stable account ID can change identity.
   static Future<T> duringAccountChange<T>(
-      IDbClient database, Future<T> Function() change) async {
-    final profile = database.profileId;
-    _credentialChanges.update(profile, (count) => count + 1, ifAbsent: () => 1);
-    try {
-      await invalidateStoredSubscriptionRecommendations(database);
-      return await change();
-    } finally {
-      final pending = _credentialChanges[profile]! - 1;
-      if (pending == 0) {
-        _credentialChanges.remove(profile);
-      } else {
-        _credentialChanges[profile] = pending;
-      }
-      recommendationSubscriptionRevision.value++;
-    }
-  }
+          IDbClient database, Future<T> Function() change) =>
+      duringSubscriptionCredentialChange(database, change);
 
   Stream<SubscriptionRecommendationBatch> warm({
     required Server? server,
@@ -101,10 +90,10 @@ class SubscriptionRecommendationSource {
     if (!current()) return;
     final playback = server != null &&
             server.profileId == profileId &&
-            !_credentialChanges.containsKey(profileId)
+            !subscriptionCredentialsChanging(profileId)
         ? server
         : null;
-    final account = _credentialChanges.containsKey(profileId)
+    final account = subscriptionCredentialsChanging(profileId)
         ? null
         : await SubscriptionAccount.resolve(_database);
     final playbackRoute = playback == null ? null : BackendPlayback(playback);
@@ -147,13 +136,28 @@ class SubscriptionRecommendationSource {
             .where((entry) => !music || knownMusic.contains(entry.key))
             .take(_maximumChannels))
         : Map.unmodifiable(followed);
+    var complete = !subscriptionCredentialsChanging(profileId);
+    var deadline = _clock().add(_cacheAge);
+    bool Function() retainMembership = () => true;
+    bool reusable() =>
+        complete && retainMembership() && _clock().isBefore(deadline);
     SubscriptionRecommendationBatch batch(
-            {List<Video> videos = const [],
-            List<MusicTrack> tracks = const []}) =>
-        (channels: channels(), videos: videos, music: tracks);
+        {List<Video> videos = const [], List<MusicTrack> tracks = const []}) {
+      final roster = channels();
+      return (
+        channels: roster,
+        videos: videos,
+        music: tracks,
+        membership: (channels: roster, complete: complete, reusable: reusable),
+      );
+    }
 
-    Map<String, String>? cached;
-    Map<String, String>? lastKnown;
+    ({Map<String, String> channels, bool complete, DateTime expires})? cached;
+    ({
+      Map<String, String> channels,
+      bool complete,
+      DateTime expires
+    })? lastKnown;
     if (account != null && (!forceRefresh || !includeUploads)) {
       try {
         await checkAccount();
@@ -164,7 +168,20 @@ class SubscriptionRecommendationSource {
           lastKnown =
               _readCache(account, requireComplete: true, asFallback: true);
         }
-        followed.addAll(cached ?? const {});
+        if (cached != null) {
+          followed.addAll(cached.channels);
+          complete = cached.complete;
+          deadline = cached.expires;
+          final saved = _database
+              .getSettings(subscriptionRecommendationCacheSetting)
+              ?.value;
+          retainMembership = () =>
+              saved != null &&
+              _database
+                      .getSettings(subscriptionRecommendationCacheSetting)
+                      ?.value ==
+                  saved;
+        }
       } on _SubscriptionReadCancelled {
         return;
       } on NoServerSelected {
@@ -183,14 +200,29 @@ class SubscriptionRecommendationSource {
     final api = _api ?? globals.service;
     try {
       final videos = <Video>[];
-      var accountFeedLoaded = false;
-      var accountFailed = false;
+      var accountFeedAttempted = false;
+      var playbackReadsAllowed = true;
       if (account != null) {
         try {
           await checkAccount();
           if (cached == null) {
-            final subscriptions = await api.getRecommendationSubscriptions(
-                server: account, beforeRequest: checkAccount);
+            bool Function() retain = () => true;
+            Duration? maxAge;
+            void policy(bool Function() allowed, Duration? age) {
+              retain = allowed;
+              maxAge = age;
+            }
+
+            final roster = await api.getAccountFollows(
+                server: account,
+                beforeRequest: checkAccount,
+                onCachePolicy: policy);
+            final subscriptions = roster.follows;
+            complete = roster.rawCount == subscriptions.length &&
+                subscriptions.every((row) => _channelId.hasMatch(row.authorId));
+            retainMembership = retain;
+            final age = maxAge;
+            if (age != null && age < _cacheAge) deadline = _clock().add(age);
             await checkAccount();
             final fetched = <String, String>{};
             for (final subscription in subscriptions) {
@@ -201,30 +233,51 @@ class SubscriptionRecommendationSource {
             followed.addEntries(includeUploads
                 ? fetched.entries.take(_maximumChannels)
                 : fetched.entries);
-            await _writeCache(account, fetched);
+            if (complete && retain()) {
+              await SubscriptionRosterCache.write(
+                  _database, account, fetched, _clock(),
+                  maxAge: maxAge);
+            }
             await checkAccount();
             if (includeUploads && !_sameChannels(initial, channels())) {
               yield batch();
             }
           }
           if (includeUploads && allowedFollows().isNotEmpty) {
-            videos.addAll(await api.getVideoRecommendationCandidates(
-                server: account, beforeRequest: checkAccount));
+            accountFeedAttempted = true;
+            final uploads = await api.getVideoRecommendationCandidates(
+                server: account, beforeRequest: checkAccount);
             await checkAccount();
-            accountFeedLoaded = true;
+            // Verifying a song reads its recording ID on the playback account.
+            // Only a public listing can make that trip from another account.
+            final samePlayback =
+                playback != null && accountRoute!.matchesConnection(playback);
+            videos.addAll(music && !samePlayback
+                ? uploads.where((video) => video.canRoutePublicly)
+                : uploads);
           }
         } on _SubscriptionReadCancelled {
           return;
         } catch (error) {
-          if (error is! Exception &&
-              (includeUploads || error is! InvidiousServiceError)) {
+          if (error is! Exception && error is! InvidiousServiceError) {
             rethrow;
           }
-          if (!includeUploads && current() && lastKnown != null) {
-            await checkAccount();
-            followed.addAll(lastKnown);
+          if (!includeUploads) {
+            complete = false;
+            retainMembership = () => false;
+            if (current() &&
+                lastKnown != null &&
+                (error is! InvidiousServiceError ||
+                    error.allowsAlternateFeedEndpoint)) {
+              await checkAccount();
+              followed.addAll(lastKnown.channels);
+              complete = lastKnown.complete;
+            }
           }
-          accountFailed = true;
+          playbackReadsAllowed = canUseAccountFeedFallback(error) ||
+              (playback != null &&
+                  Uri.parse(playback.url).origin !=
+                      Uri.parse(account.url).origin);
         }
       }
 
@@ -237,21 +290,25 @@ class SubscriptionRecommendationSource {
       // limit when an account feed already ran. No generic discovery here.
       final eligibleFollows = {for (final entry in allowedFollows()) entry.key};
       if (eligibleFollows.isEmpty) return;
-      // Avoid sending more requests to a failing account's instance.
-      if (playback != null &&
-          (!accountFailed || playback.url != account?.url)) {
+      if (playback != null && playbackReadsAllowed) {
         final represented = videos.map((video) => video.authorId).toSet();
         for (final channel in local.keys
             .where((id) =>
                 eligibleFollows.contains(id) && !represented.contains(id))
-            .take(accountFeedLoaded ? 1 : 2)) {
+            .take(accountFeedAttempted ? 1 : 2)) {
           await checkPlayback();
-          final uploads = await api.getVideoRecommendationCandidates(
-              channelId: channel,
-              server: playback,
-              beforeRequest: checkPlayback);
-          videos.addAll(
-              uploads.where((video) => video.authorId == channel).take(8));
+          try {
+            final uploads = await api.getVideoRecommendationCandidates(
+                channelId: channel,
+                server: playback,
+                beforeRequest: checkPlayback);
+            await checkPlayback();
+            videos.addAll(
+                uploads.where((video) => video.authorId == channel).take(8));
+          } catch (error) {
+            // An unavailable channel cannot erase usable sibling uploads.
+            if (!canUseAccountFeedFallback(error)) rethrow;
+          }
         }
       }
       if (!current()) return;
@@ -278,7 +335,7 @@ class SubscriptionRecommendationSource {
 
       // Invidious's lightweight feed does not prove Music category. The
       // existing discovery verifier owns the small metadata read budget.
-      if (playback == null) return;
+      if (playback == null || !playbackReadsAllowed) return;
       await checkPlayback();
       final knownUploads = {
         for (final video in candidates) video.videoId: video.authorId
@@ -333,65 +390,35 @@ class SubscriptionRecommendationSource {
             .any((match) => match.action == CommunityAction.hide);
   }
 
-  Map<String, String>? _readCache(Server server,
-      {required bool requireComplete, bool asFallback = false}) {
-    final text =
-        _database.getSettings(subscriptionRecommendationCacheSetting)?.value;
-    if (text == null || text.length > _maximumCacheLength) return null;
-    try {
-      final data = jsonDecode(text);
-      final now = _clock().millisecondsSinceEpoch;
-      if (data is! Map ||
-          data['account'] != server.accountId ||
-          data['origin'] != Uri.parse(server.url).origin ||
-          data['at'] is! int ||
-          data['channels'] is! Map) {
-        return null;
-      }
-      final age = now - (data['at'] as int);
-      if (age < 0 || (!asFallback && age >= _cacheAge.inMilliseconds)) {
-        return null;
-      }
-      final rows = (data['channels'] as Map).entries;
-      // The old ranking cache could stop at 200 channels. Its known matches
-      // remain useful on failure, but it cannot replace an exact lookup.
-      if (requireComplete &&
-          !asFallback &&
-          data['complete'] != true &&
-          rows.length >= _maximumChannels) {
-        return null;
-      }
-      return <String, String>{}..addEntries(
-          (requireComplete ? rows : rows.take(_maximumChannels))
-              .where((row) =>
-                  row.key is String &&
-                  row.value is String &&
-                  _channelId.hasMatch(row.key as String) &&
-                  (row.value as String).length <= 320)
-              .map((row) => MapEntry(row.key as String, row.value as String)));
-    } on FormatException {
-      return null;
-    } on StateError {
+  ({Map<String, String> channels, bool complete, DateTime expires})? _readCache(
+      Server server,
+      {required bool requireComplete,
+      bool asFallback = false}) {
+    final record = SubscriptionRosterCache.read(_database, server);
+    if (record == null) return null;
+    final now = _clock();
+    final age = now.difference(record.at);
+    if (age.isNegative ||
+        age >= SubscriptionRosterCache.maximumAge ||
+        (record.expires != null && !now.isBefore(record.expires!)) ||
+        (!asFallback && age >= _cacheAge)) {
       return null;
     }
-  }
-
-  Future<void> _writeCache(Server server, Map<String, String> channels) async {
-    try {
-      final text = jsonEncode({
-        'account': server.accountId,
-        'origin': Uri.parse(server.url).origin,
-        'at': _clock().millisecondsSinceEpoch,
-        'channels': channels,
-        'complete': true,
-      });
-      // Preserve the last readable membership if this snapshot cannot fit.
-      if (text.length <= _maximumCacheLength) {
-        await writeSubscriptionRecommendationCache(_database, text);
-      }
-    } on Object {
-      // A storage failure cannot hide this session's successfully read follows.
+    if (requireComplete &&
+        !asFallback &&
+        !record.complete &&
+        record.channels.length >= _maximumChannels) {
+      return null;
     }
+    final limit = record.at.add(_cacheAge);
+    final expires = record.expires;
+    return (
+      channels: requireComplete
+          ? record.channels
+          : Map.fromEntries(record.channels.entries.take(_maximumChannels)),
+      complete: record.complete || record.channels.length < _maximumChannels,
+      expires: expires != null && expires.isBefore(limit) ? expires : limit,
+    );
   }
 
   static void _add(Map<String, String> channels, String id, String name) {

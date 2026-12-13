@@ -199,7 +199,14 @@ bool _hasEditedDownloadTimeline(Video? video, DownloadedVideo? file) {
 
 var log = Logger('MiniPlayerController');
 
-enum PlayerRepeat { noRepeat, repeatAll, repeatOne }
+enum PlayerRepeat {
+  noRepeat(AudioServiceRepeatMode.none),
+  repeatAll(AudioServiceRepeatMode.all),
+  repeatOne(AudioServiceRepeatMode.one);
+
+  final AudioServiceRepeatMode mediaMode;
+  const PlayerRepeat(this.mediaMode);
+}
 
 enum _MusicEndWait { selection, replay, skipUnavailable, manualSkip }
 
@@ -785,6 +792,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   Timer? _androidResumeStartupTimer;
   StreamSubscription<Object?>? _carBrowseSubscription;
   StreamSubscription<bool>? _carQueueLockSubscription;
+  StreamSubscription<(bool, PlayerRepeat, bool)>? _mediaQueueModes;
+  Future<void> _mediaShuffleWrite = Future<void>.value();
   late final StreamSubscription<SettingsState> _sponsorBlockSubscription;
 
   Object? get androidAutoSession => _playbackSessionScope;
@@ -1467,6 +1476,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   void attachMediaHandler(MediaHandler handler) {
     _mediaSessionHandler = handler;
+    _mediaQueueModes ??= settings.stream
+        .map((value) => (
+              value.playerShuffleMode,
+              value.playerRepeatMode,
+              value.musicQueueLocked
+            ))
+        .distinct()
+        .listen((_) => _publishMediaQueueModes(state));
     if (handler.controller == this &&
         !kIsWeb &&
         defaultTargetPlatform == TargetPlatform.android) {
@@ -1476,6 +1493,91 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           .listen((_) => _mediaSessionHandler?.refreshCarQueueBrowseActions());
     }
     _podcasts?.publishMediaSession();
+  }
+
+  bool _controlsMediaQueue(PlayerState snapshot) =>
+      !isTv &&
+      !isClosed &&
+      !_isDisposing &&
+      !_switchingProfile &&
+      !snapshot.isClosing &&
+      snapshot.hasVideo &&
+      _sessionOwner == this &&
+      activePodcast == null;
+
+  bool _offersMediaShuffle(PlayerState snapshot) =>
+      snapshot.hasQueue &&
+      !(snapshot.isAudio &&
+          _isMusicEntry(
+              snapshot.currentlyPlaying ?? snapshot.offlineCurrentlyPlaying) &&
+          settings.state.musicQueueLocked);
+
+  AudioServiceShuffleMode _mediaShuffleMode(PlayerState snapshot) =>
+      (snapshot.musicQueueShuffled ?? settings.state.playerShuffleMode)
+          ? AudioServiceShuffleMode.all
+          : AudioServiceShuffleMode.none;
+
+  void _publishMediaQueueModes(PlayerState snapshot) {
+    final handler = _mediaSessionHandler;
+    if (handler == null || !_controlsMediaQueue(snapshot)) return;
+    final published = handler.playbackState.value;
+    final repeat = _queueRepeatMode.mediaMode;
+    final shuffle = _mediaShuffleMode(snapshot);
+    final actions = {...published.systemActions}
+      ..remove(MediaAction.setShuffleMode)
+      ..remove(MediaAction.setRepeatMode);
+    if (_offersMediaShuffle(snapshot)) actions.add(MediaAction.setShuffleMode);
+    if (!hasMusicRequestSuccessor) actions.add(MediaAction.setRepeatMode);
+    if (published.repeatMode == repeat &&
+        published.shuffleMode == shuffle &&
+        setEquals(published.systemActions, actions)) return;
+    handler.playbackState.add(published.copyWith(
+        repeatMode: repeat,
+        shuffleMode: shuffle,
+        systemActions: actions,
+        updatePosition: published.position));
+  }
+
+  static PlayerCubit? mediaQueueOwner(MediaHandler handler) {
+    final owner = _sessionOwner;
+    return owner != null &&
+            owner._mediaSessionHandler == handler &&
+            owner._controlsMediaQueue(owner.state)
+        ? owner
+        : null;
+  }
+
+  Future<void> setMediaRepeatMode(AudioServiceRepeatMode mode) async {
+    if (!_controlsMediaQueue(state) || hasMusicRequestSuccessor) return;
+    final repeat = PlayerRepeat.values
+        .where((value) => value.mediaMode == mode)
+        .firstOrNull;
+    if (repeat != null) await settings.setRepeatMode(repeat);
+  }
+
+  Future<void> setMediaShuffleMode(AudioServiceShuffleMode mode) {
+    if (!_controlsMediaQueue(state) ||
+        !_offersMediaShuffle(state) ||
+        mode == AudioServiceShuffleMode.group) return Future.value();
+    final generation = _playlistGeneration;
+    final handler = _mediaSessionHandler;
+    final enabled = mode == AudioServiceShuffleMode.all;
+    bool current() =>
+        _controlsMediaQueue(state) &&
+        _offersMediaShuffle(state) &&
+        generation == _playlistGeneration &&
+        handler == _mediaSessionHandler;
+    final write = _mediaShuffleWrite.then((_) async {
+      if (!current() || musicQueueShuffled == enabled) return;
+      if (_inMusicQueue) {
+        await toggleMusicQueueShuffle(expectedShuffled: !enabled);
+      } else {
+        await settings.setShuffle(enabled);
+        if (current()) generatePlayQueue();
+      }
+    });
+    _mediaShuffleWrite = write.catchError((Object _) {});
+    return write;
   }
 
   void addBeforeProfileSwitch(AsyncCallback callback) =>
@@ -2615,6 +2717,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             before.isClosing != after.isClosing ||
             before.isAudio != after.isAudio) &&
         before.currentQueueId == after.currentQueueId) {
+      _publishMediaQueueModes(after);
       _publishQueueNavigation(after);
     }
     if (before.currentlyPlaying != after.currentlyPlaying ||
@@ -4412,6 +4515,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       final controls = processingState == AudioProcessingState.idle
           ? transport
           : _musicControlsWithTransport(state, transport, playing: playing);
+      final controlsQueue = _controlsMediaQueue(state);
       var playbackState = PlaybackState(
         controls: controls,
         systemActions: {
@@ -4420,8 +4524,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             MediaAction.seekForward,
             MediaAction.seekBackward,
           },
-          MediaAction.setShuffleMode,
-          MediaAction.setRepeatMode,
+          if (controlsQueue && _offersMediaShuffle(state))
+            MediaAction.setShuffleMode,
+          if (controlsQueue && !hasMusicRequestSuccessor)
+            MediaAction.setRepeatMode,
           if (carQueueId != null) MediaAction.skipToQueueItem,
         },
         androidCompactActionIndices: androidCompactTransportIndices(controls),
@@ -4436,6 +4542,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         bufferedPosition: state.bufferedPosition,
         speed: state.speed,
         queueIndex: carQueueId ?? currentIndex,
+        shuffleMode: controlsQueue
+            ? _mediaShuffleMode(state)
+            : AudioServiceShuffleMode.none,
+        repeatMode: controlsQueue
+            ? _queueRepeatMode.mediaMode
+            : AudioServiceRepeatMode.none,
       );
 
       mediaHandler.playbackState.add(playbackState);
@@ -5239,6 +5351,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     await _interruptionSubscription?.cancel();
     await _carBrowseSubscription?.cancel();
     await _carQueueLockSubscription?.cancel();
+    await _mediaQueueModes?.cancel();
     await _sponsorBlockSubscription.cancel();
     await _updateAutoPip(state, disable: true);
     _pip?.onPipEntered = null;
@@ -13674,14 +13787,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           }
         }
       }
+      final seconds = source.lengthSeconds ?? e.lengthSeconds;
       return MediaItem(
           id: device || e.explicitMusicDownload != null
               ? playbackQueueId(e)
               : e.videoId,
           title: music?.title ?? e.title ?? '',
           artist: music?.artist ?? e.author,
-          duration:
-              _decoderDurationFor(e) ?? Duration(seconds: e.lengthSeconds ?? 1),
+          duration: _decoderDurationFor(e) ??
+              (seconds != null && seconds > 0
+                  ? Duration(seconds: seconds)
+                  : null),
           album: music?.album ?? '',
           artUri: artwork,
           artHeaders: artworkHeaders);

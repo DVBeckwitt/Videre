@@ -443,6 +443,14 @@ class DownloadStorage {
     return null;
   }
 
+  /// False means the file is missing or empty. A provider/grant failure throws.
+  Future<bool> isDocumentPlayable(String uri, {String? folderUri}) async {
+    final playable = await _channel.invokeMethod<bool>(
+        'isDocumentPlayable', {'uri': uri, 'folderUri': folderUri});
+    if (playable == null) throw PlatformException(code: 'DOWNLOAD_STORAGE');
+    return playable;
+  }
+
   Future<void> checkFolder(String uri) =>
       _channel.invokeMethod<void>('checkFolder', {'uri': uri});
 

@@ -118,6 +118,15 @@ class _Downloads extends Cubit<DownloadManagerState>
     implements DownloadManagerCubit {
   _Downloads(super.initialState);
 
+  final missingDownloads = <String>{};
+
+  @override
+  Future<List<DownloadedVideo>> availableForPlayback(
+          Iterable<DownloadedVideo> requested) async =>
+      requested
+          .where((file) => !missingDownloads.contains(file.videoId))
+          .toList();
+
   final capturedApprovals = <_DeletionApproval>[];
   final fullRetries = <DownloadedVideo>[];
   final removalRequests = <MusicDownloadDeletionApproval>[];
@@ -5569,6 +5578,25 @@ void main() {
     await tester.tap(row(completed));
     await tester.pumpAndSettle();
     expect(player.offline, [tail, completed, lead, ready]);
+    expect(player.start, 1);
+  });
+
+  testWidgets(
+      'Music Downloads refuses a missing selection and keeps playable queue order',
+      (tester) async {
+    final first = downloadedSong('opening0001', 'First', 'Artist');
+    final missing = downloadedSong('missing0001', 'Missing', 'Artist');
+    final last = downloadedSong('ending00001', 'Last', 'Artist');
+    final manager =
+        _Downloads(DownloadManagerState(videos: [first, missing, last]))
+          ..missingDownloads.add(missing.videoId);
+    await showDownloads(tester, manager);
+    await tester.tap(find.byKey(ValueKey('music-download-${missing.videoId}')));
+    await tester.pumpAndSettle();
+    expect(player.offlineCalls, 0);
+    await tester.tap(find.byKey(ValueKey('music-download-${last.videoId}')));
+    await tester.pumpAndSettle();
+    expect(player.offline, [first, last]);
     expect(player.start, 1);
   });
 

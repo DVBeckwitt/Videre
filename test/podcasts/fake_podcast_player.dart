@@ -16,6 +16,8 @@ class FakePodcastPlayer extends ChangeNotifier implements PodcastPlayer {
   @override
   bool playing = false;
   @override
+  bool get canPause => playing;
+  @override
   bool loading = false;
   @override
   bool offline = false;

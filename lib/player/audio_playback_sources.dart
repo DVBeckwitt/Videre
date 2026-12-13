@@ -344,6 +344,8 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     }
 
     final media = alternate is MusicAlternateUpload ? alternate.upload : video;
+    final identifyWatchTracks =
+        watchAudio != null || (!music && video.liveNow != true);
     final (
       adaptive: audioByUrl,
       :combined,
@@ -352,7 +354,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     ) = collectAudioStreamSources(media, admit,
         music: music,
         includeCombined: !isAlternate,
-        identifyWatchTracks: watchAudio != null);
+        identifyWatchTracks: identifyWatchTracks);
     final qualityByUrl = <String, MusicAudioQuality>{};
     if (music) {
       for (final entry in audioByUrl.entries) {
@@ -365,9 +367,13 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     }
     // Audio playback should not depend on a combined video stream.
     // Keep combined formats as a fallback for missing usable audio.
-    final watchPlan = watchAudio == null
-        ? null
-        : _watchSources(watchAudio, audioByUrl.keys, combined, watchMetadata);
+    // Ordinary audio can open before the current Watch occurrence supplies a
+    // preference. Its labeled renditions still need a language decision.
+    final watchPlan =
+        watchAudio != null || (identifyWatchTracks && hasTrackLabels)
+            ? _watchSources(watchAudio ?? (trackId: null, progressiveUrl: null),
+                audioByUrl.keys, combined, watchMetadata)
+            : null;
     final candidates = watchPlan?.urls ??
         {
           if (qualityPreference != null)
@@ -378,7 +384,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
           ...audioByUrl.keys,
           ...combined,
         };
-    if (watchPlan != null) watchTracks = watchPlan.tracks;
+    if (watchAudio != null && watchPlan != null) watchTracks = watchPlan.tracks;
     if (local != null) {
       final remote = local.remoteUri;
       final useDownloadOnly = video.downloadPlaybackOnly &&
@@ -467,7 +473,8 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     sourceQualities: sourceQualities,
     streamingQuality: streamingQuality,
     watchTracks: watchTracks,
-    watchTrackIds: watchTrackIds,
+    watchTrackIds:
+        watchAudio == null ? const <AudioSource, String>{} : watchTrackIds,
   );
 }
 
@@ -524,10 +531,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   }
   final unknownAudio = adaptive.where((url) => !ids.containsKey(url));
   final sole = groups.singleOrNull;
-  if (sole != null && unknownAudio.isEmpty) {
-    return (urls: forTrack(sole), trackIds: ids, tracks: tracks);
-  }
   final unknownVideo = progressive.where((url) => !ids.containsKey(url));
+  if (sole != null) {
+    // With one labeled alternate, an untagged audio rendition is the
+    // original. Keep the untagged muxed stream available for retries.
+    final urls = unknownAudio.isEmpty
+        ? forTrack(sole)
+        : {...unknownAudio, ...unknownVideo};
+    return (urls: urls, trackIds: ids, tracks: tracks);
+  }
   // An unlabeled muxed stream is a better fallback for ambiguous alternates.
   // If every rendition is tagged, choose one stable ID and retry within it.
   final fallback = unknownVideo.isNotEmpty

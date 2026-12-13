@@ -169,22 +169,28 @@ class _TestService extends Service {
   Future<bool> isLoggedIn() async => loggedIn;
 
   @override
-  Future<List<Subscription>> getRecommendationSubscriptions({
+  Future<({List<Subscription> follows, int rawCount})> getAccountFollows({
     required Server server,
+    void Function(bool Function(), Duration?)? onCachePolicy,
     required Future<void> Function() beforeRequest,
   }) async {
+    if (onCachePolicy == null) {
+      return super
+          .getAccountFollows(server: server, beforeRequest: beforeRequest);
+    }
     await beforeRequest();
-    return const [];
+    return (follows: const <Subscription>[], rawCount: 0);
   }
 
   @override
-  Future<List<Video>> getTrending({String? type}) async {
+  Future<List<Video>> getTrending(
+      {String? type, bool enrichResults = true}) async {
     discoveryRequests++;
     return videos;
   }
 
   @override
-  Future<List<Video>> getPopular() async {
+  Future<List<Video>> getPopular({bool enrichResults = true}) async {
     discoveryRequests++;
     return videos;
   }
@@ -211,6 +217,7 @@ class _TestService extends Service {
       {int? maxResults,
       int? page,
       bool saveLastSeen = true,
+      bool enrichResults = true,
       Server? serverOverride,
       Future<void> Function(Server)? beforeRequest}) async {
     feedRequests.add(page ?? 1);
@@ -237,6 +244,8 @@ class _TestService extends Service {
   Future<VideosWithContinuation> getChannelVideos(
           String channelId, String? continuation,
           {bool saveLastSeen = true,
+          bool enrichResults = true,
+          Future<void> Function()? beforeRequest,
           Server? serverOverride,
           ChannelSortBy sortBy = ChannelSortBy.newest}) async =>
       VideosWithContinuation([], null);
@@ -2972,6 +2981,40 @@ void main() {
   });
 
   for (final surface in ['phone', 'TV row', 'TV grid']) {
+    testWidgets('exhausted subscriptions show No videos and Refresh ($surface)',
+        (tester) async {
+      final api = globals.service as _TestService;
+      api.feedVideos = [];
+      if (surface == 'phone') {
+        await _pumpHomepage(tester, const Size(390, 844), firstIndex: 1);
+      } else {
+        app_main.isTv = true;
+        await tester.pumpWidget(MaterialApp(
+          locale: const Locale('en', 'US'),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          home: surface == 'TV grid'
+              ? TvGridScreen(
+                  title: 'Subscriptions',
+                  paginatedVideoList: SubscriptionVideoList())
+              : Scaffold(
+                  body: TvHorizontalVideoList(
+                      paginatedVideoList: SubscriptionVideoList())),
+        ));
+        await tester.pumpAndSettle();
+      }
+      expect(find.text('No videos'), findsOneWidget);
+      expect(find.text('Load more'), findsNothing);
+      api.feedVideos = const [
+        Video(videoId: 'new-upload', title: 'A new upload')
+      ];
+      await tester.tap(find.text('Refresh'));
+      await tester.pumpAndSettle();
+      expect(find.text('A new upload'), findsOneWidget);
+      expect(find.text('No videos'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+
     testWidgets(
         'fully hidden subscription pages retry and load older videos ($surface)',
         (tester) async {
@@ -3027,9 +3070,11 @@ void main() {
       if (tv) {
         await tester.sendKeyEvent(LogicalKeyboardKey.select);
       } else {
-        await tester.tap(find.text(
-            AppLocalizations.of(tester.element(find.byType(Player)))!
-                .couldntFetchVideos));
+        final locals =
+            AppLocalizations.of(tester.element(find.byType(Player)))!;
+        expect(find.text(locals.publicFeedUnavailable(locals.subscriptions)),
+            findsOneWidget);
+        await tester.tap(find.widgetWithText(FilledButton, locals.retry));
       }
       await tester.pumpAndSettle();
       expect(service.feedRequests, [1, 2, 2]);

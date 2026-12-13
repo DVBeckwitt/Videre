@@ -12,7 +12,10 @@ part 'comments.freezed.dart';
 class CommentsCubit extends Cubit<CommentsState> {
   bool _loading = false;
 
-  CommentsCubit(super.initialState, {bool loadInitial = true}) {
+  CommentsCubit(CommentsState initialState, {bool loadInitial = true})
+      : super(loadInitial
+            ? initialState
+            : _withPage(initialState, initialState.comments)) {
     if (loadInitial) onReady();
   }
 
@@ -64,11 +67,39 @@ class CommentsCubit extends Cubit<CommentsState> {
   /// Keep the preview's Top page in step with its separately mounted panel.
   void retainTopPage(VideoComments page) {
     if (isClosed || page.videoId != state.video.videoId) return;
-    emit(state.copyWith(
-        comments: page,
-        continuation: page.continuation,
+    emit(_withPage(state, page));
+  }
+
+  static CommentsState _withPage(CommentsState state, VideoComments page,
+      {VideoComments? previous, String? requestedContinuation}) {
+    // Only successfully loaded pages consume their cursor. Carry the history
+    // with the rows when the Watch panel is closed and opened again.
+    final consumed = {
+      ...?previous?.consumedContinuations,
+      ...page.consumedContinuations,
+      if (requestedContinuation != null) requestedContinuation,
+    };
+    final next = page.continuation;
+    final continuation =
+        next == null || next.trim().isEmpty || consumed.contains(next)
+            ? null
+            : next;
+    final ids =
+        previous?.comments.map((row) => row.commentId).toSet() ?? <String>{};
+    return state.copyWith(
+        comments: VideoComments(
+            page.commentCount ?? previous?.commentCount,
+            state.video.videoId,
+            continuation,
+            [
+              ...?previous?.comments,
+              for (final row in page.comments)
+                if (row.commentId.trim().isEmpty || ids.add(row.commentId)) row,
+            ],
+            consumedContinuations: consumed),
         loadingComments: false,
-        error: ''));
+        error: '',
+        continuation: continuation);
   }
 
   Future<void> getComments() async {
@@ -92,14 +123,9 @@ class CommentsCubit extends Cubit<CommentsState> {
       // Opening the panel before the preview finished may already have
       // supplied a newer page to this cubit.
       if (isClosed || !state.loadingComments) return;
-      emit(state.copyWith(
-          comments: VideoComments(
-              comments.commentCount ?? previous.comments.commentCount,
-              previous.video.videoId,
-              comments.continuation,
-              [...previous.comments.comments, ...comments.comments]),
-          loadingComments: false,
-          continuation: comments.continuation));
+      emit(_withPage(state, comments,
+          previous: previous.comments,
+          requestedContinuation: previous.continuation));
     } catch (err) {
       if (!isClosed && state.loadingComments) {
         // Leave the current page and continuation available for retry.

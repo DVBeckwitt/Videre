@@ -7,6 +7,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/network/content_link.dart';
 import 'package:clipious/router.dart';
+import 'package:clipious/search/models/db/search_history_item.dart';
 import 'package:clipious/search/models/search_date.dart';
 import 'package:clipious/search/models/search_duration.dart';
 import 'package:clipious/search/models/search_results.dart';
@@ -233,9 +234,7 @@ void main() {
     expect(suggestions.requests, hasLength(1));
   });
 
-  testWidgets(
-      'choosing a suggestion dismisses the keyboard and clearing refocuses',
-      (tester) async {
+  Future<void> mountSearch(WidgetTester tester) async {
     final router = RootStackRouter.build(routes: [
       AutoRoute(page: SearchRoute.page, path: '/', children: [
         AutoRoute(page: SearchVideoRoute.page),
@@ -253,6 +252,31 @@ void main() {
       ),
     ));
     await tester.pumpAndSettle();
+  }
+
+  testWidgets('phone history follows edits when suggestions are disabled',
+      (tester) async {
+    const entry = 'saved history entry';
+    await tester.runAsync(() async {
+      await db.addToSearchHistory(SearchHistoryItem(entry, 1));
+      await settings.setDistractionFreeMode(true);
+    });
+    await mountSearch(tester);
+    expect(find.text(entry), findsOneWidget);
+    await tester.enterText(find.byType(TextField), 'cats');
+    await tester.pumpAndSettle();
+    expect(find.text(entry), findsNothing);
+    await tester.enterText(find.byType(TextField), '');
+    await tester.pumpAndSettle();
+    expect(find.text(entry), findsOneWidget);
+    expect(suggestions.requests, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'choosing a suggestion dismisses the keyboard and clearing refocuses',
+      (tester) async {
+    await mountSearch(tester);
     await tester.enterText(find.byType(TextField), 'dogs');
     await tester.pump(const Duration(milliseconds: 500));
     suggestions.complete(0);

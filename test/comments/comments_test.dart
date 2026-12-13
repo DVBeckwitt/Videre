@@ -98,19 +98,9 @@ class _CommentsPlayer extends TestPlayerCubit {
 
 const _video = Video(videoId: 'video', lengthSeconds: 120);
 
-Comment _comment(String content, {CommentReplies? replies}) => Comment(
-    'Author',
-    [],
-    'author',
-    '',
-    false,
-    content,
-    'today',
-    0,
-    content,
-    false,
-    null,
-    replies);
+Comment _comment(String content, {String? id, CommentReplies? replies}) =>
+    Comment('Author', [], 'author', '', false, content, 'today', 0,
+        id ?? content, false, null, replies);
 
 Future<void> _flush() => Future<void>.delayed(Duration.zero);
 
@@ -248,6 +238,59 @@ void main() {
         ['First', 'Second']);
     expect(cubit.state.error, isEmpty);
   });
+
+  test(
+      'overlapping pages keep the first row per ID and preserve anonymous rows',
+      () async {
+    final cubit = CommentsCubit(CommentsState.init(video: _video));
+    addTearDown(cubit.close);
+    final first = _comment('First', id: 'id-1');
+    final anonymous = _comment('First anonymous', id: '');
+    fakeService.responses.single.complete(VideoComments(5, 'video', 'next',
+        [first, _comment('Duplicate on first page', id: 'id-1'), anonymous]));
+    await _flush();
+    expect(cubit.state.comments.comments, [first, anonymous]);
+    final next = cubit.loadMore();
+    final second = _comment('Second', id: 'id-2');
+    final otherAnonymous = _comment('Second anonymous', id: '');
+    fakeService.responses.last.complete(VideoComments(null, 'video', null, [
+      _comment('Repeated on next page', id: 'id-1'),
+      second,
+      otherAnonymous
+    ]));
+    await next;
+    expect(cubit.state.comments.comments,
+        [first, anonymous, second, otherAnonymous]);
+    expect(cubit.state.comments.commentCount, 5);
+  });
+
+  for (final returned in ['reply-page', 'page-two', '']) {
+    test(
+        'reply pagination stops on exhausted cursor "$returned" after appending new rows',
+        () async {
+      final cubit = CommentsCubit(CommentsState.init(
+          video: _video,
+          continuation: 'reply-page',
+          source: 'youtube',
+          sortBy: 'new'));
+      addTearDown(cubit.close);
+      fakeService.responses.single.complete(
+          VideoComments(null, 'video', 'page-two', [_comment('First reply')]));
+      await _flush();
+      final next = cubit.loadMore();
+      expect(fakeService.requests.last,
+          (continuation: 'page-two', source: 'youtube', sortBy: 'new'));
+      fakeService.responses.last.complete(VideoComments(null, 'video', returned,
+          [_comment('First reply'), _comment('Second reply')]));
+      await next;
+      expect(cubit.state.continuation, isNull);
+      expect(cubit.state.comments.continuation, isNull);
+      expect(cubit.state.comments.comments.map((row) => row.content),
+          ['First reply', 'Second reply']);
+      await cubit.loadMore();
+      expect(fakeService.requests, hasLength(2));
+    });
+  }
 
   for (final fails in [false, true]) {
     test('request ${fails ? 'error' : 'success'} after closing is ignored',
@@ -488,6 +531,33 @@ void main() {
     expect(find.text('Second page'), findsOneWidget);
     expect(loadMore, findsNothing);
     expect(fakeService.requests, hasLength(2));
+  });
+
+  test('reopening the retained Top page still recognizes a cursor cycle',
+      () async {
+    final preview = CommentsCubit.forVideo(_video);
+    addTearDown(preview.close);
+    fakeService.responses.single.complete(
+        VideoComments(3, _video.videoId, 'second', [_comment('First')]));
+    await _flush();
+    final panel =
+        CommentsCubit.forVideo(_video, initialPage: preview.state.comments);
+    final more = panel.loadMore();
+    fakeService.responses.last.complete(
+        VideoComments(3, _video.videoId, 'third', [_comment('Second')]));
+    await more;
+    preview.retainTopPage(panel.state.comments);
+    await panel.close();
+    final reopened =
+        CommentsCubit.forVideo(_video, initialPage: preview.state.comments);
+    addTearDown(reopened.close);
+    final last = reopened.loadMore();
+    fakeService.responses.last.complete(VideoComments(
+        3, _video.videoId, 'second', [_comment('Second'), _comment('Third')]));
+    await last;
+    expect(reopened.state.comments.comments.map((row) => row.content),
+        ['First', 'Second', 'Third']);
+    expect(reopened.state.continuation, isNull);
   });
 
   testWidgets('Watch side panel can flick a short timed comments list',
@@ -808,6 +878,27 @@ void main() {
     expect(find.text(newComment, findRichText: true), findsOneWidget);
     expect(find.text(oldComment, findRichText: true), findsNothing);
     expect(find.text(lateComment, findRichText: true), findsNothing);
+  });
+
+  testWidgets(
+      'prefetched comments deduplicate rows and suppress a blank cursor',
+      (tester) async {
+    await _pumpComments(
+        tester,
+        CommentsView(
+            video: _video,
+            initialPage: VideoComments(3, _video.videoId, ' ', [
+              _comment('First copy', id: 'one'),
+              _comment('Duplicate', id: 'one'),
+              _comment('Anonymous A', id: ''),
+              _comment('Anonymous B', id: ''),
+            ])));
+    expect(find.text('First copy'), findsOneWidget);
+    expect(find.text('Duplicate'), findsNothing);
+    expect(find.text('Anonymous A'), findsOneWidget);
+    expect(find.text('Anonymous B'), findsOneWidget);
+    expect(find.widgetWithText(FilledButton, 'Load more'), findsNothing);
+    expect(fakeService.requests, isEmpty);
   });
 
   testWidgets('a reused comments view switches to the replacement video',

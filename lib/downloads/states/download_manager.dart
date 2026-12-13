@@ -3086,69 +3086,104 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       !_switchingProfile &&
       state.videos.any((v) => v.downloadComplete && !v.downloadFailed);
   Future<bool> verifyPlaybackFile(DownloadedVideo video) async =>
-      (await _availableForPlayback([video])).isNotEmpty;
+      (await availableForPlayback([video])).isNotEmpty;
 
   Future<void> playAll() async {
-    final available = await _availableForPlayback(state.videos);
-    if (available.isNotEmpty && _current && !_switchingProfile) {
+    final generation = _generation;
+    final available = await availableForPlayback(state.videos);
+    if (available.isNotEmpty &&
+        generation == _generation &&
+        _current &&
+        !_switchingProfile) {
       await player.playOfflineVideos(available);
     }
   }
 
-  Future<List<DownloadedVideo>> _availableForPlayback(
+  bool _isCurrentDownload(DownloadedVideo video) {
+    if (!_current ||
+        _switchingProfile ||
+        video.profileId != _library.profileId ||
+        _deleting.contains(video.videoId)) return false;
+    final saved = _library.getDownloadByVideoId(video.videoId);
+    // The Downloads list takes its ID from the database key.
+    return video.hasSameSavedData(saved?.copyWith(videoId: video.videoId));
+  }
+
+  Future<List<DownloadedVideo>> availableForPlayback(
           Iterable<DownloadedVideo> requested) =>
       _mutate(() async {
         await _ready;
         final library = _library;
-        bool current() =>
-            _current && !_switchingProfile && identical(library, _library);
         final available = <DownloadedVideo>[];
-        var changed = false;
+        final inaccessible = <DownloadedVideo, PlatformException>{};
         for (final video in requested) {
-          if (!current()) return <DownloadedVideo>[];
-          if (video.profileId != library.profileId ||
-              !video.downloadComplete ||
+          if (!_current || _switchingProfile) return <DownloadedVideo>[];
+          if (!video.downloadComplete ||
               video.downloadFailed ||
               video.storageFailed ||
-              video.authenticationRequired) {
+              video.authenticationRequired ||
+              !_isCurrentDownload(video)) {
             continue;
           }
-          bool isCurrentRecord() {
-            if (_deleting.contains(video.videoId)) return false;
-            final saved = library.getDownloadByVideoId(video.videoId);
-            // The Downloads list takes its ID from the database key.
-            return video
-                .hasSameSavedData(saved?.copyWith(videoId: video.videoId));
+          final uri = video.storageUri;
+          final bool playable;
+          if (uri == null) {
+            try {
+              final stat = await File(await video.effectivePath).stat();
+              playable =
+                  stat.type == FileSystemEntityType.file && stat.size > 0;
+            } on Exception catch (error) {
+              log.fine(
+                  'Could not check the private download', error.runtimeType);
+              continue;
+            }
+          } else {
+            try {
+              playable = await storage.isDocumentPlayable(uri,
+                  folderUri: video.folderUri);
+            } on PlatformException catch (error) {
+              inaccessible[video] = error;
+              continue;
+            }
           }
-
-          if (!isCurrentRecord()) continue;
-          if (video.storageUri != null) {
-            available.add(video);
-            continue;
-          }
-          final FileStat stat;
-          try {
-            stat = await File(await video.effectivePath).stat();
-          } on Exception catch (error) {
-            log.fine('Could not check the private download', error.runtimeType);
-            continue;
-          }
-          if (!current()) return <DownloadedVideo>[];
-          if (!isCurrentRecord()) continue;
-          if (stat.type == FileSystemEntityType.file && stat.size > 0) {
+          if (!_isCurrentDownload(video)) continue;
+          if (playable) {
             available.add(video);
           } else {
-            // Keep the metadata and original download account for explicit retry.
+            final document = uri == null ? null : Uri.parse(uri);
+            final treeDocument = document?.pathSegments.firstOrNull == 'tree';
+            // The validated document URI retains the destination of a legacy
+            // SAF or MediaStore row whose separate folder URI was not saved.
+            final folder = video.folderUri ??
+                (document == null
+                    ? null
+                    : document
+                        .replace(
+                            path: document.path
+                                .split('/')
+                                .take(treeDocument ? 3 : 4)
+                                .join('/'))
+                        .toString());
             await library.upsertDownload(video.copyWith(
-                downloadComplete: false,
-                downloadFailed: true,
+                folderUri: folder,
+                // A published MediaStore item is immutable. Retry creates a
+                // fresh row and leaves the original public file alone.
+                storageUri: treeDocument ? uri : null,
                 downloadFailureReason: null,
                 downloadFailureHttpStatus: null,
+                downloadComplete: false,
+                downloadFailed: true,
                 playbackProvenance: null));
-            changed = true;
+            setVideos();
           }
         }
-        if (changed) setVideos();
+        // Another item may have been removed or replaced during a later check.
+        available.removeWhere((video) => !_isCurrentDownload(video));
+        if (available.isEmpty) {
+          for (final failure in inaccessible.entries) {
+            if (_isCurrentDownload(failure.key)) throw failure.value;
+          }
+        }
         return available;
       });
 
@@ -3459,19 +3494,20 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     }
   }
 
-  Future<void> copyToDownloadFolder(DownloadedVideo video) async {
-    if (!_current ||
-        _switchingProfile ||
-        video.profileId != _library.profileId) {
-      return;
-    }
-    final file = File(await video.effectivePath);
-    if (await file.exists()) {
-      final name =
-          '${video.title.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').replaceAll(RegExp(r'_{2,}'), '')}_${video.videoId}${p.extension(file.path)}';
-      await copyFileIntoDownloadFolder(file.path, name);
-    }
-  }
+  Future<bool> copyToDownloadFolder(DownloadedVideo video) => _mutate(() async {
+        await _ready;
+        if (video.storageUri != null || !_isCurrentDownload(video))
+          return false;
+        final file = File(await video.effectivePath);
+        final stat = await file.stat();
+        if (stat.type != FileSystemEntityType.file ||
+            stat.size <= 0 ||
+            !_isCurrentDownload(video)) return false;
+        final name =
+            '${video.title.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_').replaceAll(RegExp(r'_{2,}'), '')}_${video.videoId}${p.extension(file.path)}';
+        final copied = await copyFileIntoDownloadFolder(file.path, name);
+        return copied == true && _isCurrentDownload(video);
+      });
 
   @override
   Future<void> close() async {

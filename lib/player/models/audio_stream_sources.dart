@@ -44,9 +44,8 @@ import 'watch_audio_track.dart';
       rememberTrack(url, stream.audioTrack);
     }
   }
-  final hasTrackLabels = music &&
-      tracks.values.any(
-          (tracks) => tracks.any((track) => watchAudioTrackId(track) != null));
+  final hasTrackLabels = tracks.values
+      .any((tracks) => tracks.any((track) => watchAudioTrackId(track) != null));
   if (music) {
     final knownIds = <String, String?>{};
     final defaults = <String>{};

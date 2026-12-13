@@ -358,11 +358,27 @@ void main() {
     }
     final native = platform.players.single;
     await native.loaded.future;
-    await player.pause();
-    await player.seek(const Duration(seconds: 10));
-    await player.seek(const Duration(seconds: 25));
-    hold.complete();
-    await pending;
+    try {
+      expect(
+          handler.playbackState.value.controls, contains(MediaControl.pause));
+      expect(handler.playbackState.value.playing, isTrue);
+      expect(handler.playbackState.value.processingState,
+          AudioProcessingState.buffering);
+      await player.pause();
+      expect(handler.playbackState.value.controls, contains(MediaControl.play));
+      expect(handler.playbackState.value.playing, isFalse);
+      expect(handler.playbackState.value.processingState,
+          AudioProcessingState.ready);
+      await player.resume();
+      expect(
+          handler.playbackState.value.controls, contains(MediaControl.pause));
+      await player.pause();
+      await player.seek(const Duration(seconds: 10));
+      await player.seek(const Duration(seconds: 25));
+    } finally {
+      hold.complete();
+      await pending;
+    }
     await _flush();
     expect(native.plays, 0);
     expect(native.seeks.last, const Duration(seconds: 25));
@@ -602,6 +618,15 @@ void main() {
       expect(player.error, isNull);
       expect(fakeService.requests, 0);
       expect(decoderStops, 1);
+      await session.setRepeatMode(AudioServiceRepeatMode.all);
+      await session.setShuffleMode(AudioServiceShuffleMode.all);
+      expect(
+          settings.state.playerRepeatMode, video_player.PlayerRepeat.noRepeat);
+      expect(settings.state.playerShuffleMode, isFalse);
+      expect(session.playbackState.value.systemActions,
+          isNot(contains(MediaAction.setRepeatMode)));
+      expect(session.playbackState.value.systemActions,
+          isNot(contains(MediaAction.setShuffleMode)));
       await session.pause();
       await session.seek(const Duration(seconds: 18));
       expect(player.position.inSeconds, 18);

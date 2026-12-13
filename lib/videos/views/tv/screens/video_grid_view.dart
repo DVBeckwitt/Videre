@@ -5,7 +5,8 @@ import 'package:clipious/subscription_management/view/components/subscription_fe
 import 'package:clipious/videos/models/community_video_filter.dart';
 import 'package:clipious/videos/views/components/video_feed_browse.dart';
 import 'package:clipious/videos/views/components/public_feed_status.dart';
-import 'package:clipious/videos/views/components/video_thumbnail.dart';
+import 'package:clipious/videos/views/components/feed_video_branding.dart';
+import 'package:clipious/videos/views/components/empty_subscription_feed.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/utils/models/paginated_list.dart';
@@ -56,108 +57,147 @@ class TvGridScreen extends StatelessWidget {
                 state.items.where((video) => !video.filterHide).toList();
             final hasError = state.error != ItemListErrors.none;
             final showPageAction = state.itemList is SubscriptionVideoList &&
-                (state.itemList.getHasMore() || hasError);
+                    (state.itemList.getHasMore() || hasError) ||
+                feed is PublicVideoFeedList &&
+                    hasError &&
+                    state.items.isNotEmpty;
             final locals = AppLocalizations.of(context)!;
             return VideoFeedBrowse<Video>(
               source: feed,
               items: items,
               remoteFailed: hasError,
               match: videoCommunityMatches,
-              builder: (context, items, hiddenNotice) => Column(children: [
-                Row(
-                  children: [
-                    Text(
-                      title,
-                      style: textTheme.titleLarge,
-                    ),
-                    state.loading
-                        ? const Padding(
-                            padding: EdgeInsets.all(8.0),
-                            child: SizedBox(
-                                width: 15,
-                                height: 15,
-                                child: MotionLoadingIndicator(
-                                    child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                ))),
-                          )
-                        : const SizedBox.shrink()
-                  ],
-                ),
-                if (filters != null) filters,
-                if (feed is PublicVideoFeedList &&
-                    !state.loading &&
-                    state.items.isEmpty &&
-                    hiddenNotice == null)
-                  PublicFeedStatus(
-                      feed: feed.feed,
-                      error: state.error,
-                      onRetry: cubit.refreshItems)
-                else if (state.error == ItemListErrors.nerdVpnApprovalPending)
-                  Padding(
-                    padding: const EdgeInsets.symmetric(vertical: 8),
-                    child: Text(locals.nerdVpnAccessPendingShort),
-                  ),
-                if (hiddenNotice != null) hiddenNotice,
-                Expanded(
-                    child: GridView(
-                  controller: cubit.scrollController,
-                  gridDelegate: TvVideoGridDelegate(context),
-                  children: [
-                    for (var i = 0; i < items.length; i++)
-                      items.build(
-                          i,
-                          (e) => subscriptionVideoArtwork(
-                              feed,
-                              e,
-                              TvVideoItem(
-                                  key: ValueKey(e.videoId),
-                                  video: e,
-                                  autoFocus: focusFirstVideo && i == 0,
-                                  showCommunityLabels: true)),
-                          compact: true,
-                          autofocus: focusFirstVideo && i == 0),
-                    if (items.showMoreEpisodes != null || showPageAction)
-                      Center(
-                        // Keep remote focus on this action as Load more
-                        // changes to Retry following a failed page request.
-                        key: const ValueKey('subscription-page-action'),
-                        child: TvButton(
-                          autofocus: filters == null && items.isEmpty,
-                          onPressed: state.loading
-                              ? null
-                              : (_) => (items.showMoreEpisodes ??
-                                  (hasError
-                                      ? cubit.retryItems
-                                      : cubit.getMoreItems))(),
-                          child: Padding(
-                            padding: const EdgeInsets.all(16),
-                            child: Text(
-                                items.showMoreEpisodes == null && hasError
-                                    ? locals.retry
-                                    : locals.loadMore),
-                          ),
+              builder: (context, items, hiddenNotice) {
+                final itemIndices = {
+                  for (var i = 0; i < items.length; i++) items.keyAt(i): i
+                };
+                final actions = <Widget>[
+                  if (items.showMoreEpisodes != null || showPageAction)
+                    Center(
+                      // Keep remote focus on this action as Load more
+                      // changes to Retry following a failed page request.
+                      key: const ValueKey('subscription-page-action'),
+                      child: TvButton(
+                        autofocus: filters == null && items.isEmpty,
+                        onPressed: state.loading
+                            ? null
+                            : (_) => (items.showMoreEpisodes ??
+                                (hasError
+                                    ? cubit.retryItems
+                                    : cubit.getMoreItems))(),
+                        child: Padding(
+                          padding: const EdgeInsets.all(16),
+                          child: Text(items.showMoreEpisodes == null && hasError
+                              ? locals.retry
+                              : locals.loadMore),
                         ),
                       ),
-                    if (items.showMoreEpisodes != null &&
-                        showPageAction &&
-                        hasError)
-                      Center(
-                          key: const ValueKey('subscription-retry-action'),
-                          child: TvButton(
-                              autofocus: filters == null && items.isEmpty,
-                              onPressed: state.loading
-                                  ? null
-                                  : (_) => cubit.retryItems(),
-                              child: Padding(
-                                  padding: const EdgeInsets.all(16),
-                                  child: Text(locals.retry)))),
-                    if (state.loading)
-                      ...repeatWidget(() => const TvVideoItemPlaceHolder(),
-                          count: 10)
-                  ],
-                ))
-              ]),
+                    ),
+                  if (items.showMoreEpisodes != null &&
+                      showPageAction &&
+                      hasError)
+                    Center(
+                        key: const ValueKey('subscription-retry-action'),
+                        child: TvButton(
+                            autofocus: filters == null && items.isEmpty,
+                            onPressed: state.loading
+                                ? null
+                                : (_) => cubit.retryItems(),
+                            child: Padding(
+                                padding: const EdgeInsets.all(16),
+                                child: Text(locals.retry)))),
+                ];
+                return Column(children: [
+                  Row(
+                    children: [
+                      Text(
+                        title,
+                        style: textTheme.titleLarge,
+                      ),
+                      state.loading
+                          ? const Padding(
+                              padding: EdgeInsets.all(8.0),
+                              child: SizedBox(
+                                  width: 15,
+                                  height: 15,
+                                  child: MotionLoadingIndicator(
+                                      child: CircularProgressIndicator(
+                                    strokeWidth: 2,
+                                  ))),
+                            )
+                          : const SizedBox.shrink()
+                    ],
+                  ),
+                  if (filters != null) filters,
+                  if (feed is PublicVideoFeedList &&
+                      !state.loading &&
+                      state.items.isEmpty &&
+                      hiddenNotice == null)
+                    PublicFeedStatus(
+                        feed: feed.feed,
+                        error: state.error,
+                        onRetry: cubit.refreshItems)
+                  else if (feed is SubscriptionVideoList &&
+                      hasError &&
+                      items.isEmpty &&
+                      hiddenNotice == null)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(PublicFeedStatus.namedFeedMessage(
+                          locals, locals.subscriptions, state.error)),
+                    )
+                  else if (state.error == ItemListErrors.nerdVpnApprovalPending)
+                    Padding(
+                      padding: const EdgeInsets.symmetric(vertical: 8),
+                      child: Text(locals.nerdVpnAccessPendingShort),
+                    ),
+                  if (hiddenNotice != null) hiddenNotice,
+                  Expanded(
+                      child: feed is SubscriptionVideoList &&
+                              !state.loading &&
+                              !hasError &&
+                              !feed.getHasMore() &&
+                              items.isEmpty &&
+                              hiddenNotice == null &&
+                              items.showMoreEpisodes == null
+                          ? EmptySubscriptionFeed(
+                              onRefresh: cubit.refreshItems,
+                              autofocus: filters == null)
+                          : GridView.builder(
+                              controller: cubit.scrollController,
+                              gridDelegate: TvVideoGridDelegate(context),
+                              findChildIndexCallback: (key) => itemIndices[key],
+                              itemCount: items.length +
+                                  actions.length +
+                                  (state.loading ? 10 : 0),
+                              itemBuilder: (context, index) {
+                                if (index < items.length) {
+                                  return KeyedSubtree(
+                                      key: items.keyAt(index),
+                                      child: items.build(
+                                          index,
+                                          (e) => feedVideoCard(
+                                              feed,
+                                              e,
+                                              (display) => TvVideoItem(
+                                                  key: ValueKey(e.videoId),
+                                                  video: display,
+                                                  autoFocus: focusFirstVideo &&
+                                                      index == 0,
+                                                  showCommunityLabels: true)),
+                                          compact: true,
+                                          autofocus:
+                                              focusFirstVideo && index == 0));
+                                }
+                                final action = index - items.length;
+                                if (action < actions.length) {
+                                  return actions[action];
+                                }
+                                return const TvVideoItemPlaceHolder();
+                              },
+                            ))
+                ]);
+              },
             );
           }),
         ),

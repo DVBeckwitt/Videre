@@ -1574,6 +1574,84 @@ void main() {
     expect(source.getSettings('playback-session'), isNull);
   });
 
+  test('local playlist merge allows 10000 occurrences and rolls back excess',
+      () async {
+    String videoId(int index) => index.toString().padLeft(11, '0');
+    Future<void> saveList(SembastSqfDb database, Iterable<int> indices) {
+      final videos = [
+        for (final index in indices) {'videoId': id, 'indexId': videoId(index)}
+      ];
+      return database.saveSetting(SettingsValue(
+          localPlaylistsSetting,
+          jsonEncode([
+            {
+              'playlistId': localWatchLaterId,
+              'title': 'Watch Later',
+              'author': '',
+              'videos': videos,
+              'videoCount': videos.length,
+            }
+          ])));
+    }
+
+    await saveList(target, Iterable.generate(9999));
+    await saveList(source, [9998, 9999]);
+    await target.restoreBackup(await source.exportBackup());
+    final before = (await target.exportBackup()).encode();
+    final merged = UserBackup.parse(before).sections['playlists']!.single;
+    expect(merged['videoCount'], 10000);
+    expect((merged['videos'] as List).map((video) => video['indexId']),
+        Iterable.generate(10000, videoId));
+
+    await saveList(source, [9999, 10000]);
+    await source.saveSetting(SettingsValue(themeModeSettingName, 'dark'));
+    final incoming = await source.exportBackup();
+    await expectLater(
+        target.restoreBackup(incoming),
+        throwsA(isA<FormatException>()
+            .having((error) => error.message, 'message', contains('10,000'))));
+    expect(target.getSettings(themeModeSettingName), isNull);
+    expect((await target.exportBackup()).encode(), before);
+  });
+
+  test('local playlist backup restores updated dates and legacy unknown dates',
+      () async {
+    const updated = 1776425400;
+    const dates = <String, num?>{
+      'dated': updated,
+      'legacy': null,
+      'negative': -1,
+      'out-of-range': 8640000000000,
+      'fractional': 1.5,
+    };
+    await source.saveSetting(SettingsValue(
+        localPlaylistsSetting,
+        jsonEncode([
+          for (final entry in dates.entries)
+            {
+              'playlistId': 'local:${entry.key}',
+              'title': 'Playlist',
+              'author': '',
+              'videoCount': 0,
+              if (entry.value != null) 'updated': entry.value,
+            }
+        ])));
+    final portable = UserBackup.parse((await source.exportBackup()).encode());
+    await target.restoreBackup(portable, replace: true);
+    final playlists =
+        (jsonDecode(target.getSettings(localPlaylistsSetting)!.value) as List)
+            .map((row) => Playlist.fromJson(row));
+    expect({
+      for (final playlist in playlists) playlist.playlistId: playlist.updated
+    }, {
+      'local:dated': updated,
+      'local:legacy': null,
+      'local:negative': null,
+      'local:out-of-range': null,
+      'local:fractional': null,
+    });
+  });
+
   test('playlist backup retains long names and safe display metadata',
       () async {
     final title = List.filled(201, 'a').join();

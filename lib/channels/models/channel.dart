@@ -42,6 +42,14 @@ class Channel implements ShareLinks {
   factory Channel.fromJson(Map<String, dynamic> json) =>
       _$ChannelFromJson(json);
 
+  factory Channel.fromListing(Map<String, dynamic> json) {
+    final channel = Channel.fromJson({...json, 'latestVideos': null});
+    if (json['latestVideos'] case final List rows) {
+      channel.latestVideos = Video.parseFeedRows(rows);
+    }
+    return channel;
+  }
+
   Map<String, dynamic> toJson() => _$ChannelToJson(this);
 
   @override

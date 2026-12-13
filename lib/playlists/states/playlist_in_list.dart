@@ -18,7 +18,8 @@ class PlaylistInListCubit extends Cubit<Playlist> {
     if (state.videoCount > 0 && state.videos.isEmpty) {
       // something is not right, let's get the full playlist
       try {
-        Playlist playlist = await service.getPublicPlaylists(state.playlistId);
+        final playlist = await service.getPublicPlaylists(state.playlistId,
+            saveLastSeen: false);
         if (!isClosed) emit(playlist);
       } catch (_) {
         // Metadata failure must not remove the playlist or escape the widget.

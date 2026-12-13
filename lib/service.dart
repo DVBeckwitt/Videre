@@ -52,6 +52,7 @@ import 'package:sembast/sembast.dart';
 import 'channels/models/channel.dart';
 import 'channels/models/channel_playlists.dart';
 import 'channels/models/channel_videos.dart';
+import 'content_filter/community_models.dart' show channelIdFromAuthorUrl;
 import 'comments/models/video_comments.dart';
 import 'comments/services/watch_comment_pages.dart';
 import 'music/models/deleted_music_playlist.dart';
@@ -71,6 +72,7 @@ import 'network/gateway_session_bridge.dart';
 import 'network/nerdvpn_access.dart';
 import 'network/youtube_privacy.dart';
 import 'recommendations/subscription_revision.dart';
+import 'subscription_management/services/subscription_roster_cache.dart';
 import 'settings/services/gateway_auth.dart';
 import 'settings/services/media_companion_probe.dart';
 import 'search/models/search_suggestion.dart';
@@ -161,6 +163,53 @@ class _SubscriptionRead {
   _SubscriptionRead(this.scope);
 }
 
+/// A recommendations reader and a Subscriptions reader can share the HTTP
+/// response. Either may independently lose permission while the other waits.
+class _AccountFollowRead {
+  final readers = <Future<void> Function()>{};
+  late final Future<Response> response;
+  void Function(Future<void> Function())? _checkJoiningReader;
+
+  void join(Future<void> Function() reader) {
+    readers.add(reader);
+    _checkJoiningReader?.call(reader);
+  }
+
+  Future<void> checkBeforeSend() async {
+    if (readers.isEmpty) throw StateError('The follow lookup ended.');
+    final admitted = Completer<void>();
+    var checking = 0;
+    Object failure = StateError('The follow lookup ended.');
+    StackTrace? failureStack;
+    Future<void> check(Future<void> Function() reader) async {
+      checking++;
+      try {
+        await reader();
+        if (!admitted.isCompleted && readers.contains(reader)) {
+          admitted.complete();
+        }
+      } catch (error, trace) {
+        failure = error;
+        failureStack = trace;
+      } finally {
+        if (--checking == 0 && !admitted.isCompleted) {
+          admitted.completeError(failure, failureStack);
+        }
+      }
+    }
+
+    _checkJoiningReader = check;
+    try {
+      for (final reader in readers.toList()) {
+        unawaited(check(reader));
+      }
+      await admitted.future;
+    } finally {
+      _checkJoiningReader = null;
+    }
+  }
+}
+
 class _InteractiveVideoRequest {
   final observers = <VideoLoadObserver>{};
   late final Future<_VideoMetadata> result;
@@ -217,6 +266,9 @@ class Service {
       r'(?:^|,)\s*(?:no-cache\b|max-age\s*=\s*"?0+"?\s*(?=,|$))',
       caseSensitive: false);
   _SubscriptionRead? _subscriptionRead;
+  int _rosterRequest = 0;
+  final _rosterReplies = <(String, String), int>{};
+  final _accountFollowReads = <(_SubscriptionScope, int), _AccountFollowRead>{};
   ({
     _SubscriptionScope scope,
     DateTime expires,
@@ -300,6 +352,7 @@ class Service {
     _getRequests.clear();
     _interactiveVideoRequests.clear();
     _browseCache.clear();
+    _rosterReplies.clear();
     _clearSubscriptionReads();
     _shortPreviewDurations.clear();
   }
@@ -3006,7 +3059,7 @@ class Service {
   }
 
   Future<List<Video>> _getPublicVideoFeed(String endpoint,
-      {Map<String, String>? query}) async {
+      {Map<String, String>? query, required bool enrichResults}) async {
     final revision = _sessionRevision;
     final req = await buildRequest(endpoint, query: query);
     final response = await _get(req, cache: true);
@@ -3024,16 +3077,18 @@ class Service {
       _cacheBrowse(req, response, videos, revision);
     }
     return postProcessVideos(
-        videos.map(WatchVideoSelection.fromPublicListing).toList());
+        videos.map(WatchVideoSelection.fromPublicListing).toList(),
+        enrichResults: enrichResults);
   }
 
-  Future<List<Video>> getTrending({String? type}) =>
-      _getPublicVideoFeed(urlGetTrending, query: {
+  Future<List<Video>> getTrending({String? type, bool enrichResults = true}) =>
+      _getPublicVideoFeed(urlGetTrending, enrichResults: enrichResults, query: {
         'region': db.getSettings(browsingCountry)?.value ?? 'US',
         if (type != null) 'type': type,
       });
 
-  Future<List<Video>> getPopular() => _getPublicVideoFeed(urlGetPopular);
+  Future<List<Video>> getPopular({bool enrichResults = true}) =>
+      _getPublicVideoFeed(urlGetPopular, enrichResults: enrichResults);
 
   Future<SearchResults> search(String query,
           {SearchType? type,
@@ -3131,33 +3186,49 @@ class Service {
         serverOverride: serverOverride,
         region: db.getSettings(browsingCountry)?.value ?? 'US');
     final response = await _get(req, cache: true, beforeRequest: beforeRequest);
-    Iterable i = _handleResponse(response, logRoute: urlSearch);
-    // only getting videos for now
-    SearchResults results = SearchResults();
-    try {
-      for (var e in i) {
+    final rows = _handleResponse(response, logRoute: urlSearch);
+    if (rows is! List) throw const FormatException('Expected search results');
+    final results = SearchResults();
+    var malformed = false;
+    for (final e in rows) {
+      if (e is! Map<String, dynamic>) {
+        malformed = true;
+        continue;
+      }
+      try {
         switch (e['type']) {
           case 'video':
-            results.videos
-                .add(WatchVideoSelection.fromPublicListing(Video.fromJson(e)));
-            break;
+            final video = Video.fromJson(e);
+            if (video.videoId.trim().isEmpty) {
+              malformed = true;
+            } else {
+              results.videos.add(WatchVideoSelection.fromPublicListing(video));
+            }
           case 'playlist':
-            results.playlists.add(Playlist.fromJson(e));
-            break;
+            final playlist = Playlist.tryParseListing(e);
+            if (playlist == null) {
+              malformed = true;
+            } else {
+              results.playlists.add(playlist);
+            }
           case 'channel':
-            results.channels.add(Channel.fromJson(e));
+            results.channels.add(Channel.fromListing(e));
         }
+      } on TypeError {
+        malformed = true;
+      } on FormatException {
+        malformed = true;
       }
-    } catch (err) {
-      log.info((err as Error).stackTrace?.toString());
-      rethrow;
     }
-    log.info(results);
-    _cacheBrowse(
-        req,
-        response,
-        [...results.videos, ...results.playlists, ...results.channels],
-        revision);
+    final parsed = [
+      ...results.videos,
+      ...results.playlists,
+      ...results.channels
+    ];
+    if (malformed && parsed.isEmpty) {
+      throw const FormatException('No readable search results');
+    }
+    if (!malformed) _cacheBrowse(req, response, parsed, revision);
 
     results.videos = enrichResults
         ? await postProcessVideos(results.videos)
@@ -3205,14 +3276,16 @@ class Service {
         if (data is! List) {
           throw const FormatException('Invalid search results.');
         }
-        return [
-          for (final row in data)
-            if (row is Map<String, dynamic> && row['type'] == 'video')
-              WatchVideoSelection.fromPublicListing(Video.fromJson(row)),
-        ];
+        final rows = data
+            .whereType<Map<String, dynamic>>()
+            .where((row) => row['type'] == 'video')
+            .toList();
+        return Video.parseFeedRows(rows, requireReadable: true)
+            .map(WatchVideoSelection.fromPublicListing)
+            .toList();
       }
       if (channelId != null) {
-        return VideosWithContinuation.fromJson(data)
+        return VideosWithContinuation.fromInstance(data)
             .videos
             .take(20)
             .map(WatchVideoSelection.fromPublicListing)
@@ -3259,9 +3332,10 @@ class Service {
     });
   }
 
-  Future<List<Video>> _postProcessFeedVideos(
-      List<Video> rows, IDbClient owner) async {
+  Future<List<Video>> _postProcessFeedVideos(List<Video> rows, IDbClient owner,
+      {required bool enrichResults}) async {
     final filtered = await postProcessVideos(rows, enrichResults: false);
+    if (!enrichResults) return filtered;
     return _enrichDisplayRows(filtered, owner);
   }
 
@@ -3292,10 +3366,56 @@ class Service {
     }
   }
 
+  UserFeed _readAccountFeed(Response response) {
+    String? rejection;
+    try {
+      final data = handleResponse(response);
+      if (data case {'error': final String message}) {
+        rejection = message;
+        throw FormatException(message);
+      }
+      return UserFeed.fromInstance(data);
+    } catch (error) {
+      if (response.statusCode < 200 ||
+          response.statusCode >= 300 ||
+          (error is! InvidiousServiceError && error is! FormatException)) {
+        rethrow;
+      }
+      final message = error is InvidiousServiceError
+          ? error.message
+          : (error as FormatException).message;
+      final html = (error is InvidiousServiceError && error.responseWasHtml) ||
+          (response.headers['content-type'] ?? '')
+              .toLowerCase()
+              .contains('html');
+      final retryAfter = _retryAfter(response);
+      final invalidDelay =
+          response.headers.containsKey('retry-after') && retryAfter == null;
+      if (rejection != null ||
+          html ||
+          invalidDelay ||
+          (retryAfter ?? Duration.zero) > Duration.zero) {
+        throw InvidiousServiceError(message,
+            statusCode: response.statusCode,
+            responseWasHtml: html,
+            retryAfter: retryAfter,
+            retryAfterIsInvalid: invalidDelay,
+            errorCode: rejection,
+            isGatewayResponse: response.request != null &&
+                isNerdVpnUrl(response.request!.url.toString()));
+      }
+      // A successful response can contain truncated JSON or an unusable
+      // envelope. The account's authoritative follow list can still work.
+      if (error is FormatException) rethrow;
+      throw FormatException(message);
+    }
+  }
+
   Future<UserFeed> getUserFeed(
           {int? maxResults,
           int? page,
           bool saveLastSeen = true,
+          bool enrichResults = true,
           Server? serverOverride,
           Future<void> Function(Server)? beforeRequest}) =>
       _boundedFeedRead((checkDeadline) async {
@@ -3318,12 +3438,16 @@ class Service {
           checkDeadline();
         }
 
+        final rosterRequest = ++_rosterRequest;
         final response = await _get(req, beforeRequest: check);
         await check();
-        var feed = UserFeed.fromInstance(handleResponse(response));
+        final feed = await _readSubscriptionResponse(
+            owner, req.server, rosterRequest, response, _readAccountFeed);
         final processed = await Future.wait([
-          _postProcessFeedVideos(feed.videos ?? [], owner),
-          _postProcessFeedVideos(feed.notifications ?? [], owner),
+          _postProcessFeedVideos(feed.videos ?? [], owner,
+              enrichResults: enrichResults),
+          _postProcessFeedVideos(feed.notifications ?? [], owner,
+              enrichResults: enrichResults),
         ]);
         feed.videos = processed[0]
             .map((video) => _bindAccountListing(video, req.server))
@@ -3707,6 +3831,20 @@ class Service {
   Future<bool> _validateSession(Server server,
       {Future<void> Function()? beforeRequest}) async {
     final generation = _authenticationAttempts[_accountKey(server)] ?? 0;
+    final rosterRequest = ++_rosterRequest;
+    final database = db;
+    final owner = database.forProfile(server.profileId);
+    final session = _sessionRevision;
+    final rosterRevision = recommendationSubscriptionRevision.value;
+    final proxyRevision = NetworkProxy.instance.revision;
+    bool current() =>
+        identical(db, database) &&
+        db.profileId == server.profileId &&
+        session == _sessionRevision &&
+        recommendationSubscriptionRevision.value == rosterRevision &&
+        NetworkProxy.instance.revision == proxyRevision &&
+        !NetworkProxy.instance.isChanging &&
+        generation == (_authenticationAttempts[_accountKey(server)] ?? 0);
     try {
       final req = await buildRequest(urlGetSubscriptions,
           authenticated: true, serverOverride: server);
@@ -3715,12 +3853,32 @@ class Service {
       final response = await _get(req, beforeRequest: beforeRequest)
           .timeout(const Duration(seconds: 5));
       if (beforeRequest != null) await beforeRequest();
-      final subscriptions = handleResponse(response);
+      final selected =
+          current() ? await SubscriptionAccount.resolve(owner) : null;
+      final source = req.server ?? server;
+      final cacheable = selected != null &&
+          current() &&
+          BackendPlayback(source).matchesConnection(selected);
+      final subscriptions = cacheable
+          ? await _readSubscriptionResponse(
+              owner, source, rosterRequest, response, handleResponse)
+          : handleResponse(response);
       if (subscriptions is! Iterable) {
         throw InvidiousServiceError(
           'The subscriptions endpoint returned an unexpected response',
           statusCode: response.statusCode,
         );
+      }
+      if (cacheable &&
+          current() &&
+          subscriptions is List &&
+          _admitRosterReply(source, rosterRequest)) {
+        final follows = _accountFollowRows(subscriptions);
+        await _rememberRoster(
+            owner, source, follows, _rosterCachePolicy(response),
+            rosterRequest: rosterRequest,
+            complete: follows.length == subscriptions.length &&
+                follows.every((row) => canSearchChannel(row.authorId)));
       }
       return true;
     } on InvidiousServiceError catch (error, stackTrace) {
@@ -3729,6 +3887,12 @@ class Service {
       if (NerdVpnAccess.supports(server)) rethrow;
       if (!error.isAuthenticationFailure) rethrow;
 
+      // A newer authorized subscriptions read can finish while this startup
+      // probe is waiting. Its success also protects the saved login.
+      if ((_rosterReplies[(server.profileId, server.accountId)] ?? 0) >
+          rosterRequest) {
+        return false;
+      }
       await _clearAuthentication(server, generation);
       log.warning(
         'Cleared credentials rejected by the Invidious subscriptions endpoint',
@@ -4106,6 +4270,7 @@ class Service {
 
   Future<_SubscriptionList> _fetchSubscriptions(
       _SubscriptionRoute route, _SubscriptionRead read, int revision) async {
+    final rosterRequest = ++_rosterRequest;
     final server = route.scope.server;
     final req = await buildRequest(urlGetSubscriptions,
         authenticated: true, serverOverride: server);
@@ -4117,61 +4282,272 @@ class Service {
     final response = await _get(req, beforeRequest: check);
     await check();
     _checkSubscriptionRead(route, revision);
-    final Iterable result = handleResponse(response);
+    final Iterable result = await _readSubscriptionResponse<dynamic>(
+        route.owner, server, rosterRequest, response, handleResponse);
+    await check();
     final entries =
-        result.map((entry) => Subscription.fromJson(entry)).toList();
+        result.map((entry) => Subscription.fromInstance(entry)).toList();
     final list =
         (entries: entries, ids: {for (final entry in entries) entry.authorId});
-    // Reuse a recent successful snapshot for status checks and share live reads.
-    if (identical(_subscriptionRead, read) &&
-        _mayRetainResponse(response) &&
-        !_subscriptionRevalidationRequired
-            .hasMatch(response.headers['cache-control'] ?? '')) {
-      _subscriptionMembership = (
-        scope: route.scope,
-        expires: _now().add(const Duration(seconds: 15)),
-        list: list,
-      );
+    final policy = _rosterCachePolicy(response);
+    final useSnapshot = _admitRosterReply(server, rosterRequest);
+    if (useSnapshot) {
+      if (identical(_subscriptionRead, read) && policy.allowed) {
+        const brief = Duration(seconds: 15);
+        final ttl = policy.maxAge;
+        _subscriptionMembership = (
+          scope: route.scope,
+          expires: _now().add(ttl != null && ttl < brief ? ttl : brief),
+          list: list,
+        );
+      }
+      await _rememberRoster(route.owner, server, entries, policy,
+          complete: entries.every((row) => canSearchChannel(row.authorId)),
+          rosterRequest: rosterRequest);
     }
+    await check();
     return list;
   }
 
-  /// Reads the follows of one already-admitted Invidious account. The caller
-  /// checks ownership before dispatch, on a retry, and before using the reply.
+  // A late denial cannot erase a more recent success, and a late success
+  // cannot restore membership rejected by a newer request.
+  bool _admitRosterReply(Server server, int request) {
+    final key = (server.profileId, server.accountId);
+    if (request < (_rosterReplies[key] ?? 0)) return false;
+    _rosterReplies[key] = request;
+    return true;
+  }
+
+  Future<T> _readSubscriptionResponse<T>(IDbClient owner, Server? server,
+      int request, Response response, T Function(Response) read) async {
+    try {
+      return read(response);
+    } on InvidiousServiceError catch (error) {
+      final denied = error.statusCode == 401 ||
+          error.statusCode == 403 ||
+          error.errorCode == 'Invalid scope' ||
+          error.message == 'Invalid scope' ||
+          (error.isGatewayAccessFailure &&
+              const {
+                'credentials_required',
+                'invalid_credentials',
+                'not_yet_eligible',
+                'access_disabled',
+                'access_denied'
+              }.contains(error.errorCode));
+      if (denied && server != null && _admitRosterReply(server, request)) {
+        final cached = _subscriptionMembership;
+        if (cached?.scope.profile == server.profileId &&
+            cached?.scope.server.accountId == server.accountId) {
+          _subscriptionMembership = null;
+        }
+        if (SubscriptionRosterCache.read(owner, server) != null) {
+          await writeSubscriptionRecommendationCache(owner, null);
+        }
+      }
+      rethrow;
+    }
+  }
+
+  ({bool allowed, Duration? maxAge}) _rosterCachePolicy(Response response) {
+    final headers = response.headers;
+    final control = (headers['cache-control'] ?? '').toLowerCase();
+    const blocked = (allowed: false, maxAge: null);
+    if (!_mayRetainResponse(response) ||
+        _subscriptionRevalidationRequired.hasMatch(control) ||
+        control.contains('must-revalidate') ||
+        headers['vary']?.trim() == '*') {
+      return blocked;
+    }
+    Duration? maxAge;
+    if (control.contains('max-age')) {
+      final match = RegExp(r'(?:^|,)\s*max-age\s*=\s*"?(\d+)"?\s*(?=,|$)')
+          .firstMatch(control);
+      final seconds = int.tryParse(match?[1] ?? '');
+      final age = int.tryParse(headers['age'] ?? '0');
+      if (seconds == null || age == null || age < 0 || age >= seconds) {
+        return blocked;
+      }
+      maxAge = Duration(
+          seconds: (seconds - age)
+              .clamp(0, SubscriptionRosterCache.maximumAge.inSeconds));
+    } else if (headers['expires'] case final expires?) {
+      try {
+        maxAge = HttpDate.parse(expires).difference(_now());
+      } on Exception {
+        return blocked;
+      }
+      if (maxAge <= Duration.zero) return blocked;
+    }
+    return (allowed: true, maxAge: maxAge);
+  }
+
+  Future<void> _rememberRoster(IDbClient owner, Server server,
+      List<Subscription> rows, ({bool allowed, Duration? maxAge}) policy,
+      {required bool complete,
+      void Function(bool Function(), Duration?)? onCachePolicy,
+      required int rosterRequest}) async {
+    onCachePolicy?.call(
+        () =>
+            policy.allowed &&
+            complete &&
+            _rosterReplies[(server.profileId, server.accountId)] ==
+                rosterRequest,
+        policy.maxAge);
+    if (!policy.allowed) {
+      // A fresh no-store/no-cache response supersedes any previously reusable one.
+      try {
+        await writeSubscriptionRecommendationCache(owner, null);
+      } on Object {
+        // This private response never enters the cache.
+      }
+    } else if (complete && onCachePolicy == null) {
+      await SubscriptionRosterCache.write(
+          owner, server, SubscriptionRosterCache.channelNames(rows), _now(),
+          maxAge: policy.maxAge);
+    }
+  }
+
+  List<String>? savedFeedRoster(Server server, {required bool recent}) {
+    if (db.profileId != server.profileId) return null;
+    final owner = db.forProfile(server.profileId);
+    final saved = owner.getAccount(server.accountId);
+    if (saved == null || !BackendPlayback(server).matchesConnection(saved)) {
+      return null;
+    }
+    final roster = SubscriptionRosterCache.read(owner, server);
+    if (roster == null || !roster.complete || roster.channels.isEmpty) {
+      return null;
+    }
+    final now = _now();
+    final age = now.difference(roster.at);
+    final limit = recent
+        ? const Duration(seconds: 15)
+        : SubscriptionRosterCache.maximumAge;
+    if (age.isNegative ||
+        age >= limit ||
+        (roster.expires != null && !now.isBefore(roster.expires!))) {
+      return null;
+    }
+    return roster.channels.keys.toList();
+  }
+
+  static List<Subscription> _accountFollowRows(List<dynamic> data) => [
+        for (final entry in data)
+          if (entry is Map<String, dynamic> &&
+              entry['authorId'] is String &&
+              (entry['authorId'] as String).trim().isNotEmpty)
+            Subscription.fromInstance(entry),
+      ];
+
   Future<List<Subscription>> getRecommendationSubscriptions({
     required Server server,
     required Future<void> Function() beforeRequest,
+    void Function(bool Function(), Duration?)? onCachePolicy,
+  }) async =>
+      (await getAccountFollows(
+              server: server,
+              beforeRequest: beforeRequest,
+              onCachePolicy: onCachePolicy))
+          .follows;
+
+  /// The raw count distinguishes an empty account from unreadable rows.
+  /// Check the admitted account before dispatch, retries and delivery.
+  Future<({List<Subscription> follows, int rawCount})> getAccountFollows({
+    required Server server,
+    required Future<void> Function() beforeRequest,
+    void Function(bool Function(), Duration?)? onCachePolicy,
   }) async {
-    if (!hasHistoryAccount(server)) return const [];
+    if (!hasHistoryAccount(server)) {
+      return (follows: const <Subscription>[], rawCount: 0);
+    }
+    final rosterRequest = ++_rosterRequest;
+    final database = db;
+    final scope = (
+      database: database,
+      profile: database.profileId,
+      session: _sessionRevision,
+      revision: SubscriptionAccount.revision.value,
+      preference: database.getSettings(subscriptionAccountSetting)?.value,
+      proxyRevision: NetworkProxy.instance.revision,
+      server: server,
+    );
+    final rosterRevision = recommendationSubscriptionRevision.value;
+    final writeRevision = _subscriptionWriteRevision;
+    final key = (scope, writeRevision);
+    _AccountFollowRead? joinedRead;
     var expired = false;
     Future<void> check() async {
       await beforeRequest();
       if (expired) throw TimeoutException('Subscription request expired.');
+      if (!identical(db, database) ||
+          scope.profile != server.profileId ||
+          database.profileId != scope.profile ||
+          _sessionRevision != scope.session ||
+          SubscriptionAccount.revision.value != scope.revision ||
+          database.getSettings(subscriptionAccountSetting)?.value !=
+              scope.preference ||
+          NetworkProxy.instance.isChanging ||
+          NetworkProxy.instance.revision != scope.proxyRevision ||
+          _subscriptionWriteRevision != writeRevision) {
+        throw StateError('The subscription account changed.');
+      }
     }
 
-    Future<List<Subscription>> load() async {
+    Future<({List<Subscription> follows, int rawCount})> load() async {
       await check();
-      final request = await buildRequest(urlGetSubscriptions,
-          authenticated: true, serverOverride: server);
-      final response = await _get(request, beforeRequest: check);
+      final active = _accountFollowReads[key];
+      final read = joinedRead = active ?? _AccountFollowRead();
+      read.join(check);
+      if (active == null) {
+        _accountFollowReads[key] = read;
+        read.response = buildRequest(urlGetSubscriptions,
+                authenticated: true, serverOverride: server)
+            .then(
+                (request) => _get(request, beforeRequest: read.checkBeforeSend))
+            .whenComplete(() {
+          if (identical(_accountFollowReads[key], read)) {
+            _accountFollowReads.remove(key);
+          }
+        });
+      }
+      final response = await read.response;
       await check();
-      final data = handleResponse(response);
+      final owner = database.forProfile(scope.profile);
+      final data = await _readSubscriptionResponse(
+          owner, server, rosterRequest, response, handleResponse);
+      await check();
       if (data is! List) {
         throw const FormatException('Invalid Invidious subscriptions.');
       }
-      return [
-        for (final entry in data)
-          if (entry is Map<String, dynamic> &&
-              entry['authorId'] is String &&
-              entry['author'] is String)
-            Subscription.fromJson(entry),
-      ];
+      final follows = _accountFollowRows(data);
+      if (recommendationSubscriptionRevision.value == rosterRevision &&
+          _admitRosterReply(server, rosterRequest)) {
+        await _rememberRoster(
+            owner, server, follows, _rosterCachePolicy(response),
+            rosterRequest: rosterRequest,
+            complete: follows.length == data.length &&
+                follows.every((row) => canSearchChannel(row.authorId)),
+            onCachePolicy: onCachePolicy);
+        await check();
+      } else {
+        onCachePolicy?.call(() => false, null);
+      }
+      return (follows: follows, rawCount: data.length);
     }
 
-    return load().timeout(const Duration(seconds: 6), onTimeout: () {
+    try {
+      return await load().timeout(const Duration(seconds: 6));
+    } finally {
       expired = true;
-      throw TimeoutException('Subscription request expired.');
-    });
+      final read = joinedRead;
+      if (read != null) {
+        read.readers.remove(check);
+        if (read.readers.isEmpty && identical(_accountFollowReads[key], read)) {
+          _accountFollowReads.remove(key);
+        }
+      }
+    }
   }
 
   Future<VideoComments> getComments(String videoId,
@@ -4397,7 +4773,7 @@ class Service {
 
     final response = await _get(req, beforeRequest: beforeRequest);
 
-    var channel = Channel.fromJson(handleResponse(response));
+    var channel = Channel.fromListing(handleResponse(response));
     channel.latestVideos = (await postProcessVideos(
             (channel.latestVideos ?? [])
                 .map(WatchVideoSelection.fromPublicListing)
@@ -4406,10 +4782,10 @@ class Service {
         .cast();
 
     if (saveLastSeen && channel.latestVideos!.isNotEmpty) {
-      await fileDb
+      await _saveFeedCursor(() => fileDb
           .forAccount(req.server!)
           .setChannelNotificationLastViewedVideo(
-              channel.authorUrl, channel.latestVideos![0].videoId);
+              channel.authorUrl, channel.latestVideos![0].videoId));
     }
     return channel;
   }
@@ -4417,14 +4793,17 @@ class Service {
   Future<VideosWithContinuation> getChannelVideos(
           String channelId, String? continuation,
           {bool saveLastSeen = true,
+          bool enrichResults = true,
           Server? serverOverride,
+          Future<void> Function()? beforeRequest,
           ChannelSortBy sortBy = ChannelSortBy.newest}) =>
       _boundedFeedRead((checkDeadline) => _getChannelVideos(
           channelId, continuation,
           saveLastSeen: saveLastSeen,
           serverOverride: serverOverride,
           sortBy: sortBy,
-          enrichResults: true,
+          enrichResults: enrichResults,
+          beforeRequest: beforeRequest,
           feedDeadline: checkDeadline));
 
   Future<VideosWithContinuation> getMusicChannelVideos(String channelId,
@@ -4438,6 +4817,61 @@ class Service {
           beforeRequest: beforeRequest,
           onSourceVideos: onSourceVideos);
 
+  /// Some instances serve the channel overview while the uploads tab is down.
+  /// Its latest uploads are a first page with no continuation.
+  Future<VideosWithContinuation> getSubscriptionChannelVideos(
+      String channelId, String? continuation,
+      {required Server serverOverride,
+      required Future<void> Function() beforeRequest,
+      required bool saveLastSeen}) async {
+    try {
+      return await getChannelVideos(channelId, continuation,
+          serverOverride: serverOverride,
+          beforeRequest: beforeRequest,
+          saveLastSeen: saveLastSeen,
+          enrichResults: false);
+    } on InvidiousServiceError catch (error) {
+      if (continuation != null ||
+          !canSearchChannel(channelId) ||
+          !error.allowsAlternateFeedEndpoint) {
+        rethrow;
+      }
+      await beforeRequest();
+      final request = await buildRequest(urlGetChannel,
+          pathParams: {':id': channelId},
+          query: {'fields': 'authorId,latestVideos'},
+          serverOverride: serverOverride);
+      final response = await _get(request, beforeRequest: beforeRequest);
+      await beforeRequest();
+      final overview = handleResponse(response);
+      if (overview is! Map<String, dynamic> ||
+          overview['authorId'] != channelId ||
+          overview['latestVideos'] is! List) {
+        rethrow;
+      }
+      final entries = overview['latestVideos'] as List;
+      final rows = [
+        for (final row in Video.parseFeedRows(entries))
+          if ((row.authorId ??
+                  channelIdFromAuthorUrl(row.authorUrl) ??
+                  channelId) ==
+              channelId)
+            WatchVideoSelection.fromPublicListing(row),
+      ];
+      if (entries.isNotEmpty && rows.isEmpty) rethrow;
+      final videos = await postProcessVideos(rows, enrichResults: false);
+      await beforeRequest();
+      if (saveLastSeen && videos.isNotEmpty) {
+        await _saveFeedCursor(() => fileDb
+            .forAccount(request.server!)
+            .setChannelNotificationLastViewedVideo(
+                channelId, videos.first.videoId));
+        await beforeRequest();
+      }
+      return VideosWithContinuation(videos, null);
+    }
+  }
+
   Future<VideosWithContinuation> _getChannelVideos(
       String channelId, String? continuation,
       {required bool saveLastSeen,
@@ -4448,6 +4882,13 @@ class Service {
       void Function()? feedDeadline,
       void Function(List<Video>)? onSourceVideos}) async {
     final owner = feedDeadline == null ? null : db.forProfile(db.profileId);
+    Future<void> check() async {
+      feedDeadline?.call();
+      if (beforeRequest != null) await beforeRequest();
+      feedDeadline?.call();
+    }
+
+    if (feedDeadline != null) await check();
     final req = await buildRequest(urlGetChannelVideos,
         pathParams: {':id': channelId},
         query: {
@@ -4455,40 +4896,41 @@ class Service {
           'sort_by': sortBy.name,
         },
         serverOverride: serverOverride);
-    Future<void> check() async {
-      feedDeadline?.call();
-      if (beforeRequest != null) await beforeRequest();
-      feedDeadline?.call();
-    }
-
     final response = await _get(req,
         beforeRequest: feedDeadline == null ? beforeRequest : check);
-    feedDeadline?.call();
+    if (feedDeadline != null) await check();
 
     final data = handleResponse(response);
-    if (!enrichResults &&
+    if (feedDeadline == null &&
+        !enrichResults &&
         data is Map<String, dynamic> &&
         data['continuation'] is! String) {
       // Keep usable Music uploads even if the instance supplied an invalid
       // cursor. The catalog validates opaque string cursors before reuse.
       data.remove('continuation');
     }
-    var videosWithContinuation = VideosWithContinuation.fromJson(data);
+    var videosWithContinuation = feedDeadline == null
+        ? VideosWithContinuation.fromJson(data)
+        : VideosWithContinuation.fromInstance(data);
     onSourceVideos?.call(videosWithContinuation.videos);
     final listed = videosWithContinuation.videos
         .map(WatchVideoSelection.fromPublicListing)
         .toList();
     videosWithContinuation.videos = owner != null
-        ? await _postProcessFeedVideos(listed, owner)
+        ? await _postProcessFeedVideos(listed, owner,
+            enrichResults: enrichResults)
         : await postProcessVideos(listed, enrichResults: enrichResults);
-    feedDeadline?.call();
+    if (feedDeadline != null) await check();
 
-    if (saveLastSeen && videosWithContinuation.videos.isNotEmpty) {
+    if (saveLastSeen &&
+        continuation == null &&
+        sortBy == ChannelSortBy.newest &&
+        videosWithContinuation.videos.isNotEmpty) {
       await _saveFeedCursor(() => fileDb
           .forAccount(req.server!)
           .setChannelNotificationLastViewedVideo(
               channelId, videosWithContinuation.videos.first.videoId));
-      feedDeadline?.call();
+      if (feedDeadline != null) await check();
     }
     return videosWithContinuation;
   }
@@ -4537,14 +4979,17 @@ class Service {
     }
     onSourceRows?.call(data);
     final videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
-    final videos = <Video>[
+    final rows = [
       for (final row in data)
         if (row is Map<String, dynamic> &&
             row['videoId'] is String &&
             videoId.hasMatch(row['videoId'] as String) &&
             row['title'] != privateVideoString)
-          WatchVideoSelection.fromPublicListing(Video.fromJson(row)),
+          row,
     ];
+    final videos = Video.parseFeedRows(rows, requireReadable: true)
+        .map(WatchVideoSelection.fromPublicListing)
+        .toList();
     final filtered = await VideoFilter.filterVideos(videos);
     await check();
     return (videos: filtered, rawCount: data.length);
@@ -4557,7 +5002,7 @@ class Service {
     final response = await _get(req);
 
     var videosWithContinuation =
-        VideosWithContinuation.fromJson(handleResponse(response));
+        VideosWithContinuation.fromInstance(handleResponse(response));
     videosWithContinuation.videos = (await postProcessVideos(
             videosWithContinuation.videos
                 .map(WatchVideoSelection.fromPublicListing)
@@ -4573,7 +5018,7 @@ class Service {
     final response = await _get(req);
 
     var videosWithContinuation =
-        VideosWithContinuation.fromJson(handleResponse(response));
+        VideosWithContinuation.fromInstance(handleResponse(response));
     videosWithContinuation.videos = (await postProcessVideos(
             videosWithContinuation.videos
                 .map(WatchVideoSelection.fromPublicListing)
@@ -4583,7 +5028,18 @@ class Service {
   }
 
   Future<List<Playlist>> getUserPlaylists({bool postProcessing = true}) async {
-    final owner = db.forProfile(db.profileId);
+    final database = db;
+    final owner = database.forProfile(database.profileId);
+    final session = _sessionRevision;
+    final proxy = NetworkProxy.instance.revision;
+    bool currentProfile() =>
+        identical(db, database) &&
+        db.profileId == owner.profileId &&
+        session == _sessionRevision &&
+        proxy == NetworkProxy.instance.revision &&
+        !NetworkProxy.instance.isChanging;
+    bool Function() current = currentProfile;
+    Object? source;
     // Start the account read before filtering yields so both halves belong to
     // the same person/account even if the active session changes meanwhile.
     final pendingAccount = _historyAccount(owner);
@@ -4594,7 +5050,13 @@ class Service {
     }
     try {
       final account = await pendingAccount;
-      if (account == null) return local;
+      if (account == null) {
+        return AccountPlaylistPage(local, source: null, isCurrent: current);
+      }
+      final selected = account.copyWith(inUse: true);
+      current = () =>
+          currentProfile() && owner.getAccount(account.accountId) == selected;
+      source = (database, owner.profileId, session, proxy, selected);
       final req = await buildRequest(urlGetUserPlaylists,
           authenticated: true, serverOverride: account);
       final requestAccount = req.server ?? account;
@@ -4610,12 +5072,17 @@ class Service {
 
       try {
         final response =
-            await _sendGet(req, beforeRequest: () async => requireAccount());
-        final rows = handleResponse(response) as Iterable;
+            await _get(req, beforeRequest: () async => requireAccount());
+        final rows = handleResponse(response);
+        if (rows is! List) throw const FormatException('Invalid playlist list');
         final list = <Playlist>[];
+        final ids = <String>{};
         for (final row in rows) {
-          var playlist =
-              Playlist.fromJson(row).copyWith(type: invidiousPlaylist);
+          final summary = Playlist.tryParseListing(row);
+          if (summary == null || !ids.add(summary.playlistId)) {
+            continue;
+          }
+          var playlist = summary.copyWith(type: invidiousPlaylist);
           if (postProcessing) {
             requireAccount();
             playlist = playlist.copyWith(
@@ -4623,7 +5090,17 @@ class Service {
           }
           list.add(playlist);
         }
-        return [...local, ...list.sortByReversed((e) => e.updated ?? 0)];
+        if (list.isEmpty && rows.isNotEmpty) {
+          throw const FormatException('No readable account playlists');
+        }
+        return AccountPlaylistPage(
+            [...local, ...list.sortByReversed((e) => e.updated ?? 0)],
+            source: _mayRetainResponse(response) &&
+                    !_subscriptionRevalidationRequired
+                        .hasMatch(response.headers['cache-control'] ?? '')
+                ? source
+                : null,
+            isCurrent: current);
       } finally {
         // A queued request may outlive a logout or a new sign-in in the same slot.
         requireAccount();
@@ -4645,7 +5122,15 @@ class Service {
       if (postProcessing && accessDenied) {
         throw AccountPlaylistAccessDenied(local);
       }
-      return local;
+      final recoverable = error is TimeoutException ||
+          error is FormatException ||
+          error is SocketException ||
+          error is http.ClientException ||
+          (error is InvidiousServiceError && error.allowsAlternateFeedEndpoint);
+      return AccountPlaylistPage(local,
+          source: recoverable && current() ? source : null,
+          isCurrent: current,
+          unavailable: true);
     }
   }
 
@@ -5095,7 +5580,8 @@ class Service {
         pathParams: {':id': channelId}, query: {'continuation': continuation});
 
     final response = await _get(req);
-    var channelPlaylists = ChannelPlaylists.fromJson(handleResponse(response));
+    var channelPlaylists =
+        ChannelPlaylists.fromInstance(handleResponse(response));
     for (int i = 0; i < channelPlaylists.playlists.length; i++) {
       var pl = channelPlaylists.playlists[i];
       pl = pl.copyWith(videos: await postProcessVideos(pl.videos));
@@ -5980,8 +6466,10 @@ class Service {
         videos: videos,
       );
     } else {
-      parsed = Playlist.fromJson(data);
-      sourceCount = parsed.videos.length;
+      parsed = markPlaylistOrigins
+          ? Playlist.parseDetailPage(data, playlistId)
+          : Playlist.fromJson(data);
+      sourceCount = parsed.videos.length + parsed.removedByFilter;
     }
     var playlist = parsed;
     // The public endpoint writes authorId. Keep the model's older internal
@@ -6007,11 +6495,11 @@ class Service {
             : videos,
         removedByFilter: sourceCount - videos.length);
 
-    if (saveLastSeen) {
-      await fileDb
+    if (saveLastSeen && (page ?? 1) == 1 && playlist.playlistId == playlistId) {
+      await _saveFeedCursor(() => fileDb
           .forAccount(req.server!)
           .setPlaylistNotificationLastViewedVideo(
-              playlist.playlistId, playlist.videoCount);
+              playlistId, playlist.videoCount));
     }
 
     return playlist;
@@ -6028,16 +6516,25 @@ class Service {
       return playlist.copyWith(
           videos: await VideoFilter.filterVideos(playlist.videos));
     }
-    var playlist = await getServerPlaylist(playlistId,
+    final data = await _getServerPlaylistData(playlistId,
         page: page, serverOverride: serverOverride);
-    var oldLength = playlist.videos.length;
+    final playlist = Playlist.parseDetailPage(data, playlistId)
+        .copyWith(type: invidiousPlaylist);
+    final sourceCount = playlist.videos.length + playlist.removedByFilter;
     final videos = await postProcessVideos(playlist.videos);
     return playlist.copyWith(
-        videos: videos, removedByFilter: oldLength - videos.length);
+        videos: videos, removedByFilter: sourceCount - videos.length);
   }
 
   /// Read exact server entries when reconciling a partially completed copy.
   Future<Playlist> getServerPlaylist(String playlistId,
+      {int? page, Server? serverOverride}) async {
+    final data = await _getServerPlaylistData(playlistId,
+        page: page, serverOverride: serverOverride);
+    return Playlist.fromJson(data).copyWith(type: invidiousPlaylist);
+  }
+
+  Future<Map<String, dynamic>> _getServerPlaylistData(String playlistId,
       {int? page, Server? serverOverride}) async {
     final req = await buildRequest(urlGetUserPlaylist,
         pathParams: {':id': playlistId},
@@ -6046,8 +6543,11 @@ class Service {
         serverOverride: serverOverride);
 
     final response = await _get(req);
-    return Playlist.fromJson(handleResponse(response))
-        .copyWith(type: invidiousPlaylist);
+    final data = handleResponse(response);
+    if (data is! Map<String, dynamic>) {
+      throw const FormatException('Expected an account playlist');
+    }
+    return data;
   }
 
   Future<Dislike> getDislikes(String videoId) async {

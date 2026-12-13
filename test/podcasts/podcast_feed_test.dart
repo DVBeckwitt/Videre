@@ -47,6 +47,100 @@ void main() {
     expect(feed.toJson(), isNot(contains('artwork')));
   });
 
+  test('RSS publication dates with optional weekdays and publisher zones', () {
+    DateTime? episodeDate(String value) =>
+        parse(_feed(_episode(extra: '<pubDate>$value</pubDate>')))
+            .episodes
+            .single
+            .publishedAt;
+
+    final examples = <String, DateTime>{
+      '6 Dec 2026 10:00:00 +0000': DateTime.utc(2026, 12, 6, 10),
+      'Sun, 06 Dec 2026 10:00:00 EST': DateTime.utc(2026, 12, 6, 15),
+      '6 Dec 26 00:15 +0530': DateTime.utc(2026, 12, 5, 18, 45),
+      '31 Dec 99 23:30 PDT': DateTime.utc(2000, 1, 1, 6, 30),
+      'Sun, 06 Dec 2026 10:00:00 GMT': DateTime.utc(2026, 12, 6, 10),
+      '2026-12-06T10:00:00Z': DateTime.utc(2026, 12, 6, 10),
+    };
+    for (final entry in examples.entries) {
+      expect(episodeDate(entry.key), entry.value, reason: entry.key);
+    }
+    for (final invalid in [
+      '31 Feb 2026 12:00 GMT',
+      '6 Dec 2026 24:15 EST',
+      '6 Dec 2026 10:00 +1260',
+      '6 Dec 2026 10:00 XYZ',
+      'Sun, 6 Dec',
+    ]) {
+      expect(episodeDate(invalid), isNull, reason: invalid);
+    }
+  });
+
+  test('RSS xml:base resolves at each level against the redirected document',
+      () {
+    final feed = PodcastFeedParser.parse('''
+<rss version="2.0" xml:base="../shows/">
+  <channel xml:base="daily/"><title>Daily show</title>
+    <item xml:base="season-two/"><guid>one</guid>
+      <enclosure xml:base="audio/" url="one.mp3" type="audio/mpeg"/>
+    </item>
+    <item><guid>two</guid>
+      <enclosure xml:base="https://media.example/" url="two.mp3" type="audio/mpeg"/>
+    </item>
+    <item><guid>three</guid><enclosure url="three.mp3" type="audio/mpeg"/></item>
+  </channel>
+</rss>''',
+        feedUrl: source,
+        documentUrl: Uri.parse('https://cdn.example/feeds/current.xml'));
+    expect(feed.episodes.map((episode) => episode.mediaUrl), [
+      'https://cdn.example/shows/daily/season-two/audio/one.mp3',
+      'https://media.example/two.mp3',
+      'https://cdn.example/shows/daily/three.mp3',
+    ]);
+    expect(feed.feedUrl, source.toString());
+  });
+
+  test('RSS xml:base enclosures still use publisher URL admission', () {
+    final feed = parse(_feed('''
+<item xml:base="https://youtube.com/"><guid>blocked</guid>
+  <enclosure url="one.mp3" type="audio/mpeg"/>
+</item>
+<item><guid>allowed</guid>
+  <enclosure xml:base="https://youtube.com/" url="two.mp3" type="audio/mpeg"/>
+  <enclosure xml:base="https://media.example/" url="alt.mp3" type="audio/mpeg"/>
+</item>
+<item xml:base="https://[invalid"><guid>explicit</guid>
+  <enclosure url="bad-relative.mp3" type="audio/mpeg"/>
+  <enclosure url="https://media.example/absolute.mp3" type="audio/mpeg"/>
+</item>'''));
+    expect(feed.episodes.map((episode) => episode.mediaUrl), [
+      'https://media.example/alt.mp3',
+      'https://media.example/absolute.mp3'
+    ]);
+  });
+
+  test(
+      'Media RSS, alternate enclosures and transcripts use their own XML bases',
+      () {
+    final episodes = parse(_feed('''
+<item xml:base="archive/"><guid>media</guid>
+  <mr:group xml:base="films/"><mr:content xml:base="2026/" medium="video" url="one.mp4"/></mr:group>
+  <pod:transcript xml:base="text/" url="one.vtt" type="text/vtt"/>
+</item>
+<item xml:base="archive/"><guid>alternate</guid>
+  <pod:alternateEnclosure xml:base="films/" type="video/mp4">
+    <pod:source xml:base="https://youtube.com/" uri="blocked.mp4"/>
+    <pod:source xml:base="2025/" uri="two.mp4"/>
+  </pod:alternateEnclosure>
+</item>''')).episodes;
+    expect(episodes.map((e) => e.mediaUrl), [
+      'https://publisher.example/archive/films/2026/one.mp4',
+      'https://publisher.example/archive/films/2025/two.mp4',
+    ]);
+    expect(episodes.first.transcripts.single.url.toString(),
+        'https://publisher.example/archive/text/one.vtt');
+  });
+
   test('publisher transcripts load from audio and video episode metadata', () {
     final body = _feed(
       _episode(
@@ -329,6 +423,8 @@ void main() {
     expect(feed.episodes.single.durationSeconds, isNull);
     expect(feed.episodes.single.publishedAt, isNull);
     expect(parse(_feed('')).episodes, isEmpty);
+    expect(
+        parse(_feed(_episode(type: 'image/png', url: ''))).episodes, isEmpty);
   });
 
   test('malformed XML, HTML and document entities are rejected', () {

@@ -106,13 +106,13 @@ class PodcastPlaybackBar extends StatelessWidget {
                       key: const ValueKey('podcast-mini-play'),
                       tooltip: player.error != null
                           ? locals.retry
-                          : player.playing
+                          : player.canPause
                               ? locals.musicPause
                               : locals.musicPlay,
-                      onPressed: player.playing ? player.pause : player.resume,
+                      onPressed: player.canPause ? player.pause : player.resume,
                       icon: Icon(player.error != null
                           ? Icons.refresh
-                          : player.playing
+                          : player.canPause
                               ? Icons.pause
                               : Icons.play_arrow),
                     ),
@@ -281,15 +281,16 @@ class _PodcastPlayerSheetState extends State<_PodcastPlayerSheet> {
                               autofocus: true,
                               tooltip: player.error != null
                                   ? locals.retry
-                                  : player.playing
+                                  : player.canPause
                                       ? locals.musicPause
                                       : locals.musicPlay,
                               iconSize: 40,
-                              onPressed:
-                                  player.playing ? player.pause : player.resume,
+                              onPressed: player.canPause
+                                  ? player.pause
+                                  : player.resume,
                               icon: Icon(player.error != null
                                   ? Icons.refresh
-                                  : player.playing
+                                  : player.canPause
                                       ? Icons.pause
                                       : Icons.play_arrow)),
                           IconButton(

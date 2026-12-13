@@ -35,8 +35,7 @@ class PaginatedListView<T> extends StatelessWidget {
           match: communityMatch,
           builder: (context, items, hiddenNotice) {
             final noticeCount = hiddenNotice == null ? 0 : 1;
-            final canLoadMore = hiddenNotice != null &&
-                !state.loading &&
+            final canLoadMore = !state.loading &&
                 !state.hasError &&
                 state.paginatedList.getHasMore();
             return Stack(

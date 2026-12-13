@@ -28,6 +28,7 @@ import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/views/components/download_host_approval.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/http_overrides.dart';
+import 'package:clipious/home/views/components/home_feed_warm_host.dart';
 import 'package:clipious/media_handler.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/notifications/notifications.dart';
@@ -422,7 +423,7 @@ class _MyAppState extends State<MyApp> {
                                 enabled: musicScreenPrivacy,
                                 child: KeyedSubtree(
                                     key: ValueKey(state.routeRevision),
-                                    child: child!)))),
+                                    child: HomeFeedWarmHost(child: child!))))),
                     if (state.sessionRecoveryRequired)
                       Positioned.fill(
                         child: Material(

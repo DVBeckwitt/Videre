@@ -22,7 +22,7 @@ enum ItemListErrors {
   feedInvalid
 }
 
-ItemListErrors _publicFeedError(Object err) {
+ItemListErrors _feedError(Object err) {
   if (err is NerdVpnAccessRequired) {
     return switch (err.state) {
       'rateLimited' => ItemListErrors.feedRateLimited,
@@ -62,6 +62,7 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
   Future<List<T>> Function()? _failedLoad;
   bool _failedLoadAppends = false;
   late List<T> _items;
+  List<T>? _partial;
   SubscriptionChannelFilter? _lastChannelFilter;
   int _filterRevision = 0;
 
@@ -86,7 +87,7 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
         !setEquals(previous?.channelIds, filter?.channelIds);
     _lastChannelFilter = filter;
     if (changed) _filterRevision++;
-    final items = state.itemList.visibleItems(_items);
+    final items = state.itemList.visibleItems(_partial ?? _items);
     emit(state.copyWith(items: items));
     if (changed &&
         items.isEmpty &&
@@ -95,7 +96,7 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
         state.error == ItemListErrors.none &&
         _subscriptionList?.canAutomaticallyPage == true) {
       // This action starts with an additional page rather than page one.
-      unawaited(loadItems(_appendPage,
+      unawaited(loadItems(state.itemList.getMoreItems,
           appends: true, additionalGroupPages: _additionalGroupPages - 1));
     }
   }
@@ -106,6 +107,7 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
     _sourceReloadPending = true;
     _loadMoreTimer?.cancel();
     _items = [];
+    _partial = null;
     _failedLoad = null;
     emit(state.copyWith(items: [], loading: true, error: ItemListErrors.none));
     unawaited(_reloadSource(revision));
@@ -154,13 +156,8 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
         !_loading &&
         !_sourceReloadPending &&
         state.itemList.getHasMore()) {
-      await loadItems(_appendPage, appends: true);
+      await loadItems(state.itemList.getMoreItems, appends: true);
     }
-  }
-
-  Future<List<T>> _appendPage() async {
-    final items = await state.itemList.getMoreItems();
-    return List<T>.of(_items)..addAll(items);
   }
 
   Future<void> refreshItems() async {
@@ -190,21 +187,42 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
     final completion = _loadComplete = Completer<void>();
     final revision = _sourceRevision;
     final filterRevision = _filterRevision;
-    final previousLength = appends ? _items.length : 0;
+    final list = state.itemList;
+    final preview = list.pagePreview;
     var failedRequest = refreshFunction;
     var failedRequestAppends = appends;
     bool current() => !isClosed && revision == _sourceRevision;
+    List<T> combined(List<T> rows) =>
+        failedRequestAppends ? list.appendPage(_items, rows) : rows;
+    void publish() {
+      final rows = preview?.value;
+      if (current() && rows != null) {
+        // A first response during refresh covers only some sources. Keep the
+        // accepted cards until the replacement page completes. An empty view
+        // can still show its first matching uploads immediately.
+        if (!failedRequestAppends &&
+            list is SubscriptionVideoList &&
+            list.visibleItems(_items).isNotEmpty) {
+          return;
+        }
+        _partial = combined(rows);
+        emit(state.copyWith(items: list.visibleItems(_partial!)));
+      }
+    }
+
     emit(state.copyWith(error: ItemListErrors.none, loading: true));
+    preview?.addListener(publish);
     try {
-      final items = await refreshFunction();
+      var pageItems = await refreshFunction();
       if (!current()) return;
-      _items = items;
+      _partial = null;
+      _items = combined(pageItems);
       bool hasNewMatches() {
         // If the user changed groups during this request, search for any rows
         // belonging to the new selection, including previously loaded pages.
-        final start = filterRevision == _filterRevision ? previousLength : 0;
-        return state.itemList
-            .visibleItems(_items.skip(start).toList())
+        return list
+            .visibleItems(
+                filterRevision == _filterRevision ? pageItems : _items)
             .isNotEmpty;
       }
 
@@ -215,11 +233,12 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
           i++) {
         // Successful pages stay retained, even if a later page fails.
         emit(state.copyWith(items: state.itemList.visibleItems(_items)));
-        failedRequest = _appendPage;
+        failedRequest = list.getMoreItems;
         failedRequestAppends = true;
-        final next = await _appendPage();
+        pageItems = await failedRequest();
         if (!current()) return;
-        _items = next;
+        _partial = null;
+        _items = combined(pageItems);
       }
       if (current()) {
         emit(state.copyWith(
@@ -229,20 +248,25 @@ class ItemListCubit<T> extends Cubit<ItemListState<T>> {
       late ItemListErrors error;
       if (err is NerdVpnAccessRequired && err.state == 'waiting') {
         error = ItemListErrors.nerdVpnApprovalPending;
-      } else if (state.itemList is PublicVideoFeedList) {
-        error = _publicFeedError(err);
       } else if (err is InvidiousServiceError &&
-          err.message == "Invalid scope") {
+          (err.message == 'Invalid scope' ||
+              err.errorCode == 'Invalid scope')) {
         error = ItemListErrors.invalidScope;
+      } else if (state.itemList is PublicVideoFeedList ||
+          state.itemList is SubscriptionVideoList) {
+        error = _feedError(err);
       } else {
         error = ItemListErrors.couldNotFetchItems;
       }
       if (current()) {
         _failedLoad = failedRequest;
         _failedLoadAppends = failedRequestAppends;
-        emit(state.copyWith(error: error, loading: false));
+        emit(state.copyWith(
+            error: error, loading: false, items: list.visibleItems(_items)));
       }
     } finally {
+      preview?.removeListener(publish);
+      _partial = null;
       _loading = false;
       _loadComplete = null;
       completion.complete();

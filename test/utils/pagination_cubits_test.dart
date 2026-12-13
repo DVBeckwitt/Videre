@@ -141,6 +141,30 @@ void main() {
     expect(list.getHasMore(), isFalse);
   });
 
+  test(
+      'channel pagination stops repeated cursors after retries and resets on refresh',
+      () async {
+    final requests = <String?>[];
+    var fail = true;
+    final list = ContinuationList<Video>((cursor) async {
+      requests.add(cursor);
+      if (cursor == 'B' && fail) {
+        fail = false;
+        throw StateError('Offline');
+      }
+      return VideosWithContinuation([], cursor == 'A' ? 'B' : 'A');
+    });
+    await list.getItems();
+    await list.getMoreItems();
+    await expectLater(list.getMoreItems(), throwsStateError);
+    expect(list.continuation, 'B');
+    await list.getMoreItems();
+    expect(list.getHasMore(), isFalse);
+    await list.refresh();
+    expect(list.continuation, 'A');
+    expect(requests, [null, 'A', 'B', 'B', null]);
+  });
+
   test('playlist pagination appends without mutating prior state', () async {
     final list = _DeferredList<Playlist>();
     final cubit = PlaylistListCubit(PlaylistListState(paginatedList: list));

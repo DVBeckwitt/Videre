@@ -1,5 +1,8 @@
 import 'dart:async';
 import 'dart:convert';
+import 'package:clipious/videos/models/dearrow.dart';
+import 'package:clipious/videos/views/components/feed_video_branding.dart';
+import 'package:visibility_detector/visibility_detector.dart';
 
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
@@ -45,6 +48,17 @@ class _CardRouter extends AppRouter {
       {OnNavigationFailure? onFailure}) async {
     pushed = route;
     return null;
+  }
+}
+
+class _DelayedBranding extends Service {
+  final requests = <String, Completer<DeArrow?>>{};
+  final calls = <String>[];
+
+  @override
+  Future<DeArrow?> getDeArrow(String videoId) {
+    calls.add(videoId);
+    return (requests[videoId] ??= Completer<DeArrow?>()).future;
   }
 }
 
@@ -139,6 +153,67 @@ void main() {
     likeCount: 40,
     publishedText: '2 days ago',
   );
+
+  testWidgets('visible feed cards render before each optional branding result',
+      (tester) async {
+    final original = service;
+    final api = _DelayedBranding();
+    service = api;
+    final controller = VisibilityDetectorController.instance;
+    final previousInterval = controller.updateInterval;
+    controller.updateInterval = Duration.zero;
+    addTearDown(() {
+      controller.updateInterval = previousInterval;
+      service = original;
+    });
+    await tester.runAsync(() => settings.setDearrow(true));
+    Widget card(String id, String author, {bool filtered = false}) =>
+        FeedVideoBranding(
+          video: Video(
+              videoId: id,
+              title: 'Original $id',
+              author: author,
+              isListed: true,
+              filtered: filtered),
+          builder: (item) => Text('${item.title} by ${item.author}'),
+        );
+
+    await show(
+        tester,
+        Column(children: [
+          card('one', 'first'),
+          card('one', 'second'),
+          card('two', 'third'),
+          card('three', 'fourth'),
+          card('four', 'fifth'),
+          card('filtered', 'sixth', filtered: true),
+          Offstage(child: card('offscreen', 'seventh')),
+        ]));
+    expect(find.text('Original one by first'), findsOneWidget);
+    expect(find.text('Original one by second'), findsOneWidget);
+    expect(api.calls.toSet().length, 3);
+    expect(api.calls.length, 3);
+    expect(api.calls, isNot(contains('filtered')));
+    expect(api.calls, isNot(contains('offscreen')));
+    final completed = api.calls.contains('one') ? 'one' : api.calls.first;
+    api.requests[completed]!.complete(DeArrow(titles: [
+      DeArrowTitle(
+          title: 'Improved $completed',
+          original: false,
+          votes: 2,
+          locked: false)
+    ], thumbnails: []));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Improved $completed by '),
+        findsNWidgets(completed == 'one' ? 2 : 1));
+    expect(api.calls.toSet(), {'one', 'two', 'three', 'four'});
+    for (final request
+        in api.requests.values.where((value) => !value.isCompleted)) {
+      request.complete(null);
+    }
+    await tester.pumpAndSettle();
+    await tester.pumpWidget(const SizedBox());
+  });
 
   testWidgets('offline thumbnail keeps one lookup across equivalent rebuilds',
       (tester) async {

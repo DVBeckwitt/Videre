@@ -1,6 +1,7 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
@@ -44,17 +45,29 @@ class DownloadedVideoView extends StatelessWidget {
   final bool selected;
   final VoidCallback? onSelect;
 
+  Future<bool> _canPlay(BuildContext context) async {
+    try {
+      return await context
+          .read<DownloadManagerCubit>()
+          .verifyPlaybackFile(video);
+    } on PlatformException {
+      if (context.mounted) {
+        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+            content: Text(AppLocalizations.of(context)!.downloadFolderError)));
+      }
+      return false;
+    }
+  }
+
   Future<void> _play(BuildContext context) async {
-    final downloads = context.read<DownloadManagerCubit>();
     final player = context.read<PlayerCubit>();
-    if (!await downloads.verifyPlaybackFile(video) || !context.mounted) return;
+    if (!await _canPlay(context) || !context.mounted) return;
     await player.playOfflineVideos([video]);
   }
 
   Future<void> _openSongMenu(BuildContext context) async {
     if (video.downloadComplete) {
-      final downloads = context.read<DownloadManagerCubit>();
-      if (!await downloads.verifyPlaybackFile(video) || !context.mounted) {
+      if (!await _canPlay(context) || !context.mounted) {
         return;
       }
     }
@@ -239,10 +252,17 @@ class DownloadedVideoView extends StatelessWidget {
                 title: Text(locals.copyToDownloadFolder),
                 onTap: () async {
                   Navigator.of(ctx).pop();
-                  await cubit.copyToDownloadFolder(video);
+                  var copied = false;
+                  try {
+                    copied = await cubit.copyToDownloadFolder(video);
+                  } on Exception {
+                    copied = false;
+                  }
                   if (context.mounted) {
                     ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-                        content: Text(locals.fileCopiedToDownloadFolder)));
+                        content: Text(copied
+                            ? locals.fileCopiedToDownloadFolder
+                            : locals.downloadFolderError)));
                   }
                 },
               ),

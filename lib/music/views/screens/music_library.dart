@@ -1,3 +1,4 @@
+import 'package:clipious/downloads/views/components/playable_downloads.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:math' as math;
@@ -3229,11 +3230,18 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
           {bool songTap = false}) =>
       _downloadAction(selected, (manager) async {
         // A track menu may outlive progress, removal or reordering events.
-        final completed = _musicDownloadOrder.sort(
+        final ordered = _musicDownloadOrder.sort(
             _musicDownloads(manager.state, selected.profileId)
                 .where(_downloadReady));
-        final index =
-            completed.indexWhere((video) => video.videoId == selected.videoId);
+        final session = MusicLibrarySession(context.read<AppCubit>());
+        bool current() =>
+            mounted && session.isCurrent && selected.profileId == db.profileId;
+        final completed =
+            await playableDownloads(context, ordered, isCurrent: current);
+        if (!mounted || !current()) return;
+        final currentSelection = _currentMusicDownload(selected);
+        final index = completed
+            .indexWhere((video) => video.hasSameSavedData(currentSelection));
         if (index < 0) return;
         if (_findFilter == _LibraryFilter.downloads) {
           _libraryQueryFocus.unfocus();
@@ -3333,9 +3341,12 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
       onPlay: (tracks) async {
         final files = resolveDownloads(tracks);
         if (files == null || files.isEmpty) return;
-        await context
-            .read<PlayerCubit>()
-            .playOfflineVideos(files, fromMusic: true);
+        final player = context.read<PlayerCubit>();
+        final ready =
+            await playableDownloads(context, files, isCurrent: isCurrent);
+        if (ready.isNotEmpty && isCurrent()) {
+          await player.playOfflineVideos(ready, fromMusic: true);
+        }
       },
     );
   }
@@ -3539,10 +3550,13 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
         Future<void> apply({required bool enqueue}) async {
           if (player == null || !isCurrent()) return;
           if (enqueue && !player.canAddMusicDownloadsToQueue) return;
-          final files = _musicDownloadOrder.sort(
+          final ordered = _musicDownloadOrder.sort(
               _musicDownloads(manager.state, session.library.profileId)
                   .where(_downloadReady));
-          if (files.isEmpty) return;
+          if (ordered.isEmpty) return;
+          final files =
+              await playableDownloads(context, ordered, isCurrent: isCurrent);
+          if (files.isEmpty || !isCurrent()) return;
           if (_findFilter == _LibraryFilter.downloads) {
             _libraryQueryFocus.unfocus();
           }

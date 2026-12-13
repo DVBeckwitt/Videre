@@ -1,6 +1,7 @@
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:logging/logging.dart';
 
@@ -17,6 +18,7 @@ class AddToPlaylistDialog extends StatefulWidget {
   final Function(String selectedPlaylistId) onAdd;
   final bool inPlayer;
   final bool Function()? isCurrent;
+  final Future<void> Function()? retry;
 
   const AddToPlaylistDialog(
       {super.key,
@@ -24,17 +26,23 @@ class AddToPlaylistDialog extends StatefulWidget {
       required this.playlists,
       required this.onAdd,
       this.inPlayer = false,
+      this.retry,
       this.isCurrent});
 
   static Future<bool?> showForVideo(
       BuildContext context, AddToPlaylistCubit cubit,
       {required bool inPlayer, bool Function()? isCurrent}) {
+    final originalOwner = cubit.listOwnerCurrent;
     return showAddToPlaylistDialog(context,
         videoId: cubit.state.videoId,
         playlists: cubit.state.playlists,
         onAdd: cubit.saveVideoToPlaylist,
         inPlayer: inPlayer,
-        isCurrent: isCurrent);
+        cubit: cubit,
+        isCurrent: () =>
+            !cubit.isClosed &&
+            originalOwner?.call() != false &&
+            isCurrent?.call() != false);
   }
 
   static Future<bool?> showAddToPlaylistDialog(BuildContext context,
@@ -42,20 +50,33 @@ class AddToPlaylistDialog extends StatefulWidget {
       required List<Playlist> playlists,
       required Function(String selectedPlaylistId) onAdd,
       bool inPlayer = false,
+      AddToPlaylistCubit? cubit,
       bool Function()? isCurrent}) {
     return showSafeModalBottomSheet<bool>(
         showDragHandle: true,
         isScrollControlled: true,
         context: context,
         builder: (BuildContext context) {
-          final sheet = AddToPlaylistDialog(
-            videoId: videoId,
-            playlists: playlists,
-            onAdd: onAdd,
-            inPlayer: inPlayer,
-            isCurrent: isCurrent,
-          );
-          return inPlayer ? PlayerModalBackHandler(child: sheet) : sheet;
+          Widget sheet(List<Playlist> choices,
+                  {Future<void> Function()? retry}) =>
+              AddToPlaylistDialog(
+                videoId: videoId,
+                playlists: choices,
+                retry: retry,
+                onAdd: onAdd,
+                inPlayer: inPlayer,
+                isCurrent: isCurrent,
+              );
+          final content = cubit == null
+              ? sheet(playlists)
+              : BlocBuilder<AddToPlaylistCubit, AddToPlaylistController>(
+                  bloc: cubit,
+                  builder: (context, state) => sheet(state.playlists,
+                      retry: cubit.accountListUnavailable && !state.loading
+                          ? cubit.onReady
+                          : null),
+                );
+          return inPlayer ? PlayerModalBackHandler(child: content) : content;
         });
   }
 
@@ -126,6 +147,16 @@ class _AddToPlaylistDialogState extends State<AddToPlaylistDialog> {
       padding: const EdgeInsets.all(8.0),
       child: Column(mainAxisSize: MainAxisSize.min, children: [
         Text(locals.selectPlaylist),
+        if (widget.retry != null)
+          TextButton.icon(
+            onPressed: saving
+                ? null
+                : () {
+                    if (_canSave(context)) widget.retry!();
+                  },
+            icon: const Icon(Icons.refresh),
+            label: Text(locals.retry),
+          ),
         Expanded(
           child: ListView(
             children: widget.playlists.map((p) {

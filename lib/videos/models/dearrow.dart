@@ -57,12 +57,13 @@ class DeArrow {
   }
 
   static Future<List<Video>> processVideos(List<Video>? videos,
-      {IDbClient? owner, Duration? timeout}) async {
+      {IDbClient? owner, Duration? timeout, bool Function()? isCurrent}) async {
     final database = db;
     final library = owner ?? database.forProfile(database.profileId);
     final profile = library.profileId;
     final api = service;
     bool current() =>
+        isCurrent?.call() != false &&
         identical(db, database) &&
         database.profileId == profile &&
         identical(service, api) &&

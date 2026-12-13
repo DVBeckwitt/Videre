@@ -144,7 +144,8 @@ class VideoListItem extends StatelessWidget {
           listener: (context, state) =>
               context.read<VideoInListCubit>().updateProgress(),
           child: layout == VideoCardLayout.flowRow && state.video != null
-              ? _compactCard(context, state.video!)
+              ? _compactCard(
+                  context, video!.copyWith(filtered: state.video!.filtered))
               : InkWell(
                   borderRadius: BorderRadius.circular(radius),
                   onTap: () => openVideo(context),

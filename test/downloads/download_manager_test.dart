@@ -3662,6 +3662,128 @@ void main() {
     expect(manager.state.waitingForWifi, isTrue);
   });
 
+  test('missing shared media becomes retryable and keeps its document owner',
+      () async {
+    final saved = savedSong.copyWith(folderUri: folder, storageUri: document);
+    await db.upsertDownload(saved);
+    manager.setVideos();
+    messenger.setMockMethodCallHandler(storageChannel, (call) async {
+      expect(call.method, 'isDocumentPlayable');
+      expect(call.arguments, {'uri': document, 'folderUri': folder});
+      return false;
+    });
+
+    expect(await manager.verifyPlaybackFile(saved), isFalse);
+    final failed = manager.state.videos.single;
+    expect(failed.downloadComplete, isFalse);
+    expect(failed.downloadFailed, isTrue);
+    expect(failed.folderUri, folder);
+    expect(failed.storageUri, document);
+    expect(failed.accountId, saved.accountId);
+    await manager.retryDownload(failed);
+    expect(manager.state.videos.single.downloadFailed, isFalse);
+  });
+
+  test('missing public Music files retry in their original collection',
+      () async {
+    const collection = 'content://media/external_primary/audio/media';
+    final song = savedSong.copyWith(storageUri: '$collection/42');
+    await db.upsertDownload(song);
+    manager.setVideos();
+    messenger.setMockMethodCallHandler(storageChannel, (_) async => false);
+    expect(await manager.verifyPlaybackFile(song), isFalse);
+    final retryable = db.getDownloadByVideoId(song.videoId)!;
+    expect(retryable.downloadFailed, isTrue);
+    expect(retryable.folderUri, collection);
+    expect(retryable.storageUri, isNull);
+  });
+
+  test('retry recovers the encoded folder of a legacy shared download',
+      () async {
+    const tree = 'content://storage.provider/tree/primary%3AMusic%2FSaved';
+    const uri = '$tree/document/primary%3AMusic%2FSaved%2Fsong.m4a';
+    final saved = savedSong.copyWith(storageUri: uri);
+    await db.upsertDownload(saved);
+    manager.setVideos();
+    messenger.setMockMethodCallHandler(storageChannel, (call) async {
+      expect(call.method, 'isDocumentPlayable');
+      expect(call.arguments, {'uri': uri, 'folderUri': null});
+      return false;
+    });
+
+    expect(await manager.verifyPlaybackFile(saved), isFalse);
+    final retryable = db.getDownloadByVideoId(saved.videoId)!;
+    expect(retryable.downloadFailed, isTrue);
+    expect(retryable.folderUri, tree);
+    expect(retryable.storageUri, uri);
+    await manager.retryDownload(retryable);
+    expect(manager.state.videos.single.folderUri, tree);
+  });
+
+  test(
+      'unavailable document provider preserves completed media for another try',
+      () async {
+    final saved = savedSong.copyWith(folderUri: folder, storageUri: document);
+    await db.upsertDownload(saved);
+    manager.setVideos();
+    messenger.setMockMethodCallHandler(storageChannel,
+        (_) async => throw PlatformException(code: 'DOWNLOAD_STORAGE'));
+    await expectLater(
+        manager.verifyPlaybackFile(saved), throwsA(isA<PlatformException>()));
+    expect(db.getDownloadByVideoId(saved.videoId)?.toJson(), saved.toJson());
+    messenger.setMockMethodCallHandler(storageChannel, (_) async => true);
+    expect(await manager.verifyPlaybackFile(saved), isTrue);
+  });
+
+  test('late shared-file check cannot invalidate a replacement record',
+      () async {
+    final saved = savedSong.copyWith(folderUri: folder, storageUri: document);
+    await db.upsertDownload(saved);
+    manager.setVideos();
+    final started = Completer<void>();
+    final missing = Completer<bool>();
+    messenger.setMockMethodCallHandler(storageChannel, (_) async {
+      started.complete();
+      return missing.future;
+    });
+    final checking = manager.verifyPlaybackFile(saved);
+    await started.future;
+    final replacement = saved.copyWith(storageUri: '${document}2');
+    await db.upsertDownload(replacement);
+    missing.complete(false);
+    expect(await checking, isFalse);
+    expect(
+        db.getDownloadByVideoId(saved.videoId)?.toJson(), replacement.toJson());
+  });
+
+  test('Play All continues past an unavailable shared-folder provider',
+      () async {
+    final local = savedSong.copyWith(videoId: 'local-file');
+    await db.upsertDownload(
+        savedSong.copyWith(folderUri: folder, storageUri: document));
+    await db.upsertDownload(local);
+    await File(await local.effectivePath).writeAsBytes([1, 2]);
+    manager.setVideos();
+    messenger.setMockMethodCallHandler(storageChannel,
+        (_) async => throw PlatformException(code: 'DOWNLOAD_STORAGE'));
+    await manager.playAll();
+    expect(
+        (manager.player as _Player)
+            .playback
+            .single
+            .map((item) => item.toJson()),
+        [local.toJson()]);
+    expect(
+        db.getDownloadByVideoId(savedSong.videoId)?.downloadComplete, isTrue);
+  });
+
+  test('exporting a missing private file reports that nothing was copied',
+      () async {
+    await db.upsertDownload(savedSong);
+    manager.setVideos();
+    expect(await manager.copyToDownloadFolder(savedSong), isFalse);
+  });
+
   test('Play all skips missing private media and keeps valid legacy files',
       () async {
     final legacyMp4 =
@@ -3669,6 +3791,11 @@ void main() {
     final song = savedSong.copyWith(videoId: 'saved-song');
     final external = video.copyWith(
         videoId: 'external', downloadComplete: true, storageUri: document);
+    messenger.setMockMethodCallHandler(storageChannel, (call) async {
+      expect(call.method, 'isDocumentPlayable');
+      expect(call.arguments['uri'], document);
+      return true;
+    });
     for (final download in [savedSong, legacyMp4, external]) {
       await db.upsertDownload(download);
     }

@@ -173,6 +173,47 @@ void main() {
     expect(calls, 2);
   });
 
+  test('mixed reply pages keep readable text and malformed pages can retry',
+      () async {
+    final requests = <String?>[];
+    var failNext = true;
+    final api = _api((uri) {
+      final cursor = uri.queryParameters['continuation'];
+      requests.add(cursor);
+      if (cursor == 'reply') {
+        final page = jsonDecode(
+            _page(uri, text: 'Readable reply', next: 'more', total: 12).body);
+        (page['comments'] as List).insertAll(0, [
+          null,
+          {'content': 42}
+        ]);
+        return http.Response(jsonEncode(page), 200);
+      }
+      expect(cursor, 'more');
+      if (failNext) {
+        failNext = false;
+        return http.Response('{"comments":[null]}', 200);
+      }
+      return _page(uri, text: 'Recovered reply');
+    });
+
+    final first = await api.getComments(_first, continuation: 'reply');
+    expect(_texts(first), ['Readable reply']);
+    expect(first.commentCount, 12);
+    expect(first.continuation, 'more');
+    await expectLater(
+        api.getComments(_first, continuation: 'more'), throwsFormatException);
+    final retained = await api.getComments(_first, continuation: 'reply');
+    expect(_texts(retained), ['Readable reply']);
+    expect(retained.continuation, 'more');
+    await api.getComments(_first, continuation: 'more');
+    final complete = await api.getComments(_first, continuation: 'reply');
+    expect(_texts(complete), ['Readable reply', 'Recovered reply']);
+    expect(complete.commentCount, 12);
+    expect(complete.continuation, isNull);
+    expect(requests, ['reply', 'more', 'more']);
+  });
+
   test('accounts on the same instance keep their own comments', () async {
     const secondAccount = Server(url: _accountUrl, id: 'other');
     await db.upsertServer(secondAccount);

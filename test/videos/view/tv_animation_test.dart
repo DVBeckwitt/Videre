@@ -88,6 +88,8 @@ class _Service extends Service {
   Future<VideosWithContinuation> getChannelVideos(
           String channelId, String? continuation,
           {bool saveLastSeen = true,
+          bool enrichResults = true,
+          Future<void> Function()? beforeRequest,
           Server? serverOverride,
           ChannelSortBy sortBy = ChannelSortBy.newest}) async =>
       VideosWithContinuation([], null);

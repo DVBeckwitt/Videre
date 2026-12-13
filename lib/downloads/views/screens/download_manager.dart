@@ -12,6 +12,8 @@ import 'package:clipious/utils/motion.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart' show listEquals;
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
+import '../components/playable_downloads.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../models/downloaded_video.dart';
@@ -269,7 +271,11 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
         final files = resolveDownloads(tracks);
         final player = context.read<PlayerCubit?>();
         if (files == null || files.isEmpty || player == null) return;
-        await player.playOfflineVideos(files, fromMusic: true);
+        final ready =
+            await playableDownloads(context, files, isCurrent: isCurrent);
+        if (ready.isNotEmpty && isCurrent()) {
+          await player.playOfflineVideos(ready, fromMusic: true);
+        }
       },
     );
   }
@@ -341,7 +347,18 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
                     children: [
                       FilledButton.tonalIcon(
                         onPressed: !_clearing && manager.canPlayAll()
-                            ? manager.playAll
+                            ? () async {
+                                try {
+                                  await manager.playAll();
+                                } on PlatformException {
+                                  if (context.mounted) {
+                                    ScaffoldMessenger.of(context).showSnackBar(
+                                        SnackBar(
+                                            content: Text(
+                                                locals.downloadFolderError)));
+                                  }
+                                }
+                              }
                             : null,
                         icon: const Icon(Icons.playlist_play),
                         label: Text(locals.downloadsPlayAll),

@@ -293,7 +293,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           await api.searchMusic(query.trim(), SearchType.video, server, check);
       return [
         for (final video in results.videos)
-          _track(video, covers, server, knownPublic: true)
+          if (!video.filterHide)
+            _track(video, covers, server, knownPublic: true)
       ];
     });
   }
@@ -519,6 +520,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
 
       final covers = _savedCovers(server);
+      final hideFilters =
+          db.getAllFilters().where((filter) => filter.hideFromFeed).toList();
       for (final row in rows) {
         if (row is! Map<String, Object?>) continue;
         final identity = _searchIdentity(row);
@@ -545,7 +548,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               }
               final video = Video.fromJson(row);
               if (video.title?.trim().isNotEmpty == true &&
-                  video.title != privateVideoString) {
+                  video.title != privateVideoString &&
+                  !hideFilters.any((filter) => filter.filterVideo(video))) {
                 hits[key] = MusicCatalogSongHit(
                     _track(video, covers, server, knownPublic: true));
               }

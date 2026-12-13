@@ -1,10 +1,17 @@
 import 'dart:async';
 
+import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/service.dart';
+import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/states/add_to_playlist.dart';
 import 'package:clipious/videos/views/components/add_to_playlist_dialog.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 Future<void> _showPicker(
   WidgetTester tester,
@@ -44,6 +51,67 @@ Future<void> _showPicker(
 }
 
 void main() {
+  testWidgets(
+      'a failed account picker keeps local choices and retries in place with the original login',
+      (tester) async {
+    const account = Server(
+        url: 'https://instance.invalid', id: 'original', authToken: 'test');
+    await tester.runAsync(() async {
+      db = await SembastSqfDb.createInMemory();
+      await db.useServer(account);
+    });
+    final requests = <(String, String)>[];
+    final client = MockClient((request) async {
+      requests.add((request.method, request.url.path));
+      return requests.length == 1
+          ? http.Response('{}', 503)
+          : http.Response(
+              '[null,{"playlistId":"IVPmine","title":"Current list","author":"","videoCount":0}]',
+              200);
+    });
+    service = Service(httpClient: client);
+    final cubit = AddToPlaylistCubit(const AddToPlaylistController('video'));
+    await tester.pump();
+    addTearDown(() async {
+      await cubit.close();
+      client.close();
+      service = Service();
+      await db.close();
+    });
+    await tester.pumpWidget(MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: Scaffold(
+            body: Builder(
+                builder: (context) => TextButton(
+                    onPressed: () => AddToPlaylistDialog.showForVideo(
+                        context, cubit,
+                        inPlayer: false),
+                    child: const Text('Open picker'))))));
+    await tester.tap(find.text('Open picker'));
+    await tester.pumpAndSettle();
+    expect(find.text('Watch Later'), findsOneWidget);
+    expect(find.text('Retry'), findsOneWidget);
+    expect(cubit.listOwnerCurrent?.call(), isTrue);
+    await tester.tap(find.text('Retry'));
+    await tester.pumpAndSettle();
+    expect(cubit.state.loading, isFalse);
+    expect(
+        requests, [('GET', urlGetUserPlaylists), ('GET', urlGetUserPlaylists)]);
+    expect(cubit.state.playlists.map((playlist) => playlist.title),
+        contains('Current list'));
+    expect(find.text('Current list'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
+    await tester.runAsync(() =>
+        db.useServer(account.copyWith(id: 'another', authToken: 'other')));
+    await tester.tap(find.text('Current list'));
+    await tester.pumpAndSettle();
+    expect(find.byType(AddToPlaylistDialog), findsNothing);
+    expect(requests, hasLength(2),
+        reason: 'Old choices cannot write under another login');
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('saving prevents repeated additions and playlist creation',
       (tester) async {
     final pending = Completer<void>();

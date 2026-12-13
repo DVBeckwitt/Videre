@@ -19,6 +19,7 @@ import '../../../videos/views/components/history.dart';
 import '../../../videos/views/components/video_list.dart';
 import '../../views/components/active_tab_refresh.dart';
 import '../../views/components/home.dart';
+import '../../views/components/home_feed_warm_host.dart';
 
 part 'home_layout.g.dart';
 
@@ -108,14 +109,15 @@ enum HomeDataSource {
         Subscriptions(nestedScroll: nestedScroll),
       (HomeDataSource.subscription) => SizedBox(
           height: compactHeight,
-          child: VideoList(
-            nestedScroll: nestedScroll,
-            scrollDirection: small ? Axis.horizontal : Axis.vertical,
-            small: small,
-            animateDownload: true,
-            communityBrowse: true,
-            paginatedVideoList: SubscriptionVideoList(),
-          )),
+          child: HomeSubscriptionView(
+              builder: (feed) => VideoList(
+                    nestedScroll: nestedScroll,
+                    scrollDirection: small ? Axis.horizontal : Axis.vertical,
+                    small: small,
+                    animateDownload: true,
+                    communityBrowse: true,
+                    paginatedVideoList: feed,
+                  ))),
       (HomeDataSource.popular) => SizedBox(
           height: compactHeight,
           child: VideoList(

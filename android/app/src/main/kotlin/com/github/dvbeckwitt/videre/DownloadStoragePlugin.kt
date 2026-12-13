@@ -1,6 +1,7 @@
 package com.github.dvbeckwitt.videre
 
 import android.app.Activity
+import android.content.ContentResolver
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
@@ -42,6 +43,21 @@ import java.util.concurrent.TimeUnit
 import com.github.dvbeckwitt.videre.proxy.CancellableDocumentTransfer
 import com.github.dvbeckwitt.videre.proxy.DownloadDocumentIntegrity
 import com.github.dvbeckwitt.videre.proxy.SharedMusicDownload
+
+/** A validated child can disappear between its creation and a later provider call. */
+internal inline fun checkDocumentChild(lookup: () -> Boolean?, confirmAbsent: () -> Unit): Boolean {
+    val result = try {
+        lookup()
+    } catch (_: FileNotFoundException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        // ExternalStorageProvider on API 36 reports a removed child this way.
+        null
+    }
+    if (result != null) return result
+    confirmAbsent()
+    return false
+}
 
 /** The engine owns storage work; system pickers and sharing use the Activity. */
 class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.ActivityResultListener {
@@ -137,6 +153,9 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 } else folder(uri)
                 null
             }
+            "isDocumentPlayable" -> runMetadataProbe(result, reportFailure = true) {
+                isDocumentPlayable(call.argument<String>("uri")!!, call.argument<String>("folderUri"))
+            }
             "inspectDocument" -> {
                 val inspect = { operation: CancellableDocumentTransfer? ->
                     DownloadDocumentIntegrity.inspect(context, call.argument<String>("uri")!!,
@@ -161,7 +180,7 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 } else {
                     document(uri.toString(), writable = false)
                     require(Uri.parse(folderValue) == DocumentsContract.buildTreeDocumentUri(uri.authority, DocumentsContract.getTreeDocumentId(uri)))
-                    exists(uri)
+                    exists(uri, writable = false)
                 }
             }
             "prepareDocument" -> run(result) {
@@ -471,7 +490,13 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
         }
     }
 
-    private fun runMetadataProbe(result: MethodChannel.Result, action: () -> Any?) {
+    private fun runMetadataProbe(result: MethodChannel.Result, reportFailure: Boolean = false, action: () -> Any?) {
+        fun finish(value: Any?) {
+            if (!pendingSizes.remove(result)) return
+            if (value == null && reportFailure) {
+                result.error("DOWNLOAD_STORAGE", "Could not access the download folder.", null)
+            } else result.success(value)
+        }
         pendingSizes.add(result)
         try {
             sizeWorker.execute {
@@ -480,11 +505,10 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 } catch (_: Exception) {
                     null
                 }
-                main.post { if (pendingSizes.remove(result)) result.success(value) }
+                main.post { finish(value) }
             }
         } catch (_: RejectedExecutionException) {
-            pendingSizes.remove(result)
-            result.success(null)
+            finish(null)
         }
     }
 
@@ -529,11 +553,14 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
         val uri = Uri.parse(value)
         requireGrant(uri, writable)
         require(DocumentsContract.isDocumentUri(context, uri))
+        val id = DocumentsContract.getDocumentId(uri)
+        require(id.isNotEmpty() && id != DocumentsContract.getTreeDocumentId(uri))
         return uri
     }
 
     private fun Cursor.completeListing() =
-        !extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) && !extras.containsKey(DocumentsContract.EXTRA_ERROR)
+        !extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) && !extras.containsKey(DocumentsContract.EXTRA_ERROR) &&
+            extras.getInt(ContentResolver.EXTRA_TOTAL_COUNT, -1) <= count
 
     private fun Cursor.fileSize(): Long? {
         val mime = getColumnIndex(Document.COLUMN_MIME_TYPE)
@@ -585,46 +612,83 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
         }
     }
 
-    private fun folder(value: String, signal: CancellationSignal? = null): Uri {
+    private fun folder(value: String, signal: CancellationSignal? = null, writable: Boolean = true): Uri {
         val tree = Uri.parse(value)
-        requireGrant(tree)
+        requireGrant(tree, writable)
         val uri = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         context.contentResolver.query(uri, arrayOf(
             DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_FLAGS
         ), null, null, null, signal)?.use { cursor ->
             if (cursor.moveToFirst() && cursor.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR &&
-                cursor.getInt(1) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE != 0) return uri
+                (!writable || cursor.getInt(1) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE != 0)) return uri
         }
         throw IOException()
     }
 
-    private fun exists(uri: Uri, signal: CancellationSignal? = null): Boolean {
-        try {
-            context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE),
-                null, null, null, signal)?.use {
-                if (it.moveToFirst()) {
-                    require(it.getString(0) != DocumentsContract.Document.MIME_TYPE_DIR)
-                    return true
-                }
-            }
-        } catch (_: FileNotFoundException) { }
-        // Android can return null for both a missing file and a failed provider.
-        // Only accept absence when the chosen folder is accessible and its
-        // complete listing no longer contains the document we created there.
-        folder(uri.toString(), signal)
+    private fun exists(uri: Uri, signal: CancellationSignal? = null, writable: Boolean = true): Boolean = checkDocumentChild({
+        context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE),
+            null, null, null, signal)?.use {
+            if (!it.moveToFirst()) return@use null
+            if (it.isNull(0) || it.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR) throw IOException()
+            true
+        }
+    }, { confirmAbsent(uri, signal, writable) })
+
+    private fun confirmAbsent(uri: Uri, signal: CancellationSignal?, writable: Boolean) {
+        // A failed open or child query is ambiguous. Only an accessible, fully
+        // enumerated parent can distinguish a removed file from a provider fault.
+        folder(uri.toString(), signal, writable)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri,
             DocumentsContract.getTreeDocumentId(uri))
         val id = DocumentsContract.getDocumentId(uri)
         context.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
             null, null, null, signal)?.use {
-            if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) ||
-                it.extras.containsKey(DocumentsContract.EXTRA_ERROR)) throw IOException()
+            if (!it.completeListing()) throw IOException()
             while (it.moveToNext()) {
                 if (it.isNull(0) || it.getString(0) == id) throw IOException()
             }
-            return false
+            return
         }
         throw IOException()
+    }
+
+    private fun isDocumentPlayable(value: String, folderValue: String?): Boolean {
+        val shared = SharedMusicDownload.isItem(value)
+        val uri = if (shared) {
+            require(folderValue == null || folderValue == SharedMusicDownload.COLLECTION)
+            val item = Uri.parse(value)
+            when (SharedMusicDownload.pending(context, item)) {
+                null -> return false
+                true -> throw IOException()
+                false -> item
+            }
+        } else {
+            document(value, writable = false).also { child ->
+                if (folderValue != null) {
+                    require(Uri.parse(folderValue) == DocumentsContract.buildTreeDocumentUri(
+                        child.authority, DocumentsContract.getTreeDocumentId(child)))
+                }
+            }
+        }
+        return checkDocumentChild({
+            context.contentResolver.openAssetFileDescriptor(uri, "r")?.use { asset ->
+                asset.createInputStream().use { input ->
+                    val hasData = input.read() >= 0
+                    if (!hasData) {
+                        // A failed provider pipe can signal EOF before reporting its error.
+                        if (asset.parcelFileDescriptor.canDetectErrors()) asset.parcelFileDescriptor.checkError()
+                        if (asset.declaredLength > 0) throw IOException()
+                    }
+                    hasData
+                }
+            }
+        }, {
+            if (shared) {
+                if (SharedMusicDownload.pending(context, uri) != null) throw IOException()
+            } else {
+                confirmAbsent(uri, null, writable = false)
+            }
+        })
     }
 
     private fun pickFolder(initialUri: String?, result: MethodChannel.Result) {

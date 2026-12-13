@@ -65,6 +65,9 @@ class PodcastPlayer extends ChangeNotifier {
 
   bool get active => _episode != null;
   bool get playing => _playing;
+  // A pending Play is cancellable even before the first decoder sample.
+  bool get canPause =>
+      _playing || (_wantsToPlay && (!_sourceReady || _interrupted));
   bool get loading => _loading;
   bool get offline => _localPath != null;
   Duration get position => _position;
@@ -270,6 +273,7 @@ class PodcastPlayer extends ChangeNotifier {
     if (event.begin) {
       _interrupted = event.type == AudioInterruptionType.pause;
       if (event.type == AudioInterruptionType.unknown) _wantsToPlay = false;
+      _publish();
       return;
     }
     final shouldResume = _interrupted && _wantsToPlay && _sourceReady;
@@ -277,6 +281,7 @@ class PodcastPlayer extends ChangeNotifier {
     // just_audio owns ordinary audio focus. A source loaded while interrupted
     // needs its deferred Play released, including pause followed by duck/gain.
     if (shouldResume) unawaited(resume());
+    _publish();
   }
 
   void _fail() {
@@ -307,7 +312,10 @@ class PodcastPlayer extends ChangeNotifier {
       return;
     }
     _wantsToPlay = true;
-    if (!_sourceReady || _interrupted) return;
+    if (!_sourceReady || _interrupted) {
+      _publish();
+      return;
+    }
     final generation = _generation;
     final current = _audio;
     // An explicit seek clears completion before the decoder reports READY.
@@ -440,7 +448,7 @@ class PodcastPlayer extends ChangeNotifier {
         handler.queue.add([item]);
         handler.queueTitle.add(_feedTitle);
       }
-      final processing = _loading
+      final processing = _loading && canPause
           ? AudioProcessingState.buffering
           : _processing == audio.ProcessingState.completed
               ? AudioProcessingState.completed
@@ -448,7 +456,7 @@ class PodcastPlayer extends ChangeNotifier {
       handler.playbackState.add(PlaybackState(
         controls: [
           MediaControl.rewind,
-          _playing ? MediaControl.pause : MediaControl.play,
+          canPause ? MediaControl.pause : MediaControl.play,
           MediaControl.stop,
           MediaControl.fastForward,
         ],
@@ -460,7 +468,7 @@ class PodcastPlayer extends ChangeNotifier {
         },
         androidCompactActionIndices: const [0, 1, 3],
         processingState: processing,
-        playing: _playing,
+        playing: _playing || (!_sourceReady && _wantsToPlay && !_interrupted),
         updatePosition: _position,
         bufferedPosition: _buffered,
         speed: _speed,

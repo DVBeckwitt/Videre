@@ -68,12 +68,14 @@ class _FeedService extends Service {
   }
 
   @override
-  Future<List<Subscription>> getRecommendationSubscriptions({
+  Future<({List<Subscription> follows, int rawCount})> getAccountFollows({
     required Server server,
+    void Function(bool Function(), Duration?)? onCachePolicy,
     required Future<void> Function() beforeRequest,
   }) async {
     await beforeRequest();
-    return await pendingFollows ?? follows;
+    final rows = await pendingFollows ?? follows;
+    return (follows: rows, rawCount: rows.length);
   }
 
   @override
@@ -104,13 +106,14 @@ class _FeedService extends Service {
   }
 
   @override
-  Future<List<Video>> getPopular() async {
+  Future<List<Video>> getPopular({bool enrichResults = true}) async {
     requests++;
     return [];
   }
 
   @override
-  Future<List<Video>> getTrending({String? type}) async {
+  Future<List<Video>> getTrending(
+      {String? type, bool enrichResults = true}) async {
     requests++;
     return [];
   }
@@ -2056,6 +2059,9 @@ void main() {
     await show(tester, settle: false);
     await tester.pump();
     expect(find.text('Known follow beyond ranking sample'), findsNothing);
+    expect(find.text('Eligible local video'), findsOneWidget,
+        reason:
+            'A card without a channel ID does not depend on roster membership.');
     expect(calls, isEmpty);
 
     pending.complete([
@@ -2069,6 +2075,57 @@ void main() {
     expect(find.text('Eligible local video'), findsOneWidget);
     final ranked = (calls.last.arguments as Map)['candidates'] as List;
     expect(ranked.whereType<Map>().map((row) => row['id']), ['local000001']);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'raw search results appear alongside prior cards before native ranking',
+      (tester) async {
+    await tester.runAsync(() async {
+      await connect();
+      await remember('local000001', 'From history', 0);
+    });
+    discoveryQueries = ['learned search'];
+    api.discoveryResults = (_) => const [
+          Video(videoId: 'found000001', title: 'Ready suggestion'),
+        ];
+    await show(tester, television: true);
+    expect(find.text('From history'), findsOneWidget);
+    final delayed = Completer<Map<String, Object?>>();
+    final received = <Object?>[];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(channel, (call) async {
+      final arguments = call.arguments as Map;
+      received.addAll(arguments['events'] as List);
+      return delayed.future;
+    });
+    final refresh = tester
+        .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+        .onRefresh();
+    await tester.pump();
+    await tester.pump();
+    expect(find.text('Ready suggestion'), findsOneWidget);
+    expect(find.text('From history'), findsOneWidget);
+    final newCard = find.byKey(const ValueKey('flow-card-found000001'));
+    expect(find.descendant(of: newCard, matching: find.text('Why this?')),
+        findsNothing);
+    expect(received, isEmpty);
+    delayed.complete({
+      'state': <String, Object?>{},
+      'ranked': [
+        {'id': 'found000001', 'score': 2.0, 'reason': 'Ranked suggestion'},
+        {'id': 'local000001', 'score': 1.0, 'reason': 'Ranked history'},
+      ],
+    });
+    await tester.pumpAndSettle();
+    await refresh;
+    expect(
+        tester
+            .widgetList<TvVideoItem>(find.byType(TvVideoItem))
+            .map((v) => v.video.videoId),
+        ['found000001', 'local000001']);
+    expect(find.descendant(of: newCard, matching: find.text('Why this?')),
+        findsOneWidget);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

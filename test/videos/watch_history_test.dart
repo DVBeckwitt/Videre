@@ -648,6 +648,115 @@ void main() {
       expect(repository.syncStatus(account.accountId)?['state'], 'pending');
     });
 
+    test('shifting history page boundaries preserve previously known watches',
+        () async {
+      await repository.mergeRemote(account.accountId, {'older'},
+          complete: true);
+      var stable = false;
+      final coordinator = WatchHistorySync(
+        repository: repository,
+        accountIsCurrent: (_) async => true,
+        readPage: (_, page, size) async {
+          if (stable) return ['last'];
+          if (page == 1) return List.generate(size, (i) => 'recent-$i');
+          return ['recent-199', 'last'];
+        },
+        changeHistory: (_, id, present) async {},
+      );
+      await coordinator.run(account);
+      expect(repository.isWatched('older'), isTrue);
+      expect(repository.isWatched('last'), isTrue);
+      expect(repository.syncStatus(account.accountId)?['state'], 'pending');
+      stable = true;
+      await coordinator.run(account);
+      expect(repository.isWatched('older'), isFalse);
+      expect(repository.syncStatus(account.accountId)?['state'], 'synced');
+    });
+
+    test('a flush after a page-two 503 keeps the incomplete pull pending',
+        () async {
+      var clock = DateTime.utc(2026);
+      var healthy = false;
+      final reads = <int>[];
+      final writes = <String>[];
+      final coordinator = WatchHistorySync(
+        repository: repository,
+        now: () => clock,
+        accountIsCurrent: (_) async => true,
+        readPage: (_, page, size) async {
+          reads.add(page);
+          if (page == 1) return List.generate(size, (i) => 'recent-$i');
+          if (!healthy) {
+            throw InvidiousServiceError('Unavailable', statusCode: 503);
+          }
+          return ['older'];
+        },
+        changeHistory: (_, id, present) async => writes.add(id),
+      );
+      await coordinator.run(account);
+      expect(repository.syncStatus(account.accountId)?['state'], 'pending');
+      clock = clock.add(const Duration(minutes: 1));
+      await repository.mark('new-mark', true, account: account);
+      await coordinator.run(account, pull: false);
+      expect(writes, ['new-mark']);
+      expect(reads, [1, 2]);
+      expect(repository.syncStatus(account.accountId)?['state'], 'pending');
+      healthy = true;
+      await coordinator.run(account);
+      expect(repository.isWatched('older'), isTrue);
+      expect(repository.syncStatus(account.accountId)?['state'], 'synced');
+    });
+
+    test('deleting one video preserves an incomplete pull and its cooldown',
+        () async {
+      final coordinator = WatchHistorySync(
+        repository: repository,
+        accountIsCurrent: (_) async => true,
+        readPage: (_, page, size) async => throw InvidiousServiceError(
+            'Unavailable',
+            statusCode: 503,
+            retryAfter: const Duration(seconds: 60)),
+        changeHistory: (_, id, present) async {},
+      );
+      await coordinator.run(account);
+      final waiting = repository.syncStatus(account.accountId);
+      expect(waiting?['state'], 'pending');
+      expect(waiting?['retryAt'], isA<int>());
+      await coordinator.deleteHistory(account,
+          videoId: 'one', deleteRemote: () async {});
+      expect(repository.syncStatus(account.accountId), waiting);
+      await coordinator.deleteHistory(account, deleteRemote: () async {});
+      expect(repository.syncStatus(account.accountId)?['state'], 'synced');
+    });
+
+    test('a history pull requested during a flush reads after the write',
+        () async {
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final events = <String>[];
+      final coordinator = WatchHistorySync(
+        repository: repository,
+        accountIsCurrent: (_) async => true,
+        readPage: (_, page, size) async {
+          events.add('read');
+          return ['new-mark', 'remote'];
+        },
+        changeHistory: (_, id, present) async {
+          events.add('write');
+          started.complete();
+          await release.future;
+        },
+      );
+      await repository.mark('new-mark', true, account: account);
+      final flush = coordinator.run(account, pull: false);
+      await started.future;
+      final pulls = [coordinator.run(account), coordinator.run(account)];
+      release.complete();
+      await Future.wait([flush, ...pulls]);
+      expect(events, ['write', 'read']);
+      expect(repository.isWatched('remote'), isTrue);
+    });
+
     test('a large offline outbox is processed within the mutation budget',
         () async {
       for (var i = 0; i < 52; i++) {

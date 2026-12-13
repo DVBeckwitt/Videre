@@ -4,6 +4,7 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/mini_player_aware.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
+import 'package:clipious/podcasts/services/podcast_player.dart';
 import 'package:clipious/podcasts/views/podcast_player_controls.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
@@ -149,6 +150,48 @@ void main() {
     await tester.pumpAndSettle();
     expect(podcasts.speed, 1.5);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'compact and expanded controls can pause and resume podcast startup',
+      (tester) async {
+    final takeover = Completer<void>();
+    final controller = PodcastPlayer(
+        beforeStart: () => takeover.future,
+        profileId: () => 'person',
+        canPlay: () => true,
+        mediaHandler: () => null);
+    await show(tester,
+        child: Align(child: PodcastPlaybackBar(controller: controller)));
+    final starting = controller.playEpisode(
+        episode: FakePodcastPlayer.sample,
+        feedTitle: 'Test show',
+        profileId: 'person');
+    try {
+      await tester.pump();
+      final mini = find.byKey(const ValueKey('podcast-mini-play'));
+      final expanded = find.byKey(const ValueKey('podcast-player-play'));
+      expect(tester.widget<IconButton>(mini).tooltip, 'Pause');
+      await tester.tap(mini);
+      await tester.pump();
+      expect(tester.widget<IconButton>(mini).tooltip, 'Play');
+      await tester.tap(find.byKey(const ValueKey('podcast-player-expand')));
+      await tester.pump();
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.widget<IconButton>(expanded).tooltip, 'Play');
+      await tester.tap(expanded);
+      await tester.pump();
+      expect(tester.widget<IconButton>(expanded).tooltip, 'Pause');
+      await tester.tap(expanded);
+      await tester.pump();
+      expect(tester.widget<IconButton>(expanded).tooltip, 'Play');
+      expect(controller.playing, isFalse);
+    } finally {
+      await controller.stop();
+      takeover.complete();
+      await starting;
+      await controller.close();
+    }
   });
 
   for (final useBack in [true, false]) {

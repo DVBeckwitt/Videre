@@ -182,13 +182,23 @@ class PodcastFeedParser {
     final feedId = _hash(feedUrl.toString());
     final language = _child(channel, 'language')?.innerText;
     final episodes = <String, PodcastEpisode>{};
+    var missingRecordingUrl = false;
     for (final item
         in channel.childElements.where((node) => node.name.local == 'item')) {
       if (episodes.length >= podcastFeedMaximumEpisodes) break;
       _Enclosure? selected;
       Uri? legacyAudioUrl;
-      for (final (element, url) in _mediaSources(item)) {
-        final enclosure = _enclosure(element, url, base);
+      for (final (element, url) in _mediaSources(item, base)) {
+        if (url == null) {
+          final type = element.getAttribute('type') ?? '';
+          final medium = element.getAttribute('medium')?.trim().toLowerCase();
+          missingRecordingUrl |= PodcastEpisode.isAudioMime(type) ||
+              PodcastEpisode.isVideoMime(type) ||
+              medium == 'audio' ||
+              medium == 'video';
+          continue;
+        }
+        final enclosure = _enclosure(element, url);
         if (enclosure == null) continue;
         if (element.name.local == 'enclosure' &&
             PodcastEpisode.isAudioMime(element.getAttribute('type') ?? '')) {
@@ -218,18 +228,23 @@ class PodcastFeedParser {
               durationSeconds: _duration(_child(item, 'duration')?.innerText),
               lengthBytes: media.length,
               publishedAt: _published(_child(item, 'pubDate')?.innerText),
-              transcripts: PodcastTranscriptSource.parseList(
-                  item.childElements
-                      .where((node) =>
-                          node.name.local == 'transcript' &&
-                          _podcastNamespaces.contains(node.namespaceUri))
-                      .map((node) => {
-                            'url': node.getAttribute('url'),
-                            'mimeType': node.getAttribute('type'),
-                            'language':
-                                node.getAttribute('language') ?? language,
-                          }),
-                  base: base)));
+              transcripts: PodcastTranscriptSource.parseList(item.childElements
+                  .where((node) =>
+                      node.name.local == 'transcript' &&
+                      _podcastNamespaces.contains(node.namespaceUri))
+                  .map((node) => {
+                        'url':
+                            _referenceAt(node, node.getAttribute('url'), base)
+                                ?.toString(),
+                        'mimeType': node.getAttribute('type'),
+                        'language': node.getAttribute('language') ?? language,
+                      }))));
+    }
+    if (episodes.isEmpty && missingRecordingUrl) {
+      // A publisher may temporarily omit its enclosure URLs. Preserve the
+      // cached library through the same failure path as an incomplete document.
+      throw const FormatException(
+          'The podcast feed is missing its recording URLs.');
     }
     return PodcastFeed(
         id: feedId,
@@ -243,16 +258,17 @@ class PodcastFeedParser {
         updatedAt: fetchedAt ?? DateTime.now().toUtc());
   }
 
-  static Iterable<(XmlElement, String?)> _mediaSources(XmlElement item) sync* {
+  static Iterable<(XmlElement, Uri?)> _mediaSources(
+      XmlElement item, Uri base) sync* {
     for (final node in item.findElements('enclosure', namespace: '*')) {
-      yield (node, node.getAttribute('url'));
+      yield (node, _referenceAt(node, node.getAttribute('url'), base));
     }
     final groups = item.findElements('group', namespace: _mediaNamespace);
     for (final group in [item, ...groups]) {
       for (final node
           in group.findElements('content', namespace: _mediaNamespace)) {
         if ((node.getAttribute('expression') ?? 'full') == 'full') {
-          yield (node, node.getAttribute('url'));
+          yield (node, _referenceAt(node, node.getAttribute('url'), base));
         }
       }
     }
@@ -265,18 +281,43 @@ class PodcastFeedParser {
           final transport = source.getAttribute('contentType')?.toLowerCase();
           if (transport == null ||
               transport == node.getAttribute('type')?.toLowerCase()) {
-            yield (node, source.getAttribute('uri'));
+            yield (
+              node,
+              _referenceAt(source, source.getAttribute('uri'), base)
+            );
           }
         }
       }
     }
   }
 
-  static _Enclosure? _enclosure(XmlElement element, String? rawUrl, Uri base) {
-    if (rawUrl == null || rawUrl.trim().isEmpty) return null;
+  /// Resolve each reference at the element that owns it, including nested
+  /// Media RSS groups and alternate podcast sources. A new absolute reference
+  /// can still resolve beneath a malformed inherited base.
+  static Uri? _referenceAt(
+      XmlElement node, String? reference, Uri documentUrl) {
+    if (reference == null || reference.trim().isEmpty) return null;
+    Uri? base = documentUrl;
+    for (final element in [
+      ...node.ancestors.whereType<XmlElement>().toList().reversed,
+      node,
+    ]) {
+      final attribute = element.getAttribute('xml:base');
+      if (attribute != null) base = _resolveReference(base, attribute);
+    }
+    return _resolveReference(base, reference);
+  }
+
+  static Uri? _resolveReference(Uri? base, String reference) {
+    final uri = Uri.tryParse(reference.trim());
+    if (uri == null || uri.hasScheme) return uri;
+    return base?.resolveUri(uri);
+  }
+
+  static _Enclosure? _enclosure(XmlElement element, Uri resolved) {
     final Uri url;
     try {
-      url = PodcastUrlPolicy.validate(base.resolve(rawUrl.trim()));
+      url = PodcastUrlPolicy.validate(resolved);
     } catch (_) {
       return null;
     }
@@ -436,25 +477,85 @@ class PodcastFeedParser {
     return seconds > 0 && seconds <= 7 * 86400 ? seconds : null;
   }
 
+  static final _rssDate = RegExp(
+      r'^(?:(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun),\s*)?'
+      r'(\d{1,2})\s+([a-z]{3})\s+(\d{4}|\d{2})\s+'
+      r'(\d{2}):(\d{2})(?::(\d{2}))?\s+([+-]\d{4}|[a-z]{1,3})$',
+      caseSensitive: false);
+  static const _months = [
+    'jan',
+    'feb',
+    'mar',
+    'apr',
+    'may',
+    'jun',
+    'jul',
+    'aug',
+    'sep',
+    'oct',
+    'nov',
+    'dec',
+  ];
+  static const _zoneHours = {
+    'UT': 0,
+    'UTC': 0,
+    'GMT': 0,
+    'Z': 0,
+    'EST': -5,
+    'EDT': -4,
+    'CST': -6,
+    'CDT': -5,
+    'MST': -7,
+    'MDT': -6,
+    'PST': -8,
+    'PDT': -7,
+  };
+
+  static Duration? _rssOffset(String zone) {
+    if (!zone.startsWith('+') && !zone.startsWith('-')) {
+      final hours = _zoneHours[zone.toUpperCase()];
+      return hours == null ? null : Duration(hours: hours);
+    }
+    final hours = int.parse(zone.substring(1, 3));
+    final minutes = int.parse(zone.substring(3));
+    if (hours > 23 || minutes > 59) return null;
+    final offset = Duration(hours: hours, minutes: minutes);
+    return zone.startsWith('-') ? -offset : offset;
+  }
+
   static DateTime? _published(String? value) {
     if (value == null) return null;
-    try {
-      final text = value.trim();
-      final iso = DateTime.tryParse(text);
-      if (iso != null) return iso.toUtc();
-      final zone = RegExp(r' ([+-])(\d{2})(\d{2})$').firstMatch(text);
-      if (zone != null) {
-        final hours = int.parse(zone[2]!);
-        final minutes = int.parse(zone[3]!);
-        if (hours > 23 || minutes > 59) return null;
-        final utc = HttpDate.parse('${text.substring(0, zone.start)} GMT');
-        final offset = Duration(minutes: hours * 60 + minutes);
-        return zone[1] == '+' ? utc.subtract(offset) : utc.add(offset);
+    final text = value.trim();
+    final iso = DateTime.tryParse(text);
+    if (iso != null) return iso.toUtc();
+    final match = _rssDate.firstMatch(text);
+    if (match == null) {
+      // Retain support for legacy HTTP dates previously accepted from feeds.
+      try {
+        return HttpDate.parse(text).toUtc();
+      } catch (_) {
+        return null;
       }
-      return HttpDate.parse(text).toUtc();
-    } catch (_) {
+    }
+    final day = int.parse(match[1]!);
+    final month = _months.indexOf(match[2]!.toLowerCase()) + 1;
+    final yearText = match[3]!;
+    var year = int.parse(yearText);
+    if (yearText.length == 2) year += year < 50 ? 2000 : 1900;
+    final hour = int.parse(match[4]!);
+    final minute = int.parse(match[5]!);
+    final second = int.parse(match[6] ?? '0');
+    final offset = _rssOffset(match[7]!);
+    if (month == 0 ||
+        hour > 23 ||
+        minute > 59 ||
+        second > 59 ||
+        offset == null) {
       return null;
     }
+    final wallTime = DateTime.utc(year, month, day, hour, minute, second);
+    if (wallTime.day != day) return null;
+    return wallTime.subtract(offset);
   }
 
   static String _hash(String input) =>

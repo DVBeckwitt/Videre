@@ -29,12 +29,13 @@ class _Feeds extends Service {
   final historyPages = <int>[];
   int syncs = 0;
   @override
-  Future<List<Video>> getPopular() async => [
+  Future<List<Video>> getPopular({bool enrichResults = true}) async => [
         const Video(
             videoId: 'popular0001', title: 'Popular today', author: 'A'),
       ];
   @override
-  Future<List<Video>> getTrending({String? type}) => getPopular();
+  Future<List<Video>> getTrending({String? type, bool enrichResults = true}) =>
+      getPopular();
   @override
   Future<List<String>> getPlaybackHistoryPage(
       PlaybackHistoryOrigin origin, int page, int maxResults) {
@@ -53,7 +54,7 @@ class _RecoveringPublicFeeds extends Service {
   int trendingRequests = 0;
 
   @override
-  Future<List<Video>> getPopular() async {
+  Future<List<Video>> getPopular({bool enrichResults = true}) async {
     popularRequests++;
     if (popularRequests == 1) {
       const reason = 'Administrator has disabled this endpoint.';
@@ -66,7 +67,8 @@ class _RecoveringPublicFeeds extends Service {
   }
 
   @override
-  Future<List<Video>> getTrending({String? type}) async {
+  Future<List<Video>> getTrending(
+      {String? type, bool enrichResults = true}) async {
     trendingRequests++;
     if (trendingRequests == 2) {
       throw InvidiousServiceError('Busy', statusCode: 503);
@@ -82,7 +84,7 @@ class _SubscriptionFeed extends Service {
   int popularRequests = 0;
 
   @override
-  Future<List<Video>> getPopular() async {
+  Future<List<Video>> getPopular({bool enrichResults = true}) async {
     popularRequests++;
     return List.generate(
         10,
@@ -97,6 +99,7 @@ class _SubscriptionFeed extends Service {
     int? maxResults,
     int? page,
     bool saveLastSeen = true,
+    bool enrichResults = true,
     Server? serverOverride,
     Future<void> Function(Server)? beforeRequest,
   }) async {

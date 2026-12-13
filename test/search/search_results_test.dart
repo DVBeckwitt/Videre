@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/channels/models/channel.dart';
+import 'package:clipious/channels/models/channel_videos.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -25,10 +26,14 @@ import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/utils/models/paginated_list.dart';
+import 'package:clipious/utils/views/tv/components/tv_horizontal_item_list.dart';
+import 'package:clipious/videos/views/components/video_list.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/compact_video.dart';
 import 'package:clipious/subscription_management/view/components/subscribe_button.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
 
@@ -118,7 +123,7 @@ void main() {
   });
 
   Future<void> showTab(WidgetTester tester, SearchType type,
-      {bool dark = false}) async {
+      {bool dark = false, Widget? body}) async {
     await tester.pumpWidget(MultiBlocProvider(
       providers: [
         BlocProvider<AppCubit>.value(value: app),
@@ -131,15 +136,60 @@ void main() {
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
-          body: switch (type) {
-            SearchType.video => SearchVideoTab(),
-            SearchType.channel => SearchChannelTab(),
-            _ => SearchPlaylistTab(),
-          },
+          body: body ??
+              switch (type) {
+                SearchType.video => SearchVideoTab(),
+                SearchType.channel => SearchChannelTab(),
+                _ => SearchPlaylistTab(),
+              },
         ),
       ),
     ));
     await tester.pump();
+  }
+
+  for (final tv in [false, true]) {
+    testWidgets(
+        'a short channel page retries its continuation and shows each upload once (TV: $tv)',
+        (tester) async {
+      final requests = <String?>[];
+      final feed = ContinuationList<Video>((cursor) async {
+        requests.add(cursor);
+        if (requests.length == 2) throw StateError('Offline');
+        return VideosWithContinuation([
+          const Video(videoId: 'entry', title: 'Earlier upload'),
+          if (cursor != null)
+            const Video(videoId: 'new', title: 'Later upload'),
+        ], 'next');
+      });
+      await showTab(tester, SearchType.video,
+          body: tv
+              ? TvHorizontalVideoList(paginatedVideoList: feed)
+              : VideoList(paginatedVideoList: feed));
+      await tester.pumpAndSettle();
+      Future<void> activate(String name) async {
+        final action = find.text(name);
+        expect(action, findsOneWidget);
+        if (tv) {
+          Focus.of(tester.element(action)).requestFocus();
+          await tester.pump();
+          await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        } else {
+          await tester.tap(action);
+        }
+        await tester.pumpAndSettle();
+      }
+
+      await activate('Load more');
+      expect(find.text('Earlier upload'), findsOneWidget);
+      await activate('Retry');
+      expect(requests, [null, 'next', 'next']);
+      expect(find.text('Earlier upload'), findsOneWidget);
+      expect(find.text('Later upload'), findsOneWidget);
+      expect(find.text('Load more'), findsNothing);
+      expect(find.text('Retry'), findsNothing);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
   }
 
   testWidgets('switching Search layouts keeps the loaded results controller',
@@ -178,6 +228,42 @@ void main() {
     expect(fakeService.requests.map((request) => request.page), [1, 2]);
     expect(find.text('cats-relevance-any-any'), findsOneWidget);
     expect(find.text('Hidden result'), findsNothing);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets(
+      'a failed video search page retains earlier matches and retries the same query and page',
+      (tester) async {
+    fakeService.deferred = true;
+    await showTab(tester, SearchType.video);
+    final requests = fakeService.requests;
+    requests.single.result.complete(SearchResults()
+      ..videos = [
+        for (var i = 0; i < searchPageSize; i++)
+          Video(
+              videoId: 'result-$i',
+              title: 'Previous match $i',
+              filterHide: i != 0),
+      ]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Load more'));
+    await tester.pump();
+    requests.last.result.completeError(StateError('Offline'));
+    await tester.pumpAndSettle();
+    expect(find.text('Previous match 0'), findsOneWidget);
+    await tester.tap(find.text('Retry'));
+    await tester.pump();
+    expect(requests.map((r) => r.page), [1, 2, 2]);
+    expect(requests.map((r) => r.label).toSet(), {'cats-relevance-any-any'});
+    requests.last.result.complete(SearchResults()
+      ..videos = [
+        const Video(videoId: 'result-0', title: 'Previous match 0'),
+        const Video(videoId: 'result-new', title: 'New match'),
+      ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Previous match 0'), findsOneWidget);
+    expect(find.text('New match'), findsOneWidget);
+    expect(find.text('Retry'), findsNothing);
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

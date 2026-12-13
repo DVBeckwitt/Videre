@@ -5,6 +5,7 @@ import '../../../content_filter/community_filter.dart';
 import '../../../podcasts/views/routed_podcast_episodes.dart';
 import '../../../utils/models/paginated_list.dart';
 import '../../models/video.dart';
+import '../../models/ided_video.dart';
 import 'community_browse.dart';
 
 /// RSS entries have their own playback actions. Keep them out of the YouTube
@@ -25,9 +26,22 @@ class VideoFeedBrowse<T> extends StatelessWidget {
     required this.builder,
   });
 
+  List<T> get _browseItems {
+    if (source is! ContinuationList && source is! PageBasedPaginatedList) {
+      return items;
+    }
+    // An upload can move across a channel or search page boundary between
+    // requests. Keep one card/key while retaining the server's raw page size.
+    final ids = <String>{};
+    return [
+      for (final item in items)
+        if (item is! Video || ids.add(item.videoId)) item,
+    ];
+  }
+
   @override
   Widget build(BuildContext context) => CommunityBrowse<T>(
-        items: items,
+        items: _browseItems,
         match: match,
         builder: (context, visible, notice) {
           final feed = source is SubscriptionVideoList
@@ -143,6 +157,12 @@ class VideoBrowseItems<T> {
 
   int get length => _items.length;
   bool get isEmpty => _items.isEmpty;
+
+  Key keyAt(int index) => switch (_items[index]) {
+        PodcastFeedEntry(:final episode) => ValueKey(('rss', episode.id)),
+        IdedVideo(:final videoId) => ValueKey(('video', videoId)),
+        final item => ObjectKey(item),
+      };
 
   Widget build(int index, Widget Function(T item) buildVideo,
       {bool compact = false, bool autofocus = false, double? episodeWidth}) {

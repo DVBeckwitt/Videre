@@ -1,16 +1,19 @@
 import 'dart:async';
 
 import 'package:clipious/content_filter/community_models.dart';
-import 'package:clipious/utils/extensions/list_unique.dart';
 import 'package:clipious/utils/models/item_with_continuation.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
+import '../../network/nerdvpn_access.dart';
 import '../../network/network_proxy.dart';
+import '../../notifications/models/db/subscription_notifications.dart';
 import '../../player/models/backend_playback.dart';
 import '../../settings/models/db/server.dart';
 import '../../settings/models/db/settings.dart';
+import '../../settings/models/errors/invidious_service_error.dart';
 import '../../settings/models/errors/no_server_selected.dart';
 import '../../subscription_management/services/subscription_account.dart';
+import '../../subscription_management/services/account_feed_fallback.dart';
 import '../../videos/models/db/progress.dart';
 import '../../videos/models/watch_video_selection.dart';
 
@@ -27,6 +30,11 @@ abstract class PaginatedList<T> {
 
   List<T> visibleItems(List<T> items) => items;
 
+  /// Fresh page rows available before every source has settled.
+  ValueListenable<List<T>?>? get pagePreview => null;
+
+  List<T> appendPage(List<T> previous, List<T> page) => [...previous, ...page];
+
   Future<List<T>> getItems();
 
   Future<List<T>> getMoreItems();
@@ -41,6 +49,7 @@ abstract class PaginatedList<T> {
 /// Paginated video list that uses the continuation concept
 class ContinuationList<T> extends PaginatedList<T> {
   String? continuation;
+  Set<String> _requested = {};
   Future<ItemtWithContinuation<T>> Function(String? continuation) serviceCall;
 
   ContinuationList(this.serviceCall);
@@ -57,9 +66,14 @@ class ContinuationList<T> extends PaginatedList<T> {
 
   @override
   Future<List<T>> getItems() async {
-    ItemtWithContinuation<T> videos = await serviceCall(continuation);
-
-    continuation = videos.continuation;
+    final cursor = continuation;
+    final videos = await serviceCall(cursor);
+    if (cursor != null) _requested.add(cursor);
+    final next = videos.continuation;
+    continuation =
+        next == null || next.trim().isEmpty || _requested.contains(next)
+            ? null
+            : next;
     return videos.getItems();
   }
 
@@ -71,11 +85,14 @@ class ContinuationList<T> extends PaginatedList<T> {
   @override
   Future<List<T>> refresh() async {
     final previous = continuation;
+    final previousRequests = _requested;
     continuation = null;
+    _requested = {};
     try {
       return await getItems();
     } catch (_) {
       continuation = previous;
+      _requested = previousRequests;
       rethrow;
     }
   }
@@ -120,8 +137,8 @@ class PublicVideoFeedList extends SingleEndpointList<Video> {
 
   PublicVideoFeedList(this.feed)
       : super(feed == PublicVideoFeed.popular
-            ? service.getPopular
-            : service.getTrending);
+            ? () => service.getPopular(enrichResults: false)
+            : () => service.getTrending(enrichResults: false));
 }
 
 /// List of videos with no service calls, just a plain list
@@ -239,12 +256,166 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   final _artworkAccounts = Expando<WatchVideoAccount>();
   Map<String, String?> continuations = {};
   List<String> _deferredChannels = [];
+  Map<String, String?> _accountChannelCursors = {};
+  List<String> _fallbackOrder = [];
+  final bool Function()? isCurrent;
+  final bool Function()? _isVisible;
+  final SubscriptionVideoList? _seed;
+  final _preview = ValueNotifier<List<Video>?>(null);
+  SubscriptionVideoList? _warmWorker;
+  Future<List<Video>>? _warmRequest;
+  DateTime? _warmCompleted;
+  bool _initialPageRead = false;
+  bool Function() _pageCurrent = () => true;
+  List<_SubscriptionReadMarkers> _markers = [];
 
   SubscriptionVideoList({
     this.channelFilter,
+    this.isCurrent,
     this.sourceTimeout = const Duration(seconds: 22),
     this.batchTimeout = const Duration(seconds: 30),
-  });
+  })  : _seed = null,
+        _isVisible = null;
+
+  SubscriptionVideoList._consumer(
+      SubscriptionVideoList seed, this._isVisible, this.channelFilter)
+      : _seed = seed,
+        isCurrent = seed.isCurrent,
+        sourceTimeout = seed.sourceTimeout,
+        batchTimeout = seed.batchTimeout;
+
+  SubscriptionVideoList fork(
+          {bool Function()? isVisible,
+          ValueListenable<SubscriptionChannelFilter?>? channelFilter}) =>
+      SubscriptionVideoList._consumer(
+          _seed ?? this, isVisible, channelFilter ?? this.channelFilter);
+
+  Future<void> prewarm() async => await (_seed ?? this)._prepareFirstPage();
+
+  Future<List<Video>> _prepareFirstPage() {
+    final completed = _warmCompleted;
+    final pending = _warmRequest;
+    final worker = _warmWorker;
+    if (pending != null &&
+        worker != null &&
+        worker._pageCurrent() &&
+        (completed == null ||
+            DateTime.now().difference(completed) <
+                const Duration(minutes: 2))) {
+      return pending;
+    }
+    // Retain only scheduling order after failure so a retry can reach healthy
+    // channels that were deferred. Completed pages expire independently.
+    final loader = _warmWorker =
+        completed == null && worker != null && worker._pageCurrent()
+            ? worker
+            : SubscriptionVideoList(
+                sourceTimeout: sourceTimeout,
+                batchTimeout: batchTimeout,
+                isCurrent: isCurrent);
+    _warmCompleted = null;
+    return _warmRequest = loader._loadPage(deferRead: true).then((rows) {
+      if (identical(_warmWorker, loader)) _warmCompleted = DateTime.now();
+      return rows;
+    }, onError: (Object error, StackTrace trace) {
+      if (identical(_warmWorker, loader)) _warmRequest = null;
+      Error.throwWithStackTrace(error, trace);
+    });
+  }
+
+  @override
+  ValueListenable<List<Video>?> get pagePreview => _preview;
+
+  @override
+  List<Video> appendPage(List<Video> previous, List<Video> page) =>
+      _sorted([...previous, ...page]);
+
+  static List<Video> _sorted(List<Video> videos) {
+    mergeSort(videos,
+        compare: (a, b) => (b.published ?? 0).compareTo(a.published ?? 0));
+    return videos;
+  }
+
+  // A load may have finished while foreground checks hid the accepted rows.
+  // Reapply filters when the same view becomes visible again.
+  late final _visibilityRevision = ValueNotifier<int>(0);
+
+  Future<void> becameVisible() {
+    _visibilityRevision.value++;
+    return acknowledgeVisible();
+  }
+
+  Future<void> acknowledgeVisible() async {
+    bool visible() {
+      try {
+        return (_isVisible?.call() ?? true) &&
+            (isCurrent?.call() ?? true) &&
+            _pageCurrent();
+      } catch (_) {
+        // The owner can close its database while an optional receipt is queued.
+        return false;
+      }
+    }
+
+    for (final markers in List.of(_markers)) {
+      if (!visible()) return;
+      await markers.acknowledge(visible);
+      if (markers.pending.isEmpty) _markers.remove(markers);
+    }
+  }
+
+  Future<List<Video>> _consumeFirstPage(SubscriptionVideoList seed) async {
+    final result = seed._prepareFirstPage();
+    final worker = seed._warmWorker!;
+    void check() {
+      if (!(isCurrent?.call() ?? true) || !worker._pageCurrent()) {
+        throw _SubscriptionFeedChanged();
+      }
+    }
+
+    void copyArtwork(List<Video> videos) {
+      for (final video in videos) {
+        final account = worker.artworkAccount(video);
+        if (account != null) _artworkAccounts[video] = account;
+      }
+    }
+
+    void publish() {
+      final partial = worker._preview.value;
+      if (partial != null &&
+          (isCurrent?.call() ?? true) &&
+          worker._pageCurrent()) {
+        _pageCurrent = worker._pageCurrent;
+        copyArtwork(partial);
+        _preview.value = partial;
+      }
+    }
+
+    worker._preview.addListener(publish);
+    try {
+      publish();
+      final rows = await result;
+      check();
+      page = worker.page;
+      hasMoreOnline = worker.hasMoreOnline;
+      _retryOnlinePage = worker._retryOnlinePage;
+      _lastLoadHadPartialFailure = worker._lastLoadHadPartialFailure;
+      _seenVideoIds = Set.of(worker._seenVideoIds);
+      continuations = Map.of(worker.continuations);
+      _deferredChannels = List.of(worker._deferredChannels);
+      _accountChannelCursors = Map.of(worker._accountChannelCursors);
+      _fallbackOrder = List.of(worker._fallbackOrder);
+      _markers = List.of(worker._markers);
+      copyArtwork(rows);
+      _initialPageRead = true;
+      _pageCurrent = worker._pageCurrent;
+      unawaited(acknowledgeVisible());
+      return rows;
+    } finally {
+      worker._preview.removeListener(publish);
+      _preview.value = null;
+    }
+  }
 
   /// Public uploads can play on another instance but their artwork came from
   /// the account feed. Local follows retain the default artwork route.
@@ -261,8 +432,8 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   }
 
   @override
-  late final Listenable changes =
-      Listenable.merge([playbackHistoryRevision, channelFilter]);
+  late final Listenable changes = Listenable.merge(
+      [playbackHistoryRevision, channelFilter, _visibilityRevision]);
 
   @override
   Listenable get sourceChanges => SubscriptionAccount.revision;
@@ -276,6 +447,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
 
   @override
   List<Video> visibleItems(List<Video> items) {
+    if (!(isCurrent?.call() ?? true) || !_pageCurrent()) return [];
     final filter = channelFilter?.value;
     final hideWatched =
         db.getSettings(hideWatchedSubscriptionsSettingName)?.value == 'true';
@@ -294,6 +466,12 @@ class SubscriptionVideoList extends PaginatedList<Video> {
 
   @override
   Future<List<Video>> getItems() async {
+    final seed = _seed ?? (_warmRequest == null ? null : this);
+    if (!_initialPageRead && seed != null) return _consumeFirstPage(seed);
+    return _loadPage();
+  }
+
+  Future<List<Video>> _loadPage({bool deferRead = false}) async {
     _lastLoadHadPartialFailure = true;
     final database = db;
     final profileId = database.profileId;
@@ -303,6 +481,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     final revision = SubscriptionAccount.revision.value;
     final proxyRevision = NetworkProxy.instance.revision;
     bool current() =>
+        (isCurrent?.call() ?? true) &&
         identical(db, database) &&
         database.profileId == profileId &&
         identical(service, api) &&
@@ -311,6 +490,7 @@ class SubscriptionVideoList extends PaginatedList<Video> {
         !NetworkProxy.instance.isChanging &&
         proxyRevision == NetworkProxy.instance.revision;
     final operation = _SubscriptionPageOperation(sourceTimeout, batchTimeout);
+    final readStartedAt = DateTime.now().millisecondsSinceEpoch;
     Future<void> retireForProxy() async => operation.retire();
     SubscriptionAccount.revision.addListener(operation.retire);
     NetworkProxy.instance.addBeforeApply(retireForProxy);
@@ -339,59 +519,30 @@ class SubscriptionVideoList extends PaginatedList<Video> {
       }
       final offlineSubs = await operation.run(owner.getOfflineSubscriptions);
       if (!current()) throw _SubscriptionFeedChanged();
-      var nextHasMoreOnline = account != null && hasMoreOnline;
-      Object? remoteError;
-      StackTrace? remoteStack;
-      final accountVideos = <Video>[];
-
-      Future<void> loadAccount() async {
-        if (!nextHasMoreOnline) return;
-        var active = true;
-        try {
-          final feed = await operation.run(
-              () => api.getUserFeed(
-                  page: page,
-                  maxResults: maxResults,
-                  serverOverride: account,
-                  beforeRequest: (requested) async {
-                    void checkActive() {
-                      if (!active ||
-                          operation.retired ||
-                          operation.workExpired) {
-                        throw _SubscriptionFeedChanged();
-                      }
-                    }
-
-                    checkActive();
-                    await check(requested);
-                    checkActive();
-                    admittedAccount = requested;
-                  }),
-              onSourceTimeout: () => active = false);
-          accountVideos.addAll(feed.notifications ?? []);
-          accountVideos.addAll(feed.videos ?? []);
-          nextHasMoreOnline =
-              (feed.receivedCount ?? accountVideos.length) >= maxResults;
-        } on _SubscriptionFeedChanged {
-          operation.retire();
-          rethrow;
-        } catch (error, stack) {
-          remoteError = error;
-          remoteStack = stack;
-        } finally {
-          active = false;
-        }
+      final subscriptionRoute =
+          account == null ? null : BackendPlayback(account);
+      final playbackRoute = playback == null ? null : BackendPlayback(playback);
+      bool stillSaved(BackendPlayback? route, {bool selected = false}) {
+        if (route == null) return true;
+        final saved = owner.getAccount(route.preferredServer.accountId);
+        return saved != null &&
+            (!selected || saved.inUse) &&
+            route.preferredServer.gatewayEnabled == saved.gatewayEnabled &&
+            route.matchesConnection(saved);
       }
 
-      final offlineIds = <String>{
+      bool pageCurrent() =>
+          current() &&
+          stillSaved(subscriptionRoute) &&
+          stillSaved(playbackRoute, selected: true);
+      _pageCurrent = pageCurrent;
+      final offlineIds = {
         if (playback != null)
           for (final sub in offlineSubs) sub.channelId,
       };
       final nextContinuations = {
-        for (final id in offlineIds) id: continuations[id],
+        for (final id in offlineIds) id: continuations[id]
       };
-      // Prioritize channels not dispatched by the last bounded page so a
-      // permanently slow first group cannot starve the rest of the list.
       final filter = channelFilter?.value;
       final preferred = filter == null || filter.exclude
           ? const <String>{}
@@ -403,43 +554,288 @@ class SubscriptionVideoList extends PaginatedList<Video> {
         ...offlineIds.where(preferred.contains),
         ...offlineIds,
       }.where((id) => continuations[id] != _done).toList();
+      final accountVideos = <Video>[];
       final localUploads = <String, List<Video>>{};
+      final followedUploads = <String, List<Video>>{};
+      final nextAccountCursors = <String, String?>{};
+      final markers = <Server, _SubscriptionReadMarkers>{};
+      final deferredRead = deferRead || _seed != null;
+      void record(Server source, String? channelId, String videoId) {
+        if (deferredRead) {
+          (markers[source] ??= _SubscriptionReadMarkers(source, readStartedAt))
+              .pending[channelId] = videoId;
+        }
+      }
+
+      List<Video> merged() {
+        final ids = <String>{};
+        return _sorted([
+          for (final row in [
+            ...accountVideos,
+            for (final id in nextAccountCursors.keys) ...?followedUploads[id],
+            for (final id in offlineIds) ...?localUploads[id]
+          ])
+            if (ids.add(row.videoId)) row,
+        ]);
+      }
+
+      var previewQueued = false;
+      void publish() {
+        if (previewQueued) return;
+        previewQueued = true;
+        scheduleMicrotask(() {
+          previewQueued = false;
+          if (!operation.retired && pageCurrent()) {
+            final rows = merged()
+                .where((row) => !_seenVideoIds.contains(row.videoId))
+                .toList();
+            if (rows.isNotEmpty) _preview.value = rows;
+          }
+        });
+      }
+
+      var nextHasMoreOnline = account != null && hasMoreOnline;
+      var retryAccountPage = false;
+      Object? remoteError;
+      StackTrace? remoteStack;
       Object? channelError;
       StackTrace? channelStack;
+      var suspendFallbackReads = false;
       var nextChannel = 0;
 
-      Future<void> loadLocalChannels() async {
-        while (!operation.workExpired && nextChannel < queued.length) {
-          if (!current() || operation.retired) {
-            operation.retire();
+      Future<bool> loadChannel(String id, Server source,
+          {required bool followed}) async {
+        final previous =
+            followed ? _accountChannelCursors[id] : continuations[id];
+        var active = true;
+        Future<void> guard() async {
+          if (!active ||
+              !pageCurrent() ||
+              operation.retired ||
+              operation.workExpired) {
             throw _SubscriptionFeedChanged();
           }
-          final id = queued[nextChannel++];
-          try {
-            final response = await operation.run(() => api.getChannelVideos(
-                id, continuations[id],
-                serverOverride: playback));
-            nextContinuations[id] = response.continuation ?? _done;
-            localUploads[id] = [
-              for (final video in response.videos)
-                _channelId(video) == null
-                    ? video.copyWith(authorId: id)
-                    : video,
+          if (followed) await check(source);
+          if (!active ||
+              !pageCurrent() ||
+              operation.retired ||
+              operation.workExpired) {
+            throw _SubscriptionFeedChanged();
+          }
+        }
+
+        try {
+          final response = await operation.run(
+              () => api.getSubscriptionChannelVideos(id, previous,
+                  serverOverride: source,
+                  beforeRequest: guard,
+                  // The account-feed fallback is a transport choice. It must
+                  // not acknowledge unrelated per-channel notification bells.
+                  saveLastSeen: !deferredRead && !followed),
+              onSourceTimeout: () => active = false);
+          if (!pageCurrent() || operation.retired) {
+            throw _SubscriptionFeedChanged();
+          }
+          final rows = [
+            for (final video in response.videos)
+              _channelId(video) == null ? video.copyWith(authorId: id) : video,
+          ];
+          final next = response.continuation;
+          final cursor = next == null || next == previous ? _done : next;
+          if (followed) {
+            final artwork = WatchVideoAccount.fromServer(source);
+            followedUploads[id] = [
+              for (final row in rows)
+                row.canRoutePublicly || row.watchSource != null
+                    ? row
+                    : WatchVideoSelection.bind(row, source),
             ];
-          } on _SubscriptionFeedChanged {
-            operation.retire();
-            rethrow;
-          } catch (error, stack) {
+            for (final row in followedUploads[id]!) {
+              _artworkAccounts[row] = artwork;
+            }
+            nextAccountCursors[id] = cursor;
+          } else {
+            localUploads[id] = rows;
+            nextContinuations[id] = cursor;
+          }
+          if (!followed && previous == null && rows.isNotEmpty) {
+            record(source, id, rows.first.videoId);
+          }
+          publish();
+          return true;
+        } on _SubscriptionFeedChanged {
+          operation.retire();
+          rethrow;
+        } catch (error, stack) {
+          if (followed &&
+              (error is NerdVpnAccessRequired ||
+                  error is InvidiousServiceError &&
+                      error.blocksFurtherFeedRequests)) {
+            // Surface a route-wide block even if another channel failed first.
+            if (!suspendFallbackReads) {
+              channelError = error;
+              channelStack = stack;
+            }
+            suspendFallbackReads = true;
+          } else {
             channelError ??= error;
             channelStack ??= stack;
-            // The failed source retains its next cursor. Do not reuse a
-            // timed-out worker slot during this page: the underlying I/O may
-            // still be in flight, and queued channels can be tried next time.
-            if (error is TimeoutException) return;
+          }
+          return error is! TimeoutException;
+        } finally {
+          active = false;
+        }
+      }
+
+      Future<void> loadLocalChannels() async {
+        while (nextChannel < queued.length && !operation.workExpired) {
+          if (!pageCurrent() || operation.retired) {
+            throw _SubscriptionFeedChanged();
+          }
+          if (!await loadChannel(queued[nextChannel++], playback!,
+              followed: false)) {
+            return;
           }
         }
       }
 
+      Future<void> fallback(Server source, Object feedError) async {
+        var active = true;
+        Future<void> guard() async {
+          if (!active || operation.retired || operation.workExpired) {
+            throw _SubscriptionFeedChanged();
+          }
+          await check(source);
+          if (!active || operation.retired || operation.workExpired) {
+            throw _SubscriptionFeedChanged();
+          }
+        }
+
+        final follows = await operation.run(
+            () => accountFeedFallbackChannels(
+                api: api,
+                server: source,
+                feedError: feedError,
+                checkCurrent: guard),
+            onSourceTimeout: () => active = false);
+        // When the playback instance differs, the two upload reads must keep
+        // their own credentials, cursors and artwork even for the same UC ID.
+        final sameSource = playback != null &&
+            BackendPlayback(source).matchesConnection(playback);
+        final followIds = {
+          for (final id in follows)
+            if (!sameSource || !offlineIds.contains(id)) id
+        };
+        for (final id in followIds) {
+          nextAccountCursors[id] = _accountChannelCursors[id];
+        }
+        final order = {
+          ..._fallbackOrder.where(followIds.contains),
+          ...followIds.where(preferred.contains),
+          ...followIds,
+        }.where((id) => _accountChannelCursors[id] != _done).toList();
+        var dispatched = 0;
+        var unavailable = 0;
+        var foundUploads = false;
+        // A fast, unavailable or empty channel must release its slot for
+        // another follow. Bound the requests on a wholly unavailable instance
+        // and keep timed-out slots occupied until the next user action.
+        Future<void> loadNextFollow() async {
+          while (dispatched < order.length &&
+              !foundUploads &&
+              !suspendFallbackReads &&
+              unavailable < 2 * _maximumConcurrentChannels &&
+              !operation.workExpired) {
+            final id = order[dispatched++];
+            final released = await loadChannel(id, source, followed: true);
+            final uploads = followedUploads[id];
+            if (uploads == null) {
+              unavailable++;
+            } else if (uploads.isNotEmpty) {
+              foundUploads = true;
+            }
+            if (!released) return;
+          }
+        }
+
+        await Future.wait([
+          for (var i = 0;
+              i < order.length && i < _maximumConcurrentChannels;
+              i++)
+            loadNextFollow(),
+        ]);
+        _fallbackOrder = [...order.skip(dispatched), ...order.take(dispatched)];
+        // Revisit the original account page once after a fallback success.
+        // No untried channels and an exhausted retry are a genuine end.
+        nextHasMoreOnline = order.isNotEmpty;
+        retryAccountPage = nextHasMoreOnline;
+      }
+
+      Future<void> loadAccount() async {
+        if (!nextHasMoreOnline || account == null) return;
+        var active = true;
+        try {
+          final feed = await operation.run(
+              () => api.getUserFeed(
+                  page: page,
+                  maxResults: maxResults,
+                  serverOverride: account,
+                  enrichResults: false,
+                  saveLastSeen: !deferredRead,
+                  beforeRequest: (requested) async {
+                    void guard() {
+                      if (!active ||
+                          operation.retired ||
+                          operation.workExpired) {
+                        throw _SubscriptionFeedChanged();
+                      }
+                    }
+
+                    guard();
+                    await check(requested);
+                    guard();
+                    admittedAccount = requested;
+                  }),
+              onSourceTimeout: () => active = false);
+          final source = admittedAccount!;
+          await operation.run(() => check(source));
+          accountVideos.addAll([...?feed.notifications, ...?feed.videos]);
+          final artwork = WatchVideoAccount.fromServer(source);
+          for (final video in accountVideos) {
+            _artworkAccounts[video] = artwork;
+          }
+          if (page == 1 && accountVideos.isNotEmpty) {
+            record(source, null, accountVideos.first.videoId);
+          }
+          nextHasMoreOnline =
+              (feed.receivedCount ?? accountVideos.length) >= maxResults;
+          publish();
+        } on _SubscriptionFeedChanged {
+          operation.retire();
+          rethrow;
+        } catch (error, stack) {
+          if (!canUseAccountFeedFallback(error)) {
+            remoteError = error;
+            remoteStack = stack;
+            retryAccountPage = true;
+            return;
+          }
+          try {
+            await fallback(admittedAccount ?? account, error);
+          } on _SubscriptionFeedChanged {
+            operation.retire();
+            rethrow;
+          } catch (fallbackError, trace) {
+            remoteError = fallbackError;
+            remoteStack = trace;
+            retryAccountPage = true;
+          }
+        } finally {
+          active = false;
+        }
+      }
+
+      _preview.value = null;
       await Future.wait([
         loadAccount(),
         for (var i = 0;
@@ -447,29 +843,15 @@ class SubscriptionVideoList extends PaginatedList<Video> {
             i++)
           loadLocalChannels(),
       ]);
-      final videos = [
-        ...accountVideos,
-        for (final id in offlineIds) ...?localUploads[id],
-      ].unique((element) => element.videoId);
-      videos.sort((a, b) => (b.published ?? 0).compareTo(a.published ?? 0));
-
       if (admittedAccount case final admitted?) {
         await operation.run(() => check(admitted), finalCheck: true);
       }
-      if (!current() || operation.retired) throw _SubscriptionFeedChanged();
-      if (admittedAccount case final admitted?) {
-        final source = WatchVideoAccount.fromServer(admitted);
-        for (final video in accountVideos) {
-          _artworkAccounts[video] = source;
-        }
-      }
+      if (!pageCurrent() || operation.retired) throw _SubscriptionFeedChanged();
+      final videos = merged();
       final deferred = queued.skip(nextChannel).toList();
+      _deferredChannels = deferred;
       final partialFailure =
           remoteError != null || channelError != null || deferred.isNotEmpty;
-      // A failed page is retried without advancing any cursors when it
-      // produced no usable rows. Retain successful account or local rows
-      // instead of discarding them because a different source failed.
-      _deferredChannels = deferred;
       if (partialFailure && videos.isEmpty) {
         if (remoteError != null) {
           Error.throwWithStackTrace(remoteError!, remoteStack!);
@@ -479,16 +861,22 @@ class SubscriptionVideoList extends PaginatedList<Video> {
         }
         throw TimeoutException('Subscription channels were deferred.');
       }
-
       hasMoreOnline = nextHasMoreOnline;
-      _retryOnlinePage = remoteError != null;
+      _retryOnlinePage = retryAccountPage;
       continuations = nextContinuations;
+      _accountChannelCursors = nextAccountCursors;
       _lastLoadHadPartialFailure = partialFailure;
+      _initialPageRead = true;
+      if (deferredRead) {
+        _markers.addAll(markers.values);
+        if (!deferRead) unawaited(acknowledgeVisible());
+      }
       return videos.where((video) => _seenVideoIds.add(video.videoId)).toList();
     } finally {
       SubscriptionAccount.revision.removeListener(operation.retire);
       NetworkProxy.instance.removeBeforeApply(retireForProxy);
       operation.close();
+      if (!deferRead) _preview.value = null;
     }
   }
 
@@ -514,21 +902,27 @@ class SubscriptionVideoList extends PaginatedList<Video> {
     final previousRetryOnlinePage = _retryOnlinePage;
     final previousSeenVideoIds = _seenVideoIds;
     final previousContinuations = continuations;
+    final previousAccountCursors = _accountChannelCursors;
+    final previousMarkers = _markers;
     page = 1;
     hasMoreOnline = true;
     _retryOnlinePage = false;
     _seenVideoIds = {};
     continuations = {};
+    _accountChannelCursors = {};
+    _markers = [];
     // Scheduling priority is not a cursor. Keep it across failed refreshes so
     // retry can reach channels deferred behind permanently stalled requests.
     try {
-      return await getItems();
+      return await _loadPage();
     } catch (_) {
       page = previousPage;
       hasMoreOnline = previousHasMoreOnline;
       _retryOnlinePage = previousRetryOnlinePage;
       _seenVideoIds = previousSeenVideoIds;
       continuations = previousContinuations;
+      _accountChannelCursors = previousAccountCursors;
+      _markers = previousMarkers;
       rethrow;
     }
   }
@@ -541,6 +935,54 @@ class SubscriptionVideoList extends PaginatedList<Video> {
   @override
   bool hasRefresh() {
     return true;
+  }
+}
+
+class _SubscriptionReadMarkers {
+  final Server? server;
+  final int _readStartedAt;
+  final pending = <String?, String>{};
+  Future<void>? _writing;
+  _SubscriptionReadMarkers(this.server, this._readStartedAt);
+
+  Future<void> acknowledge(bool Function() visible) async {
+    final active = _writing;
+    if (active != null) {
+      await active;
+      if (pending.isNotEmpty && visible()) await acknowledge(visible);
+    } else if (visible() && pending.isNotEmpty) {
+      final writing = _writing = _write(visible);
+      try {
+        await writing;
+      } finally {
+        _writing = null;
+      }
+    }
+  }
+
+  Future<void> _write(bool Function() visible) async {
+    final account = server;
+    if (account == null) return;
+    final files = fileDb.forAccount(account);
+    for (final key in pending.keys.toList()) {
+      if (!visible()) return;
+      final videoId = pending.remove(key);
+      if (videoId == null) continue;
+      try {
+        if (key == null) {
+          await files.setLastSubscriptionNotification(
+              SubscriptionNotification(
+                  videoId, DateTime.now().millisecondsSinceEpoch),
+              ifNotNewerThan: _readStartedAt);
+        } else {
+          await files.setChannelNotificationLastViewedVideo(key, videoId,
+              ifNotNewerThan: _readStartedAt);
+        }
+      } catch (_) {
+        // Read receipts are optional. Keep the media page usable after I/O failures.
+        pending.putIfAbsent(key, () => videoId);
+      }
+    }
   }
 }
 

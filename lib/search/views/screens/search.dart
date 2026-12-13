@@ -175,21 +175,25 @@ class _SearchScreenState extends State<SearchScreen> {
                       ),
                       ExcludeFocus(
                         excluding: state.showResults,
-                        child: SearchSuggestionsPanel(
-                          query: state.queryController.text,
-                          history: state.searchHistory,
-                          suggestions: state.suggestions,
-                          onSubmit: submit,
-                          onFill: (value) {
-                            state.queryController.value = TextEditingValue(
-                                text: value,
-                                selection: TextSelection.collapsed(
-                                    offset: value.length));
-                            _queryFocus.requestFocus();
-                          },
-                          onDelete: search.removeFromHistory,
-                          onClearHistory: search.clearHistory,
-                        ),
+                        child: ValueListenableBuilder<TextEditingValue>(
+                            valueListenable: state.queryController,
+                            builder: (context, value, _) =>
+                                SearchSuggestionsPanel(
+                                  query: value.text,
+                                  history: state.searchHistory,
+                                  suggestions: state.suggestions,
+                                  onSubmit: submit,
+                                  onFill: (value) {
+                                    state.queryController.value =
+                                        TextEditingValue(
+                                            text: value,
+                                            selection: TextSelection.collapsed(
+                                                offset: value.length));
+                                    _queryFocus.requestFocus();
+                                  },
+                                  onDelete: search.removeFromHistory,
+                                  onClearHistory: search.clearHistory,
+                                )),
                       ),
                     ],
                   ),

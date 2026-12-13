@@ -68,7 +68,8 @@ void main() {
     await db.close();
   });
 
-  Future<void> mount(WidgetTester tester) async {
+  Future<void> mount(WidgetTester tester,
+      {bool includeYourFeeds = true}) async {
     tester.view.devicePixelRatio = 1;
     tester.view.physicalSize = const Size(390, 1000);
     addTearDown(tester.view.resetPhysicalSize);
@@ -81,7 +82,8 @@ void main() {
       child: MaterialApp(
         localizationsDelegates: AppLocalizations.localizationsDelegates,
         supportedLocales: AppLocalizations.supportedLocales,
-        home: HomeTabsEditorScreen(interests: interests),
+        home: HomeTabsEditorScreen(
+            interests: interests, includeYourFeeds: includeYourFeeds),
       ),
     ));
     await tester.pumpAndSettle();
@@ -94,6 +96,51 @@ void main() {
     }
     await tester.pumpAndSettle();
   }
+
+  for (final reorder in [false, true]) {
+    testWidgets(
+        'first TV ${reorder ? 'reorder' : 'toggle'} preserves Your feeds on phone',
+        (tester) async {
+      await mount(tester, includeYourFeeds: false);
+      final yourFeeds =
+          find.byKey(const ValueKey('home-tabs-toggle-yourFeeds'));
+      expect(yourFeeds, findsNothing);
+      if (reorder) {
+        await tester.tap(find.byKey(ValueKey('home-tabs-move-$topic')));
+        await tester.pumpAndSettle();
+        await tester.tap(find.text('Move earlier'));
+      } else {
+        await tester.tap(find.byKey(ValueKey('home-tabs-toggle-$topic')));
+      }
+      await settle(tester);
+      final saved = HomeTabsLayout.decode(
+          db.getSettings(homeTabsLayoutSettingName)!.value);
+      expect(saved.orderedIds([HomeTabsLayout.forYou, topic]),
+          reorder ? [topic, HomeTabsLayout.forYou] : [HomeTabsLayout.forYou]);
+      await tester.pumpWidget(const SizedBox.shrink());
+      await mount(tester);
+      expect(tester.widget<SwitchListTile>(yourFeeds).value, isTrue);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
+
+  testWidgets('TV edits preserve an explicit choice to hide Your feeds',
+      (tester) async {
+    await mount(tester);
+    await tester.tap(find.byKey(const ValueKey('home-tabs-toggle-yourFeeds')));
+    await settle(tester);
+    await tester.pumpWidget(const SizedBox.shrink());
+    await mount(tester, includeYourFeeds: false);
+    await tester.tap(find.byKey(ValueKey('home-tabs-toggle-$topic')));
+    await settle(tester);
+    expect(settings.state.homeTabsLayout.enabledOrder, [HomeTabsLayout.forYou]);
+    final hide = find.byKey(const ValueKey('home-tabs-hide-all'));
+    await tester.ensureVisible(hide);
+    await tester.tap(hide);
+    await settle(tester);
+    expect(settings.state.homeTabsLayout.enabledOrder, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
 
   testWidgets('Continue watching is opt-in and every Home tab can stay hidden',
       (tester) async {

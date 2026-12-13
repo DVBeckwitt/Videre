@@ -82,7 +82,9 @@ class _HomeTabsEditorScreenState extends State<HomeTabsEditorScreen> {
 
   List<String> _completeOrder(
           HomeTabsLayout layout, Iterable<String> available) =>
-      List.of(layout.enabledOrder ?? available);
+      // A first TV edit must also retain fixed tabs available on phones.
+      List.of(
+          layout.enabledOrder ?? {...HomeTabsLayout.fixedIds, ...available});
 
   void _toggle(
       HomeTabsLayout layout, List<String> available, String id, bool on) {

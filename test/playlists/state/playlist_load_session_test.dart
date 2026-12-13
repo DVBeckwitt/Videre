@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:clipious/globals.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -10,6 +11,8 @@ import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 class _Pages extends Service {
   final requests = <({int page, Server? server, bool private})>[];
@@ -107,6 +110,101 @@ void main() {
     session.retain();
     return session;
   }
+
+  test(
+      'one malformed detail row keeps both playable copies and advances to the next page',
+      () async {
+    const source = Server(
+        id: 'owned',
+        url: 'https://owned.example',
+        authToken: 'fixture',
+        inUse: true);
+    const id = 'IVPowned';
+    const header = Playlist(
+        title: 'Collection',
+        playlistId: id,
+        author: 'Owner',
+        type: invidiousPlaylist,
+        videoCount: 4);
+    await db.useServer(source);
+    final requested = <String?>[];
+    final transport = MockClient((request) async {
+      expect(request.url.path, '/api/v1/auth/playlists/$id');
+      final page = request.url.queryParameters['page'];
+      requested.add(page);
+      final rows = switch (page) {
+        '1' => [
+            {'videoId': 'same', 'title': 'One copy', 'indexId': 'first'},
+            {'title': 'Deleted entry'},
+            {'videoId': 'same', 'title': 'Another copy', 'indexId': 'second'},
+          ],
+        '2' => [
+            {'videoId': 'last', 'title': 'Next page', 'indexId': 'third'}
+          ],
+        _ => fail('Unexpected request for page $page'),
+      };
+      return http.Response(
+          jsonEncode({...header.toJson(), 'videos': rows}), 200);
+    });
+    addTearDown(transport.close);
+    final api = Service(httpClient: transport);
+    final session = PlaylistLoadSession(
+        playlist: header,
+        database: db,
+        reference: PlaylistReference.forPlaylist(header, db, server: source),
+        playlistService: api);
+    sessions.add(session);
+    final finished = session.changes.firstWhere((state) => !state.loading);
+    session.retain();
+    await finished;
+    expect(session.error, isNull);
+    expect(session.complete, isTrue);
+    expect(session.videos.map((v) => v.indexId), ['first', 'second', 'third']);
+    expect(session.videos.map((v) => v.queueEntryId).toSet(), hasLength(3));
+    expect(
+        session.videos
+            .every((v) => v.watchSource?.accountId == source.accountId),
+        isTrue);
+    expect(requested, ['1', '2']);
+    // Reconciling an interrupted server copy still requires an exact list.
+    await expectLater(
+        api.getServerPlaylist(id, page: 1, serverOverride: source),
+        throwsA(isA<TypeError>()));
+  });
+
+  test('public detail distinguishes unreadable, mixed and empty member pages',
+      () async {
+    final replies = [
+      [
+        null,
+        {'title': 'Unavailable'}
+      ],
+      [
+        {'videoId': 'same', 'title': 'First copy', 'index': 0},
+        null,
+        {'videoId': 'same', 'title': 'Second copy', 'index': 2},
+      ],
+      [],
+    ];
+    final transport = MockClient((request) async => http.Response(
+        jsonEncode({
+          ...initial.toJson(),
+          'videos': replies.removeAt(0),
+        }),
+        200));
+    addTearDown(transport.close);
+    final api = Service(httpClient: transport);
+    Future<Playlist> read(int page) =>
+        api.getPublicPlaylists(initial.playlistId,
+            serverOverride: original, page: page, saveLastSeen: false);
+    await expectLater(read(1), throwsFormatException);
+    final recovered = await read(1);
+    expect(recovered.videos.map((video) => video.index), [0, 2]);
+    expect(recovered.removedByFilter, 1);
+    final empty = await read(2);
+    expect(empty.videos, isEmpty);
+    expect(empty.removedByFilter, 0);
+  });
 
   test('paging retains repeated uploads and exact account across a switch',
       () async {

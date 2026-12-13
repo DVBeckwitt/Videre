@@ -1901,10 +1901,15 @@ class SembastSqfDb extends IDbClient {
             _decodeLocalPlaylists(jsonEncode(backup.sections['playlists']));
         for (final playlist in incoming) {
           final existing = lists[playlist.playlistId];
-          lists[playlist.playlistId] = existing == null
+          final merged = existing == null
               ? playlist
               : mergeLocalPlaylistEntries(existing, playlist,
                   backup.unidentifiedPlaylistEntries(playlist.playlistId));
+          if (merged.videos.length > UserBackup.maxLocalPlaylistVideos) {
+            throw const FormatException(
+                'Merging would put more than 10,000 videos in a local playlist.');
+          }
+          lists[playlist.playlistId] = merged;
         }
         await playlistRecord.put(
             txn, _encodedLocalPlaylists(lists.values).toJson());

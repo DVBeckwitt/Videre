@@ -233,7 +233,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
   /// Feed cards use the video ID as their widget key. Keep the first readable
   /// occurrence and let incomplete rows fail independently.
   static List<Video> parseFeedRows(List<dynamic> rows,
-      {bool deduplicate = true}) {
+      {bool deduplicate = true, bool requireReadable = false}) {
     final videos = <Video>[];
     final ids = <String>{};
     for (final row in rows) {
@@ -249,6 +249,9 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       } on FormatException {
         continue;
       }
+    }
+    if (requireReadable && rows.isNotEmpty && videos.isEmpty) {
+      throw const FormatException('No readable videos in the listing');
     }
     return videos;
   }

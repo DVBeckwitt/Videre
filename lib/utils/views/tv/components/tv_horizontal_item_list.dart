@@ -4,7 +4,8 @@ import 'package:clipious/videos/models/community_video_filter.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/views/components/video_feed_browse.dart';
 import 'package:clipious/videos/views/components/public_feed_status.dart';
-import 'package:clipious/videos/views/components/video_thumbnail.dart';
+import 'package:clipious/videos/views/components/feed_video_branding.dart';
+import 'package:clipious/videos/views/components/empty_subscription_feed.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/utils/states/item_list.dart';
@@ -75,6 +76,17 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                 if (hasError) (locals.retry, cubit.retryItems),
               ];
               final noticeCount = hiddenNotice == null ? 0 : 1;
+              if (state.itemList is SubscriptionVideoList &&
+                  !state.loading &&
+                  items.isEmpty &&
+                  (hasError || !hasPaginationAction) &&
+                  hiddenNotice == null) {
+                return EmptySubscriptionFeed(
+                    error: state.error,
+                    autofocus: hasError,
+                    onRefresh:
+                        hasError ? cubit.retryItems : cubit.refreshItems);
+              }
               return Stack(
                 children: [
                   if (state.loading)
@@ -87,7 +99,10 @@ class TvHorizontalItemList<T> extends StatelessWidget {
                           hiddenNotice == null
                       ? Padding(
                           padding: const EdgeInsets.all(8),
-                          child: Text(locals.nerdVpnAccessPendingShort),
+                          child: FilledButton.tonal(
+                              onPressed: cubit.retryItems,
+                              child: Text(
+                                  '${locals.nerdVpnAccessPendingShort} · ${locals.retry}')),
                         )
                       : !state.loading &&
                               items.isEmpty &&
@@ -175,21 +190,21 @@ class TvHorizontalVideoList extends StatelessWidget {
       getPlaceholder: () => const TvVideoItemPlaceHolder(),
       paginatedList: paginatedVideoList,
       communityMatch: communityBrowse ? videoCommunityMatches : null,
-      buildItem: (context, index, e) => subscriptionVideoArtwork(
+      buildItem: (context, index, e) => feedVideoCard(
           paginatedVideoList,
           e,
-          TvVideoItem(
-            key: ValueKey('video-item-${e.videoId}'),
-            video: e,
-            showCommunityLabels: communityBrowse,
-            publicRecordingSource: publicRecordingSource ||
-                paginatedVideoList is PublicVideoFeedList,
-            autoFocus: index == autoFocusedIndex,
-            onSelect: onSelect,
-            onFocusChange: onItemFocus != null
-                ? (focus) => onItemFocus!(e, index, focus)
-                : null,
-          )),
+          (display) => TvVideoItem(
+                key: ValueKey('video-item-${e.videoId}'),
+                video: display,
+                showCommunityLabels: communityBrowse,
+                publicRecordingSource: publicRecordingSource ||
+                    paginatedVideoList is PublicVideoFeedList,
+                autoFocus: index == autoFocusedIndex,
+                onSelect: onSelect,
+                onFocusChange: onItemFocus != null
+                    ? (focus) => onItemFocus!(e, index, focus)
+                    : null,
+              )),
     );
   }
 }

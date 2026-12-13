@@ -344,9 +344,12 @@ class WatchRepository {
       if (await outbox.findFirst(txn,
               finder: Finder(filter: Filter.equals('accountId', accountId))) ==
           null) {
-        await syncState
-            .record('account:$accountId')
-            .put(txn, {'state': 'synced', 'attempts': 0});
+        final record = syncState.record('account:$accountId');
+        // A single DELETE says nothing about a previously interrupted pull.
+        // Retain its retry deadline until a later pull reconciles the account.
+        if (videoId == null || (await record.get(txn))?['needsPull'] != true) {
+          await record.put(txn, {'state': 'synced', 'attempts': 0});
+        }
       }
     });
     playbackHistoryRevision.value++;
@@ -356,12 +359,13 @@ class WatchRepository {
       syncState.record('account:$accountId').getSync(database.db);
 
   Future<void> setSyncStatus(String accountId, String state,
-      {DateTime? retryAt, int attempts = 0}) async {
+      {DateTime? retryAt, int attempts = 0, bool needsPull = false}) async {
     await database.db.transaction((txn) async {
       await database.ensureProfileExists(txn);
       await syncState.record('account:$accountId').put(txn, {
         'state': state,
         'attempts': attempts,
+        if (needsPull) 'needsPull': true,
         if (retryAt != null) 'retryAt': retryAt.millisecondsSinceEpoch,
       });
     });
@@ -386,7 +390,7 @@ class WatchHistorySync {
   final Future<bool> Function(Server account) accountIsCurrent;
   final DateTime Function() now;
   final Duration requestTimeout;
-  final Map<String, Future<void>> _running = {};
+  final Map<String, ({Future<void> future, bool pulls})> _running = {};
   final Map<String, Server> _queuedFlushes = {};
   final Map<String, Future<void>> _historyEdits = {};
   final Map<String, Set<Future<void>>> _pendingWrites = {};
@@ -412,18 +416,20 @@ class WatchHistorySync {
           .then((_) => run(account, force: force, pull: pull));
     }
     final running = _running[account.accountId];
-    if (running != null && force) {
-      // Sign-in may finish while an older credential generation is in flight.
-      return running.then((_) => run(account, force: true, pull: pull));
+    if (running != null && (force || (pull && !running.pulls))) {
+      // A pull cannot share a write-only run. Several waiting pulls can share
+      // the same subsequent request after the current write completes.
+      return running.future.then((_) => run(account, force: force, pull: pull));
     }
     if (running != null) {
       if (repository.pending(account.accountId).isNotEmpty) {
         _queuedFlushes[account.accountId] = account;
       }
-      return running;
+      return running.future;
     }
-    return _running.putIfAbsent(account.accountId,
-        () => _runWithQueuedFlushes(account, force: force, pull: pull));
+    final future = _runWithQueuedFlushes(account, force: force, pull: pull);
+    _running[account.accountId] = (future: future, pulls: pull);
+    return future;
   }
 
   Future<bool> _accountIsCurrent(Server account) async {
@@ -451,7 +457,7 @@ class WatchHistorySync {
       {String? videoId, required Future<void> Function() deleteRemote}) {
     final id = account.accountId;
     final precedingEdit = _historyEdits[id];
-    final running = _running[id];
+    final running = _running[id]?.future;
     final revision = repository.historyEditRevision();
     var succeeded = false;
     late final Future<void> operation;
@@ -548,6 +554,7 @@ class WatchHistorySync {
       return 0;
     }
     var sent = 0;
+    var needsPull = pull || status?['needsPull'] == true;
     try {
       // A previous timeout can leave HTTP work running. A newer outbox choice
       // must wait until that request settles, even during a forced retry.
@@ -567,20 +574,28 @@ class WatchHistorySync {
         const size = 200;
         final ids = <String>{};
         var complete = false;
+        var overlap = false;
         try {
           for (var page = 1; page <= 10; page++) {
             if (_historyEdits.containsKey(account.accountId)) return sent;
             if (!await _accountIsCurrent(account)) return sent;
-            final values = await readPage(account, page, size)
-                .timeout(const Duration(seconds: 15));
+            final values =
+                await readPage(account, page, size).timeout(requestTimeout);
+            final count = ids.length;
+            // New watches can shift offset-based pages during the pull. An
+            // overlap means absence in this scan cannot establish deletion.
+            overlap |= values.any(ids.contains);
             ids.addAll(values);
             if (values.length < size) {
-              complete = true;
+              complete = !overlap;
               break;
             }
+            if (ids.length == count) break;
           }
         } catch (_) {
-          if (ids.isNotEmpty && await _accountIsCurrent(account)) {
+          if (ids.isNotEmpty &&
+              !_historyEdits.containsKey(account.accountId) &&
+              await _accountIsCurrent(account)) {
             await repository.mergeRemote(account.accountId, ids,
                 complete: false);
           }
@@ -592,9 +607,13 @@ class WatchHistorySync {
         }
         await repository.mergeRemote(account.accountId, ids,
             complete: complete);
+        needsPull = overlap;
       }
-      await repository.setSyncStatus(account.accountId,
-          repository.pending(account.accountId).isEmpty ? 'synced' : 'pending');
+      final pending =
+          needsPull || repository.pending(account.accountId).isNotEmpty;
+      await repository.setSyncStatus(
+          account.accountId, pending ? 'pending' : 'synced',
+          needsPull: needsPull);
     } catch (error) {
       if (!await _accountIsCurrent(account)) return sent;
       final auth = error is GatewayAuthenticationRequired ||
@@ -623,6 +642,7 @@ class WatchHistorySync {
                   ? 'failed'
                   : 'pending',
           attempts: attempts,
+          needsPull: needsPull,
           retryAt: auth || permanent ? null : now().add(delay));
     }
     return sent;

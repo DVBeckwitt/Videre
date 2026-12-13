@@ -577,6 +577,14 @@ class MediaHandler extends BaseAudioHandler with SeekHandler {
   }
 
   @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode mode) async =>
+      PlayerCubit.mediaQueueOwner(this)?.setMediaRepeatMode(mode);
+
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode mode) async =>
+      PlayerCubit.mediaQueueOwner(this)?.setMediaShuffleMode(mode);
+
+  @override
   Future<void> setSpeed(double speed) async {
     final podcast = controller.activePodcast;
     if (podcast != null) await podcast.setSpeed(speed);

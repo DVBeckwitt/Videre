@@ -191,6 +191,25 @@ void main() {
     expect(withoutCover?.artUri, isNull);
   });
 
+  test('media session publishes the hydrated duration of the playing import',
+      () async {
+    const entry = MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: 'abcdefghijk',
+        title: 'Imported',
+        subtitle: 'Artist');
+    final queued = entry.toVideo();
+    final controller =
+        createPlayer(queued, playing: queued.copyWith(lengthSeconds: 180));
+    expect((await controller.getMediaItem(0))!.duration,
+        const Duration(minutes: 3));
+  });
+
+  test('unknown song duration stays unknown in the media session', () async {
+    final controller = createPlayer(const Video(videoId: 'no-duration'));
+    expect((await controller.getMediaItem(0))!.duration, isNull);
+  });
+
   test('notification artwork uses the selected instance and its headers',
       () async {
     final controller =

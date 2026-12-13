@@ -53,6 +53,7 @@ class UserBackup {
       _unidentifiedPlaylistEntries[playlistId] ?? const {};
 
   static const maxBytes = 10 * 1024 * 1024;
+  static const maxLocalPlaylistVideos = 10000;
   static final _videoId = RegExp(r'^[a-zA-Z0-9_-]{11}$');
   static final _channelId = RegExp(r'^UC[a-zA-Z0-9_-]{22}$');
   static final _deviceTrackId = RegExp(r'^device:[a-f0-9]{64}$');
@@ -251,7 +252,7 @@ class UserBackup {
               if (!playlist.playlistId.startsWith('local:') ||
                   playlist.playlistId.length > 100 ||
                   playlist.title.trim().isEmpty ||
-                  playlist.videos.length > 10000) {
+                  playlist.videos.length > maxLocalPlaylistVideos) {
                 throw const FormatException('Invalid local playlist.');
               }
               final videos = playlist.videos.map((video) {
@@ -292,11 +293,16 @@ class UserBackup {
                     musicMetadata: _safeMusicMetadata(video.musicMetadata),
                     lengthSeconds: video.lengthSeconds);
               }).toList();
+              final updated = value['updated'];
               final sanitized = Playlist(
                   playlistId: playlist.playlistId,
                   title: playlist.title,
                   type: 'local',
                   author: '',
+                  updated:
+                      updated is int && updated > 0 && updated < 8640000000000
+                          ? updated
+                          : null,
                   videos: videos,
                   videoCount: videos.length);
               final clean = normalizeLocalPlaylistEntries(sanitized);

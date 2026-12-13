@@ -30,6 +30,7 @@ class NetworkProxy {
   final bool _useNative;
   final MethodChannel _channel;
   final _beforeApply = <Future<void> Function()>{};
+  final _changes = ValueNotifier<int>(0);
   final _stopping = <Future<void> Function(), Future<void>>{};
   SocksProxyConfig _config = SocksProxyConfig();
   bool _changing = false;
@@ -39,6 +40,7 @@ class NetworkProxy {
 
   SocksProxyConfig get config => _config;
   bool get isChanging => _changing || _blocked is DownloadStopPending;
+  ValueListenable<int> get changes => _changes;
 
   /// Advances even when a settings change returns to a previous configuration.
   int get revision => _revision;
@@ -110,6 +112,7 @@ class NetworkProxy {
     }
     _changing = true;
     _revision++;
+    _changes.value++;
     var phase = 'stopping playback and downloads';
     ReloadableHttpClient.resetAll();
     try {
@@ -148,6 +151,7 @@ class NetworkProxy {
     } finally {
       _changing = false;
       ReloadableHttpClient.resetAll();
+      _changes.value++;
     }
   }
 

@@ -2698,6 +2698,26 @@ void main() {
     expect(selected, low);
   });
 
+  for (final taggedDefault in [false, true]) {
+    test('ordinary audio prefers the original language, tagged=$taggedDefault',
+        () async {
+      final native = _NativeAudio();
+      final original =
+          _adaptive('https://instance.example/original', bitrate: '128000');
+      if (taggedDefault) {
+        original.audioTrack = const AudioTrack(
+            id: 'en', displayName: 'English', audioIsDefault: true);
+      }
+      final dub = _adaptive('https://instance.example/dub', bitrate: '256000')
+        ..audioTrack = const AudioTrack(id: 'de', displayName: 'German');
+      final audio = create(native,
+          video: _video('talk', preferred)
+              .copyWith(adaptiveFormats: [dub, original]));
+      await audio.playVideo(false);
+      expect((native.sources.single as UriAudioSource).uri.path, '/original');
+    });
+  }
+
   test('Music quality changes the proxied rendition at the paused playhead',
       () async {
     final native = _NativeAudio();

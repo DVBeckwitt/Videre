@@ -7,6 +7,8 @@ import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 import 'package:sembast/sembast_memory.dart';
 
 class _Feeds extends PodcastFeedService {
@@ -216,6 +218,38 @@ void main() {
     source.response = null;
     await library.subscribe('https://second.example/rss');
     expect(library.feeds, hasLength(2));
+  });
+
+  test(
+      'an incomplete publisher response keeps cached podcast episodes until recovery',
+      () async {
+    String item(String title, String media) =>
+        '<item><title>$title</title><guid>episode</guid>'
+        '<enclosure type="audio/mpeg" url="$media"/></item>';
+    var entries = item('Available offline', 'audio.mp3');
+    final publisher = PodcastFeedService(
+        createClient: () => MockClient((request) async => http.Response(
+            '<rss><channel><title>Show</title>$entries</channel></rss>', 200,
+            request: request)));
+    final saved = PodcastLibraryService.forProfile(database, database.profileId,
+        feedService: publisher, clock: () => now);
+    final original = await saved.subscribe(url);
+    final id = original.episodes.single.id;
+    now = now.add(const Duration(hours: 1));
+    entries = item('Unavailable link', '');
+    await expectLater(saved.refreshIfDue(original.id), throwsFormatException);
+    final retained = saved.feeds.single;
+    expect(retained.updatedAt, original.updatedAt);
+    expect(retained.refreshFailures, 1);
+    expect(saved.episodesByMediaType(video: false).single.episode.title,
+        'Available offline');
+    entries = item('Recovered episode', 'updated.mp3');
+    final recovered = await saved.refresh(original.id);
+    expect(recovered.episodes.single.id, id);
+    expect(recovered.episodes.single.title, 'Recovered episode');
+    expect(recovered.refreshFailures, 0);
+    entries = '';
+    expect((await saved.refresh(original.id)).episodes, isEmpty);
   });
 
   test(

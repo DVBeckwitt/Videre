@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../../globals.dart';
+import '../../../home/views/components/home_feed_warm_host.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../settings/states/settings.dart';
 import '../../../utils/interfaces/db.dart';
@@ -62,7 +63,6 @@ class _ProfileSubscriptionFeedGroups extends StatefulWidget {
 class _ProfileSubscriptionFeedGroupsState
     extends State<_ProfileSubscriptionFeedGroups> {
   final _filter = ValueNotifier<SubscriptionChannelFilter?>(null);
-  late final _feed = SubscriptionVideoList(channelFilter: _filter);
   late StreamSubscription<List<SubscriptionGroup>> _subscription;
   List<SubscriptionGroup> _groups = [];
   Object _selected = _BuiltInFilter.all;
@@ -147,7 +147,11 @@ class _ProfileSubscriptionFeedGroupsState
 
   @override
   Widget build(BuildContext context) {
-    if (!widget.showGroups) return widget.builder(context, _feed, null);
+    if (!widget.showGroups) {
+      return HomeSubscriptionView(
+          channelFilter: _filter,
+          builder: (feed) => widget.builder(context, feed, null));
+    }
 
     final locals = AppLocalizations.of(context)!;
     final settings = context.read<SettingsCubit?>();
@@ -217,6 +221,8 @@ class _ProfileSubscriptionFeedGroupsState
         ],
       ),
     );
-    return widget.builder(context, _feed, filters);
+    return HomeSubscriptionView(
+        channelFilter: _filter,
+        builder: (feed) => widget.builder(context, feed, filters));
   }
 }

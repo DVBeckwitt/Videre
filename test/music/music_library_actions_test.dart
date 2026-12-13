@@ -159,6 +159,15 @@ class _Downloads implements DownloadManagerCubit {
   @override
   Future<bool> verifyPlaybackFile(DownloadedVideo video) async => true;
 
+  final verified = <DownloadedVideo>[];
+
+  @override
+  Future<List<DownloadedVideo>> availableForPlayback(
+      Iterable<DownloadedVideo> rows) async {
+    verified.addAll(rows);
+    return rows.toList();
+  }
+
   @override
   Future<bool> addDownload(String videoId,
       {String quality = '720p',
@@ -2434,6 +2443,7 @@ void main() {
         final tail = saved.copyWith(videoId: 'later-file');
         await tester.runAsync(() => db.upsertDownload(saved));
         final initial = PlayerState.init(null);
+        final manager = _Downloads();
         final current = await showSongActions(tester,
             initial: active
                 ? initial.copyWith(
@@ -2445,7 +2455,9 @@ void main() {
                     playQueue: ListQueue.of([tail.videoId]),
                     position: const Duration(seconds: 21))
                 : initial,
-            body: (_) => Builder(builder: (context) {
+            body: (_) => BlocProvider<DownloadManagerCubit>.value(
+                value: manager,
+                child: Builder(builder: (context) {
                   return TextButton(
                       onPressed: () => MusicLibraryActions.showSongMenu(
                           context, first,
@@ -2453,7 +2465,7 @@ void main() {
                           resolveDownload: () =>
                               db.getDownloadByVideoId(first.videoId)),
                       child: const Text('Song actions'));
-                }));
+                })));
         if (active) {
           current.enqueueZone = await tester.runAsync(() async => Zone.current);
         }
@@ -2474,6 +2486,7 @@ void main() {
         await tester.runAsync(() => db.upsertDownload(replacement));
         await tester.tap(find.text(label));
         await tester.pumpAndSettle();
+        expect(manager.verified.single.storageUri, replacement.storageUri);
         expect(current.calls, isEmpty);
         if (active) {
           expect(current.offlineCalls, isEmpty);

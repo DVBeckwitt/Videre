@@ -13,6 +13,8 @@ import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
+import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/playlists/states/playlist_in_list.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -2446,6 +2448,40 @@ void main() {
     });
 
     for (final endpoint in ['popular', 'trending']) {
+      test(
+          '$endpoint can supply filtered base cards without contacting DeArrow',
+          () async {
+        final original = service;
+        var brandingRequests = 0;
+        final client = MockClient((request) async {
+          if (request.url.host == 'sponsor.ajay.app') {
+            brandingRequests++;
+            return http.Response(
+                '{"titles":[{"title":"Updated"}],"thumbnails":[]}', 200);
+          }
+          return http.Response(
+              jsonEncode([
+                {'videoId': 'visible', 'title': 'Original'},
+                {'videoId': 'private', 'title': Video.privatePlaceholderTitle},
+              ]),
+              200);
+        });
+        service = Service(httpClient: client);
+        addTearDown(() {
+          service = original;
+          client.close();
+        });
+        await db.saveSetting(SettingsValue(dearrowSettingName, 'true'));
+        final load =
+            endpoint == 'popular' ? service.getPopular : service.getTrending;
+        final base = await load(enrichResults: false);
+        expect(base.single.title, 'Original');
+        expect(base.single.canRoutePublicly, isTrue);
+        expect(brandingRequests, 0);
+        expect((await load()).single.title, 'Updated');
+        expect(brandingRequests, 1);
+      });
+
       test('$endpoint keeps valid feed entries in order around malformed ones',
           () async {
         var requested = false;
@@ -2938,6 +2974,88 @@ void main() {
         : (await api.getChannelVideos('channel-id', null, saveLastSeen: false))
             .videos;
 
+    test('subscriptions recover latest uploads from the same channel overview',
+        () async {
+      const id = 'UCabcdefghijklmnopqrstuv';
+      const server = Server(url: 'https://account.example', authToken: 'test');
+      final paths = <String>[];
+      final client = MockClient((request) async {
+        expect(request.url.host, 'account.example');
+        expect(request.headers.containsKey('Authorization'), isFalse);
+        paths.add(request.url.path);
+        if (request.url.path.endsWith('/videos')) {
+          return http.Response('{}', 503);
+        }
+        expect(request.url.queryParameters['fields'], 'authorId,latestVideos');
+        return http.Response(
+            jsonEncode({
+              'authorId': id,
+              'latestVideos': [
+                {'videoId': 'abcdefghijk', 'title': 'Current upload'},
+                {'videoId': 'foreign', 'authorId': 'another-channel'},
+                {
+                  'videoId': 'foreign-url',
+                  'authorUrl': '/channel/UC0000000000000000000000'
+                },
+              ]
+            }),
+            200);
+      });
+      addTearDown(client.close);
+      final result = await Service(httpClient: client)
+          .getSubscriptionChannelVideos(id, null,
+              serverOverride: server,
+              beforeRequest: () async {},
+              saveLastSeen: false);
+      expect(result.videos.single.title, 'Current upload');
+      expect(result.continuation, isNull);
+      expect(paths, ['/api/v1/channels/$id/videos', '/api/v1/channels/$id']);
+    });
+
+    test('a different channel overview cannot supply subscription uploads',
+        () async {
+      const id = 'UCabcdefghijklmnopqrstuv';
+      const server = Server(url: 'https://account.example');
+      final client = MockClient((request) async => request.url.path
+              .endsWith('/videos')
+          ? http.Response('{}', 404)
+          : http.Response('{"authorId":"elsewhere","latestVideos":[]}', 200));
+      addTearDown(client.close);
+      await expectLater(
+          Service(httpClient: client).getSubscriptionChannelVideos(id, null,
+              serverOverride: server,
+              beforeRequest: () async {},
+              saveLastSeen: false),
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'status', 404)));
+    });
+
+    test('a cooldown or continuation never substitutes the channel overview',
+        () async {
+      const id = 'UCabcdefghijklmnopqrstuv';
+      const server = Server(url: 'https://account.example');
+      var count = 0;
+      final client = MockClient((request) async {
+        count++;
+        expect(request.url.path, '/api/v1/channels/$id/videos');
+        return http.Response('{}', 503, headers: {
+          if (!request.url.queryParameters.containsKey('continuation'))
+            'retry-after': '60'
+        });
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+      for (final cursor in [null, 'next']) {
+        await expectLater(
+            api.getSubscriptionChannelVideos(id, cursor,
+                serverOverride: server,
+                beforeRequest: () async {},
+                saveLastSeen: false),
+            throwsA(isA<InvidiousServiceError>()));
+      }
+      expect(count, 2);
+    });
+
     for (final accountFeed in [true, false]) {
       final source = accountFeed ? 'account feed' : 'channel uploads';
       testWidgets('stalled $source expires without a late retry',
@@ -3080,6 +3198,68 @@ void main() {
       expect((await account).videos, hasLength(2));
       expect((await channel).videos, hasLength(2));
       expect(storageLookups, 2);
+    });
+
+    testWidgets('playlist artwork and older pages do not acknowledge a visit',
+        (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+      var lookups = 0;
+      messenger.setMockMethodCallHandler(pathProvider, (_) async {
+        lookups++;
+        throw PlatformException(code: 'storage-unavailable');
+      });
+      addTearDown(() => messenger.setMockMethodCallHandler(pathProvider, null));
+      const summary = Playlist(
+          title: 'Playlist',
+          playlistId: 'PLtest',
+          author: 'Author',
+          videoCount: 2);
+      final client = MockClient((_) async => http.Response(
+          jsonEncode({...summary.toJson(), 'videos': payload['videos']}), 200));
+      final previous = service;
+      final api = service = Service(httpClient: client);
+      addTearDown(() {
+        service = previous;
+        client.close();
+      });
+      final card = PlaylistInListCubit(summary);
+      addTearDown(card.close);
+      await tester.pump();
+      expect(lookups, 0);
+      expect(card.state.videos, hasLength(2));
+      final older = api.getPublicPlaylists(summary.playlistId, page: 2);
+      await tester.pump();
+      expect((await older).videos, hasLength(2));
+      expect(lookups, 0);
+    });
+
+    testWidgets(
+        'a notification storage error keeps a playable playlist visible',
+        (tester) async {
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
+      messenger.setMockMethodCallHandler(pathProvider,
+          (_) async => throw PlatformException(code: 'storage-unavailable'));
+      addTearDown(() => messenger.setMockMethodCallHandler(pathProvider, null));
+      final client = MockClient((_) async => http.Response(
+          jsonEncode({
+            'title': 'Playlist',
+            'playlistId': 'PLtest',
+            'author': 'Author',
+            'videoCount': 2,
+            'videos': payload['videos']
+          }),
+          200));
+      addTearDown(client.close);
+      final result = expectLater(
+          Service(httpClient: client).getPublicPlaylists('PLtest'),
+          completion(isA<Playlist>().having(
+              (playlist) => playlist.videos.length, 'returned videos', 2)));
+      await tester.pump();
+      await result;
     });
   });
 }

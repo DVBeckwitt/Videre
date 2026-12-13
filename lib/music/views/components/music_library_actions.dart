@@ -1,3 +1,4 @@
+import 'package:clipious/downloads/views/components/playable_downloads.dart';
 import 'dart:async';
 import 'dart:ui' show SemanticsRole;
 
@@ -1673,6 +1674,16 @@ class MusicLibraryActions extends StatefulWidget {
         action == _LibraryAction.enqueue) {
       final player = context.read<PlayerCubit>();
       if (player.isClosed) return;
+      if (downloads != null &&
+          (action != _LibraryAction.play || onPlay == null)) {
+        final verified = await playableDownloads(context, downloads,
+            isCurrent: () => session.isCurrent && isCurrent?.call() != false);
+        if (!context.mounted ||
+            !session.isCurrent ||
+            player.isClosed ||
+            isCurrent?.call() == false ||
+            verified.length != downloads.length) return;
+      }
       if (action != _LibraryAction.play &&
           player.state.hasVideo &&
           !player.state.isHidden &&

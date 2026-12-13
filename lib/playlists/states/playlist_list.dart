@@ -18,6 +18,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
   Completer<bool>? _loadComplete;
   bool get _loading => _loadComplete != null;
   Future<List<Playlist>> Function()? _failedLoad;
+  Object? _accountSource;
   PlaylistListCubit(super.initialState, {this.accountChanges}) {
     accountChanges?.addListener(_accountChanged);
     onReady();
@@ -27,6 +28,7 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
     if (isClosed) return;
     // A response holding the previous login may still be in flight.
     _retireLoad();
+    _accountSource = null;
     emit(state.copyWith(
         playlists:
             state.playlists.where((playlist) => playlist.isLocal).toList(),
@@ -97,7 +99,25 @@ class PlaylistListCubit extends Cubit<PlaylistListState> {
     try {
       final playlists = await refreshFunction();
       if (current()) {
-        emit(state.copyWith(playlists: playlists, loading: false));
+        if (playlists is AccountPlaylistPage && !playlists.isCurrent()) {
+          _accountSource = null;
+          _failedLoad = refreshFunction;
+          emit(state.copyWith(
+              playlists: [], error: couldNotGetPlaylits, loading: false));
+        } else if (playlists is AccountPlaylistPage && playlists.unavailable) {
+          _failedLoad = refreshFunction;
+          final keepRemote =
+              playlists.source != null && playlists.source == _accountSource;
+          emit(state.copyWith(playlists: [
+            ...playlists.where((playlist) => playlist.isLocal),
+            if (keepRemote)
+              ...state.playlists.where((playlist) => !playlist.isLocal),
+          ], error: couldNotGetPlaylits, loading: false));
+        } else {
+          _accountSource =
+              playlists is AccountPlaylistPage ? playlists.source : null;
+          emit(state.copyWith(playlists: playlists, loading: false));
+        }
       }
     } catch (error) {
       if (current()) {

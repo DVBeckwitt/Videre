@@ -238,10 +238,12 @@ Future<void> _handlePlaylistNotifications(_NotificationCheck check) async {
         serverOverride: check.server));
     if (videos == null) continue;
     if (!await check.isCurrent()) return;
-    if (n.timestamp == 0) {
+    if (videos.videoCount < 0) continue;
+    if (n.timestamp == 0 || videos.videoCount < n.lastVideoCount) {
+      // Removals lower the baseline so the next addition is visible.
       await check.files.setPlaylistNotificationLastViewedVideo(
           n.playlistId, videos.videoCount,
-          onlyIfUninitialized: true);
+          ifUnchanged: n);
       continue;
     }
     final videosToNotifyAbout = videos.videoCount - n.lastVideoCount;

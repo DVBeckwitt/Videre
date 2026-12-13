@@ -20,8 +20,14 @@ class PublicFeedStatus extends StatelessWidget {
       AppLocalizations locals, PublicVideoFeed feed, ItemListErrors error) {
     final name =
         feed == PublicVideoFeed.popular ? locals.popular : locals.trending;
+    return namedFeedMessage(locals, name, error);
+  }
+
+  static String namedFeedMessage(
+      AppLocalizations locals, String name, ItemListErrors error) {
     return switch (error) {
       ItemListErrors.none => locals.publicFeedEmpty(name),
+      ItemListErrors.invalidScope => locals.itemListErrorInvalidScope,
       ItemListErrors.feedDisabled => locals.publicFeedDisabled(name),
       ItemListErrors.feedAccessDenied => locals.publicFeedDenied(name),
       ItemListErrors.feedInvalid => locals.publicFeedInvalid(name),

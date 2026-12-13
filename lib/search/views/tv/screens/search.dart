@@ -32,8 +32,16 @@ class TvSearchScreen extends StatelessWidget {
 
   const TvSearchScreen({super.key, this.query, this.searchNow});
 
-  Widget _buildSuggestions(BuildContext context, SearchState state) {
-    final history = state.queryController.text.trim().isEmpty;
+  Widget _buildSuggestions(BuildContext context, SearchState state) =>
+      ValueListenableBuilder<TextEditingValue>(
+        valueListenable: state.queryController,
+        builder: (context, value, _) =>
+            _suggestionsFor(context, state, value.text),
+      );
+
+  Widget _suggestionsFor(
+      BuildContext context, SearchState state, String query) {
+    final history = query.trim().isEmpty;
     final entries = history ? state.searchHistory : state.suggestions;
     final colors = Theme.of(context).colorScheme;
     final search = context.read<SearchCubit>();

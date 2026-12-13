@@ -370,13 +370,20 @@ class FileDB extends IDbClient {
     return content.isEmpty ? null : SubscriptionNotification.fromJson(content);
   }
 
-  Future<void> setLastSubscriptionNotification(
-      SubscriptionNotification sub) async {
+  Future<void> setLastSubscriptionNotification(SubscriptionNotification sub,
+      {int? ifNotNewerThan}) async {
     final context = await _notificationContext();
     await _updateCursors(context, (account) {
+      if (_newerCursor(account['subscription'], ifNotNewerThan)) return;
       account['subscription'] = sub.toJson();
     });
   }
+
+  bool _newerCursor(Object? previous, int? readStartedAt) =>
+      readStartedAt != null &&
+      previous is Map &&
+      previous['timestamp'] is int &&
+      (previous['timestamp'] as int) > readStartedAt;
 
   Future<ChannelNotification?> getChannelNotification(String channelId) async {
     return (await getAllChannelNotifications())
@@ -430,7 +437,7 @@ class FileDB extends IDbClient {
 
   Future<void> setChannelNotificationLastViewedVideo(
       String channelId, String videoId,
-      {bool onlyIfUninitialized = false}) async {
+      {bool onlyIfUninitialized = false, int? ifNotNewerThan}) async {
     final context = await _notificationContext();
     final contents = await _readFileAsMap(
         await _openAppFile(_profilePath(_channelNotifFile, context.profileId)));
@@ -438,6 +445,7 @@ class FileDB extends IDbClient {
     await _updateCursors(context, (account) {
       final channels = _cursorSection(account, 'channels');
       final previous = channels[channelId];
+      if (_newerCursor(previous, ifNotNewerThan)) return;
       if (onlyIfUninitialized &&
           previous is Map &&
           previous['timestamp'] != 0) {
@@ -462,19 +470,24 @@ class FileDB extends IDbClient {
     final contents = await _readFileAsMap(await _openAppFile(
         _profilePath(_playlistNotifsFile, context.profileId)));
     final cursors = _cursorSection(await _accountCursors(context), 'playlists');
-    return contents.values.map((value) {
-      final notification = PlaylistNotification.fromJson(value);
-      final cursor = cursors[notification.playlistId];
-      if (cursor is Map) {
-        notification.lastVideoCount = cursor['lastVideoCount'] as int;
-        notification.timestamp = cursor['timestamp'] as int;
-      } else if (!context.useLegacyCursors ||
-          (value as Map).containsKey('cursorAccountId')) {
-        notification.lastVideoCount = 0;
-        notification.timestamp = 0;
-      }
-      return notification;
-    }).toList();
+    return contents.values
+        .map((value) =>
+            _playlistNotification(value, cursors[value['playlistId']], context))
+        .toList();
+  }
+
+  PlaylistNotification _playlistNotification(Map<String, dynamic> value,
+      dynamic cursor, _NotificationContext context) {
+    final notification = PlaylistNotification.fromJson(value);
+    if (cursor is Map) {
+      notification.lastVideoCount = cursor['lastVideoCount'] as int;
+      notification.timestamp = cursor['timestamp'] as int;
+    } else if (!context.useLegacyCursors ||
+        value.containsKey('cursorAccountId')) {
+      notification.lastVideoCount = 0;
+      notification.timestamp = 0;
+    }
+    return notification;
   }
 
   Future<void> deletePlaylistNotification(PlaylistNotification notif) =>
@@ -504,18 +517,19 @@ class FileDB extends IDbClient {
 
   Future<void> setPlaylistNotificationLastViewedVideo(
       String playlistId, int videoCount,
-      {bool onlyIfUninitialized = false}) async {
+      {PlaylistNotification? ifUnchanged}) async {
     final context = await _notificationContext();
     final contents = await _readFileAsMap(await _openAppFile(
         _profilePath(_playlistNotifsFile, context.profileId)));
-    if (!contents.containsKey(playlistId)) return;
+    final value = contents[playlistId];
+    if (value == null) return;
     await _updateCursors(context, (account) {
       final playlists = _cursorSection(account, 'playlists');
-      final previous = playlists[playlistId];
-      if (onlyIfUninitialized &&
-          previous is Map &&
-          previous['timestamp'] != 0) {
-        return;
+      if (ifUnchanged != null) {
+        final current =
+            _playlistNotification(value, playlists[playlistId], context);
+        if (current.timestamp != ifUnchanged.timestamp ||
+            current.lastVideoCount != ifUnchanged.lastVideoCount) return;
       }
       playlists[playlistId] = {
         'lastVideoCount': videoCount,

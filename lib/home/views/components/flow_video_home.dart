@@ -2,6 +2,8 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:auto_route/auto_route.dart';
+import 'package:freezed_annotation/freezed_annotation.dart'
+    show DeepCollectionEquality;
 import 'package:flutter/foundation.dart' show listEquals, mapEquals;
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart' show MissingPluginException;
@@ -25,6 +27,7 @@ import '../../../router.dart';
 import '../../../settings/models/db/server.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../settings/states/settings.dart';
+import '../../../subscription_management/services/subscription_account.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/models/paginated_list.dart';
 import '../../../utils/views/tv/components/tv_horizontal_item_list.dart';
@@ -44,6 +47,8 @@ import '../../models/home_tabs_layout.dart';
 import '../screens/home_tabs_editor.dart';
 import 'active_tab_refresh.dart';
 import 'offline_video_home_shelf.dart';
+
+part 'for_you_warm_host.dart';
 
 /// Flow's HomeScreen/HomeFeedGrid at 565d1f7 is the presentation reference.
 /// This Flutter implementation retains Videre's local state and Invidious
@@ -144,9 +149,13 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     with WidgetsBindingObserver {
   late final String _profile = db.profileId;
   late final IDbClient _owner = db.forProfile(_profile);
-  late final WatchRepository? _watch = WatchRepository.forDatabase(_owner);
-  int _watchMembershipRevision = -1;
-  Set<String>? _serverWatchedIds;
+  late final _forYouAdmission = _ForYouAdmission(_owner);
+  _ForYouSeed? get _warmSeed {
+    final seed =
+        context.getInheritedWidgetOfExactType<_ForYouWarmScope>()?.seed;
+    return seed?.current() == true ? seed : null;
+  }
+
   late final RecommendationService _engine =
       RecommendationService.forProfile(db, _profile);
   late final AppCubit _app = context.read<AppCubit>();
@@ -196,6 +205,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   int _forYouHistoryRevision = 0;
   Set<String> _forYouAdmittedIds = {};
   List<Video> _videos = [];
+  List<Video> _pendingDiscovery = const [];
+  int _pendingDiscoveryRevision = -1;
   ({
     List<Video> videos,
     Map<String, String> reasons,
@@ -203,6 +214,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   })? _lastForYou;
   Map<String, String> _followedChannels = const {};
   bool _subscriptionMembershipReady = false;
+  bool _membershipComplete = false;
+  bool Function()? _membershipReusable;
   Map<String, String> _reasons = {};
   bool _loading = false;
   bool _discovering = false;
@@ -320,7 +333,13 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           _discovering = false;
         }
       });
-      unawaited(_warmSubscriptions(forceRefresh: true));
+    }
+    if (_selectedTab == HomeTabsLayout.forYou &&
+        (reconnect || _membershipReusable?.call() == false)) {
+      // Publish newly admitted local cards before optional discovery starts a
+      // revision of its own. Its endpoint may fail after membership recovers.
+      await _warmSubscriptions(forceRefresh: true);
+      if (!mounted || !_current) return;
     }
     await _load(refresh: true);
   }
@@ -455,8 +474,22 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _topicLoaded = false;
   }
 
+  void _retireUnusableMembership() {
+    if (_membershipReusable?.call() != false) return;
+    _followedChannels = const {};
+    _subscriptionMembershipReady = false;
+    _membershipComplete = false;
+    _lastForYou = null;
+    if (_selectedTab == HomeTabsLayout.forYou) {
+      _videos = [];
+      _reasons = {};
+      _available = false;
+    }
+  }
+
   void _selectHomeTab(String id, {RecommendationInterest? interest}) {
     if (_selectedTab == id) return;
+    _retireUnusableMembership();
     final request = _tabRequests()[id];
     final prepared = request == null ? null : _readyTab(request);
     final lastForYou =
@@ -693,8 +726,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   // one uninterrupted second while the ranked Home viewport is active.
   Widget _observeFeedCard(Video video, Widget child) {
     final key = ValueKey((this, video.videoId));
-    final observe =
-        _impressionsActive && !video.filtered && video.videoId.isNotEmpty;
+    final observe = _impressionsActive &&
+        _reasons.containsKey(video.videoId) &&
+        !video.filtered &&
+        video.videoId.isNotEmpty;
     if (observe) _impressionKeys.add(key);
     return VisibilityDetector(
       key: key,
@@ -748,7 +783,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _impressionFlush = null;
     if (!_impressionsActive) return;
     VisibilityDetectorController.instance.notifyNow();
-    final videos = _impressionBatch.values.toList(growable: false);
+    final videos = _impressionBatch.values
+        .where((v) => _reasons.containsKey(v.videoId))
+        .toList(growable: false);
     _impressionBatch.clear();
     if (videos.isEmpty) return;
     final viewport = _viewportGeneration;
@@ -766,6 +803,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _appendForYouCards = false;
     _followedChannels = const {};
     _subscriptionMembershipReady = false;
+    _membershipComplete = false;
+    _membershipReusable = null;
   }
 
   void _subscriptionsChanged() {
@@ -844,15 +883,6 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     });
   }
 
-  void _rerankSubscriptions() {
-    _appendForYouCards = true;
-    if (_discovering) {
-      _subscriptionRankWaiting = true;
-    } else {
-      unawaited(_load());
-    }
-  }
-
   Future<void> _warmSubscriptions({bool forceRefresh = false}) async {
     if (!_current || _selectedTab != HomeTabsLayout.forYou) {
       return;
@@ -869,25 +899,41 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         !NetworkProxy.instance.isChanging &&
         identical(proxy, NetworkProxy.instance.config);
 
+    RecommendationMembership? membership;
     try {
-      await for (final batch in _subscriptionSource.warm(
-          server: server,
-          isCurrent: requestCurrent,
-          includeUploads: false,
-          forceRefresh: forceRefresh)) {
-        if (!requestCurrent()) return;
-        if (mapEquals(batch.channels, _followedChannels)) continue;
-        setState(() => _followedChannels = batch.channels);
-        _rerankSubscriptions();
+      final seed = _warmSeed;
+      if (seed != null) {
+        membership = await seed.membership(force: forceRefresh);
+      } else {
+        await for (final batch in _subscriptionSource.warm(
+            server: server,
+            isCurrent: requestCurrent,
+            includeUploads: false,
+            forceRefresh: forceRefresh)) {
+          membership = batch.membership;
+        }
       }
     } catch (_) {
-      // Subscription warming is optional. Local recommendations and explicit
-      // discovery stay available even when the selected instance is offline.
-    } finally {
-      if (requestCurrent() && !_subscriptionMembershipReady) {
-        setState(() => _subscriptionMembershipReady = true);
-        if (_selectedTab == HomeTabsLayout.forYou) unawaited(_load());
-      }
+      // Local rows with no channel membership to check can still be shown.
+    }
+    if (!requestCurrent()) return;
+    final channels = membership?.channels ?? const <String, String>{};
+    final complete = membership?.complete ?? false;
+    final changed = !mapEquals(channels, _followedChannels) ||
+        _membershipComplete != complete ||
+        !_subscriptionMembershipReady;
+    setState(() {
+      _followedChannels = channels;
+      _subscriptionMembershipReady = true;
+      _membershipComplete = complete;
+      _membershipReusable = membership?.reusable ?? () => false;
+    });
+    if (!changed) return;
+    _appendForYouCards = true;
+    if (_discovering) {
+      _subscriptionRankWaiting = true;
+    } else {
+      await _load();
     }
   }
 
@@ -982,6 +1028,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   void didUpdateWidget(covariant FlowVideoHome oldWidget) {
     super.didUpdateWidget(oldWidget);
     if (oldWidget.active != widget.active) {
+      _retireUnusableMembership();
       _clearImpressions();
       _rebuildForYouOrder = false;
       _revision++;
@@ -1005,17 +1052,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   bool _canRecommend(Video video) {
     if (_selectedTab != HomeTabsLayout.forYou) return true;
-    final channel = normalizeChannelId(video.authorId) ??
-        channelIdFromAuthorUrl(video.authorUrl);
-    final revision = playbackHistoryRevision.value;
-    if (_watchMembershipRevision != revision) {
-      _serverWatchedIds = _watch?.serverWatchedIds();
-      _watchMembershipRevision = revision;
-    }
-    return !_followedChannels.containsKey(channel) &&
-        !(_watch?.isWatched(video.videoId,
-                serverWatchedIds: _serverWatchedIds) ??
-            _owner.getVideoProgress(video.videoId) >= watchedProgressThreshold);
+    return _forYouAdmission.allows(video, _followedChannels,
+        membershipReady: _membershipComplete);
   }
 
   List<Video> _feedCandidates(List<Video> local, {List<Video>? found}) =>
@@ -1136,6 +1174,14 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
               _engine.eligibleVideos(fresh.where(_canRecommend)).isEmpty
           ? null
           : fresh;
+      if (forYou && found != null) {
+        // Display admitted results as soon as the selected source responds.
+        // They receive explanations and impressions after their rank arrives.
+        setState(() {
+          _pendingDiscovery = found.where(_canRecommend).toList();
+          _pendingDiscoveryRevision = revision;
+        });
+      }
       // Keep the last accepted batch visible even if this fetch or ranking fails.
       // Explicit feedback or subscription changes can supersede a pending rank
       // without requiring a second request to the instance.
@@ -1150,8 +1196,11 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         if (forYou) admittedAtStart = _admittedIds(candidates);
         feedbackRevision = _engine.videoFeedbackRevision;
         _subscriptionRankWaiting = false;
-        result = await _engine.rankVideos(candidates,
-            subscriptionChannels: _followedChannels);
+        final seed =
+            forYou && !refresh && _discovered.isEmpty ? _warmSeed : null;
+        result = await (seed?.rank(candidates, _followedChannels) ??
+            _engine.rankVideos(candidates,
+                subscriptionChannels: _followedChannels));
         if (!requestCurrent()) return;
       } while (_subscriptionRankWaiting ||
           feedbackRevision != _engine.videoFeedbackRevision);
@@ -1237,6 +1286,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         _loading = false;
         _discovering = false;
       });
+      if (forYou && _subscriptionRankWaiting) {
+        _subscriptionRankWaiting = false;
+        await _load();
+      }
     }
   }
 
@@ -1348,25 +1401,32 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final theme = Theme.of(context);
     final style = theme.textTheme.bodySmall
         ?.copyWith(color: theme.colorScheme.onSurfaceVariant);
-    final showProgress = _waitingForFollows ||
+    final failed = _failed ||
+        (_selectedTab == HomeTabsLayout.forYou &&
+            _subscriptionMembershipReady &&
+            !_membershipComplete);
+    final showProgress = (_waitingForFollows && videos.isEmpty) ||
         (_loading && (_selectedTab != HomeTabsLayout.forYou || videos.isEmpty));
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         if (showProgress) const LinearProgressIndicator(minHeight: 2),
-        if (!_available && !showProgress && videos.isNotEmpty)
+        if (!_available &&
+            !_loading &&
+            !_waitingForFollows &&
+            videos.isNotEmpty)
           Padding(
             padding: const EdgeInsets.only(bottom: 8),
             child: Text(locals.flowRecommendationUnavailable, style: style),
           ),
-        if (_failed)
+        if (failed)
           TextButton.icon(
             onPressed: _loading || _online == false ? null : _refreshFeed,
             icon: const Icon(Icons.refresh),
             label: Text(locals.couldntFetchVideos),
           ),
         if (notice != null) notice,
-        if (videos.isEmpty && !_loading && !_failed && !showProgress)
+        if (videos.isEmpty && !_loading && !failed && !showProgress)
           Padding(
             padding: const EdgeInsets.symmetric(vertical: 16),
             child: Text(
@@ -1559,7 +1619,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final generation = _tasteGeneration;
     final source = _app.state.server;
     final tab = _selectedTab;
-    final ranked = _available;
+    final ranked = _available && _reasons.containsKey(video.videoId);
     final reason = _reasons[video.videoId] ?? '';
     VideoModalSheet.showVideoModalSheet(
       context,
@@ -1631,7 +1691,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
                   VideoRecommendationActions(
                     video: video,
                     reason: _reasons[video.videoId] ?? '',
-                    ranked: _available,
+                    ranked: _available && _reasons.containsKey(video.videoId),
                     onFeedback: (feedback) => _feedback(video, feedback,
                         generation: generation, source: source),
                   ),
@@ -1812,11 +1872,26 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
             ),
         ]);
     // A published feed with later uploads can exceed one ranking batch.
+    var readyVideos = _videos;
+    if (_current && _selectedTab == HomeTabsLayout.forYou) {
+      if (_lastForYou == null &&
+          (_waitingForFollows || _loading) &&
+          _videos.isEmpty) {
+        readyVideos = _sources.localVideos(admit: _canRecommend);
+      }
+      if (_loading && _pendingDiscoveryRevision == _revision) {
+        final present = readyVideos.map((v) => v.videoId).toSet();
+        readyVideos = [
+          ...readyVideos,
+          ..._pendingDiscovery.where((v) => present.add(v.videoId))
+        ];
+      }
+    }
     final feedVideos = _engine.eligibleVideos(
-        _videos.where((video) =>
+        readyVideos.where((video) =>
             _canRecommend(video) &&
             !_pendingRecommendationDismissals.contains(video.videoId)),
-        limit: _videos.length);
+        limit: readyVideos.length);
     _scheduleAutomaticDiscovery();
     _offlineShelfVisible = _current &&
         (_keepOfflineShelf ||
@@ -1839,9 +1914,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
             television: widget.television,
           )
         : null;
-    final visibleFeed = offlineShelf == null && !_waitingForFollows
-        ? feedVideos
-        : const <Video>[];
+    final visibleFeed = offlineShelf == null ? feedVideos : const <Video>[];
     final feed = CommunityBrowse<Video>(
       items: visibleFeed,
       match: videoCommunityMatches,

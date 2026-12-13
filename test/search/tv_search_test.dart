@@ -315,6 +315,27 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
   });
 
+  testWidgets('TV history follows edits when suggestions are disabled',
+      (tester) async {
+    const entry = 'saved history entry';
+    await tester.runAsync(() async {
+      await db.addToSearchHistory(SearchHistoryItem(entry, 1));
+      await settings.setDistractionFreeMode(true);
+    });
+    await mountSearch(tester);
+    await tester.pumpAndSettle();
+    expect(find.text(entry), findsOneWidget);
+    final field = tester.widget<TvTextField>(find.byType(TvTextField));
+    field.controller.text = 'cats';
+    await tester.pumpAndSettle();
+    expect(find.text(entry), findsNothing);
+    field.controller.clear();
+    await tester.pumpAndSettle();
+    expect(find.text(entry), findsOneWidget);
+    expect(fakeService.requests, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
   testWidgets('TV search shows suggestions before submission', (tester) async {
     await mountSearch(tester);
     final field = tester.widget<TvTextField>(find.byType(TvTextField));

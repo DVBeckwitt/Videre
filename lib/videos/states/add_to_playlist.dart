@@ -15,12 +15,18 @@ const String likePlaylistName = '❤️';
 class AddToPlaylistCubit extends Cubit<AddToPlaylistController> {
   final log = Logger('AddToPlaylistcubit');
   final Video? video;
+  bool accountListUnavailable = false;
+  bool Function()? listOwnerCurrent;
+  int _load = 0;
 
   AddToPlaylistCubit(super.initialState, {this.video}) {
     onReady();
   }
 
   Future<void> addToPlaylist(String playlistId) async {
+    if (isClosed || listOwnerCurrent?.call() == false) {
+      throw StateError('The playlist account changed.');
+    }
     final owner = RecommendationService.forProfile(db, db.profileId);
     final generation = owner.generation(_recommendationDomain);
     final alreadySaved = state.playlists.any((playlist) =>
@@ -57,9 +63,23 @@ class AddToPlaylistCubit extends Cubit<AddToPlaylistController> {
   }
 
   Future<void> getAllPlaylists() async {
+    final load = ++_load;
     emit(state.copyWith(loading: true));
-    final playlists = await service.getUserPlaylists(postProcessing: false);
-    if (!isClosed) emit(state.copyWith(playlists: playlists, loading: false));
+    try {
+      final playlists = await service.getUserPlaylists(postProcessing: false);
+      if (isClosed || load != _load) return;
+      final page = playlists is AccountPlaylistPage ? playlists : null;
+      listOwnerCurrent = page?.isCurrent;
+      accountListUnavailable =
+          page?.unavailable == true || page?.isCurrent() == false;
+      emit(state.copyWith(
+          playlists: page?.isCurrent() == false ? [] : playlists,
+          loading: false));
+    } catch (_) {
+      if (isClosed || load != _load) return;
+      accountListUnavailable = true;
+      emit(state.copyWith(playlists: [], loading: false));
+    }
   }
 
   Future<Playlist?> likePlaylist() async {
@@ -106,7 +126,9 @@ class AddToPlaylistCubit extends Cubit<AddToPlaylistController> {
     emit(state.copyWith(loading: true));
 
     await onReady();
+    if (isClosed || listOwnerCurrent?.call() == false) return;
     Playlist? p = await likePlaylist();
+    if (accountListUnavailable && p == null) return;
     p ??= await createPlayList();
 
     if (p != null) {

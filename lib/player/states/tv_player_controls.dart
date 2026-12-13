@@ -11,6 +11,7 @@ import 'package:logging/logging.dart';
 
 import '../../utils.dart';
 import '../models/media_event.dart';
+import '../models/playback_queue.dart';
 
 part 'tv_player_controls.freezed.dart';
 
@@ -228,8 +229,14 @@ class TvPlayerControlsCubit extends Cubit<TvPlayerControlsState> {
 
   Future<void> playFromQueue(Video video) async {
     emit(state.copyWith(showQueue: false, loading: true));
-    player.switchToVideo(video);
-    emit(state.copyWith(loading: false));
+    final selected = playbackQueueId(video);
+    final index = player.state.videos
+        .indexWhere((item) => playbackQueueId(item) == selected);
+    try {
+      if (index >= 0) await player.skipToVideo(index);
+    } finally {
+      if (!isClosed) emit(state.copyWith(loading: false));
+    }
   }
 
   onStreamEvent(MediaEvent event) {

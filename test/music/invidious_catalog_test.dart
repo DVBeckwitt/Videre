@@ -22,6 +22,8 @@ import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/notifications/models/db/channel_notifications.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/playlists/models/playlist_reference.dart';
+import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/recommendations/candidate_sources.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
@@ -3955,6 +3957,28 @@ void main() {
     });
   }
 
+  test('song search omits hidden matches and keeps other results', () async {
+    await db.saveFilter(
+        VideoFilter(value: 'Discovered song 0')..hideFromFeed = true);
+    await db.saveFilter(VideoFilter(value: 'Discovered song 1'));
+    respond = (request) async => _json(
+        [_discoveryVideo(0), _discoveryVideo(1), _discoveryVideo(2)], request);
+
+    for (final type in [
+      MusicCatalogSearchType.all,
+      MusicCatalogSearchType.songs
+    ]) {
+      final page = await catalog.searchPage('Discovered', type, 1);
+      expect(
+          page.hits.map((hit) => hit.id), [_discoveryId(1), _discoveryId(2)]);
+      expect(page.rawCount, 3);
+      expect(page.rawKeys, hasLength(3));
+    }
+    final songs = await catalog.searchSongs('Discovered');
+    expect(
+        songs.map((song) => song.videoId), [_discoveryId(1), _discoveryId(2)]);
+  });
+
   test('discovery preserves user content filters before fetching details',
       () async {
     await db.saveFilter(
@@ -5139,6 +5163,42 @@ void main() {
     expect(requests.map((request) => request.url.queryParameters['page']),
         ['1', '2', '3']);
     expect(enrichmentRequests, isEmpty);
+  });
+
+  test(
+      'Music resume follows the bookmarked occurrence after an earlier duplicate is deleted',
+      () async {
+    const other = 'othermusic1';
+    final sequence = [_songId, other, _songId, _discoveryId(3)];
+    var firstIndex = 0;
+    respond = (request) async => _json(
+        _playlist(count: sequence.length - firstIndex, songs: [
+          for (var i = firstIndex; i < sequence.length; i++)
+            {
+              ..._song(id: sequence[i], index: i - firstIndex),
+              'indexId': 'entry-$i'
+            }
+        ]),
+        request);
+    Future<List<Video>> load() async {
+      final collection = await catalog.getPlaylist(_playlistId);
+      return assignPlaylistEntryIds(
+          collection.tracks.map((track) => track.toVideo()));
+    }
+
+    final before = await load();
+    final reference = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        profileId: db.profileId,
+        playlistId: _playlistId);
+    final progress = PlaylistProgressService.forProfile(db, db.profileId);
+    await progress.save(reference, before[2], entries: before);
+    firstIndex = 1;
+    final after = await load();
+    final target = progress.get(reference)!.resolve(after)!;
+    expect(target.video.indexId, 'entry-2');
+    expect(target.index, 1);
+    expect(target.missing, isFalse);
   });
 
   test('overlapping Invidious pages preserve every playlist occurrence',

@@ -38,6 +38,7 @@ class _NotificationService extends Service {
       {int? maxResults,
       int? page,
       bool saveLastSeen = true,
+      bool enrichResults = true,
       Server? serverOverride,
       Future<void> Function(Server)? beforeRequest}) async {
     expect(saveLastSeen, isFalse);
@@ -50,6 +51,8 @@ class _NotificationService extends Service {
   Future<VideosWithContinuation> getChannelVideos(
       String channelId, String? continuation,
       {bool saveLastSeen = true,
+      bool enrichResults = true,
+      Future<void> Function()? beforeRequest,
       Server? serverOverride,
       ChannelSortBy sortBy = ChannelSortBy.newest}) async {
     expect(saveLastSeen, isFalse);
@@ -202,6 +205,31 @@ void main() {
     });
   }
 
+  test('playlist additions after a shrink use the smaller observed count',
+      () async {
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 5, 123, 'A playlist'));
+    notificationService.playlistCount = 2;
+    await checkForNewVideos();
+    expect(sent, isEmpty);
+    notificationService.playlistCount = 3;
+    await checkForNewVideos();
+    expect(sent.single['body'], contains('1 new video'));
+  });
+
+  test('stale shrink cannot roll back a newer foreground playlist visit',
+      () async {
+    await fileDb.upsertPlaylistNotification(
+        PlaylistNotification('playlist', 5, 123, 'A playlist'));
+    notificationService.playlistCount = 2;
+    notificationService.beforePlaylist =
+        () => fileDb.setPlaylistNotificationLastViewedVideo('playlist', 6);
+    await checkForNewVideos();
+    expect(sent, isEmpty);
+    expect(
+        (await fileDb.getPlaylistNotification('playlist'))!.lastVideoCount, 6);
+  });
+
   test('an initially empty playlist reports its first video', () async {
     await fileDb.upsertPlaylistNotification(
         PlaylistNotification('playlist', 0, 123, 'A playlist'));
@@ -212,6 +240,41 @@ void main() {
     expect(sent, hasLength(1));
     expect(sent.single['body'], contains('1 new video'));
   });
+
+  for (final (sort, continuation) in [
+    (ChannelSortBy.newest, 'page-two'),
+    (ChannelSortBy.oldest, null),
+    (ChannelSortBy.popular, null),
+  ]) {
+    test(
+        'browsing channel ${sort.name} ${continuation ?? 'page-one'} keeps uploads read',
+        () async {
+      await fileDb.upsertChannelNotification(
+          ChannelNotification('channel', 'A channel', 'previous', 123));
+      notificationService.channelVideos = const [
+        Video(videoId: 'latest'),
+        Video(videoId: 'previous'),
+      ];
+      final client = MockClient((request) async {
+        final query = request.url.queryParameters;
+        final initialNewest = query['continuation'] == null &&
+            query['sort_by'] == ChannelSortBy.newest.name;
+        final id = initialNewest ? 'latest' : 'older';
+        return http.Response('{"videos":[{"videoId":"$id"}]}', 200);
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client);
+
+      await api.getChannelVideos('channel', null);
+      await checkForNewVideos();
+      expect(sent, isEmpty, reason: 'Opening the newest page acknowledged it');
+      final older =
+          await api.getChannelVideos('channel', continuation, sortBy: sort);
+      expect(older.videos.single.videoId, 'older');
+      await checkForNewVideos();
+      expect(sent, isEmpty, reason: 'The channel had no new uploads');
+    });
+  }
 
   test('an initially empty followed channel reports its first upload',
       () async {
