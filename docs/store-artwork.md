@@ -18,7 +18,31 @@ No generated raster illustration or mock UI is used in these assets.
 
 ## README figures
 
-The README gallery was refreshed on 16 November 2026 using installed
+[The banner](../assets/readme-banner.svg) pairs Videre’s mark with an original
+video frame, record and shield. The combined ad and sponsor symbol adds a
+crossed-out ad to the [SponsorBlock logo](https://github.com/ajayyy/SponsorBlock/blob/6e7015fc8d063c5e07be150b543bc2c34f9c38da/public/icons/LogoSponsorBlocker512px.png)
+by [@munadikieh](https://sponsor.ajay.app/).
+
+The three [README](../README.md) images show Videre 1.22.70 at
+[`a705fc7e`](https://github.com/DVBeckwitt/Videre/commit/a705fc7e6342c5a5b2d0184f2e390adf1ed1dcf2).
+Flutter rendered the app’s widgets with demo data in the Classic purple dark
+theme at 392 × 800 logical pixels (1176 × 2400 PNGs). These are illustrations
+of the interface. No personal account, live recommendations or Android playback
+were used to produce them.
+
+- [For you](../screenshots/readme-video.png) shows *Spring* and *Big Buck Bunny*
+  with thumbnail artwork by the Blender Foundation.
+  See the [film credits and licenses](#movie-artwork-credits).
+- [Now Playing](../screenshots/readme-player.png) shows a local song and its queue.
+- [Discover](../screenshots/readme-discover.png) shows music suggestions.
+
+The song titles, artists and album covers are fictional demo content created
+for Videre. The covers are original vector illustrations.
+
+## Android gallery
+
+The gallery in [Using Videre](using-videre.md#screenshots) was captured on
+16 November 2026 using installed
 **Videre 1.22.46+60918** on Android 16 / API 36, in the persistent
 `Videre_NerdVPN_Test` emulator. All three PNGs are unedited **540 × 1080** native
 Android captures in the app's dark theme. The emulator's original light theme

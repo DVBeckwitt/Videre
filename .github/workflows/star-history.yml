@@ -11,6 +11,7 @@ on:
       - 'tools/star_history.py'
       - 'tools/test_star_history.py'
       - 'assets/icon.svg'
+      - 'assets/readme-banner.svg'
       - 'assets/star-history.json'
       - 'assets/star-history.svg'
   pull_request:
@@ -20,6 +21,7 @@ on:
       - 'tools/star_history.py'
       - 'tools/test_star_history.py'
       - 'assets/icon.svg'
+      - 'assets/readme-banner.svg'
       - 'assets/star-history.json'
       - 'assets/star-history.svg'
 
@@ -47,10 +49,10 @@ jobs:
           python-version: '3.13'
       - name: Test data handling and chart generation
         run: python -m unittest discover -s tools -p test_star_history.py -v
-      - name: Regenerate chart from committed data
-        run: python tools/star_history.py --input assets/star-history.json --output assets/star-history.svg
-      - name: Verify committed chart matches its data
-        run: git diff --exit-code -- assets/star-history.svg
+      - name: Regenerate chart and banner from committed data
+        run: python tools/star_history.py --input assets/star-history.json --banner assets/readme-banner.svg
+      - name: Verify chart and banner match the snapshot
+        run: git diff --exit-code -- assets/star-history.svg assets/readme-banner.svg
 
   update:
     name: Refresh star history
@@ -67,14 +69,14 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
-      - name: Fetch GitHub daily counts and render chart
+      - name: Fetch GitHub daily counts and render chart and banner
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python tools/star_history.py
-      - name: Commit refreshed chart and source data
+        run: python tools/star_history.py --banner assets/readme-banner.svg
+      - name: Commit refreshed chart, banner and source data
         shell: bash
         run: |
-          git add -- assets/star-history.json assets/star-history.svg
+          git add -- assets/star-history.json assets/star-history.svg assets/readme-banner.svg
           if git diff --cached --quiet; then
             echo "Star history is already current."
             exit 0

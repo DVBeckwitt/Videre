@@ -10,7 +10,7 @@
 |---|---|---|
 | [![Spring on Android](../screenshots/videre-video.png)](../screenshots/videre-video.png) | [![Music Home on Android](../screenshots/videre-music.png)](../screenshots/videre-music.png) | [![Adding a podcast feed](../screenshots/videre-podcasts.png)](../screenshots/videre-podcasts.png) |
 
-Captured from Videre 1.22.46 on Android. *Spring* © Blender Foundation, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Film credits](https://studio.blender.org/projects/spring/pages/about/) · [Screenshot details](store-artwork.md#readme-figures)
+Captured from Videre 1.22.46 on Android. *Spring* © Blender Foundation, [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). [Film credits](https://studio.blender.org/projects/spring/pages/about/) · [Screenshot details](store-artwork.md#android-gallery)
 
 ## Features
 
@@ -27,7 +27,7 @@ Captured from Videre 1.22.46 on Android. *Spring* © Blender Foundation, [CC BY 
 
 ## Start watching
 
-1. Download `app-release.apk` from GitHub Releases and allow installation if Android asks. One APK supports phones, tablets, and TVs.
+1. Download an APK from [GitHub Releases](https://github.com/DVBeckwitt/Videre/releases/latest) and allow installation if Android asks. Choose the smaller APK for your device's CPU architecture (`arm64-v8a`, `armeabi-v7a`, or `x86_64`), or choose the universal `app-release.apk` if you are unsure.
 2. Choose **Public instances** or enter your server address, then select **Test and add server**.
 3. Find videos, follow channels, and save to Watch Later.
 
@@ -47,7 +47,7 @@ To run your own instance, follow the [Invidious installation guide](https://docs
 
 ## Your connection and privacy
 
-Sharing offers your selected instance link or a YouTube link, with an optional playback timestamp. Choosing a YouTube share link only constructs the address; Videre does not connect to YouTube.
+Sharing offers an Invidious link or a YouTube link, with an optional playback timestamp. In **Settings → Instances → Sharing instance**, enter a public Invidious address to use in this profile’s shared links while watching on a private instance. Leave the address blank to share with the current instance. Choosing a YouTube share link only constructs the address; Videre does not connect to YouTube.
 
 SponsorBlock, Return YouTube Dislike, and DeArrow contact their own services when enabled. They start off for new profiles. Videre checks subscribed RSS feeds about once an hour by default and loads episodes from their publishers through your configured proxy. You can change the update interval for each feed. Local and server libraries remain separate. [Privacy policy](privacy.html)
 
@@ -65,7 +65,7 @@ Some Invidious instances use a separate HTTPS server, called a *media companion*
 
 4. When a download needs a separate HTTPS media host, Videre shows its exact address. Choose **Allow once** for that download, **Always allow** to remember the address for this instance and profile, or **Cancel** to pause the download. Forget remembered hosts in the saved account's settings. The separate **Allow downloads from approved media hosts** switch lets this instance use all its approved playback hosts for downloads.
 
-For ChocolateMoo, setup and **Find media hosts** offer the six known hosts unchecked. When you select a ChocolateMoo backend, Videre requests fresh video details from that backend. ChocolateMoo chooses the host that delivers the media.
+For ChocolateMoo, setup and **Find media hosts** offer the six known hosts unchecked. When you select a ChocolateMoo backend, Videre requests fresh video details from that backend. ChocolateMoo chooses the host that delivers the media. If it advertises a channel avatar on an approved companion, Videre can load the image from that companion without sending account headers.
 
 An approved host can see the media it serves and the IP address used to reach it. Account credentials stay with their saved account. Videre requests artwork and browsing through the account that owns the request. Accounts on the same instance share host approvals and the download switch within a Videre profile. Another profile, port, or instance path has its own settings.
 
