@@ -131,6 +131,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private Map<String, Object> pendingPlaybackEvent;
 
     private ExoPlayer player;
+    private boolean disposed;
     private Integer audioSessionId;
     private Integer errorCode;
     private String errorMessage;
@@ -193,20 +194,16 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 .setAudioOffloadMode((Integer)audioOffloadPreferences.get("audioOffloadMode"))
                 .build();
         } else {
-            final int offloadMode = offloadSchedulingEnabled
+            final int offloadMode = this.offloadSchedulingEnabled
                 ? AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_ENABLED
                 : AudioOffloadPreferences.AUDIO_OFFLOAD_MODE_DISABLED;
             this.audioOffloadPreferences = new AudioOffloadPreferences.Builder()
-                .setIsGaplessSupportRequired(!offloadSchedulingEnabled)
-                .setIsSpeedChangeSupportRequired(!offloadSchedulingEnabled)
+                .setIsGaplessSupportRequired(!this.offloadSchedulingEnabled)
+                .setIsSpeedChangeSupportRequired(!this.offloadSchedulingEnabled)
                 .setAudioOffloadMode(offloadMode)
                 .build();
         }
 
-        methodChannel = new MethodChannel(messenger, "com.ryanheise.just_audio.methods." + id);
-        methodChannel.setMethodCallHandler(this);
-        eventChannel = new BetterEventChannel(messenger, "com.ryanheise.just_audio.events." + id);
-        dataEventChannel = new BetterEventChannel(messenger, "com.ryanheise.just_audio.data." + id);
         processingState = ProcessingState.idle;
         if (audioLoadConfiguration != null) {
             Map<?, ?> loadControlMap = (Map<?, ?>)audioLoadConfiguration.get("androidLoadControl");
@@ -238,6 +235,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 livePlaybackSpeedControl = builder.build();
             }
         }
+        // Configuration can fail. Publish the player only after it is usable.
+        methodChannel = new MethodChannel(messenger, "com.ryanheise.just_audio.methods." + id);
+        eventChannel = new BetterEventChannel(messenger, "com.ryanheise.just_audio.events." + id);
+        dataEventChannel = new BetterEventChannel(messenger, "com.ryanheise.just_audio.data." + id);
+        methodChannel.setMethodCallHandler(this);
     }
 
     private void startWatchingBuffer() {
@@ -508,6 +510,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
 
     @Override
     public void onMethodCall(final MethodCall call, final Result result) {
+        // The messenger can queue a call with the old handler before removal.
+        if (disposed) {
+            result.error("player_disposed", "The audio player was disposed.", null);
+            return;
+        }
         // Optional sound controls must never initialise a decoder, and failures
         // must stay on their own method result rather than the playback stream.
         if (Boolean.TRUE.equals(call.argument("lazyAndroidEqualizer"))) {
@@ -665,13 +672,25 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             }
         } catch (IllegalStateException e) {
             e.printStackTrace();
-            result.error("Illegal state: " + e.getMessage(), e.toString(), null);
+            failCommand(result, "Illegal state: " + e.getMessage(), e);
         } catch (Exception e) {
             e.printStackTrace();
-            result.error("Error: " + e, e.toString(), null);
+            failCommand(result, "Error: " + e, e);
         } finally {
             broadcastPendingPlaybackEvent();
         }
+    }
+
+    private void failCommand(Result result, String code, Exception error) {
+        // A synchronous Media3 rejection may follow registration of the asynchronous reply.
+        if (prepareResult == result) {
+            prepareResult = null;
+            processingState = ProcessingState.idle;
+            enqueuePlaybackEvent();
+        }
+        if (playResult == result) playResult = null;
+        if (seekResult == result) takeSeekResult();
+        result.error(code, error.toString(), null);
     }
 
     private ShuffleOrder decodeShuffleOrder(List<Integer> indexList) {
@@ -1295,16 +1314,18 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     }
 
     private void sendError(int errorCode, String errorMsg, Object details, boolean switchToIdle) {
-        eventChannel.error(String.valueOf(errorCode), errorMsg, details);
-        this.errorCode = errorCode;
-        this.errorMessage = errorMsg;
-        if (switchToIdle) {
-            processingState = ProcessingState.idle;
-        }
-        broadcastImmediatePlaybackEvent();
-        if (prepareResult != null) {
-            prepareResult.error(String.valueOf(errorCode), errorMsg, details);
-            prepareResult = null;
+        final Result pending = prepareResult;
+        prepareResult = null;
+        try {
+            eventChannel.error(String.valueOf(errorCode), errorMsg, details);
+            this.errorCode = errorCode;
+            this.errorMessage = errorMsg;
+            if (switchToIdle) {
+                processingState = ProcessingState.idle;
+            }
+            broadcastImmediatePlaybackEvent();
+        } finally {
+            if (pending != null) pending.error(String.valueOf(errorCode), errorMsg, details);
         }
     }
 
@@ -1402,24 +1423,61 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     }
 
     public void dispose() {
-        completeSeek();
-        if (processingState == ProcessingState.loading) {
-            abortExistingConnection(true);
+        if (disposed) return;
+        disposed = true;
+        try {
+            methodChannel.setMethodCallHandler(null);
+            finishPendingRequests();
+        } finally {
+            try {
+                releaseDecoder();
+            } finally {
+                closeEventChannels();
+            }
         }
-        if (playResult != null) {
-            playResult.success(new HashMap<String, Object>());
-            playResult = null;
+    }
+
+    private void finishPendingRequests() {
+        try {
+            completeSeek();
+        } finally {
+            try {
+                if (prepareResult != null || processingState == ProcessingState.loading) {
+                    abortExistingConnection(true);
+                }
+            } finally {
+                final Result pending = playResult;
+                playResult = null;
+                if (pending != null) pending.success(Collections.emptyMap());
+            }
         }
+    }
+
+    private void closeEventChannels() {
+        // ConcatenatingMediaSource also uses this Handler for method replies.
+        handler.removeCallbacks(bufferWatcher);
+        handler.removeCallbacks(reportPosition);
+        try {
+            eventChannel.dispose();
+        } finally {
+            dataEventChannel.dispose();
+        }
+    }
+
+    private void releaseDecoder() {
         mediaSources.clear();
-        clearAudioEffects();
-        if (player != null) {
-            player.release();
-            player = null;
-            processingState = ProcessingState.idle;
-            broadcastImmediatePlaybackEvent();
+        try {
+            clearAudioEffects();
+        } finally {
+            if (player != null) {
+                final ExoPlayer decoder = player;
+                decoder.removeListener(this);
+                player = null;
+                decoder.release();
+                processingState = ProcessingState.idle;
+                broadcastImmediatePlaybackEvent();
+            }
         }
-        eventChannel.endOfStream();
-        dataEventChannel.endOfStream();
     }
 
     private void abortExistingConnection(boolean switchToIdle) {
@@ -1468,6 +1526,10 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         completed
     }
 
+    private final Runnable reportPosition = () -> {
+        if (!disposed && updatePositionIfChanged()) broadcastImmediatePlaybackEvent();
+    };
+
     public class ObserverRenderer extends NoSampleRenderer {
         private long lastPosUs = 0L;
         private int consecutivePosCount = 0;
@@ -1478,11 +1540,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 consecutivePosCount++;
             } else {
                 if (consecutivePosCount >= 3) {
-                    handler.post(() -> {
-                        if (updatePositionIfChanged()) {
-                            broadcastImmediatePlaybackEvent();
-                        }
-                    });
+                    handler.post(reportPosition);
                 }
                 consecutivePosCount = 0;
             }

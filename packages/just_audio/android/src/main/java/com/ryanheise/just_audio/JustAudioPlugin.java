@@ -6,10 +6,7 @@ import io.flutter.embedding.engine.FlutterEngine;
 import io.flutter.embedding.engine.FlutterEngine.EngineLifecycleListener;
 import io.flutter.embedding.engine.plugins.FlutterPlugin;
 import io.flutter.plugin.common.BinaryMessenger;
-import io.flutter.plugin.common.MethodCall;
 import io.flutter.plugin.common.MethodChannel;
-import io.flutter.plugin.common.MethodChannel.MethodCallHandler;
-import io.flutter.plugin.common.MethodChannel.Result;
 
 /**
  * JustAudioPlugin
@@ -17,6 +14,17 @@ import io.flutter.plugin.common.MethodChannel.Result;
 public class JustAudioPlugin implements FlutterPlugin {
     private MethodChannel channel;
     private MainMethodCallHandler methodCallHandler;
+    private final EngineLifecycleListener lifecycle = new EngineLifecycleListener() {
+        @Override
+        public void onPreEngineRestart() {
+            methodCallHandler.dispose();
+        }
+
+        @Override
+        public void onEngineWillDestroy() {
+            // Flutter detaches the plugin after this callback.
+        }
+    };
 
     @Override
     public void onAttachedToEngine(@NonNull FlutterPluginBinding binding) {
@@ -28,23 +36,16 @@ public class JustAudioPlugin implements FlutterPlugin {
         channel.setMethodCallHandler(methodCallHandler);
         @SuppressWarnings("deprecation")
         FlutterEngine engine = binding.getFlutterEngine();
-        engine.addEngineLifecycleListener(new EngineLifecycleListener() {
-            @Override
-            public void onPreEngineRestart() {
-                methodCallHandler.dispose();
-            }
-
-            @Override
-            public void onEngineWillDestroy() {
-            }
-        });
+        engine.addEngineLifecycleListener(lifecycle);
     }
 
     @Override
+    @SuppressWarnings("deprecation")
     public void onDetachedFromEngine(@NonNull FlutterPluginBinding binding) {
-        methodCallHandler.dispose();
-        methodCallHandler = null;
-
+        binding.getFlutterEngine().removeEngineLifecycleListener(lifecycle);
         channel.setMethodCallHandler(null);
+        methodCallHandler.detach();
+        methodCallHandler = null;
+        channel = null;
     }
 }

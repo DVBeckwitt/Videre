@@ -5,13 +5,16 @@ import io.flutter.plugin.common.EventChannel;
 import io.flutter.plugin.common.EventChannel.EventSink;
 
 public class BetterEventChannel implements EventSink {
+    private final EventChannel channel;
     private EventSink eventSink;
+    private boolean disposed;
 
-	public BetterEventChannel(final BinaryMessenger messenger, final String id) {
-        EventChannel eventChannel = new EventChannel(messenger, id);
-        eventChannel.setStreamHandler(new EventChannel.StreamHandler() {
+    public BetterEventChannel(final BinaryMessenger messenger, final String id) {
+        channel = new EventChannel(messenger, id);
+        channel.setStreamHandler(new EventChannel.StreamHandler() {
             @Override
             public void onListen(final Object arguments, final EventSink eventSink) {
+                if (disposed) throw new IllegalStateException("The audio player was disposed.");
                 BetterEventChannel.this.eventSink = eventSink;
             }
 
@@ -20,7 +23,18 @@ public class BetterEventChannel implements EventSink {
                 eventSink = null;
             }
         });
-	}
+    }
+
+    void dispose() {
+        if (disposed) return;
+        disposed = true;
+        try {
+            endOfStream();
+        } finally {
+            eventSink = null;
+            channel.setStreamHandler(null);
+        }
+    }
 
     @Override
     public void success(Object event) {

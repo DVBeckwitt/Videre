@@ -17,6 +17,7 @@ public class MainMethodCallHandler implements MethodCallHandler {
     private final BinaryMessenger messenger;
 
     private final Map<String, AudioPlayer> players = new HashMap<>();
+    private boolean detached;
 
     public MainMethodCallHandler(Context applicationContext,
             BinaryMessenger messenger) {
@@ -26,6 +27,10 @@ public class MainMethodCallHandler implements MethodCallHandler {
 
     @Override
     public void onMethodCall(MethodCall call, @NonNull Result result) {
+        if (detached) {
+            result.error("plugin_detached", "The audio engine was detached.", null);
+            return;
+        }
         switch (call.method) {
         case "init": {
             String id = call.argument("id");
@@ -58,10 +63,9 @@ public class MainMethodCallHandler implements MethodCallHandler {
         }
         case "disposePlayer": {
             String id = call.argument("id");
-            AudioPlayer player = players.get(id);
+            AudioPlayer player = players.remove(id);
             if (player != null) {
                 player.dispose();
-                players.remove(id);
             }
             result.success(new HashMap<String, Object>());
             break;
@@ -78,9 +82,21 @@ public class MainMethodCallHandler implements MethodCallHandler {
     }
 
     void dispose() {
-        for (AudioPlayer player : new ArrayList<AudioPlayer>(players.values())) {
-            player.dispose();
-        }
+        List<AudioPlayer> active = new ArrayList<>(players.values());
         players.clear();
+        RuntimeException failure = null;
+        for (AudioPlayer player : active) {
+            try {
+                player.dispose();
+            } catch (RuntimeException e) {
+                if (failure == null) failure = e;
+            }
+        }
+        if (failure != null) throw failure;
+    }
+
+    void detach() {
+        detached = true;
+        dispose();
     }
 }
