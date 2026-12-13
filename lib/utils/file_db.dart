@@ -58,6 +58,7 @@ class FileDB extends IDbClient {
   // Keep foreground ordering in addition to the OS locks shared by engines.
   static final _pendingUpdates = <String, Future<void>>{};
   static final _heldLocks = Object();
+  static final _startupTimer = Object();
 
   final String? _fixedProfileId;
   final Server? _fixedAccount;
@@ -101,25 +102,31 @@ class FileDB extends IDbClient {
     return settings.profileId;
   }
 
-  Future<void> _ensureProfileAvailable(String id) async {
+  Future<bool> _profileRetired(String id) async {
     final marker = await _openAppFile(_profilePath(_profileDeleted, id));
-    if (await FileSystemEntity.type(marker.path, followLinks: false) !=
-        FileSystemEntityType.notFound) {
+    return await FileSystemEntity.type(marker.path, followLinks: false) !=
+        FileSystemEntityType.notFound;
+  }
+
+  Future<void> _ensureProfileAvailable(String id) async {
+    if (await _profileRetired(id)) {
       throw StateError('This profile has been deleted');
     }
   }
 
-  Future<T> _withStorageLock<T>(File file, Future<T> Function() action,
-      {Duration? wait}) async {
+  Future<T> _withStorageLock<T>(File file, Future<T> Function() action) async {
     final held = Zone.current[_heldLocks] as Set<String>? ?? const <String>{};
     final key = file.absolute.path;
     if (held.contains(key)) return action();
+    final startup = Zone.current[_startupTimer] as Stopwatch?;
     return withFileDbLock(
         file,
         () => runZoned(action, zoneValues: {
               _heldLocks: {...held, key}
             }),
-        wait: wait);
+        wait: startup == null
+            ? null
+            : const Duration(seconds: 3) - startup.elapsed);
   }
 
   Future<T> _withProfileLock<T>(String id, Future<T> Function() action,
@@ -525,15 +532,13 @@ class FileDB extends IDbClient {
         if (update(contents)) await _writeMapToFile(file, contents);
       });
 
-  Future<void> _updateFile(String path, Future<void> Function(File) update,
-      {Duration? lockWait}) {
+  Future<void> _updateFile(String path, Future<void> Function(File) update) {
     final previous = _pendingUpdates[path] ?? Future<void>.value();
     final result = previous.then((_) async {
       final file = await _openAppFile(path);
       if (path == _genericSettings) {
         return _withStorageLock(
-            await _openAppFile('generic_settings.lock'), () => update(file),
-            wait: lockWait);
+            await _openAppFile('generic_settings.lock'), () => update(file));
       }
       final id = _fileProfile(file);
       if (id == null) throw StateError('FileDB write has no profile owner');
@@ -681,14 +686,12 @@ class FileDB extends IDbClient {
     throw UnimplementedError();
   }
 
-  Future<void> syncWithDb() => _syncWithDb();
-
-  // Only bound acquiring the lock. A write that already owns it must finish
-  // before startup can proceed or offer a retry.
+  // Share one lock acquisition budget between the mirror and its profile.
+  // An in-progress write must finish before startup can offer a retry.
   Future<void> syncOnStartup() =>
-      _syncWithDb(lockWait: const Duration(seconds: 3));
+      runZoned(syncWithDb, zoneValues: {_startupTimer: Stopwatch()..start()});
 
-  Future<void> _syncWithDb({Duration? lockWait}) async {
+  Future<void> syncWithDb() async {
     _log.fine('Syncing file settings with DB');
     final id = _fixedProfileId ?? db.profileId;
     await _updateFile(_genericSettings, (file) async {
@@ -697,7 +700,12 @@ class FileDB extends IDbClient {
       final active = _decodeOwnedSettings(await _readFileAsMap(file));
       if (db.profileId != id) return;
       final database = db.forProfile(id);
-      if (active != null) {
+      // An old mirror can survive retirement. Never recreate a removed
+      // archive or let its permanent deletion marker block a different user.
+      if (active != null &&
+          (active.profileId == id ||
+              ((await db.getProfiles()).any((p) => p.id == active.profileId) &&
+                  !await _profileRetired(active.profileId)))) {
         await _writeMapToFile(
             await _openAppFile(
                 _profilePath(_profileSettings, active.profileId)),
@@ -738,7 +746,7 @@ class FileDB extends IDbClient {
         return _savedSelectedAccount(publishing) == publishing;
       });
       if (db.profileId == id) _lastProfileId = id;
-    }, lockWait: lockWait);
+    });
   }
 
   /*

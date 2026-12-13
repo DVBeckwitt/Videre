@@ -915,25 +915,48 @@ void main() {
     expect((await storage.getGenericSettings()).profileId, 'second');
   });
 
-  test('startup abandons a busy notification lock without a late write',
-      () async {
+  test('startup ignores a stale mirror left by a retired profile', () async {
     final storage = FileDB();
     await storage.setSubscriptionNotifications(true);
     final folder = p.join(documentsDirectory.path, 'fileDb');
     final mirror = File(p.join(folder, 'generic_settings.json'));
-    final original = await mirror.readAsBytes();
-    await withFileDbLock(File(p.join(folder, 'generic_settings.lock')),
-        () async {
-      await expectLater(
-          storage.syncOnStartup().timeout(const Duration(seconds: 8),
-              onTimeout: () => fail('Startup waited for the full worker lock')),
-          throwsA(isA<TimeoutException>()));
-      expect(await mirror.readAsBytes(), original);
-    });
+    final stale = await mirror.readAsBytes();
+    final next = await database.createProfile('Survivor');
+    await database.useProfile(next.id);
+    await storage.useProfile(next.id);
+    await storage.deleteProfile('default');
+    await mirror.writeAsBytes(stale);
+
     await storage.syncOnStartup();
+    final current = await storage.getGenericSettings();
+    expect(current.profileId, next.id);
+    expect(current.subscriptionNotifications, isFalse);
     expect(
-        (await storage.getGenericSettings()).subscriptionNotifications, isTrue);
+        await File(p.join(folder, 'profile_settings.json')).exists(), isFalse);
+    expect(
+        await File(p.join(folder, 'profile_deleted.marker')).exists(), isTrue);
   });
+
+  for (final lock in ['generic_settings.lock', 'profile.lock']) {
+    test('startup abandons a busy $lock without a late write', () async {
+      final storage = FileDB();
+      await storage.setSubscriptionNotifications(true);
+      final folder = p.join(documentsDirectory.path, 'fileDb');
+      final mirror = File(p.join(folder, 'generic_settings.json'));
+      final original = await mirror.readAsBytes();
+      await withFileDbLock(File(p.join(folder, lock)), () async {
+        await expectLater(
+            storage.syncOnStartup().timeout(const Duration(seconds: 8),
+                onTimeout: () =>
+                    fail('Startup waited for the full worker lock')),
+            throwsA(isA<TimeoutException>()));
+        expect(await mirror.readAsBytes(), original);
+      });
+      await storage.syncOnStartup();
+      expect((await storage.getGenericSettings()).subscriptionNotifications,
+          isTrue);
+    });
+  }
 
   test('FileDB OS lock releases after an action throws', () async {
     final lock = File(p.join(documentsDirectory.path, 'fixture.lock'));
