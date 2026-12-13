@@ -29,8 +29,6 @@ import com.ryanheise.audioservice.AudioServiceAccess
 import com.ryanheise.audioservice.MusicQueueRow
 import com.ryanheise.audioservice.AudioServicePlugin
 import io.flutter.embedding.engine.plugins.FlutterPlugin
-import io.flutter.embedding.engine.plugins.activity.ActivityAware
-import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import io.flutter.plugin.common.MethodChannel
 
 /** Publishes the existing player session to validated media hosts. */
@@ -242,17 +240,15 @@ private fun browseRow(value: Any?, actionLimit: Int): MediaItem? {
     return MediaItem(description, flag)
 }
 
-internal class AndroidAutoMediaPlugin : FlutterPlugin, ActivityAware {
+internal class AndroidAutoMediaPlugin : FlutterPlugin {
     private val main = Handler(Looper.getMainLooper())
     private var channel: MethodChannel? = null
-    private var activityAttached = false
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         channel = MethodChannel(binding.binaryMessenger, "videre/car_media").also {
             browserChannel = it
             it.setMethodCallHandler { call, result ->
                 when (call.method) {
-                    "hasMediaActivity" -> result.success(activityAttached)
                     "awaitResumeForeground" -> awaitResumeForeground(binding.applicationContext, result)
                     "notifyChildrenChanged" -> {
                         val id = call.arguments as? String
@@ -283,19 +279,6 @@ internal class AndroidAutoMediaPlugin : FlutterPlugin, ActivityAware {
         if (browserChannel === channel) browserChannel = null
         channel = null
     }
-
-    override fun onAttachedToActivity(binding: ActivityPluginBinding) {
-        activityAttached = true
-    }
-
-    override fun onReattachedToActivityForConfigChanges(binding: ActivityPluginBinding) =
-        onAttachedToActivity(binding)
-
-    override fun onDetachedFromActivity() {
-        activityAttached = false
-    }
-
-    override fun onDetachedFromActivityForConfigChanges() = onDetachedFromActivity()
 
     // On Android 15+, a headless decoder needs foreground-service status before
     // requesting audio focus. AudioService enters foreground after Dart posts

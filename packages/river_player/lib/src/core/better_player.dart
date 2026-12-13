@@ -7,7 +7,6 @@ import 'package:river_player/src/configuration/better_player_controller_event.da
 import 'package:river_player/src/core/better_player_utils.dart';
 import 'package:river_player/src/core/better_player_with_controls.dart';
 import 'package:visibility_detector/visibility_detector.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 typedef BetterPlayerVideoSurfaceBuilder = Widget Function(
     Widget fittedVideo, Size sourceSize, BoxFit fit);
@@ -121,7 +120,7 @@ class _BetterPlayerState extends State<BetterPlayer>
     ///full screen is on, then full screen route must be pop and return to normal
     ///state.
     if (_isFullScreen) {
-      WakelockPlus.disable();
+      unawaited(setPlaybackScreenAwake(false));
       _navigatorState.maybePop();
       SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
           overlays: _betterPlayerConfiguration.systemOverlaysAfterFullScreen);
@@ -263,16 +262,14 @@ class _BetterPlayerState extends State<BetterPlayer>
     }
 
     if (!_betterPlayerConfiguration.allowedScreenSleep) {
-      WakelockPlus.enable();
+      unawaited(setPlaybackScreenAwake(true));
     }
 
     await Navigator.of(context, rootNavigator: true).push(route);
     _isFullScreen = false;
     widget.controller.exitFullScreen();
 
-    // The wakelock plugins checks whether it needs to perform an action internally,
-    // so we do not need to check Wakelock.isEnabled.
-    WakelockPlus.disable();
+    unawaited(setPlaybackScreenAwake(false));
 
     await SystemChrome.setEnabledSystemUIMode(SystemUiMode.manual,
         overlays: _betterPlayerConfiguration.systemOverlaysAfterFullScreen);

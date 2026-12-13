@@ -25,15 +25,6 @@ class MediaHandler extends BaseAudioHandler with SeekHandler {
   static const _systemRecentRoot = 'system-resume-recent';
   Future<void>? _androidResume;
 
-  static Future<bool> hasMediaActivity() async {
-    if (kIsWeb || defaultTargetPlatform != TargetPlatform.android) return true;
-    try {
-      return await _carChannel.invokeMethod<bool>('hasMediaActivity') ?? true;
-    } on MissingPluginException {
-      return true;
-    }
-  }
-
   static final _log = Logger('MediaHandler');
   static const _firstCarId = 1000000000;
   static int _nextCarId = _firstCarId;

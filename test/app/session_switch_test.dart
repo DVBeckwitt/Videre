@@ -22,6 +22,7 @@ import 'package:clipious/utils/file_db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:flutter/services.dart';
+import 'package:flutter/widgets.dart';
 import 'package:flutter_cache_manager/flutter_cache_manager.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -149,6 +150,45 @@ void main() {
     expect(app.state.globalLoading, isFalse);
     expect(app.state.sessionRecoveryRequired, isFalse);
   }
+
+  testWidgets(
+      'startup draws before validation and reflects rejected credentials',
+      (tester) async {
+    final response = Completer<void>();
+    final selected = app.state.server!;
+    final revision = app.state.routeRevision;
+    sessionService.validate = () async {
+      await response.future;
+      await db.upsertServer(selected.copyWith(authToken: null));
+    };
+
+    app.scheduleStartupSessionCheck();
+    await tester.idle();
+    expect(sessionService.validatedAccounts, isEmpty);
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(sessionService.validatedAccounts, ['default/first']);
+    expect(app.isLoggedIn, isTrue);
+    expect(app.state.globalLoading, isFalse);
+    response.complete();
+    await tester.pumpAndSettle();
+    expect(app.isLoggedIn, isFalse);
+    expect(app.state.server?.accountId, selected.accountId);
+    expect(app.state.routeRevision, revision);
+  });
+
+  testWidgets('late startup validation leaves a newly selected profile alone',
+      (tester) async {
+    final response = Completer<void>();
+    sessionService.validate = () => response.future;
+    app.scheduleStartupSessionCheck();
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(sessionService.validatedAccounts, ['default/first']);
+    sessionService.validate = null;
+    await tester.runAsync(() => app.switchProfile(second.profileId));
+    response.complete();
+    await tester.pumpAndSettle();
+    await tester.runAsync(() => expectSelected(second));
+  });
 
   test('same-profile account handoff serves Watch before sign-in validation',
       () async {

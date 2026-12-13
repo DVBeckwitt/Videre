@@ -119,7 +119,7 @@ private object MusicLyricsWidget {
     }
 
     private fun update(context: Context) {
-        val manager = AppWidgetManager.getInstance(context)
+        val manager = context.getSystemService(AppWidgetManager::class.java) ?: return
         val ids = manager.getAppWidgetIds(ComponentName(context, MusicLyricsWidgetProvider::class.java))
         if (ids.isNotEmpty()) manager.updateAppWidget(ids, views(context))
     }

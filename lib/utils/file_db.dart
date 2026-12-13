@@ -202,10 +202,11 @@ class FileDB extends IDbClient {
   }
 
   Future<FileDbGenericSettings> _readProfileSettings(String id) async {
-    final settings = await _readGenericSettings(
-        await _openAppFile(_profilePath(_profileSettings, id)));
-    settings.profileId = id;
-    if (settings.server?.profileId != id) settings.server = null;
+    final file = await _openAppFile(_profilePath(_profileSettings, id));
+    final settings = _decodeOwnedSettings(await _readFileAsMap(file));
+    if (settings == null || settings.profileId != id) {
+      return FileDbGenericSettings()..profileId = id;
+    }
     return settings;
   }
 
@@ -277,27 +278,39 @@ class FileDB extends IDbClient {
       return settings;
     }
     await _ensureProfileAvailable(active.profileId);
-    if (active.server?.profileId != active.profileId) active.server = null;
     if (_fixedAccount != null) active.server = _fixedAccount;
     return active;
   }
 
   Future<FileDbGenericSettings> _readGenericSettings(File file) async {
-    var content = await _readFileAsMap(file);
-    if (content.isNotEmpty) {
-      final settings = FileDbGenericSettings.fromJson(content);
-      // Existing notification files belong to the legacy selected account,
-      // not to every account subsequently added to the Default person.
-      if (!content.containsKey('legacyNotificationAccountId') &&
-          settings.profileId == 'default' &&
-          settings.server != null &&
-          settings.server!.id == null) {
-        settings.legacyNotificationAccountId = settings.server!.accountId;
-      }
-      return settings;
-    } else {
-      return FileDbGenericSettings();
+    final content = await _readFileAsMap(file);
+    if (content.isEmpty) return FileDbGenericSettings();
+    return _decodeOwnedSettings(content) ??
+        (throw const FormatException('Invalid notification mirror profile'));
+  }
+
+  FileDbGenericSettings? _decodeOwnedSettings(Map<String, dynamic> content) {
+    if (content.isEmpty) return null;
+    // A missing owner is the legacy default profile. An explicitly corrupt
+    // owner cannot establish whose preferences or credentials these are.
+    final owner = content['profileId'];
+    if (content.containsKey('profileId') &&
+        (owner is! String || owner.isEmpty || owner.length > 128)) {
+      return null;
     }
+    final settings = FileDbGenericSettings.fromJson(content);
+    if (settings.server?.profileId != settings.profileId) {
+      settings.server = null;
+    }
+    // Existing notification files belong to the legacy selected account,
+    // not to every account subsequently added to the Default person.
+    if (!content.containsKey('legacyNotificationAccountId') &&
+        settings.profileId == 'default' &&
+        settings.server != null &&
+        settings.server!.id == null) {
+      settings.legacyNotificationAccountId = settings.server!.accountId;
+    }
+    return settings;
   }
 
   Future<_NotificationContext> _notificationContext() async {
@@ -670,14 +683,18 @@ class FileDB extends IDbClient {
     await _updateFile(_genericSettings, (file) async {
       // A delayed read from the previous person must not undo a later switch.
       if (db.profileId != id) return;
-      final active = await _readGenericSettings(file);
+      final active = _decodeOwnedSettings(await _readFileAsMap(file));
       if (db.profileId != id) return;
       final database = db.forProfile(id);
-      await _writeMapToFile(
-          await _openAppFile(_profilePath(_profileSettings, active.profileId)),
-          active.toJson());
-      final settings =
-          active.profileId == id ? active : await _readProfileSettings(id);
+      if (active != null) {
+        await _writeMapToFile(
+            await _openAppFile(
+                _profilePath(_profileSettings, active.profileId)),
+            active.toJson());
+      }
+      final settings = active != null && active.profileId == id
+          ? active
+          : await _readProfileSettings(id);
       // Resolve selection inside the file queue. It may have changed while an
       // earlier update or the documents-directory lookup was still pending.
       Server? selected;
@@ -938,7 +955,17 @@ class FileDbGenericSettings {
   FileDbGenericSettings();
 
   factory FileDbGenericSettings.fromJson(Map<String, dynamic> json) =>
-      _$FileDbGenericSettingsFromJson(json)
+      _$FileDbGenericSettingsFromJson({
+        ...json,
+        'subscriptionNotifications': json['subscriptionNotifications'] == true,
+        'locale': json['locale'] is String ? json['locale'] : null,
+        'legacyNotificationAccountId':
+            json['legacyNotificationAccountId'] is String
+                ? json['legacyNotificationAccountId']
+                : null,
+        'server':
+            json['server'] is Map<String, dynamic> ? json['server'] : null,
+      })
         ..subscriptionNotificationAccountId =
             switch (json['subscriptionNotificationAccountId']) {
           final String id => id,
@@ -954,10 +981,16 @@ class FileDbGenericSettings {
       };
 }
 
-Server? _notificationServerFromJson(Map<String, dynamic>? value) =>
-    value == null
-        ? null
-        : Server.fromJson(Map.of(value)..remove('mediaCompanionOrigins'));
+Server? _notificationServerFromJson(Map<String, dynamic>? value) {
+  if (value == null) return null;
+  try {
+    return Server.fromJson(Map.of(value)..remove('mediaCompanionOrigins'));
+  } on TypeError {
+    // Startup repopulates the account from the profile database. Workers
+    // must never use a partially decoded set of credentials.
+    return null;
+  }
+}
 
 Map<String, dynamic>? _notificationServerToJson(Server? value) =>
     value?.toJson()?..remove('mediaCompanionOrigins');

@@ -100,6 +100,70 @@ void main() {
     expect(FileDB().getSettings(useProxySettingName)?.value, 'true');
   });
 
+  test('startup repairs individual malformed fields in the notification mirror',
+      () async {
+    final files = FileDB();
+    const account = Server(url: 'https://example.invalid', id: 'current');
+    await database.upsertServer(account);
+    await database.useServer(account);
+    await files.useServer(account);
+    final mirror = File(
+        p.join(documentsDirectory.path, 'fileDb', 'generic_settings.json'));
+    for (final flag in [null, 'true', 1, true]) {
+      await mirror.writeAsString(jsonEncode({
+        'profileId': 'default',
+        if (flag != null) 'subscriptionNotifications': flag,
+        'locale': 123,
+        'legacyNotificationAccountId': false,
+        'server': {'url': 12},
+      }));
+      await files.syncWithDb();
+      final settings = await files.getGenericSettings();
+      expect(settings.profileId, 'default');
+      expect(settings.server?.accountId, 'current');
+      expect(settings.subscriptionNotifications, flag == true);
+      expect(settings.locale, isNull);
+      expect(settings.legacyNotificationAccountId, isNull);
+    }
+  });
+
+  test('startup recovers an unowned mirror from the selected profile only',
+      () async {
+    final files = FileDB();
+    await files.setSubscriptionNotifications(true);
+    final person = await database.createProfile('Second');
+    await database.useProfile(person.id);
+    await files.useProfile(person.id);
+    final account =
+        Server(profileId: person.id, url: 'https://example.invalid', id: 'two');
+    await database.upsertServer(account);
+    await database.useServer(account);
+    await files.useServer(account);
+    final mirror = File(
+        p.join(documentsDirectory.path, 'fileDb', 'generic_settings.json'));
+    final defaultArchive = File(
+        p.join(documentsDirectory.path, 'fileDb', 'profile_settings.json'));
+    final original = await defaultArchive.readAsString();
+    for (final damaged in [
+      '{',
+      '{}',
+      for (final owner in [null, 0, ''])
+        jsonEncode({
+          'profileId': owner,
+          'subscriptionNotifications': true,
+          'server': const Server(url: 'https://other.invalid').toJson(),
+        }),
+    ]) {
+      await mirror.writeAsString(damaged);
+      await files.syncWithDb();
+      final settings = await files.getGenericSettings();
+      expect(settings.profileId, person.id);
+      expect(settings.server?.accountId, 'two');
+      expect(settings.subscriptionNotifications, isFalse);
+      expect(await defaultArchive.readAsString(), original);
+    }
+  });
+
   test('notification account mirrors preserve login without playback grants',
       () async {
     final fileDb = FileDB();

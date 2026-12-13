@@ -94,11 +94,6 @@ Future<void> main() async {
     // The ordinary welcome flow also handles profiles with no server.
   }
   final hasServer = selectedServer != null;
-  final hasActivity = await MediaHandler.hasMediaActivity();
-  if (hasServer && hasActivity) {
-    await service.validateCurrentSessionSafely();
-    selectedServer = await db.getCurrentlySelectedServer();
-  }
   // Resolve the interface before constructing its route table.
   isTv = await isDeviceTv();
   appRouter = AppRouter(
@@ -159,12 +154,10 @@ Future<void> main() async {
         downloads.retryDownloadFromNotification;
   }
 
+  app.scheduleStartupSessionCheck();
   WidgetsBinding.instance.addPostFrameCallback((_) {
     unawaited(configureBackgroundService(settings));
     unawaited(startPodcastBackgroundRefresh());
-    if (!hasActivity && hasServer) {
-      unawaited(service.validateCurrentSessionSafely());
-    }
     unawaited(_setHighRefreshRate());
   });
   runApp(VidereFeedbackHost(

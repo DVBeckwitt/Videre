@@ -414,6 +414,47 @@ void main() {
         settings);
   }
 
+  test('Watch releases its decoder after Android detaches the activity',
+      () async {
+    final video = cubit();
+    await video.playVideo(false);
+    expect(nativePlaying, isTrue);
+    final releaseAttempt = Completer<void>();
+    messenger.setMockMessageHandler(wakelock, (_) async {
+      if (!releaseAttempt.isCompleted) releaseAttempt.complete();
+      // R8 renames the native exception class in signed Android releases.
+      return const StandardMessageCodec().encodeMessage(
+          ['j', 'K1.j: wakelock requires a foreground activity', null]);
+    });
+    await video.close();
+    await releaseAttempt.future;
+    await _flush();
+    expect(video.isClosed, isTrue);
+    expect(video.videoController, isNull);
+    expect(nativePlaying, isFalse);
+  });
+
+  test('Watch reports an unexpected wake-lock failure during cleanup',
+      () async {
+    final diagnostics = <FlutterErrorDetails>[];
+    final previous = FlutterError.onError;
+    FlutterError.onError = diagnostics.add;
+    try {
+      messenger.setMockMessageHandler(
+          wakelock,
+          (_) async => const StandardMessageCodec().encodeMessage(
+              ['unexpected', 'Unrelated platform failure', null]));
+      await cubit().close();
+      await _flush();
+    } finally {
+      FlutterError.onError = previous;
+    }
+    expect(
+        diagnostics.single.exception,
+        isA<PlatformException>()
+            .having((error) => error.code, 'code', 'unexpected'));
+  });
+
   for (final (duringStartup, listed, marked, knownOrigin) in [
     (true, true, true, true),
     (false, false, true, true),

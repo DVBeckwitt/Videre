@@ -11,7 +11,6 @@ import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:logging/logging.dart';
 import 'package:river_player/river_player.dart';
-import 'package:wakelock_plus/wakelock_plus.dart';
 
 import '../../globals.dart';
 import '../../downloads/services/download_playback_source.dart';
@@ -592,7 +591,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     unawaited(_nativePositionSubscription?.cancel());
     _nativePositionSubscription = null;
     _endSpeedBoost?.call();
-    WakelockPlus.disable();
+    unawaited(setPlaybackScreenAwake(false));
     log.fine("Disposing video controller");
     final newState = state.copyWith();
     videoController?.exitFullScreen();
@@ -1025,7 +1024,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     if (pauseDecoder && videoController?.betterPlayerDataSource != null) {
       videoController!.pause();
     }
-    WakelockPlus.disable();
+    unawaited(setPlaybackScreenAwake(false));
     // Terminal state suppresses later native callbacks, including Pause.
     // Publish it explicitly so transport controls do not claim playback.
     player.setEvent(const MediaEvent(
@@ -2104,7 +2103,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
           newState = newState.copyWith(selectedNonDashTrack: selectedTrack);
         }
       }
-      WakelockPlus.enable();
+      unawaited(setPlaybackScreenAwake(true));
 
       final reusedController = videoController != null;
       if (!reusedController) {
@@ -2505,7 +2504,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _terminalErrorSent = false;
     _sourceFailurePending = false;
     _backendRecoveryPending = false;
-    WakelockPlus.enable();
+    unawaited(setPlaybackScreenAwake(true));
     unawaited(_setupPlaybackSource());
   }
 
@@ -2950,7 +2949,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _terminalErrorSent = false;
     _sourceFailurePending = false;
     _backendRecoveryPending = false;
-    WakelockPlus.enable();
+    unawaited(setPlaybackScreenAwake(true));
     unawaited(_setupPlaybackSource());
     await _rememberVideoQuality(videoQualityHeight(track));
   }

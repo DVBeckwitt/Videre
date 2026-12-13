@@ -890,13 +890,29 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         firstIndex: state.firstIndex, keepNavigation: true);
     onInstanceSwitched?.call();
     if (selected != null) {
-      unawaited(_checkSwitchedInstance(owner, selected, generation));
+      unawaited(_refreshSelectedInstance(owner, selected, generation,
+          syncHistory: true));
     }
     return selected;
   }
 
-  Future<void> _checkSwitchedInstance(
-      IDbClient owner, Server selected, int generation) async {
+  /// A slow subscriptions request must not delay the first Android frame.
+  /// The initial history sync is already started by onReady.
+  void scheduleStartupSessionCheck() {
+    final selected = state.server;
+    if (selected == null) return;
+    final generation = _sessionGeneration;
+    final owner = db.forProfile(selected.profileId);
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (state.globalLoading || state.sessionRecoveryRequired) return;
+      unawaited(_refreshSelectedInstance(owner, selected, generation,
+          syncHistory: false));
+    });
+  }
+
+  Future<void> _refreshSelectedInstance(
+      IDbClient owner, Server selected, int generation,
+      {required bool syncHistory}) async {
     final api = service;
     bool current() =>
         !isClosed &&
@@ -905,12 +921,13 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         state.server == selected &&
         db.profileId == owner.profileId;
     try {
+      if (!current()) return;
       await api.validateCurrentSessionSafely();
       if (!current()) return;
       final latest = await _selectedServer(owner);
       if (!current() || latest?.accountId != selected.accountId) return;
       if (selected != latest) emit(state.copyWith(server: latest));
-      await api.syncHistory();
+      if (syncHistory) await api.syncHistory();
     } catch (error, stackTrace) {
       log.warning('Unable to refresh the selected instance', error, stackTrace);
     }

@@ -167,7 +167,7 @@ private object MusicWidget {
     }
 
     private fun update(context: Context) {
-        val manager = AppWidgetManager.getInstance(context)
+        val manager = context.getSystemService(AppWidgetManager::class.java) ?: return
         val ids = manager.getAppWidgetIds(ComponentName(context, MusicHomeWidgetProvider::class.java))
         updateWidgets(context, manager, ids)
     }
