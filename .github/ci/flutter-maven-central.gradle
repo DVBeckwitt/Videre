@@ -6,6 +6,12 @@ gradle.beforeSettings { settings ->
                 url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
                 content {
                     includeGroup('org.jetbrains.kotlin')
+                    // The Kotlin plugin also needs these before Flutter's
+                    // project repositories are available. The plugin portal
+                    // redirects them to the same rate-limited Central host.
+                    includeModule('org.jetbrains', 'annotations')
+                    includeModule('org.jetbrains.intellij.deps', 'trove4j')
+                    includeModule('org.jetbrains.kotlinx', 'kotlinx-coroutines-core-jvm')
                 }
             }
             gradlePluginPortal()
