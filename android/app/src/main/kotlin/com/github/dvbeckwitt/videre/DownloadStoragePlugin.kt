@@ -9,6 +9,7 @@ import android.database.sqlite.SQLiteFullException
 import android.media.MediaScannerConnection
 import android.net.Uri
 import android.os.Build
+import android.os.CancellationSignal
 import android.os.Environment
 import android.os.Handler
 import android.os.Looper
@@ -31,15 +32,14 @@ import java.io.File
 import java.io.FileDescriptor
 import java.io.FileNotFoundException
 import java.io.IOException
-import java.io.InputStream
-import java.io.OutputStream
 import java.util.concurrent.ArrayBlockingQueue
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
+import java.util.concurrent.LinkedBlockingQueue
 import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.ThreadPoolExecutor
 import java.util.concurrent.TimeUnit
-import java.util.concurrent.atomic.AtomicBoolean
+import com.github.dvbeckwitt.videre.proxy.CancellableDocumentTransfer
 import com.github.dvbeckwitt.videre.proxy.DownloadDocumentIntegrity
 import com.github.dvbeckwitt.videre.proxy.SharedMusicDownload
 
@@ -51,13 +51,15 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
     private var pendingPicker: MethodChannel.Result? = null
     private var pendingShare: MethodChannel.Result? = null
     private val main = Handler(Looper.getMainLooper())
-    private val worker = Executors.newSingleThreadExecutor()
+    @Volatile private var detached = false
     private val sizeWorker = ThreadPoolExecutor(2, 2, 30L, TimeUnit.SECONDS, ArrayBlockingQueue(4)).apply {
         allowCoreThreadTimeOut(true)
     }
     // Accessed only on the engine's main thread, including completion and detach.
     private val pendingSizes = mutableSetOf<MethodChannel.Result>()
-    private val writes = ConcurrentHashMap<String, AtomicBoolean>()
+    private class Transfer(val operation: CancellableDocumentTransfer, val task: Runnable,
+                           val result: MethodChannel.Result)
+    private val transfers = ConcurrentHashMap<String, Transfer>()
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         context = binding.applicationContext
@@ -72,37 +74,39 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) SharedMusicDownload.COLLECTION else null)
             "pickFolder" -> pickFolder(call.argument("initialUri"), result)
             "cancelWrite" -> {
-                call.argument<String>("id")?.let { writes[it]?.set(true) }
+                call.argument<String>("id")?.let(::cancelTransfer)
                 result.success(null)
             }
-            "writeDocument" -> transfer(call, result) { cancelled ->
+            "writeDocument" -> transfer(call, result) { operation ->
                 val uri = Uri.parse(call.argument<String>("uri")!!)
                 val source = File(call.argument<String>("source")!!).canonicalFile
                 val privateRoot = File(context.applicationInfo.dataDir).canonicalPath + File.separator
                 require(source.path.startsWith(privateRoot) && source.isFile)
                 val shared = SharedMusicDownload.isItem(uri.toString())
                 if (shared) {
-                    when (SharedMusicDownload.pending(context, uri)) {
+                    when (SharedMusicDownload.pending(context, uri, operation.signal)) {
                         null -> throw IOException()
-                        false -> setPending(uri, true)
+                        false -> {
+                            operation.checkCurrent()
+                            setPending(uri, true)
+                        }
                         true -> Unit
                     }
-                } else if (!exists(document(uri.toString()))) throw IOException()
+                } else if (!exists(document(uri.toString()), operation.signal)) throw IOException()
                 source.inputStream().use { input ->
-                    (context.contentResolver.openOutputStream(uri, "wt") ?: throw IOException()).use { output ->
-                        copy(input, output, cancelled)
-                    }
+                    operation.write(context, uri, input)
                 }
-                if (cancelled.get()) throw IOException()
+                operation.checkCurrent()
                 if (shared) setPending(uri, false) else scanAudioDocument(uri)
+                null
             }
-            "readDocument" -> transfer(call, result) { cancelled ->
+            "readDocument" -> transfer(call, result) { operation ->
                 val value = call.argument<String>("uri")!!
                 val folder = call.argument<String>("folderUri")!!
                 val uri = if (folder == SharedMusicDownload.COLLECTION) {
                     require(SharedMusicDownload.isItem(value))
                     Uri.parse(value).also {
-                        if (SharedMusicDownload.pending(context, it) != false) throw IOException()
+                        if (SharedMusicDownload.pending(context, it, operation.signal) != false) throw IOException()
                     }
                 } else {
                     document(value, writable = false).also {
@@ -113,14 +117,17 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 }
                 val root = File(File(context.applicationInfo.dataDir).canonicalFile, "app_flutter/downloads")
                 val destination = exportInputFile(root, File(call.argument<String>("destination")!!)) ?: throw IOException()
-                val input = context.contentResolver.openInputStream(uri) ?: throw IOException()
+                var openedOutput = false
                 try {
-                    input.use { source -> destination.outputStream().use { copy(source, it, cancelled) } }
-                    if (cancelled.get()) throw IOException()
+                    operation.read(context, uri) {
+                        destination.outputStream().also { openedOutput = true }
+                    }
+                    operation.checkCurrent()
                 } catch (error: Exception) {
-                    destination.delete()
+                    if (openedOutput) destination.delete()
                     throw error
                 }
+                null
             }
             "checkFolder" -> run(result) {
                 val uri = call.argument<String>("uri")!!
@@ -130,9 +137,13 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
                 } else folder(uri)
                 null
             }
-            "inspectDocument" -> run(result) {
-                DownloadDocumentIntegrity.inspect(context, call.argument<String>("uri")!!,
-                    call.argument<String>("folderUri")!!)
+            "inspectDocument" -> {
+                val inspect = { operation: CancellableDocumentTransfer? ->
+                    DownloadDocumentIntegrity.inspect(context, call.argument<String>("uri")!!,
+                        call.argument<String>("folderUri")!!, operation)
+                }
+                if (call.argument<String>("id") == null) run(result) { inspect(null) }
+                else transfer(call, result, inspect)
             }
             "probeMusicFiles" -> probeMusicFiles(call, result)
             "shareMusicFile" -> shareMusicFile(call, result)
@@ -277,18 +288,22 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
     }
 
     private fun run(result: MethodChannel.Result, action: () -> Any?) {
-        worker.execute {
-            try {
-                val value = action()
-                main.post { result.success(value) }
-            } catch (error: Exception) {
-                // Provider errors can contain local paths or account identifiers.
-                main.post {
-                    if (isOutOfSpace(error)) {
-                        result.error("download_no_space", "Not enough space for the download.", null)
-                    } else {
-                        result.error("DOWNLOAD_STORAGE", "Could not access the download folder. Reconnect the storage or choose the folder again.", null)
-                    }
+        worker.execute(storageTask(result, action))
+    }
+
+    private fun storageTask(result: MethodChannel.Result, action: () -> Any?) = Runnable {
+        if (detached) return@Runnable
+        try {
+            val value = action()
+            main.post { if (!detached) result.success(value) }
+        } catch (error: Exception) {
+            // Provider errors can contain local paths or account identifiers.
+            main.post {
+                if (detached) return@post
+                if (isOutOfSpace(error)) {
+                    result.error("download_no_space", "Not enough space for the download.", null)
+                } else {
+                    result.error("DOWNLOAD_STORAGE", "Could not access the download folder. Reconnect the storage or choose the folder again.", null)
                 }
             }
         }
@@ -473,33 +488,33 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
         }
     }
 
-    private fun transfer(call: MethodCall, result: MethodChannel.Result, action: (AtomicBoolean) -> Unit) {
+    private fun transfer(call: MethodCall, result: MethodChannel.Result, action: (CancellableDocumentTransfer) -> Any?) {
         val id = call.argument<String>("id")
-        val cancelled = AtomicBoolean(false)
-        if (id.isNullOrEmpty() || writes.putIfAbsent(id, cancelled) != null) {
+        val operation = CancellableDocumentTransfer()
+        if (id.isNullOrEmpty() || transfers.containsKey(id)) {
             result.error("DOWNLOAD_STORAGE", "Invalid storage operation.", null)
             return
         }
-        run(result) {
+        val task = storageTask(result) {
             try {
-                if (cancelled.get()) throw IOException()
-                action(cancelled)
-                null
+                operation.run { action(operation) }
             } finally {
-                writes.remove(id)
+                transfers.remove(id)
             }
         }
+        transfers[id] = Transfer(operation, task, result)
+        worker.execute(task)
     }
 
-    private fun copy(input: InputStream, output: OutputStream, cancelled: AtomicBoolean) {
-        val buffer = ByteArray(64 * 1024)
-        while (true) {
-            if (cancelled.get() || Thread.currentThread().isInterrupted) throw IOException()
-            val count = input.read(buffer)
-            if (count < 0) break
-            output.write(buffer, 0, count)
+    private fun cancelTransfer(id: String) {
+        val transfer = transfers[id] ?: return
+        transfer.operation.cancel(cancellationWorker)
+        if (worker.remove(transfer.task)) {
+            // It never owned a descriptor and can finish without waiting for
+            // a different operation stalled at the head of the storage queue.
+            transfers.remove(id, transfer)
+            if (!detached) transfer.result.error("DOWNLOAD_STORAGE", "Storage operation cancelled.", null)
         }
-        output.flush()
     }
 
     private fun requireGrant(uri: Uri, writable: Boolean = true) {
@@ -570,23 +585,23 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
         }
     }
 
-    private fun folder(value: String): Uri {
+    private fun folder(value: String, signal: CancellationSignal? = null): Uri {
         val tree = Uri.parse(value)
         requireGrant(tree)
         val uri = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getTreeDocumentId(tree))
         context.contentResolver.query(uri, arrayOf(
             DocumentsContract.Document.COLUMN_MIME_TYPE, DocumentsContract.Document.COLUMN_FLAGS
-        ), null, null, null)?.use { cursor ->
+        ), null, null, null, signal)?.use { cursor ->
             if (cursor.moveToFirst() && cursor.getString(0) == DocumentsContract.Document.MIME_TYPE_DIR &&
                 cursor.getInt(1) and DocumentsContract.Document.FLAG_DIR_SUPPORTS_CREATE != 0) return uri
         }
         throw IOException()
     }
 
-    private fun exists(uri: Uri): Boolean {
+    private fun exists(uri: Uri, signal: CancellationSignal? = null): Boolean {
         try {
             context.contentResolver.query(uri, arrayOf(DocumentsContract.Document.COLUMN_MIME_TYPE),
-                null, null, null)?.use {
+                null, null, null, signal)?.use {
                 if (it.moveToFirst()) {
                     require(it.getString(0) != DocumentsContract.Document.MIME_TYPE_DIR)
                     return true
@@ -596,12 +611,12 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
         // Android can return null for both a missing file and a failed provider.
         // Only accept absence when the chosen folder is accessible and its
         // complete listing no longer contains the document we created there.
-        folder(uri.toString())
+        folder(uri.toString(), signal)
         val children = DocumentsContract.buildChildDocumentsUriUsingTree(uri,
             DocumentsContract.getTreeDocumentId(uri))
         val id = DocumentsContract.getDocumentId(uri)
         context.contentResolver.query(children, arrayOf(DocumentsContract.Document.COLUMN_DOCUMENT_ID),
-            null, null, null)?.use {
+            null, null, null, signal)?.use {
             if (it.extras.getBoolean(DocumentsContract.EXTRA_LOADING, false) ||
                 it.extras.containsKey(DocumentsContract.EXTRA_ERROR)) throw IOException()
             while (it.moveToNext()) {
@@ -674,8 +689,9 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
     }
     override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         onDetachedFromActivity()
-        writes.values.forEach { it.set(true) }
-        worker.shutdownNow()
+        detached = true
+        transfers.keys.toList().forEach(::cancelTransfer)
+        transfers.clear()
         sizeWorker.shutdownNow()
         pendingSizes.forEach { it.success(null) }
         pendingSizes.clear()
@@ -683,7 +699,13 @@ class DownloadStoragePlugin : FlutterPlugin, ActivityAware, PluginRegistry.Activ
         channel = null
     }
 
-    companion object { private const val REQUEST_CODE = 4402 }
+    companion object {
+        private const val REQUEST_CODE = 4402
+        // A new engine's writer waits for a detached engine's descriptors to
+        // close, including providers that ignore cancellation during close.
+        private val worker = ThreadPoolExecutor(1, 1, 0L, TimeUnit.SECONDS, LinkedBlockingQueue())
+        private val cancellationWorker = Executors.newCachedThreadPool()
+    }
 }
 
 class MusicDownloadShareProvider : FileProvider()

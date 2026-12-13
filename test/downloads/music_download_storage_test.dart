@@ -6,6 +6,7 @@ import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/services/download_storage.dart';
 import 'package:clipious/downloads/services/music_download_storage.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:dio/dio.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -48,6 +49,38 @@ void main() {
     messenger.setMockMethodCallHandler(pathProvider, null);
     messenger.setMockMethodCallHandler(storage, null);
     await documents.delete(recursive: true);
+  });
+
+  test('cancelling integrity verification waits for the provider to release it',
+      () async {
+    final entered = Completer<String>();
+    final cancelReceived = Completer<String>();
+    final release = Completer<void>();
+    messenger.setMockMethodCallHandler(storage, (call) async {
+      final id = call.arguments['id'] as String;
+      if (call.method == 'cancelWrite') {
+        cancelReceived.complete(id);
+        return null;
+      }
+      expect(call.method, 'inspectDocument');
+      entered.complete(id);
+      await release.future;
+      return {'byteLength': 1, 'sha256': '0' * 64};
+    });
+    final token = CancelToken();
+    var finished = false;
+    final proof = DownloadStorage()
+        .inspectDocument(_document('song'), _folder, cancelToken: token)
+        .whenComplete(() => finished = true);
+    final expected = expectLater(proof, throwsA(isA<DioException>()));
+    final id = await entered.future;
+    token.cancel();
+    expect(await cancelReceived.future, id);
+    await Future<void>.delayed(Duration.zero);
+    expect(finished, isFalse);
+    release.complete();
+    await expected;
+    expect(finished, isTrue);
   });
 
   test('verified Music probes expose only valid file timestamps', () async {

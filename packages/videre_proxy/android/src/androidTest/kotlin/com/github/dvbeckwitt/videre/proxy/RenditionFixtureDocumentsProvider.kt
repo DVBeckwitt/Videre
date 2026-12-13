@@ -71,6 +71,20 @@ class RenditionFixtureDocumentsProvider : DocumentsProvider() {
 
     override fun openDocument(documentId: String, mode: String, signal: CancellationSignal?): ParcelFileDescriptor {
         if (mode != "r") throw FileNotFoundException()
+        if (documentId.startsWith("wait-open-") || documentId.startsWith("ignore-cancel-")) {
+            waitAtProvider(file(documentId), signal?.takeIf { documentId.startsWith("wait-open-") })
+        }
         return ParcelFileDescriptor.open(file(documentId), ParcelFileDescriptor.MODE_READ_ONLY)
+    }
+
+    private fun waitAtProvider(document: File, signal: CancellationSignal?) {
+        File(document.parentFile, document.name + ".started").createNewFile()
+        val release = File(document.parentFile, document.name + ".release")
+        val deadline = android.os.SystemClock.elapsedRealtime() + 8_000
+        while (!release.exists()) {
+            signal?.throwIfCanceled()
+            if (android.os.SystemClock.elapsedRealtime() >= deadline) throw FileNotFoundException()
+            android.os.SystemClock.sleep(10)
+        }
     }
 }

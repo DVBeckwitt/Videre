@@ -461,21 +461,22 @@ class DownloadStorage {
   }
 
   Future<void> writeDocument(String source, String uri, CancelToken token) =>
-      _copy('writeDocument', {'source': source, 'uri': uri}, token);
+      _transfer<void>('writeDocument', {'source': source, 'uri': uri}, token);
 
   Future<void> readDocument(
           String uri, String folder, String destination, CancelToken token) =>
-      _copy('readDocument',
+      _transfer<void>('readDocument',
           {'uri': uri, 'folderUri': folder, 'destination': destination}, token);
 
-  Future<void> _copy(
+  Future<T?> _transfer<T>(
       String method, Map<String, String> arguments, CancelToken token) async {
     final id = '${++_nextWrite}';
     if (token.isCancelled) throw token.cancelError!;
     var finished = false;
-    final writing =
-        _channel.invokeMethod<void>(method, {...arguments, 'id': id});
-    // Native copying stays off the UI thread and can be stopped by pause/delete.
+    final operation =
+        _channel.invokeMethod<T>(method, {...arguments, 'id': id});
+    // cancelWrite acknowledges the signal. The original operation settles
+    // after native I/O has released its handles.
     token.whenCancel.then((_) async {
       if (finished) return;
       try {
@@ -487,8 +488,12 @@ class DownloadStorage {
       }
     });
     try {
-      await writing;
+      final value = await operation;
       if (token.isCancelled) throw token.cancelError!;
+      return value;
+    } on PlatformException {
+      if (token.isCancelled) throw token.cancelError!;
+      rethrow;
     } finally {
       finished = true;
     }
@@ -515,10 +520,13 @@ class DownloadStorage {
 
   /// Fingerprints the completed owned document, never a path supplied by media.
   Future<({int byteLength, String sha256})?> inspectDocument(
-      String uri, String folderUri) async {
-    final value = await _channel.invokeMapMethod<String, dynamic>(
-        'inspectDocument', {'uri': uri, 'folderUri': folderUri});
-    if (value == null ||
+      String uri, String folderUri,
+      {CancelToken? cancelToken}) async {
+    final arguments = {'uri': uri, 'folderUri': folderUri};
+    final value = cancelToken == null
+        ? await _channel.invokeMethod<Object?>('inspectDocument', arguments)
+        : await _transfer<Object?>('inspectDocument', arguments, cancelToken);
+    if (value is! Map ||
         value['byteLength'] is! int ||
         value['sha256'] is! String) {
       return null;

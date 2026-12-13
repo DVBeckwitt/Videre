@@ -187,6 +187,7 @@ private class OpenDownload(
     private val input: FileInputStream,
     val offset: Long,
     val length: Long,
+    private val providerRead: ProviderRead? = null,
     private val checkLocation: () -> Unit,
 ) {
     private val initial = stamp()
@@ -208,7 +209,7 @@ private class OpenDownload(
         input.channel.read(ByteBuffer.wrap(bytes, start, count), offset + position)
     }
 
-    fun close() { try { input.close() } catch (_: IOException) {} }
+    fun close() { try { input.close() } catch (_: IOException) {} finally { providerRead?.close() } }
 }
 
 private inline fun <T> localStorage(action: () -> T): T = try {
@@ -252,9 +253,9 @@ private fun openDownload(context: Context, value: String, folderUri: String?,
     }
 }
 
-private fun requireDocumentGrant(context: Context, uri: Uri, folderValue: String) {
+private fun requireDocumentGrant(context: Context, uri: Uri, folderValue: String, signal: CancellationSignal?) {
     if (folderValue == SharedMusicDownload.COLLECTION) {
-        if (SharedMusicDownload.pending(context, uri) != false) throw LocalDownloadUnavailable()
+        if (SharedMusicDownload.pending(context, uri, signal) != false) throw LocalDownloadUnavailable()
         return
     }
     val folder = Uri.parse(folderValue)
@@ -270,21 +271,28 @@ private fun requireDocumentGrant(context: Context, uri: Uri, folderValue: String
 
 private fun openDocument(
     context: Context, uri: Uri, folder: String, signal: CancellationSignal? = null,
-): OpenDownload = openDocument(context, uri, signal) { requireDocumentGrant(context, uri, folder) }
+): OpenDownload = openDocument(context, uri, signal) { requireDocumentGrant(context, uri, folder, signal) }
 
 private fun openDocument(
     context: Context, uri: Uri, signal: CancellationSignal?, checkLocation: () -> Unit,
 ): OpenDownload = localStorage {
     checkLocation()
-    val asset = context.contentResolver.openAssetFileDescriptor(uri, "r", signal)
+    val providerRead = signal?.let { ProviderRead.open(context, uri, it) }
+    val asset = providerRead?.asset ?: context.contentResolver.openAssetFileDescriptor(uri, "r")
         ?: throw LocalDownloadUnavailable()
-    val input = try { asset.createInputStream() } catch (error: Exception) { asset.close(); throw error }
+    val input = try { asset.createInputStream() } catch (error: Exception) {
+        if (providerRead == null) asset.close() else providerRead.close()
+        throw error
+    }
     try {
         val length = if (asset.declaredLength >= 0) asset.declaredLength else Os.fstat(input.fd).st_size - asset.startOffset
         if (asset.startOffset < 0 || length <= 0 || asset.startOffset > Long.MAX_VALUE - length)
             throw LocalDownloadUnavailable()
-        OpenDownload(input, asset.startOffset, length, checkLocation)
-    } catch (error: Exception) { input.close(); throw error }
+        OpenDownload(input, asset.startOffset, length, providerRead, checkLocation)
+    } catch (error: Exception) {
+        try { input.close() } finally { providerRead?.close() }
+        throw error
+    }
 }
 
 /** Storage providers can return a short read before the end of a block. */
@@ -371,10 +379,16 @@ object DownloadDocumentIntegrity {
     }
 
     @JvmStatic
-    fun inspect(context: Context, uri: String, folderUri: String): Map<String, Any> {
-        val handle = openDocument(context, Uri.parse(uri), folderUri)
+    @JvmOverloads
+    fun inspect(context: Context, uri: String, folderUri: String, transfer: CancellableDocumentTransfer? = null): Map<String, Any> =
+        inspect(context, uri, folderUri, transfer?.signal) { transfer?.checkCurrent() }
+
+    internal fun inspect(
+        context: Context, uri: String, folderUri: String, signal: CancellationSignal?, admit: () -> Unit,
+    ): Map<String, Any> {
+        val handle = openDocument(context, Uri.parse(uri), folderUri, signal)
         return try {
-            val digest = hashDownload(handle) { }
+            val digest = hashDownload(handle, admit = admit)
             mapOf("byteLength" to handle.length, "sha256" to digest)
         } finally { handle.close() }
     }
