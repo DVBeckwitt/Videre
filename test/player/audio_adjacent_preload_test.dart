@@ -143,6 +143,15 @@ class _Queue extends TestPlayerCubit {
   }
 }
 
+class _ManualAudio extends AudioPlayerCubit {
+  _ManualAudio(super.initialState, super.player, super.settings);
+
+  Duration? idleLimit;
+  @override
+  Duration get musicOpeningIdleLimit =>
+      idleLimit ?? super.musicOpeningIdleLimit;
+}
+
 class _Decoder {
   final String id;
   final Map<Object?, Object?>? androidLoadControl;
@@ -158,6 +167,7 @@ class _Decoder {
   final loadPositions = <Duration>[];
   double get volume => volumes.lastOrNull ?? 1;
   double speed = 1;
+  int speedSetCalls = 0;
   double pitch = 1;
   Completer<void>? pauseGate;
   Completer<void>? speedSetGate;
@@ -166,6 +176,8 @@ class _Decoder {
   bool playing = false;
   bool advanceNativePosition = true;
   int nativeProgressReads = 0;
+  String? sourceId;
+  int idleReads = 0;
   Completer<void>? nextNativeProgressRead;
   int lastNativePositionMs = 0;
   int? fixedNativePositionMs;
@@ -218,7 +230,7 @@ void main() {
   late TestAppCubit app;
   late TestSettingsCubit settings;
   late _Queue player;
-  late AudioPlayerCubit audio;
+  late _ManualAudio audio;
   late Video current;
   late Video next;
   late Video previous;
@@ -256,6 +268,7 @@ void main() {
           if (method.method == 'load') {
             final playlist = method.arguments['audioSource'] as Map;
             final child = (playlist['children'] as List).single as Map;
+            decoder.sourceId = child['id'] as String;
             final id = Uri.parse(child['uri'] as String).pathSegments.last;
             decoder.loads.add(id);
             final start = Duration(
@@ -305,6 +318,7 @@ void main() {
             decoder.musicGain = (method.arguments['gain'] as num).toDouble();
           }
           if (method.method == 'setSpeed') {
+            decoder.speedSetCalls++;
             await decoder.speedSetGate?.future;
             decoder.speed = method.arguments['speed'] as double;
           }
@@ -317,6 +331,11 @@ void main() {
                 Duration(microseconds: method.arguments['position'] as int);
             decoder.seeks.add(position);
             await decoder.report(ProcessingStateMessage.ready, position);
+          }
+          if (method.method == 'getNetworkOpeningIdleMillis') {
+            expect(method.arguments['audioSourceId'], decoder.sourceId);
+            decoder.idleReads++;
+            return decoder.loads.last == heldTrack ? 12000 : null;
           }
           if (method.method == 'getPlaybackProgress') {
             decoder.nativeProgressReads++;
@@ -372,8 +391,7 @@ void main() {
             isHidden: false,
             currentlyPlaying: current),
         settings);
-    audio =
-        AudioPlayerCubit(AudioPlayerState(video: current), player, settings);
+    audio = _ManualAudio(AudioPlayerState(video: current), player, settings);
     await _until(
         () => loaded('current').any((d) => d.playedTracks.contains('current')),
         'Current song starts playing');
@@ -634,6 +652,53 @@ void main() {
     });
   }
 
+  for (final reused in [false, true]) {
+    test(
+        'a stale Music route cannot start a manual ${reused ? 'cut' : 'crossfade'}',
+        () async {
+      await settings.setManualLoadingCrossfadeSeconds(reused ? 0 : 1);
+      await settings.setRememberPlayBackSpeed(true);
+      await settings.setLastSpeed(1.25, music: true);
+      final server = await db.getCurrentlySelectedServer();
+      final digest = 'a' * 64;
+      final selected = next.copyWith(
+          isListed: true,
+          playbackConnection: BackendPlayback(server),
+          playbackSourceId: reused
+              ? ReusedMusicAudio(
+                  CachedMusicPlayback(cachedMusicOwner(server)!, digest),
+                  cachedMusicPreference(server, MusicStreamingQuality.auto))
+              : PreparedMusicSource());
+      final media = reused ? digest : next.videoId;
+      heldTrack = media;
+      final load = loadGate = Completer<void>();
+      final tune = Completer<void>();
+      player.captureManualMusicReadiness!();
+      try {
+        final prepared =
+            audio.prepareMusicSelection(selected, Duration.zero, () => true);
+        await _until(
+            () => loaded(media).isNotEmpty, 'Selection reached native load');
+        final incoming = loaded(media).single..speedSetGate = tune;
+        load.complete();
+        await _until(() => incoming.speedSetCalls > 0,
+            'Ready selection is waiting for native tuning before play');
+        final volumeChangesBeforeRevocation = incoming.volumes.length;
+        await db.upsertServer(server.copyWith(authToken: 'changed-test-token'));
+        tune.complete();
+        expect(await prepared, isFalse);
+        await _until(() => incoming.disposed, 'Stale decoder is released');
+        expect(incoming.playedTracks, isEmpty);
+        expect(incoming.volumes.skip(volumeChangesBeforeRevocation),
+            everyElement(0.0));
+        expect(player.state.currentQueueId, current.queueEntryId);
+      } finally {
+        if (!load.isCompleted) load.complete();
+        if (!tune.isCompleted) tune.complete();
+      }
+    });
+  }
+
   test('unready selection stays silent through loading and a superseding tap',
       () async {
     await settings.setManualLoadingCrossfadeSeconds(3);
@@ -870,6 +935,47 @@ void main() {
       expectOriginalPlaying(original);
       expect(player.events.where((e) => e.state == MediaState.error), isEmpty);
       expect(audio.state.error, isNull);
+    });
+  }
+
+  for (final borrowed in [false, true]) {
+    test('manual network stall keeps outgoing audio, standby=$borrowed',
+        () async {
+      final original = loaded('current').single;
+      final selected = next.copyWith(adaptiveFormats: [
+        ...next.adaptiveFormats!,
+        AdaptiveFormat(null, '64000', null, '${_server.url}/recovered', '139',
+            'audio/mp4', '100', '1', 'RECTANGULAR', 'mp4', 'mp4a', null, null),
+      ]);
+      heldTrack = next.videoId;
+      final held = loadGate = Completer<void>();
+      audio.idleLimit = const Duration(milliseconds: 35);
+      final budget = MusicStartupBudget();
+      try {
+        if (borrowed) {
+          player.publish([selected]);
+          await _until(() => loaded('next').isNotEmpty, 'Standby is loading');
+          await Future<void>.delayed(const Duration(milliseconds: 60));
+          expect(loaded('next').single.idleReads, 0);
+        }
+        expectOriginalPlaying(original);
+        final ready = await budget
+            .run(() => audio.prepareMusicSelection(
+                selected, Duration.zero, () => true))
+            .timeout(const Duration(seconds: 4));
+        expect(ready, isTrue);
+        expect(budget.retriedStalledOpening, isTrue);
+        final retired = loaded('next').single;
+        expect(retired.idleReads, 1);
+        expect(retired.disposed, isTrue);
+        expect(retired.playedTracks, isEmpty);
+        expectOriginalPlaying(original);
+        commitManual(selected);
+        await _until(() => loaded('recovered').single.playing,
+            'The replacement format starts');
+      } finally {
+        held.complete();
+      }
     });
   }
 

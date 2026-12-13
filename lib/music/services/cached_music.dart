@@ -10,6 +10,7 @@ import '../../videos/models/music_metadata.dart';
 import '../../videos/models/video.dart';
 import '../../videos/models/watch_video_selection.dart';
 import '../../player/media_source.dart';
+import '../../player/models/music_audio_quality.dart';
 
 final _digest = RegExp(r'^[0-9a-f]{64}$');
 final _contentId = RegExp(r'^[a-zA-Z0-9_-]{1,128}$');
@@ -113,6 +114,68 @@ Future<List<CachedMusicSong>> listCachedMusicSongs(Server server,
   return songs.values.toList();
 }
 
+/// Only a public recording's preferred audio format can stand in for a
+/// catalog tap. Explicit offline selections use their own exact pins instead.
+String cachedMusicPreference(Server server, MusicStreamingQuality quality) =>
+    sha256
+        .convert(utf8.encode(jsonEncode([
+          server.url,
+          server.backendSelector?.selectedValue(server),
+          quality.name,
+        ])))
+        .toString();
+
+/// Unlike an offline pin, this optimization is never serialized. An eviction
+/// between lookup and decoder open permits normal same-recording recovery.
+class ReusedMusicAudio {
+  final CachedMusicPlayback selection;
+  final String preference;
+
+  const ReusedMusicAudio(this.selection, this.preference);
+}
+
+Future<Video?> reuseCachedMusicAudio(
+    Video entry, Server server, MusicStreamingQuality quality) async {
+  final owner = musicCacheOwnerDescriptor(server);
+  if (owner == null ||
+      !PlaybackCache.supported ||
+      !entry.canRoutePublicly ||
+      entry.isUpcoming == true ||
+      entry.liveNow == true ||
+      entry.musicMetadata == null ||
+      entry.explicitMusicDownload != null ||
+      entry.downloadPlaybackOnly ||
+      entry.playbackSourceId != null ||
+      entry.hasOnlinePlaybackDetails ||
+      _contentId.stringMatch(entry.videoId) != entry.videoId) {
+    return null;
+  }
+  final preference = cachedMusicPreference(server, quality);
+  try {
+    final value = await PlaybackCache.cachedMusicForPlayback({
+      ...owner,
+      'contentId': entry.videoId,
+      'preference': preference,
+    }).timeout(const Duration(milliseconds: 500));
+    final song = CachedMusicSong._parse(value);
+    if (song == null ||
+        song.videoId != entry.videoId ||
+        (entry.lengthSeconds != null &&
+            entry.lengthSeconds != song.lengthSeconds)) {
+      return null;
+    }
+    final selection = CachedMusicPlayback(
+        cachedMusicOwner(server)!, song.rendition,
+        account: WatchVideoAccount.fromServer(server), currentRangesOnly: true);
+    return entry.copyWith(
+        lengthSeconds: song.lengthSeconds,
+        playbackSourceId: ReusedMusicAudio(selection, preference));
+  } on Exception {
+    // An optional or busy disk cache must not block normal source admission.
+    return null;
+  }
+}
+
 Future<CachedMusicRemoval> removeCachedMusicSong(
     Server server, CachedMusicSong song) async {
   final owner = musicCacheOwnerDescriptor(server);
@@ -170,7 +233,8 @@ class CachedMusicPlayback {
   Uri get uri =>
       Uri(scheme: 'videre-cache', host: 'music', path: '/$rendition');
 
-  Map<String, Object?>? source(Server server, String videoId) {
+  Map<String, Object?>? source(Server server, String videoId,
+      {String? preference}) {
     if (!PlaybackCache.supported ||
         (account != null && account != WatchVideoAccount.fromServer(server)) ||
         cachedMusicOwner(server) != owner ||
@@ -184,6 +248,7 @@ class CachedMusicPlayback {
         'contentId': videoId,
         'rendition': rendition,
         if (currentRangesOnly) 'currentRangesOnly': true,
+        if (preference != null) 'preference': preference,
       },
     };
   }

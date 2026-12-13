@@ -588,6 +588,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   final SettingsCubit settings;
   final musicSound = MusicSoundController();
   MusicAudioQualityMenu? musicAudioQuality;
+  Future<MusicAudioQualityMenu?> Function()? loadCachedMusicAudioQuality;
   final _musicAbRepeat = ValueNotifier<MusicAbRepeatControls?>(null);
   ValueListenable<MusicAbRepeatControls?> get musicAbRepeat => _musicAbRepeat;
 
@@ -4174,7 +4175,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           return refreshed;
         } catch (error) {
           await check();
-          if (!isPlaybackRefreshRetryable(error,
+          if (MusicStartupBudget.current?.retriedStalledOpening == true ||
+              (MusicStartupBudget.current != null &&
+                  source.playbackSourceId is PreparedMusicSource) ||
+              !isPlaybackRefreshRetryable(error,
                   hasAlternate: source.backendPlayback?.canRetry == true) ||
               !_playbackRecoveryBudget.hasRemaining) {
             rethrow;
@@ -7371,6 +7375,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   Future<void> _selectMusicOccurrence(MusicSelectionOccurrence occurrence,
       Future<void> Function(bool Function() current) play,
       {bool Function()? isCurrent,
+      bool retry = false,
       _MusicRecordingBackup? backupAttempt,
       ({Video video, Server server})? instanceChoice,
       bool showOpeningPlayer = false,
@@ -7388,7 +7393,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     captureManualMusicReadiness?.call();
     _musicSelectionBackupRevision = null;
     final tap = _musicTap = _MusicTap(this, occurrence, play, isCurrent, scope,
-        backupAttempt, instanceChoice, showOpeningPlayer, openingRoute);
+        backupAttempt, instanceChoice, showOpeningPlayer, openingRoute,
+        retry: retry);
     _preparingSelectedSong = true;
     _observeMusicSelectionSession();
     musicSelectionFeedback.value = MusicSelectionStatus(occurrence,
@@ -7410,6 +7416,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     return _selectMusicOccurrence(tap.occurrence, tap.play,
         isCurrent: tap.isCurrent,
+        retry: true,
         instanceChoice: tap.instanceChoice,
         showOpeningPlayer: tap.showOpeningPlayer,
         openingRoute: tap.openingRoute);
@@ -7740,10 +7747,15 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             skip == null ? startAt : Duration(milliseconds: skip.last);
         retryableStreamFailure = false;
         try {
-          if (!await preparer.prepareMusicSelection(entry, position, current,
-                  skipDownload: skipDownload,
-                  onSourceFailure: reportAudioFailure) ||
-              !current()) {
+          final ready = await preparer.prepareMusicSelection(
+              entry, position, current,
+              skipDownload: skipDownload, onSourceFailure: reportAudioFailure);
+          if (!current()) break;
+          if (!ready) {
+            if (entry is Video && entry.playbackSourceId is ReusedMusicAudio) {
+              throw ManualMusicSourceFailure(
+                  StateError('Cached audio could not open'));
+            }
             break;
           }
           if (skip != null && !SponsorSegmentType.serviceEnabled(database)) {
@@ -7771,6 +7783,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           );
         } on ManualMusicSourceFailure catch (failure) {
           final failed = entry;
+          // The native cache can evict bytes after our probe. Only an ordinary
+          // catalog tap may fall back online. Explicit offline pins stay local.
+          if (failed is Video &&
+              failed.playbackSourceId is ReusedMusicAudio &&
+              current()) {
+            final next =
+                await service.refreshPlaybackVideo(failed, isCurrent: current);
+            if (next.playbackSourceId is ReusedMusicAudio) break;
+            entry = next;
+            continue;
+          }
           retryableStreamFailure = failure.canTryInstanceFallback;
           if (onUnavailable != null &&
               (failed is! Video ||
@@ -7791,6 +7814,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           reportAudioFailure(failure);
           if (tap?.backupAttempt != null || tap?.instanceChoice != null) break;
           final cause = failure.cause;
+          final refreshPrepared = settings.state.musicAutoReconnect &&
+              shouldRefreshPreparedMusic(failed, cause);
           if (failed.playbackSourceId is MusicAlternateUpload) {
             final next = await _alternateAfterFailure(failed, cause,
                 active: mayRecover, stagedChoice: onUnavailable == null);
@@ -7810,16 +7835,21 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           if (canTryBackend || canTryBackup) {
             missingMusic ??= MissingMusicPlaybackRecovery();
           }
-          if (!uploadExhausted || canTryBackend || canTryBackup) {
-            // A saved-only candidate needs online metadata if its native open
-            // failed. Both retries leave the active song's playback intact.
+          if (refreshPrepared ||
+              !uploadExhausted ||
+              canTryBackend ||
+              canTryBackup) {
+            // Refresh on the same admitted route after a saved source fails
+            // or a single-format open stalls. The active song stays mounted.
             final canTryInstanceFallback =
                 (failure.canTryInstanceFallback || canTryBackup) &&
                     !failed.downloadPlaybackOnly;
             Video? next;
             Object? metadataFailure;
             try {
-              next = failed.downloadPlaybackOnly
+              next = failed.downloadPlaybackOnly ||
+                      failure.refreshStalledOpening ||
+                      refreshPrepared
                   ? await service.refreshPlaybackVideo(failed,
                       isCurrent: current)
                   : await service.retryVideoBackend(failed,
@@ -8536,6 +8566,34 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                   : saved,
             );
       }
+      if (audio &&
+          activity == InstanceActivity.music &&
+          PlaybackCache.supported &&
+          _originatingMusicTap?.retry != true &&
+          video.canRoutePublicly &&
+          incomingRoute == null &&
+          !video.hasOnlinePlaybackDetails) {
+        final database = db;
+        final primary = downloadRoute?.primary ??
+            await database.getCurrentlySelectedServer();
+        if (!active()) return null;
+        final route = BackendPlayback(primary,
+            activityRoute: downloadRoute,
+            health: service.backendHealth,
+            reliabilityOwner: database.forProfile(primary.profileId),
+            backendRetries: PlaybackInstanceFallback.backendRetries(database));
+        final quality = MusicStreamingQuality.forDatabase(database);
+        final cached = await reuseCachedMusicAudio(video, primary, quality);
+        if (!active() || !identical(db, database)) return null;
+        if (cached != null &&
+            route.isAdmitted(database) &&
+            quality == MusicStreamingQuality.forDatabase(database) &&
+            downloadRoute?.hasCurrentPreference != false) {
+          return cached.copyWith(
+              playbackConnection: route,
+              backendPlayback: primary.backendSelector == null ? null : route);
+        }
+      }
     }
     final connection = video.playbackConnection ?? video.backendPlayback;
     final leasedPlan = connection?.activityRoute;
@@ -8631,6 +8689,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final observer = VideoLoadObserver(
         isCurrent: stillResolving,
         onRetry: onRetry ?? () {},
+        usePreparedMusic: music &&
+            isKnownPublicRecording(video) &&
+            MusicPlaybackTrace.role == MusicRequestRole.selected &&
+            _originatingMusicTap?.retry != true &&
+            !retainOnFailure &&
+            backendRequest == null &&
+            !isPlaybackChoice &&
+            watchDetails == null,
         playbackOnly: watchDetails != null);
     Video bindPlaybackOrigin(Video resolved, Server? server) =>
         resolved.canRoutePublicly || resolved.watchSource != null

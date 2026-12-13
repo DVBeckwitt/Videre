@@ -321,11 +321,13 @@ class _MusicSongOperationState extends State<MusicSongOperation>
     bool current() => _sampleIsCurrent(sample);
     bool stillSelected() => identical(_sample, sample) && _continueOperation();
 
+    Video? detail;
     try {
       final track = await musicCatalogService.getSongForPlayback(song,
           loadObserver: VideoLoadObserver(isCurrent: current, onRetry: () {}));
       if (!stillSelected()) return;
       final resolved = track.playbackVideo?.preservingMusicMetadataFrom(song);
+      detail = resolved;
       if (resolved == null ||
           resolved.videoId != song.videoId ||
           !canUseOnlineMusicSong(resolved)) {
@@ -414,6 +416,7 @@ class _MusicSongOperationState extends State<MusicSongOperation>
           return;
         } on audio.PlayerException catch (error) {
           if (!stillSelected()) return;
+          service.discardPreparedMusic(resolved);
           MusicPlaybackTrace.event(MusicPlaybackStage.decoder, error: error);
           if (error.hasInstanceCooldown ||
               error.retryAfter != null ||
@@ -439,6 +442,7 @@ class _MusicSongOperationState extends State<MusicSongOperation>
       }
       throw StateError('Preview source unavailable');
     } catch (_) {
+      if (detail != null) service.discardPreparedMusic(detail);
       _settleSample(sample, _PreviewState.failed);
     }
   }

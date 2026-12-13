@@ -20,6 +20,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
+import 'package:clipious/music/views/components/music_browse_preload.dart';
 import 'package:clipious/music/views/components/music_card_playback.dart';
 import 'package:clipious/music/views/components/music_chart_picker.dart';
 import 'package:clipious/music/views/components/music_discovery_snooze.dart';
@@ -1302,7 +1303,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                       recommendation: recommendation,
                       onSelectSong: select,
                     );
-                    return MusicCatalogCard(
+                    final card = MusicCatalogCard(
                       key: ValueKey('music-discovery-${song.videoId}'),
                       title: song.title,
                       subtitle: song.artists.join(', '),
@@ -1327,6 +1328,11 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                           : null,
                       onOpen: open,
                     );
+                    return MusicBrowsePreload(
+                        song: song.toVideo(),
+                        index: index,
+                        isCurrent: () => selected == null && currentSong(),
+                        child: card);
                   },
                 ),
               )
@@ -2396,7 +2402,7 @@ class _FreshSelectionState extends State<_FreshSelection>
                   onPlay: open,
                   onSelectSong: select,
                 );
-                return MusicTopChartTrack(
+                final row = MusicTopChartTrack(
                   key: ValueKey((chart.playlistId, index, track.videoId)),
                   track: track,
                   cardOrigin: cardOrigin,
@@ -2411,6 +2417,11 @@ class _FreshSelectionState extends State<_FreshSelection>
                           selected: selected, onPressed: select),
                   onOpen: open,
                 );
+                return MusicBrowsePreload(
+                    song: track.toVideo(),
+                    index: index,
+                    isCurrent: () => selected == null && current(),
+                    child: row);
               },
             ),
           )

@@ -35,6 +35,10 @@ on its own. Choose **Start related radio** from its menu to build a mix.
 The tapped row and the player show which song is loading. If another song is
 playing, you can keep listening until the new one starts. After a tap replaces
 a multi-song queue, **Restore previous queue** brings back your place in it.
+On Android, a regular tap on a public song can play its complete audio from
+the playback cache. The cached audio must match the recording, any known
+duration, and the current profile, instance account, backend, and streaming
+quality. An incomplete or missing cache entry uses the normal playback path.
 
 Tap the selected Music destination again to return to the top. Search keeps
 its query, and Library keeps its current filter and selection.
@@ -325,6 +329,31 @@ a matching upload of the same recording. The song keeps its queue position.
 The player shows **Playing another upload** when it switches and uses that
 upload's SponsorBlock timings. If Videre finds plausible versions and cannot
 identify the recording confidently, use **Choose another version**.
+
+**Settings → YT Music → Queue & controls → Preload song details while
+browsing** starts off for every profile. If you turn it on, Videre can send
+eligible public song IDs before you tap. The Music **First choice** instance
+receives those IDs, or the current instance if you use it for Music. Each
+lookup requests song details only and follows your configured network route.
+The preference stays with the active profile, outside portable backups.
+Lookups follow **Download on Wi-Fi only** and pause when Music history
+recording is paused, **Buffer upcoming songs** is off, or the instance asks
+Videre to wait.
+
+On phones and tablets, preloading can check the first two song rows in a
+supported search, shelf, or collection. With **Buffer upcoming songs** set to
+**1**, only the first row qualifies. On TV, the focused song can qualify. A
+row must be at least two-thirds visible for 750 milliseconds while scrolling
+is stopped and the browsing screen is active. Videre starts at most six
+lookups per minute, one at a time. Each metadata request has a 15-second
+timeout.
+
+Videre holds up to 16 sets of prepared details in memory for up to 30 seconds.
+It can reuse a response of 512 KiB or less when the instance's cache rules
+allow it and the stream links have time left. An ordinary tap can use ready
+details once on the same profile, instance account, and connection. If the
+lookup is still in progress when you tap, playback can request the details
+immediately.
 
 Under **Settings → YT Music → Queue & controls → When a song can’t play**,
 the default is **Find and play another version**. Videre looks for a matching
@@ -810,6 +839,17 @@ Music backups also apply to eligible public playback failures. In
 **Settings → Instances → Playback recovery**, use **Alternate backend
 attempts** to set how many alternative backends Videre can try on the same
 instance during playback.
+
+On Android, **Settings → YT Music → Playback & sound → After a stream
+disconnects → Retry automatically** allows Music to recover when Android
+reports that an online stream has stopped making progress. An eligible stream
+opening can retry once after at least 12 seconds without receiving data, using
+another audio format or a permitted stream refresh. Once the player reports
+playback state, recovery can begin after at least 20 seconds with a ready,
+buffered stream at a fixed position, or after at least 60 seconds without
+progress while waiting for more data. Pauses, seeks, audio-focus interruptions,
+and missing observations break the check. Recovery follows the current retry
+limits and connection permissions.
 
 YouTube Music artwork uses the Invidious image proxy. Music discovery, playback,
 downloads, and notifications can use the selected instance for these images.

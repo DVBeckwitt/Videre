@@ -120,6 +120,14 @@ abstract final class PlaybackCache {
         const [];
   }
 
+  /// Looks up a single verified public song in the current quality mode.
+  static Future<Object?> cachedMusicForPlayback(
+          Map<String, Object?> selection) async =>
+      supported
+          ? await _channel.invokeMethod<Object?>(
+              'cachedMusicForPlayback', selection)
+          : null;
+
   static Future<CachedMusicRemoval> removeCachedMusicSong(
       Map<String, Object?> selection) async {
     if (!supported) return CachedMusicRemoval.missing;

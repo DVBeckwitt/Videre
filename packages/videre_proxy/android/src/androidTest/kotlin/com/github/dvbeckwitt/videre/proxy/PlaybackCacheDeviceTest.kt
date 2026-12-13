@@ -577,6 +577,36 @@ class PlaybackCacheDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun ordinaryTapRequiresMatchingPreferredRenditionAndIntactCurrentSpans() {
+        val values = songDescriptor()
+        val preference = "a".repeat(64)
+        val query = values + mapOf("preference" to preference, "currentRangesOnly" to true)
+        val upstream = CountingFactory(mapOf("/videoplayback" to payload))
+        val song = mapOf("title" to "Fixture song", "artist" to "Artist", "lengthSeconds" to 45,
+            "byteLength" to payload.size, "preference" to preference)
+        val preferred = factory(upstream, values + ("musicSong" to song))
+        read(preferred, length = 512)
+        PlaybackMediaCache.confirmDecodedMusic(preferred)
+        assertNull(PlaybackMediaCache.cachedMusicForPlayback(query))
+        read(preferred)
+        val row = checkNotNull(PlaybackMediaCache.cachedMusicForPlayback(query))
+        val (cached, uri) = cachedSongFactory(query, row)
+        assertArrayEquals(payload, read(cached, uri).bytes)
+        for (mismatch in listOf("accountId" to "other", "profileId" to "other",
+            "contentId" to "other", "preference" to "b".repeat(64))) {
+            assertNull(PlaybackMediaCache.cachedMusicForPlayback(query + mismatch))
+        }
+        // New evidence that this format was private or a fallback supersedes
+        // the automatic hint without removing the explicitly selectable bytes.
+        val explicit = factory(upstream, values)
+        read(explicit)
+        PlaybackMediaCache.confirmDecodedMusic(explicit)
+        assertNull(PlaybackMediaCache.cachedMusicForPlayback(query))
+        assertThrows(CachedMusicUnavailable::class.java) { read(cached, uri) }
+        assertEquals("fixture", PlaybackMediaCache.cachedMusicSongs(values).single()["videoId"])
+    }
+
+    @Test(timeout = 15000)
     fun cancelledMusicPreparationCannotAdvertiseAReadyOpening() {
         val audio = ByteArray(512 * 1024)
         val counted = CountingFactory(mapOf("/videoplayback" to audio))

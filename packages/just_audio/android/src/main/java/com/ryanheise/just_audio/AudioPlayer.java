@@ -58,7 +58,9 @@ import androidx.media3.exoplayer.hls.HlsMediaSource; // Deprecated
 import androidx.media3.exoplayer.hls.HlsDataSourceFactory;
 import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
 import androidx.media3.datasource.DataSource;
+import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.HttpDataSource;
+import androidx.media3.datasource.TransferListener;
 import com.github.dvbeckwitt.videre.proxy.MediaOriginFailure;
 import com.github.dvbeckwitt.videre.proxy.NadekoMediaRefusal;
 import com.github.dvbeckwitt.videre.proxy.NativeHttpRetryPolicy;
@@ -102,7 +104,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private long updatePosition;
     private long updateTime;
     private long bufferedPosition;
-    private long sourceRevision;
+    private volatile long sourceRevision;
+    private volatile NetworkOpening opening;
     private Long seekPos;
     private Result prepareResult;
     private Result playResult;
@@ -507,6 +510,10 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             result.success(player == null ? null : getPlaybackProgress());
             return;
         }
+        if ("getNetworkOpeningIdleMillis".equals(call.method)) {
+            result.success(networkOpeningIdleMillis(call.argument("audioSourceId")));
+            return;
+        }
         if ("getCurrentFileAdvisory".equals(call.method)) {
             final Object sourceId = call.argument("audioSourceId");
             result.success(sourceId instanceof String
@@ -882,13 +889,63 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         }
         final Map<?, ?> companions = mapGet(source, "mediaCompanions");
         HttpDataSource.Factory http = ProxyDataSource.factory(userAgent, stringHeaders, sourceUri, companions);
-        return PlaybackMediaCache.factory(context, ProxyDataSource.withLocalSources(context, http),
+        // Observe the existing HTTP transport only. A cache or download read
+        // must never look like a stalled network transfer.
+        final String id = (String)source.get("id");
+        DataSource.Factory upstream = request != PlaybackCacheRequest.PROGRESSIVE ? http : () -> {
+            final DataSource network = http.createDataSource();
+            network.addTransferListener(new NetworkOpening(id, sourceRevision));
+            return network;
+        };
+        return PlaybackMediaCache.factory(context, ProxyDataSource.withLocalSources(context, upstream),
                 sourceUri, playbackCache, request, companions);
+    }
+
+    /** Loader thread callbacks. Keep just an opaque source ID and the time
+     * since transfer initialization, response headers or positive bytes. */
+    private final class NetworkOpening implements TransferListener {
+        final String id;
+        final long revision;
+        volatile long activeSince = -1;
+
+        NetworkOpening(String id, long revision) {
+            this.id = id;
+            this.revision = revision;
+        }
+
+        @Override public void onTransferInitializing(DataSource source, DataSpec spec, boolean network) {
+            if (!network || revision != sourceRevision) return;
+            activeSince = SystemClock.uptimeMillis();
+            opening = this;
+        }
+
+        @Override public void onTransferStart(DataSource source, DataSpec spec, boolean network) {
+            activeSince = SystemClock.uptimeMillis();
+        }
+
+        @Override public void onBytesTransferred(DataSource source, DataSpec spec, boolean network, int bytes) {
+            if (bytes > 0 && opening == this) activeSince = SystemClock.uptimeMillis();
+        }
+
+        @Override public void onTransferEnd(DataSource source, DataSpec spec, boolean network) {
+            activeSince = -1;
+        }
+    }
+
+    private Long networkOpeningIdleMillis(Object sourceId) {
+        final NetworkOpening current = opening;
+        if (current == null || sourceId == null || !sourceId.equals(current.id)
+                || current.revision != sourceRevision || player == null || !player.isLoading()
+                || player.getPlayerError() != null || prepareResult == null
+                || processingState != ProcessingState.loading) return null;
+        final long since = current.activeSince;
+        return since < 0 ? null : SystemClock.uptimeMillis() - since;
     }
 
     private void load(final List<MediaSource> mediaSources, ShuffleOrder shuffleOrder, final long initialPosition, final Integer initialIndex, final Result result) {
         completeSeek();
         sourceRevision++;
+        opening = null;
         currentIndex = initialIndex != null ? initialIndex : 0;
         switch (processingState) {
         case idle:

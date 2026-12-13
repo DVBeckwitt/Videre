@@ -301,6 +301,8 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 }
                 "cachedMusicSongs" -> result.success(PlaybackMediaCache.cachedMusicSongs(
                     call.arguments as? Map<*, *> ?: throw IllegalArgumentException()))
+                "cachedMusicForPlayback" -> result.success(PlaybackMediaCache.cachedMusicForPlayback(
+                    call.arguments as? Map<*, *> ?: throw IllegalArgumentException()))
                 "removeCachedMusicSong" -> result.success(PlaybackMediaCache.removeCachedMusicSong(
                     call.arguments as? Map<*, *> ?: throw IllegalArgumentException()))
                 "copyCachedMusicSong" -> result.success(PlaybackMediaCache.copyCachedMusicSong(

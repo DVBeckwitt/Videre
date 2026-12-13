@@ -35,6 +35,7 @@ Map<String, Object?>? playbackCacheIdentity({
   bool mediaCompanions = false,
   bool alternateMusicUpload = false,
   AdaptiveFormat? progressiveMusicAudio,
+  String? preferredMusicAudio,
   Video? openingFor,
   PlaybackCacheCompanionPolicy companionPolicy =
       PlaybackCacheCompanionPolicy.unchanged,
@@ -195,6 +196,8 @@ Map<String, Object?>? playbackCacheIdentity({
           'artist': music.artist,
           'lengthSeconds': seconds,
           'byteLength': byteLength,
+          if (video.canRoutePublicly && preferredMusicAudio != null)
+            'preference': preferredMusicAudio,
         }
       : null;
 

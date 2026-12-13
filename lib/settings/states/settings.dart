@@ -706,6 +706,10 @@ class SettingsCubit extends Cubit<SettingsState> {
   Future<void> setPreserveAlbumTransitions(bool enabled) => _saveSettingInOrder(
       preserveAlbumTransitionsSettingName, enabled.toString);
 
+  Future<void> setPreloadMusicWhileBrowsing(bool enabled) =>
+      _saveSettingInOrder(
+          preloadMusicWhileBrowsingSettingName, enabled.toString);
+
   Future<void> setMusicStreamingQuality(MusicStreamingQuality quality) =>
       _saveSettingInOrder(musicStreamingQualitySettingName, () => quality.name);
 
@@ -1154,6 +1158,9 @@ sealed class SettingsState with _$SettingsState {
 
   bool get preserveAlbumTransitions =>
       _get(preserveAlbumTransitionsSettingName)?.value == 'true';
+
+  bool get preloadMusicWhileBrowsing =>
+      _get(preloadMusicWhileBrowsingSettingName)?.value == 'true';
 
   int get musicQueuePrefetchCount =>
       parseMusicQueuePrefetchCount(

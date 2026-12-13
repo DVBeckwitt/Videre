@@ -9,6 +9,7 @@ import '../../services/music_visibility.dart';
 import '../screens/music.dart';
 import 'community_music_artwork.dart';
 import 'music_card_playback.dart';
+import 'music_browse_preload.dart';
 import 'music_collection_panes.dart';
 import 'music_discovery_snooze.dart';
 import 'music_discovery_song_selection.dart';
@@ -306,7 +307,13 @@ class _MusicRecommendationCollectionState
                               ? (action) => MusicLibraryActions.queueSong(
                                   context, video, action)
                               : null,
-                          child: MusicSongHold(onHold: hold, child: tile),
+                          child: MusicSongHold(
+                              onHold: hold,
+                              child: MusicBrowsePreload(
+                                  song: video,
+                                  index: index,
+                                  isCurrent: () => selected == null && _current,
+                                  child: tile)),
                         );
                       }),
                     );

@@ -30,6 +30,7 @@ import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/models/errors/missing_software_key.dart';
 import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/audio_stream_sources.dart';
 import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
@@ -50,6 +51,8 @@ import 'package:clipious/videos/models/video_transcript.dart';
 import 'package:logging/logging.dart';
 import 'package:uuid/uuid.dart';
 import 'package:sembast/sembast.dart';
+import 'package:videre_proxy/videre_proxy.dart'
+    show MusicOpeningState, PlaybackCache;
 
 import 'channels/models/channel.dart';
 import 'channels/models/channel_playlists.dart';
@@ -60,7 +63,11 @@ import 'comments/services/watch_comment_pages.dart';
 import 'music/models/deleted_music_playlist.dart';
 import 'music/models/music_recording_replacement.dart';
 import 'music/models/music_version_origin.dart';
+import 'music/services/cached_music.dart'
+    show ReusedMusicAudio, musicCacheOwnerDescriptor;
 import 'music/services/music_availability_history.dart';
+import 'music/services/music_video_match.dart'
+    show automaticMusicCandidate, musicVideoAllowed;
 import 'music/services/music_library_service.dart';
 import 'music/services/music_playlist_covers.dart';
 import 'music/models/device_playlist_track.dart';
@@ -89,6 +96,8 @@ import 'videos/models/watch_video_selection.dart';
 import 'videos/services/watch_history.dart';
 import 'utils/interfaces/db.dart';
 import 'utils/sembast_sqflite_database.dart';
+
+part 'music/services/prepared_music_metadata.dart';
 
 const urlGetVideo = '/api/v1/videos/:id';
 const urlGetTranscript = '/api/v1/transcripts/:id';
@@ -130,15 +139,25 @@ class VideoLoadObserver {
   final void Function() onRetry;
   final bool playbackOnly;
 
+  /// Only an initial, explicitly public Music selection opts into a handoff.
+  /// Retry, refresh, downloads and manual route changes must read afresh.
+  final bool usePreparedMusic;
+
   const VideoLoadObserver(
       {required this.isCurrent,
       required this.onRetry,
-      this.playbackOnly = false});
+      this.playbackOnly = false,
+      this.usePreparedMusic = false});
 }
 
 enum _MetadataRetry { sameRoute, preferAlternate, none }
 
-typedef _VideoMetadata = ({Video video, int httpStatus, bool authorVerified});
+typedef _VideoMetadata = ({
+  Video video,
+  int httpStatus,
+  bool authorVerified,
+  DateTime? reusableUntil,
+});
 
 typedef _SubscriptionScope = ({
   IDbClient database,
@@ -267,6 +286,8 @@ class Service {
   ),
       _InteractiveVideoRequest>{};
   final _browseCache = <String, ({DateTime expires, Response response})>{};
+  final _preparedMusic = <String, _MusicDetail>{};
+  bool _preloadingMusic = false;
   static final _subscriptionRevalidationRequired = RegExp(
       r'(?:^|,)\s*(?:no-cache\b|max-age\s*=\s*"?0+"?\s*(?=,|$))',
       caseSensitive: false);
@@ -368,6 +389,10 @@ class Service {
     _interactiveVideoRequests.clear();
     _speculativeFailures.clear();
     _musicSearchOrigins.clear();
+    for (final entry in _preparedMusic.values) {
+      entry.expiry?.cancel();
+    }
+    _preparedMusic.clear();
     _browseCache.clear();
     _rosterReplies.clear();
     _clearSubscriptionReads();
@@ -1064,11 +1089,35 @@ class Service {
     }
 
     await check();
+    final detail = _beginMusicDetail(videoId, server);
+    late final Video video;
     try {
-      return await _getVideoMetadata(videoId, server,
-          beforeRequest: check, onAuthorVerified: onAuthorVerified);
+      video = await _getVideoMetadata(videoId, server,
+          preparingMusic: detail,
+          beforeRequest: check,
+          onAuthorVerified: onAuthorVerified);
     } finally {
       await check();
+    }
+    _offerMusicDetail(detail, video);
+    return video;
+  }
+
+  /// A focused public row can prepare its first Music metadata request. The
+  /// caller rechecks focus, metering and consent for every dispatch.
+  Future<void> preloadMusicMetadata(Video entry,
+          {required bool Function() isCurrent}) =>
+      MusicStartupBudget.speculate(() => MusicPlaybackTrace.withRole(
+          MusicRequestRole.prefetch,
+          () => _preloadMusicDetail(entry, isCurrent)));
+
+  /// A failed preview/open must not seed a later tap. An obsolete decoder
+  /// cannot remove newer details for the same recording.
+  void discardPreparedMusic(Video video) {
+    final source = video.playbackSourceId;
+    if (source != null &&
+        identical(_preparedMusic[video.videoId]?.source, source)) {
+      _removeMusicDetail(video.videoId);
     }
   }
 
@@ -1397,6 +1446,12 @@ class Service {
     final firstRetry = playback?.canRetry == true
         ? _MetadataRetry.preferAlternate
         : _MetadataRetry.sameRoute;
+    final prepare = !enrichResults &&
+        !playbackOnly &&
+        activityRoute?.isPlaybackChoice != true &&
+        (MusicPlaybackTrace.role == MusicRequestRole.prefetch ||
+            MusicPlaybackTrace.role == MusicRequestRole.preview);
+    final detail = prepare ? _beginMusicDetail(videoId, server) : null;
     Video video;
     while (true) {
       if (!active()) throw StateError('The video load was cancelled.');
@@ -1408,7 +1463,15 @@ class Service {
           : null;
       final check = availability?.beginCheck();
       try {
+        final primary = (playback?.retryIndex ?? 0) == 0;
         video = await _getVideoMetadata(videoId, playback?.server ?? server,
+            preparingMusic: primary ? detail : null,
+            usePreparedMusic: primary &&
+                !prepare &&
+                !enrichResults &&
+                !playbackOnly &&
+                observer?.usePreparedMusic == true &&
+                activityRoute?.isPlaybackChoice != true,
             rejectPrivatePlaceholder: serverOverride == null &&
                 (!enrichResults || interactivePlayback),
             backendRequest: playback ?? initialRequest,
@@ -1439,7 +1502,9 @@ class Service {
     final admitted = video.copyWith(
         backendPlayback: playback,
         playbackConnection: playback ?? connection,
-        playbackSourceId: Object());
+        playbackSourceId: video.playbackSourceId is PreparedMusicSource
+            ? video.playbackSourceId
+            : Object());
     final processed = playbackOnly
         ? admitted
         : await _processVideo(admitted, enrichResults: enrichResults);
@@ -1450,6 +1515,9 @@ class Service {
     }
     if (!active()) throw StateError('The video load was cancelled.');
     _recordPlayableBackend(playback, processed);
+    if ((playback?.retryIndex ?? 0) == 0) {
+      _offerMusicDetail(detail, video, source: processed.playbackSourceId);
+    }
     return processed;
   }
 
@@ -1586,6 +1654,8 @@ class Service {
 
   Future<Video> _getVideoMetadata(String videoId, Server server,
       {BackendPlayback? backendRequest,
+      _MusicDetail? preparingMusic,
+      bool usePreparedMusic = false,
       bool rejectPrivatePlaceholder = false,
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver,
@@ -1596,8 +1666,12 @@ class Service {
     final _VideoMetadata metadata;
     final cooldownScope = _recordingCooldownScope(server);
     final revision = _sessionRevision;
+    // A fresh request supersedes earlier speculation, including an unfinished
+    // read. Never wait for its retry, cooldown, or cancellation.
+    final prior = preparingMusic == null ? _removeMusicDetail(videoId) : null;
     try {
       metadata = await _loadVideoMetadata(videoId, server,
+          preparedMusic: usePreparedMusic ? prior : null,
           backendRequest: backendRequest,
           onBackendRequest: onBackendRequest,
           loadObserver: loadObserver,
@@ -1644,8 +1718,12 @@ class Service {
       throw PrivateRecordingPlaceholder(metadata.httpStatus);
     }
     onAuthorVerified?.call(metadata.authorVerified);
+    preparingMusic?.until = metadata.reusableUntil;
+    final prepared = video.playbackSourceId is PreparedMusicSource;
     MusicPlaybackTrace.event(MusicPlaybackStage.metadata,
-        route: musicPlaybackRoute(backendRequest), status: metadata.httpStatus);
+        route: musicPlaybackRoute(backendRequest),
+        status: prepared ? null : metadata.httpStatus,
+        cache: prepared ? MusicPlaybackCache.preparedMusic : null);
     return video;
   }
 
@@ -1729,6 +1807,9 @@ class Service {
         video: video,
         httpStatus: response.statusCode,
         authorVerified: json['authorVerified'] == true,
+        reusableUntil: _preparedMusic.containsKey(video.videoId)
+            ? _musicResponseExpiry(response)
+            : null,
       );
     } on TypeError {
       throw invalidMetadata();
@@ -1739,6 +1820,7 @@ class Service {
 
   Future<_VideoMetadata> _loadVideoMetadata(String videoId, Server server,
       {BackendPlayback? backendRequest,
+      _MusicDetail? preparedMusic,
       void Function(BackendPlayback request)? onBackendRequest,
       VideoLoadObserver? loadObserver,
       Future<void> Function()? beforeRequest,
@@ -1790,6 +1872,17 @@ class Service {
       onBackendRequest?.call(backendRequest);
       final cooldown = _recordingCooldown(server);
       if (cooldown != null) throw RecordingRetryCooldown(cooldown);
+      final prepared = preparedMusic?.video;
+      if (prepared != null &&
+          preparedMusic!.isFresh(_now(), _musicDetailScope(server)) &&
+          musicVideoAllowed(prepared)) {
+        return (
+          video: prepared.copyWith(playbackSourceId: PreparedMusicSource()),
+          httpStatus: 200,
+          authorVerified: false,
+          reusableUntil: null,
+        );
+      }
       if (loadObserver != null || backendRequest.activityRoute != null) {
         return _getInteractiveVideoMetadata(
             request,
@@ -2575,7 +2668,28 @@ class Service {
 
   /// Refresh one admitted source without stacking metadata or backend retries.
   Future<Video> refreshPlaybackVideo(Video video,
+          {required bool Function() isCurrent}) =>
+      _refreshPlaybackVideo(video, isCurrent: isCurrent, automaticRetry: true);
+
+  /// Load choices on the same route after the user opens the quality picker.
+  Future<Video> loadCachedMusicQualityDetails(Video video,
       {required bool Function() isCurrent}) async {
+    final route = video.playbackConnection;
+    if (video.playbackSourceId is! ReusedMusicAudio ||
+        !video.canRoutePublicly ||
+        route == null ||
+        route.isInstanceFallback) {
+      throw StateError('The cached Music route is unavailable.');
+    }
+    return _refreshPlaybackVideo(video,
+        isCurrent: () =>
+            isCurrent() && route.activityRoute?.hasCurrentPreference != false,
+        automaticRetry: false);
+  }
+
+  Future<Video> _refreshPlaybackVideo(Video video,
+      {required bool Function() isCurrent,
+      required bool automaticRetry}) async {
     final connection = video.playbackConnection ?? video.backendPlayback;
     if (connection == null) {
       throw StateError('The original playback connection is unavailable.');
@@ -2596,7 +2710,8 @@ class Service {
     }
 
     await check();
-    if (connection.activityRoute?.reserveSameInstanceRetry() == false) {
+    if (automaticRetry &&
+        connection.activityRoute?.reserveSameInstanceRetry() == false) {
       throw const BackendPlaybackFailure();
     }
     final Video loaded;
@@ -2610,14 +2725,14 @@ class Service {
           metadataRetry: _MetadataRetry.none);
     } catch (error) {
       await check();
-      connection.recordFailure(error);
+      if (automaticRetry) connection.recordFailure(error);
       rethrow;
     }
     await check();
     if (loaded.videoId != video.videoId) {
       throw const FormatException('The server returned another video.');
     }
-    _recordPlayableBackend(connection, loaded);
+    if (automaticRetry) _recordPlayableBackend(connection, loaded);
     // A refresh can narrow this occurrence's known visibility. Missing fields
     // retain prior evidence, and newly public flags cannot authorize backups.
     return video
@@ -4218,7 +4333,7 @@ class Service {
           _admitRosterReply(source, rosterRequest)) {
         final follows = _accountFollowRows(subscriptions);
         await _rememberRoster(
-            owner, source, follows, _rosterCachePolicy(response),
+            owner, source, follows, _responseCachePolicy(response),
             rosterRequest: rosterRequest,
             complete: follows.length == subscriptions.length &&
                 follows.every((row) => canSearchChannel(row.authorId)));
@@ -4632,7 +4747,7 @@ class Service {
         result.map((entry) => Subscription.fromInstance(entry)).toList();
     final list =
         (entries: entries, ids: {for (final entry in entries) entry.authorId});
-    final policy = _rosterCachePolicy(response);
+    final policy = _responseCachePolicy(response);
     final useSnapshot = _admitRosterReply(server, rosterRequest);
     if (useSnapshot) {
       if (identical(_subscriptionRead, read) && policy.allowed) {
@@ -4692,7 +4807,7 @@ class Service {
     }
   }
 
-  ({bool allowed, Duration? maxAge}) _rosterCachePolicy(Response response) {
+  ({bool allowed, Duration? maxAge}) _responseCachePolicy(Response response) {
     final headers = response.headers;
     final control = (headers['cache-control'] ?? '').toLowerCase();
     const blocked = (allowed: false, maxAge: null);
@@ -4715,11 +4830,14 @@ class Service {
           seconds: (seconds - age)
               .clamp(0, SubscriptionRosterCache.maximumAge.inSeconds));
     } else if (headers['expires'] case final expires?) {
+      final DateTime expiration;
       try {
-        maxAge = HttpDate.parse(expires).difference(_now());
-      } on Exception {
+        expiration = HttpDate.parse(expires);
+      } catch (_) {
+        // Invalid HTTP dates can throw either HttpException or RangeError.
         return blocked;
       }
+      maxAge = expiration.difference(_now());
       if (maxAge <= Duration.zero) return blocked;
     }
     return (allowed: true, maxAge: maxAge);
@@ -4867,7 +4985,7 @@ class Service {
       if (recommendationSubscriptionRevision.value == rosterRevision &&
           _admitRosterReply(server, rosterRequest)) {
         await _rememberRoster(
-            owner, server, follows, _rosterCachePolicy(response),
+            owner, server, follows, _responseCachePolicy(response),
             rosterRequest: rosterRequest,
             complete: follows.length == data.length &&
                 follows.every((row) => canSearchChannel(row.authorId)),

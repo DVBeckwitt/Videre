@@ -64,6 +64,7 @@ import 'package:clipious/music/views/components/music_playlist_hidden_songs.dart
 import 'package:clipious/music/views/components/music_playlist_undo.dart';
 import 'package:clipious/music/views/components/music_saved_song_removal.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
+import 'package:clipious/music/views/components/music_browse_preload.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_status_title.dart';
@@ -2002,8 +2003,18 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                               : (action) => MusicLibraryActions.queueSong(
                                   context, song, action,
                                   recommendationSource: reference),
-                          child:
-                              MusicSongHold(onHold: openSongMenu, child: tile),
+                          child: MusicSongHold(
+                            onHold: openSongMenu,
+                            child: device || offline.enabled || !playable
+                                ? tile
+                                : MusicBrowsePreload(
+                                    song: song,
+                                    index: position,
+                                    isCurrent: () =>
+                                        !_playlistSelecting &&
+                                        instanceOccurrenceCurrent(),
+                                    child: tile),
+                          ),
                         );
                       }),
                 if (canSuggest)

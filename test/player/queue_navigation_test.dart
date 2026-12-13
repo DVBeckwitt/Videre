@@ -185,6 +185,35 @@ class _ScopedAdjacentService extends _AdjacentService {
       getMusicVideo(videoId, serverOverride: route.primary);
 }
 
+class _ReusedSongService extends _AdjacentService {
+  final refreshed = <String>[];
+  final offers = <bool>[];
+  bool preparedDetails = false;
+
+  @override
+  Future<Video> getMusicVideo(String videoId,
+      {Server? serverOverride,
+      void Function(BackendPlayback request)? onBackendRequest,
+      VideoLoadObserver? loadObserver}) async {
+    final original = await super.getMusicVideo(videoId,
+        serverOverride: serverOverride, loadObserver: loadObserver);
+    if (videoId != 'new') return original;
+    final offered = loadObserver?.usePreparedMusic == true;
+    offers.add(offered);
+    return offered && preparedDetails
+        ? original.copyWith(playbackSourceId: PreparedMusicSource())
+        : original;
+  }
+
+  @override
+  Future<Video> refreshPlaybackVideo(Video video,
+      {required bool Function() isCurrent}) async {
+    expect(isCurrent(), isTrue);
+    refreshed.add(video.videoId);
+    return video.copyWith(playbackSourceId: Object());
+  }
+}
+
 class _RateLimitedPreparationService extends _AdjacentService {
   final DateTime? Function() deadline;
   _RateLimitedPreparationService(this.deadline);
@@ -3824,6 +3853,71 @@ void main() {
         }
       });
 
+      for (final evicted in [false, true]) {
+        test('ordinary tap reuses complete audio (evicted at open: $evicted)',
+            () async {
+          final platform = debugDefaultTargetPlatformOverride;
+          debugDefaultTargetPlatformOverride = TargetPlatform.android;
+          final api = _ReusedSongService();
+          service = api;
+          const proxy = MethodChannel('videre/proxy');
+          final messenger =
+              TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+          addTearDown(() {
+            messenger.setMockMethodCallHandler(proxy, null);
+            debugDefaultTargetPlatformOverride = platform;
+          });
+          final queries = <String>[];
+          messenger.setMockMethodCallHandler(proxy, (call) async {
+            if (call.method != 'cachedMusicForPlayback') {
+              throw MissingPluginException();
+            }
+            queries.add(call.arguments['contentId'] as String);
+            return {
+              'videoId': 'new',
+              'title': 'Cached title',
+              'artist': 'Band',
+              'lengthSeconds': 140,
+              'rendition': 'b' * 64
+            };
+          });
+          final selected = song('new').copyWith(isListed: true);
+          final switching = player.selectMusicOccurrence(
+              player.musicQueueSelectionOccurrence(selected),
+              (current) =>
+                  player.playMusicResultSong(selected, isCurrent: current));
+          await until(() => preparer.requests.containsKey('new'));
+          expect(queries, ['new']);
+          final candidate = (await preparer.started.future) as Video;
+          expect(candidate.playbackSourceId, isA<ReusedMusicAudio>());
+          expect(candidate.lengthSeconds, 140);
+          expect(candidate.musicMetadata?.title, 'new');
+          final plan = await resolveAudioPlaybackSources(
+              video: candidate,
+              offlineVideo: null,
+              sessionId: 'tap',
+              isCurrent: () => true);
+          expect((plan!.sources.single as ProgressiveAudioSource).uri.scheme,
+              'videre-cache');
+          expect(CachedMusicPlayback.of(candidate), isNull);
+          final opening = preparer.requests['new']!;
+          opening.complete(!evicted);
+          if (evicted) {
+            await until(() => !identical(preparer.requests['new'], opening));
+            expect(player.state.currentQueueId, 'a');
+            preparer.requests['new']!.complete(true);
+          }
+          await switching;
+          expect(player.state.currentQueueId, 'new');
+          expect(api.requests.where((id) => id == 'new'), isEmpty);
+          expect(api.refreshed, evicted ? ['new'] : []);
+          expect(
+              player.state.currentlyPlaying?.playbackSourceId
+                  is ReusedMusicAudio,
+              !evicted);
+        });
+      }
+
       test(
           'tap budget survives silent preparation and only current progress retires it',
           () async {
@@ -4188,6 +4282,60 @@ void main() {
           expect(player.state.currentQueueId, secondId);
           expect(player.state.playedVideos, ['a', firstId]);
           expect(player.musicSelectionFeedback.value, isNull);
+        });
+      }
+
+      test('explicit Retry bypasses prepared Music details', () async {
+        final api = _ReusedSongService()..preparedDetails = true;
+        service = api;
+        final selected = song('new').copyWith(isListed: true);
+        final attempt = player.selectMusicOccurrence(
+            player.musicQueueSelectionOccurrence(selected),
+            (current) =>
+                player.playMusicResultSong(selected, isCurrent: current));
+        await until(() => preparer.requests.containsKey('new'));
+        final first = preparer.requests['new']!;
+        first.complete(false);
+        await attempt;
+        expect(player.musicSelectionFeedback.value!.failed, isTrue);
+        final retry =
+            player.retryMusicSelection(player.musicSelectionFeedback.value!);
+        await until(() => !identical(preparer.requests['new'], first));
+        preparer.requests['new']!.complete(true);
+        await retry;
+        expect(api.offers, [true, false]);
+        expect(player.state.currentQueueId, 'new');
+      });
+
+      for (final stale in [false, true]) {
+        test(
+            'manual opening refreshes the same song after ${stale ? "stale details" : "a stall"}',
+            () async {
+          final api = _ReusedSongService()..preparedDetails = stale;
+          service = api;
+          final selected = song('new').copyWith(isListed: true);
+          final before = player.state.currentlyPlaying;
+          final attempt = player.selectMusicOccurrence(
+              player.musicQueueSelectionOccurrence(selected),
+              (current) =>
+                  player.playMusicResultSong(selected, isCurrent: current));
+          await until(() => preparer.requests.containsKey('new'));
+          final first = preparer.requests['new']!;
+          final candidate = await preparer.started.future as Video;
+          expect(candidate.playbackSourceId is PreparedMusicSource, stale);
+          first.completeError(ManualMusicSourceFailure(
+              PlayerException(0, null, null,
+                  uploadUnavailable: stale, backendRetryable: !stale),
+              refreshStalledOpening: !stale));
+          await until(() => !identical(preparer.requests['new'], first));
+          expect(player.state.currentlyPlaying, same(before));
+          expect(player.state.isPlaying, isTrue);
+          expect(api.refreshed, ['new']);
+          preparer.requests['new']!.complete(true);
+          await attempt;
+          expect(player.state.currentQueueId, 'new');
+          expect(player.state.currentlyPlaying!.playbackSourceId,
+              isNot(same(candidate.playbackSourceId)));
         });
       }
 

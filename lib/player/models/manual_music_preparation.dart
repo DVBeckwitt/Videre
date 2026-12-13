@@ -5,10 +5,13 @@ import 'media_event.dart';
 class ManualMusicSourceFailure implements Exception {
   final Object cause;
   final bool canTryInstanceFallback;
+  final bool refreshStalledOpening;
   final PlaybackFailureReason? reason;
 
   const ManualMusicSourceFailure(this.cause,
-      {this.canTryInstanceFallback = false, this.reason});
+      {this.canTryInstanceFallback = false,
+      this.refreshStalledOpening = false,
+      this.reason});
 }
 
 /// Prepares a selected Music occurrence while the current decoder keeps playing.

@@ -148,7 +148,11 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   var streamingQuality = MusicStreamingQuality.auto;
   final entry = offlineVideo ?? video;
   final fingerprint = explicitAudioDownloadFingerprint(entry);
-  if (CachedMusicPlayback.of(video) case final cached?) {
+  final reused = switch (video?.playbackSourceId) {
+    final ReusedMusicAudio audio => audio,
+    _ => null,
+  };
+  if (reused?.selection ?? CachedMusicPlayback.of(video) case final cached?) {
     final database = db;
     final entry = video!;
     final binding = cached.account ?? entry.watchSource;
@@ -156,8 +160,25 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         ? await database.getCurrentlySelectedServer()
         : binding.resolve(database);
     if (!isCurrent() || !identical(database, db)) return null;
-    final identity =
-        server == null ? null : cached.source(server, entry.videoId);
+    if (reused != null) {
+      final route = entry.playbackConnection;
+      streamingQuality =
+          streamingQualityOverride ?? MusicStreamingQuality.forDatabase(db);
+      if (server == null ||
+          !entry.canRoutePublicly ||
+          route == null ||
+          !route.isAdmitted(database) ||
+          !route.matches(server) ||
+          qualityPreference != null ||
+          reused.preference !=
+              cachedMusicPreference(server, streamingQuality)) {
+        throw StateError('Cached playback preference changed');
+      }
+      playbackRoute = route;
+    }
+    final identity = server == null
+        ? null
+        : cached.source(server, entry.videoId, preference: reused?.preference);
     if (identity == null) throw StateError('Cached song is unavailable');
     sources.add(ProgressiveAudioSource(cached.uri, playbackCache: identity));
   } else if (entry != null &&
@@ -421,6 +442,15 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
               openingFor: isAlternate ? video : null,
               progressiveMusicAudio:
                   music && !instanceFallback ? audioByUrl[url] : null,
+              preferredMusicAudio: music &&
+                      !isAlternate &&
+                      !instanceFallback &&
+                      qualityPreference == null &&
+                      url == candidates.firstOrNull &&
+                      playback?.manualSelection != true &&
+                      playback?.activityRoute?.isPlaybackChoice != true
+                  ? cachedMusicPreference(server, streamingQuality)
+                  : null,
             );
       final headers = mediaHeaders(server, url);
       final source = AudioSource.network(url,

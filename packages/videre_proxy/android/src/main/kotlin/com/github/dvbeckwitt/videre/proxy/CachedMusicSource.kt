@@ -17,13 +17,17 @@ internal data class CachedMusicSelection(
     val contentId: String,
     val rendition: String,
     val currentRangesOnly: Boolean = false,
+    val preference: String? = null,
 ) {
     val uri = "videre-cache://music/$rendition"
     val key = owner.persistentKey(contentId, rendition)
     val cacheKeys = if (currentRangesOnly) listOf(key) else owner.offlineKeys(contentId, rendition)
 
     fun completeIn(cache: SimpleCache): CachedMusicSong? =
-        cacheKeys.firstNotNullOfOrNull { CachedMusicSong.complete(cache, owner, it) }
+        cacheKeys.firstNotNullOfOrNull { key ->
+            if (preference != null && !CachedMusicSong.preferred(cache, key, preference)) null
+            else CachedMusicSong.complete(cache, owner, key)
+        }
 
     companion object {
         fun parse(values: Map<*, *>, uri: String? = null): CachedMusicSelection {
@@ -34,7 +38,12 @@ internal data class CachedMusicSelection(
             }
             val currentRangesOnly = values["currentRangesOnly"] ?: false
             if (currentRangesOnly !is Boolean) throw CachedMusicUnavailable()
-            return CachedMusicSelection(PlaybackCacheOwner.parse(values), contentId, rendition, currentRangesOnly)
+            val preference = if ("preference" in values) {
+                val value = values["preference"] as? String ?: throw CachedMusicUnavailable()
+                if (!currentRangesOnly || !renditionPattern.matches(value)) throw CachedMusicUnavailable()
+                value
+            } else null
+            return CachedMusicSelection(PlaybackCacheOwner.parse(values), contentId, rendition, currentRangesOnly, preference)
                 .also { if (uri != null && it.uri != uri) throw CachedMusicUnavailable() }
         }
     }
@@ -48,6 +57,7 @@ internal data class CachedMusicSong(
     val lengthSeconds: Int,
     val byteLength: Long,
     val cacheKey: String = selection.key,
+    val preference: String? = null,
 ) {
     fun recordIn(cache: SimpleCache) {
         cache.applyContentMetadataMutations(selection.key, ContentMetadataMutations()
@@ -55,6 +65,7 @@ internal data class CachedMusicSong(
             .set(CONTENT, selection.contentId)
             .set(TITLE, title)
             .set(ARTIST, artist)
+            .set(PREFERENCE, preference.orEmpty())
             .set(DURATION, lengthSeconds.toLong())
             .set(SIZE, byteLength))
     }
@@ -72,6 +83,7 @@ internal data class CachedMusicSong(
         private const val CONTENT = "videre.music.content"
         private const val TITLE = "videre.music.title"
         private const val ARTIST = "videre.music.artist"
+        private const val PREFERENCE = "videre.music.preferredAudio"
         private const val DURATION = "videre.music.duration"
         private const val SIZE = "videre.music.size"
         private const val MAX_DURATION_SECONDS = 604800L
@@ -93,8 +105,15 @@ internal data class CachedMusicSong(
                 key.optString(2).toLongOrNull() != size) return null
             val selection = CachedMusicSelection(identity.owner, contentId,
                 PlaybackCacheIdentity.digest(representation))
-            return CachedMusicSong(selection, title, artist, duration.toInt(), size)
+            val preference = (fields["preference"] as? String)?.takeIf(renditionPattern::matches)
+            return CachedMusicSong(selection, title, artist, duration.toInt(), size, preference = preference)
         }
+
+        // Older recordings, private rows and fallback formats carry no proof
+        // of the public catalog's preferred rendition. Keep them offline-only.
+        fun preferred(cache: SimpleCache, key: String, preference: String): Boolean =
+            renditionPattern.matches(preference) && PlaybackCacheOwner.usesGuardedRanges(key) &&
+                cache.getContentMetadata(key).get(PREFERENCE, "") == preference
 
         fun hasCatalogEntry(cache: SimpleCache, selection: CachedMusicSelection, key: String): Boolean =
             selection.matches(cache.getContentMetadata(key))

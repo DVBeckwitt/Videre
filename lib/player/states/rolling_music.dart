@@ -490,6 +490,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       if (token.isCurrent) {
         // A failed stream URL can expire independently of its queue entry.
         // The next deliberate attempt must resolve it again.
+        service.discardPreparedMusic(resolved);
         song.refreshOpening = true;
         song.source = null;
         song.preparedOpening = null;
@@ -572,6 +573,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       if (prefetchCode != 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE' &&
           classifyMusicAlternateFailure(error) !=
               MusicAlternateUploadStatus.exhausted) {
+        failedOpening();
         rethrow;
       }
       failedOpening();

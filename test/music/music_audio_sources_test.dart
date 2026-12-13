@@ -3,6 +3,7 @@ import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/download_playback_source.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
@@ -128,6 +129,37 @@ void main() {
       server: _server,
       audioOnly: true,
       isCurrent: () => true);
+
+  test('only the preferred public Music audio can serve an ordinary tap',
+      () async {
+    final song = _song.copyWith(isListed: true, adaptiveFormats: [
+      _audio('high', bitrate: 160000),
+      _audio('low', bitrate: 48000),
+    ]);
+    Iterable<String?> hints(AudioPlaybackSources plan) =>
+        plan.sources.cast<ProgressiveAudioSource>().map((source) =>
+            (source.playbackCache?['musicSong'] as Map?)?['preference']
+                as String?);
+    final auto = await resolve(song);
+    expect(hints(auto),
+        [cachedMusicPreference(_server, MusicStreamingQuality.auto), null]);
+    final saver =
+        await resolve(song, streamingQuality: MusicStreamingQuality.dataSaver);
+    expect(_paths(saver).first, '/low');
+    expect(hints(saver), [
+      cachedMusicPreference(_server, MusicStreamingQuality.dataSaver),
+      null
+    ]);
+    for (final restricted in [
+      song.copyWith(isListed: null),
+      song.copyWith(isListed: false),
+      song.copyWith(premium: true),
+    ]) {
+      expect(hints(await resolve(restricted)), everyElement(isNull));
+    }
+    expect(hints(await resolve(song, preference: auto.qualities.last)),
+        everyElement(isNull));
+  });
 
   test('an original adaptive rendition has only same-track backups', () async {
     final video = _song.copyWith(adaptiveFormats: [

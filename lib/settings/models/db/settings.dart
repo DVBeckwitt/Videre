@@ -80,6 +80,9 @@ const musicPlaybackVolumeSettingName = 'music-playback-volume';
 const musicScreenPrivacySettingName = 'music-screen-privacy';
 const musicQueueLockedSettingName = 'music-queue-locked';
 const musicQueuePrefetchCountSettingName = 'music-queue-prefetch-count';
+// This opt-in sends IDs before selection. Keep it local to the profile and
+// outside the backup allowlist so importing settings cannot turn it on.
+const preloadMusicWhileBrowsingSettingName = 'preload-music-while-browsing';
 const musicQueuePrefetchCounts = [0, 1, 3, 5];
 const defaultMusicQueuePrefetchCount = 3;
 

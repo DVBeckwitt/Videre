@@ -33,6 +33,7 @@ enum MusicPlaybackRoute { primary, backend, backup, manual }
 enum MusicPlaybackCache {
   network,
   browseCache,
+  preparedMusic,
   sharedRequest,
   downloaded,
   cachedMusic,

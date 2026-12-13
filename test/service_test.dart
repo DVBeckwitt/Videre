@@ -12,6 +12,7 @@ import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_playback_trace.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -37,6 +38,8 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:logging/logging.dart';
+
+import 'support/media_companion_transport.dart';
 
 class _DeferredLinkRequestService extends Service {
   _DeferredLinkRequestService(http.Client client) : super(httpClient: client);
@@ -2150,6 +2153,357 @@ void main() {
         db.getServer('https://inv.example')!.authToken,
         'invidious-token',
       );
+    });
+  });
+
+  group('Prepared Music metadata', () {
+    const id = 'topicSong01';
+    const song = Video(
+        videoId: id,
+        title: 'Song',
+        isListed: true,
+        musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'));
+    const address = '/videoplayback?sig=secret&part=2&part=1';
+    final tap = VideoLoadObserver(
+        isCurrent: () => true, onRetry: () {}, usePreparedMusic: true);
+    late Service api;
+    late Server primary;
+    late DateTime now;
+    late List<Uri> requests;
+    late Future<http.Response> Function(http.Request) responder;
+    http.Response response(http.Request request,
+            {Map<String, String>? headers,
+            Map<String, Object?>? fields,
+            String stream = address}) =>
+        http.Response(
+            jsonEncode({
+              'videoId': request.url.pathSegments.last,
+              'title': 'Song',
+              'isListed': true,
+              'adaptiveFormats': [
+                {'itag': 140, 'url': stream, 'type': 'audio/mp4'}
+              ],
+              ...?fields
+            }),
+            200,
+            headers: headers ?? const {},
+            request: request);
+    Future<Video> discover([String songId = id]) =>
+        api.getDiscoveryVideoMetadata(songId, serverOverride: primary);
+    Future<void> prepare([Video row = song]) =>
+        api.preloadMusicMetadata(row, isCurrent: () => true);
+    Future<Video> select() => api.getMusicVideo(id, loadObserver: tap);
+
+    ({Future<void> result, void Function() expire}) prepareWithTimer(
+        Duration timeout) {
+      Timer? captured;
+      void Function()? fire;
+      final result = runZoned(prepare, zoneSpecification: ZoneSpecification(
+          createTimer: (self, parent, zone, duration, callback) {
+        final timer = parent.createTimer(zone, duration, callback);
+        if (duration == timeout && captured == null) {
+          captured = timer;
+          fire = () => zone.run(callback);
+        }
+        return timer;
+      }));
+      return (
+        result: result,
+        expire: () {
+          expect(captured?.isActive, isTrue);
+          captured!.cancel();
+          fire!();
+        }
+      );
+    }
+
+    setUp(() async {
+      db = await SembastSqfDb.createInMemory();
+      await db
+          .upsertServer(const Server(url: 'https://inv.example', inUse: true));
+      primary = await db.getCurrentlySelectedServer();
+      now = DateTime.utc(2026);
+      requests = [];
+      responder = (request) async => response(request);
+      final client = MockClient((request) {
+        requests.add(request.url);
+        return responder(request);
+      });
+      addTearDown(client.close);
+      api = Service(httpClient: client, now: () => now);
+    });
+    tearDown(() async {
+      api.clearSessionCaches();
+      await db.close();
+    });
+
+    test('verified details transfer once to a freshly admitted tap', () async {
+      await discover();
+      await prepare();
+      final events = <String>[];
+      final trace =
+          MusicPlaybackTrace(permitted: () => true, write: events.add);
+      final loaded = await trace.run(select);
+      expect(loaded.adaptiveFormats!.single.url, address);
+      expect(loaded.playbackSourceId, isA<PreparedMusicSource>());
+      expect(loaded.playbackConnection!.isAdmitted(db), isTrue);
+      expect(requests, hasLength(1));
+      expect(events.join(), contains('cache=preparedMusic'));
+      expect(events.join(), isNot(contains('secret')));
+      expect(
+          (await select()).playbackSourceId, isNot(isA<PreparedMusicSource>()));
+      expect(requests, hasLength(2));
+    });
+
+    test('successful preview or queue details transfer, failed ones retire',
+        () async {
+      for (final role in [
+        MusicRequestRole.preview,
+        MusicRequestRole.prefetch
+      ]) {
+        Future<Video> read() => MusicPlaybackTrace.withRole(
+            role, () => api.getMusicVideo(id, loadObserver: tap));
+        final old = await read();
+        api.discardPreparedMusic(old);
+        expect((await select()).playbackSourceId,
+            isNot(isA<PreparedMusicSource>()));
+        await read();
+        api.discardPreparedMusic(old);
+        expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+      }
+      expect(requests, hasLength(6));
+    });
+
+    test('a focused listed row can prepare without opening media', () async {
+      await prepare(song.copyWith(isListed: null));
+      await prepare(song.copyWith(premium: true));
+      await api.preloadMusicMetadata(song, isCurrent: () => false);
+      expect(requests, isEmpty);
+      await prepare();
+      await prepare();
+      expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+      expect(requests.single.path, '/api/v1/videos/$id');
+    });
+
+    test('stalled preparation never blocks or overwrites a foreground read',
+        () async {
+      final started = Completer<void>(), finish = Completer<void>();
+      responder = (request) async {
+        if (requests.length == 1) {
+          started.complete();
+          await finish.future;
+        }
+        return response(request);
+      };
+      final preparing = prepare();
+      await started.future;
+      await select();
+      finish.complete();
+      await preparing;
+      await select();
+      expect(requests, hasLength(3));
+    });
+
+    for (final lateRedirect in [true, false]) {
+      final reply = lateRedirect ? 'redirect' : 'success';
+      test('a late preload $reply cannot affect a fresh request', () async {
+        const nextId = 'topicSong02';
+        final firstRequest = Completer<http.Request>();
+        final nextRequest = Completer<http.Request>();
+        final overdue = Completer<http.Response>();
+        final newer = Completer<http.Response>();
+        responder = (request) async {
+          if (requests.length == 1) {
+            firstRequest.complete(request);
+            return overdue.future;
+          }
+          if (requests.length == 2 && request.url.path.endsWith(nextId)) {
+            nextRequest.complete(request);
+            return newer.future;
+          }
+          return response(request);
+        };
+        final timed = prepareWithTimer(const Duration(seconds: 15));
+        final first = await firstRequest.future;
+        timed.expire();
+        await timed.result;
+        final next = prepare(song.copyWith(videoId: nextId));
+        final second = await nextRequest.future;
+
+        overdue.complete(lateRedirect
+            ? http.Response('', 302,
+                request: first, headers: {'location': '/redirected/$id'})
+            : response(first, stream: '/videoplayback?sig=stale'));
+        await Future<void>.delayed(Duration.zero);
+        expect(requests.map((uri) => uri.path),
+            ['/api/v1/videos/$id', '/api/v1/videos/$nextId']);
+
+        newer.complete(response(second));
+        await next;
+        final nextSelection =
+            await api.getMusicVideo(nextId, loadObserver: tap);
+        expect(nextSelection.playbackSourceId, isA<PreparedMusicSource>());
+        final freshSelection = await select();
+        expect(
+            freshSelection.playbackSourceId, isNot(isA<PreparedMusicSource>()));
+        expect(freshSelection.adaptiveFormats!.single.url, address);
+        expect(requests.map((uri) => uri.path), [
+          '/api/v1/videos/$id',
+          '/api/v1/videos/$nextId',
+          '/api/v1/videos/$id'
+        ]);
+      });
+    }
+
+    test('an unsuccessful preload releases its expired marker', () async {
+      responder = (request) async => http.Response('', 404, request: request);
+      final timed = prepareWithTimer(const Duration(seconds: 30));
+      await timed.result;
+      await prepare();
+      expect(requests, hasLength(1));
+
+      timed.expire();
+      await prepare();
+      expect(requests, hasLength(2));
+    });
+
+    test('focused preload refuses a cross-origin redirect', () async {
+      responder = (request) async => requests.length == 1
+          ? http.Response('', 302, request: request, headers: {
+              'location': 'https://outside.example/api/v1/videos/$id'
+            })
+          : response(request);
+      await prepare();
+      expect(requests.map((uri) => uri.host), ['inv.example']);
+      expect(
+          (await select()).playbackSourceId, isNot(isA<PreparedMusicSource>()));
+      expect(requests.map((uri) => uri.host), ['inv.example', 'inv.example']);
+    });
+
+    test('a profile change retires a pending same-origin redirect', () async {
+      final nextProfile = await db.createProfile('Another listener');
+      await db.forProfile(nextProfile.id).upsertServer(Server(
+          url: 'https://other.example',
+          profileId: nextProfile.id,
+          inUse: true));
+      final started = Completer<http.Request>();
+      final reply = Completer<http.Response>();
+      responder = (request) async {
+        if (requests.length != 1) return response(request);
+        started.complete(request);
+        return reply.future;
+      };
+
+      final preparing = prepare();
+      final original = await started.future;
+      await db.useProfile(nextProfile.id);
+      reply.complete(http.Response('', 302,
+          request: original, headers: {'location': '/redirected/$id'}));
+      await preparing;
+      expect(requests.map((uri) => uri.host), ['inv.example']);
+      expect(
+          (await select()).playbackSourceId, isNot(isA<PreparedMusicSource>()));
+      expect(requests.map((uri) => uri.host), ['inv.example', 'other.example']);
+    });
+
+    test('focused preload observes 429 without retry or backup hunting',
+        () async {
+      const backup = Server(url: 'https://backup.example');
+      await db.upsertServer(backup);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              backups: [InstanceActivityPreferences.choiceId(backup)]));
+      responder = (request) async => http.Response('', 429,
+          headers: {'retry-after': '1'}, request: request);
+      await prepare();
+      await prepare(song.copyWith(videoId: 'topicSong02'));
+      expect(requests, hasLength(1));
+      expect(api.recordingRetryCooldown(primary), const Duration(seconds: 1));
+    });
+
+    for (final gatewayAccessError in [false, true]) {
+      final source = gatewayAccessError ? 'gateway access' : 'instance outage';
+      test('focused preload classifies NerdVPN 503 from $source', () async {
+        const nerdVpn = Server(url: 'https://invidious.nerdvpn.de');
+        await db.upsertServer(nerdVpn);
+        await db.useServer(nerdVpn);
+        primary = await db.getCurrentlySelectedServer();
+        responder = (request) async => http.Response(
+              jsonEncode(
+                  {'error': gatewayAccessError ? 'unavailable' : 'busy'}),
+              503,
+              headers: {'retry-after': '2'},
+              request: request,
+            );
+        await prepare();
+        await prepare(song.copyWith(videoId: 'topicSong02'));
+        expect(requests, hasLength(gatewayAccessError ? 2 : 1));
+        expect(api.recordingRetryCooldown(primary),
+            gatewayAccessError ? isNull : const Duration(seconds: 2));
+      });
+    }
+
+    test(
+        'session changes, revoked grants, ordinary reload and expiry require fresh details',
+        () async {
+      await discover();
+      api.clearSessionCaches();
+      await select();
+      mockMediaCompanionTransport();
+      const origin = 'https://companion.example';
+      primary =
+          await db.setMediaCompanionOrigin(primary, origin, enabled: true);
+      await discover();
+      primary =
+          await db.setMediaCompanionOrigin(primary, origin, enabled: false);
+      await select();
+      await discover();
+      await api.getMusicVideo(id);
+      await select();
+      await discover();
+      now = now.add(const Duration(seconds: 30));
+      await select();
+      expect(requests, hasLength(9));
+    });
+
+    test('details have a bounded window and evict the oldest recording',
+        () async {
+      await discover();
+      for (var i = 2; i <= 17; i++) {
+        await discover('topicSong${i.toString().padLeft(2, '0')}');
+      }
+      await select();
+      await api.getMusicVideo('topicSong17', loadObserver: tap);
+      expect(requests, hasLength(18));
+    });
+
+    test(
+        'only public, playable responses with unexpired permitted URLs are reused',
+        () async {
+      for (final (headers, fields, stream)
+          in <(Map<String, String>, Map<String, Object?>, String)>[
+        ({'cache-control': 'no-store'}, {}, address),
+        ({'cache-control': 'no-cache'}, {}, address),
+        ({'cache-control': 'max-age=1'}, {}, address),
+        ({'expires': 'Sun, 01'}, {}, address),
+        ({'vary': '*'}, {}, address),
+        ({}, {'isListed': false}, address),
+        ({}, {'isListed': null}, address),
+        ({}, {'adaptiveFormats': []}, address),
+        ({}, {}, 'https://blocked.example/audio'),
+        ({}, {}, '/videoplayback?expire=100'),
+        ({}, {}, '/videoplayback?expire=&sig=test'),
+      ]) {
+        requests.clear();
+        responder = (request) async =>
+            response(request, headers: headers, fields: fields, stream: stream);
+        await discover();
+        now = now.add(const Duration(seconds: 1));
+        await select();
+        expect(requests, hasLength(2));
+      }
     });
   });
 

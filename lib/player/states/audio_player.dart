@@ -63,6 +63,24 @@ class _MusicStartupStall extends _AudioPlaybackStall {
   const _MusicStartupStall();
 }
 
+class _StalledOpening extends PlayerException {
+  final int next;
+  final Uri uri;
+  bool get refresh => next < 0;
+
+  _StalledOpening(this.next, this.uri)
+      : super(-1, 'Music source stopped delivering audio', null,
+            backendRetryable: true);
+}
+
+int _nextOpening(List<AudioSource> sources, int index) {
+  final current = sources[index];
+  if (current is! ProgressiveAudioSource) return -1;
+  return sources.indexWhere(
+      (source) => source is UriAudioSource && source.uri != current.uri,
+      index + 1);
+}
+
 class _NoAdmittedAudioOrigin implements Exception {
   const _NoAdmittedAudioOrigin();
 }
@@ -120,8 +138,42 @@ class _StandbyAudio {
   bool holdsAudiblePosition = false;
   bool failed = false;
   PlayerException? sourceFailure;
+  ({
+    MusicStartupBudget budget,
+    MusicPlaybackTrace? trace,
+    bool Function() active,
+  })? claim;
+  VoidCallback? onClaim;
 
   _StandbyAudio(this.entry, this.decoder);
+
+  Future<AudioPlaybackSources?> awaitSelection(MusicStartupBudget? budget,
+      MusicPlaybackTrace? trace, bool Function() active) async {
+    if (budget == null) return ready;
+    final selection = (budget: budget, trace: trace, active: active);
+    claim = selection;
+    onClaim?.call();
+    try {
+      return await ready.timeout(budget.remaining,
+          onTimeout: () => throw const MusicStartupBudgetExceeded());
+    } finally {
+      if (claim == selection) claim = null;
+    }
+  }
+
+  /// The foreground may admit additional formats or a newly finished
+  /// download. Never reopen the stalled URL from the very same plan.
+  void checkOpening(List<AudioSource> sources, int index) {
+    final source = sources[index];
+    final error = sourceFailure;
+    if (!_remoteAudioSource(source)) return;
+    if (error?.hasInstanceCooldown == true) throw error!;
+    if (error is _StalledOpening &&
+        source is UriAudioSource &&
+        source.uri == error.uri) {
+      throw _StalledOpening(_nextOpening(sources, index), error.uri);
+    }
+  }
 
   bool matches(IdedVideo candidate) {
     if (playbackQueueId(entry) != playbackQueueId(candidate)) return false;
@@ -206,6 +258,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   bool _usingDownloadedSource = false;
   MusicAudioQuality? _qualityPreference;
   MusicAudioQualityMenu? _publishedQuality;
+  Future<MusicAudioQualityMenu?> Function()? _publishedCachedQualityLoader;
   List<WatchAudioTrack> _watchAudioTracks = const [];
   String? _selectedWatchAudioTrackId;
   BackendPlayback? _watchAudioRoute;
@@ -553,12 +606,17 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   @protected
   Duration get musicNativeOpenLimit => const Duration(seconds: 150);
 
+  @protected
+  Duration get musicOpeningIdleLimit => const Duration(seconds: 12);
+
   Future<void> _openAudioSource(AudioPlayer decoder, AudioSource source,
       {required IdedVideo? entry,
       required Duration? position,
       required bool Function() isCurrent,
       MusicStartupBudget? budget,
       BackendPlayback? route,
+      int? nextOpening,
+      _StandbyAudio? standby,
       bool foreground = false}) async {
     final music = entry is Video && entry.musicMetadata != null ||
         entry is DownloadedVideo && entry.musicMetadata != null;
@@ -576,10 +634,76 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final sharedDeadline =
         remaining != null && remaining <= musicNativeOpenLimit;
     final deadline = sharedDeadline ? remaining : musicNativeOpenLimit;
+    Timer? watch;
+    var opening = true;
     try {
-      await decoder
-          .setAudioSource(source, initialPosition: position)
-          .timeout(deadline, onTimeout: () {
+      var attempt = decoder.setAudioSource(source, initialPosition: position);
+      // A slow transfer can still be a healthy one. Check only a pending
+      // foreground HTTP open on Android, after the minimum idle interval.
+      if (!kIsWeb &&
+          defaultTargetPlatform == TargetPlatform.android &&
+          source is ProgressiveAudioSource &&
+          _remoteAudioSource(source) &&
+          (standby != null ||
+              budget != null && !budget.retriedStalledOpening) &&
+          nextOpening != null &&
+          route != null &&
+          (nextOpening >= 0 ||
+              entry is Video &&
+                  (entry.playbackConnection ?? entry.backendPlayback) != null &&
+                  entry.playbackSourceId is! MusicAlternateUpload &&
+                  !route.isInstanceFallback &&
+                  !route.manualSelection &&
+                  route.activityRoute?.isPlaybackChoice != true &&
+                  route.activityRoute?.canRetrySameInstance != false)) {
+        final stalled = Completer<Duration?>();
+        final threshold = musicOpeningIdleLimit;
+        Future<void> observe() async {
+          if (!opening || !isCurrent()) return;
+          final claim = standby?.claim;
+          final startup = budget ?? claim?.budget;
+          if (startup == null || claim?.active() == false) {
+            // A preload can outlive its first idle interval. Wait for a
+            // foreground owner before sampling or spending a retry.
+            standby?.onClaim = () {
+              standby.onClaim = null;
+              watch = Timer(Duration.zero, observe);
+            };
+            return;
+          }
+          final idle =
+              await Future.sync(() => decoder.getNetworkOpeningIdle(source))
+                  .timeout(const Duration(seconds: 1))
+                  .onError((Object _, StackTrace __) => null);
+          if (!opening || !isCurrent()) return;
+          if (standby?.claim != claim || claim?.active() == false) {
+            watch = Timer(Duration.zero, observe);
+            return;
+          }
+          if (idle == null || idle < threshold) {
+            watch = Timer(idle == null ? threshold : threshold - idle, observe);
+            return;
+          }
+          if (!settings.state.musicAutoReconnect ||
+              !audioPlaybackRouteIsCurrent(route) ||
+              service.recordingRetryCooldown(route.server) != null ||
+              !startup.retryStalledOpening(refresh: nextOpening < 0)) {
+            return;
+          }
+          MusicPlaybackTrace.event(MusicPlaybackStage.decoder,
+              trace:
+                  foreground ? player.musicTraceForCurrentSource : claim?.trace,
+              candidate: musicCandidateOrdinal(entry),
+              failure: MusicPlaybackFault.noProgress,
+              cache: MusicPlaybackCache.network);
+          stalled.completeError(_StalledOpening(nextOpening, source.uri));
+          unawaited(decoder.stop().onError((Object _, StackTrace __) {}));
+        }
+
+        watch = Timer(threshold, observe);
+        attempt = Future.any([attempt, stalled.future]);
+      }
+      await attempt.timeout(deadline, onTimeout: () {
         // The owner may have reused this very decoder for a newer selection.
         if (!isCurrent()) throw PlayerInterruptedException('Selection changed');
         MusicPlaybackTrace.event(MusicPlaybackStage.decoder,
@@ -597,6 +721,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     } on PlayerException catch (error) {
       if (isCurrent()) _rememberMusicCooldown(error, route, source);
       rethrow;
+    } finally {
+      opening = false;
+      standby?.onClaim = null;
+      watch?.cancel();
     }
   }
 
@@ -763,7 +891,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final ready =
         await Future.any([request.prepare(), request.cancelled.future]);
     if (!identical(_manual, request)) return false;
-    if (ready && request.inScope && request.decoderReady) {
+    if (ready &&
+        request.inScope &&
+        request.startupRouteIsCurrent &&
+        request.decoderReady) {
       if (await _transition.startManual(request) &&
           identical(_manual, request)) {
         return true;
@@ -794,10 +925,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         entry.downloadPlaybackOnly &&
         request.exhaustedSourceFailure != null;
     final restore = request.borrowedAdjacent &&
+        slot.sourceFailure is! _StalledOpening &&
         !failedDownload &&
         wanted != null &&
         slot.matches(wanted) &&
         request.samePlaybackContext &&
+        request.startupRouteIsCurrent &&
         !isClosed &&
         !player.isClosed &&
         !player.state.isClosing &&
@@ -938,6 +1071,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               entry: entry,
               position: Duration.zero,
               isCurrent: active,
+              nextOpening: _nextOpening(sources.sources, 0),
+              standby: slot,
               route: sources.playbackRoute);
         }
         if (active()) return sources;
@@ -945,6 +1080,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     } catch (error) {
       if (error is PlayerException) {
         slot.sourceFailure = error;
+        if (entry is Video && active()) service.discardPreparedMusic(entry);
       }
       // An optional warm failure is silent. A selected song still gets its
       // ordinary admitted sources and recovery policy.
@@ -1492,6 +1628,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         !_sourceAdmitted ||
         (!unplayableMusicRendition &&
             !hasRemainingFormat &&
+            state.video?.playbackSourceId is! ReusedMusicAudio &&
             !_retryableAudioFailure(error)) ||
         state.video == null) {
       final entry = state.offlineVideo ?? state.video;
@@ -1647,6 +1784,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       player.musicAudioQuality = null;
     }
     _publishedQuality = null;
+    if (identical(
+        player.loadCachedMusicAudioQuality, _publishedCachedQualityLoader)) {
+      player.loadCachedMusicAudioQuality = null;
+    }
+    _publishedCachedQualityLoader = null;
   }
 
   void _clearWatchAudioTracks() {
@@ -1763,12 +1905,66 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     }
   }
 
+  void _enableCachedMusicQuality(Video video, BackendPlayback route) {
+    final generation = _playbackGeneration;
+    final database = db;
+    final proxyRevision = NetworkProxy.instance.revision;
+    bool active() =>
+        !isClosed &&
+        !player.isClosed &&
+        _ownsParentPlayback &&
+        _playbackGeneration == generation &&
+        !player.state.isHidden &&
+        !player.state.isClosing &&
+        identical(database, db) &&
+        NetworkProxy.instance.revision == proxyRevision &&
+        audioPlaybackRouteIsCurrent(route) &&
+        route.activityRoute?.hasCurrentPreference != false &&
+        identical(video, state.video) &&
+        identical(video.playbackSourceId,
+            player.state.currentlyPlaying?.playbackSourceId);
+    Future<MusicAudioQualityMenu?> lookup() async {
+      if (!active() || _loadingGeneration != null) return null;
+      final revision = _sourceLoadRevision;
+      bool current() =>
+          active() &&
+          _loadingGeneration == null &&
+          _sourceLoadRevision == revision;
+      try {
+        final online = await service.loadCachedMusicQualityDetails(video,
+            isCurrent: current);
+        if (!current()) return null;
+        final plan = await resolveAudioPlaybackSources(
+            video: online,
+            offlineVideo: null,
+            sessionId: 'music-quality:${identityHashCode(online)}',
+            isCurrent: current,
+            qualityRoute: route,
+            skipDownload: true);
+        if (!current() || plan == null || plan.qualities.isEmpty) return null;
+        _publishMusicQuality(
+            video, route, plan.qualities, null, plan.streamingQuality,
+            cachedQuality: (video: online, isCurrent: active));
+        return player.musicAudioQuality;
+      } catch (_) {
+        // A failed menu lookup leaves the cached decoder and its intent intact.
+        return null;
+      }
+    }
+
+    Future<MusicAudioQualityMenu?>? pending;
+    Future<MusicAudioQualityMenu?> load() =>
+        pending ??= lookup().whenComplete(() => pending = null);
+    _publishedCachedQualityLoader = player.loadCachedMusicAudioQuality = load;
+  }
+
   void _publishMusicQuality(
       Video video,
       BackendPlayback route,
       Set<MusicAudioQuality> qualities,
       MusicAudioQuality? effective,
-      MusicStreamingQuality streamingQuality) {
+      MusicStreamingQuality streamingQuality,
+      {({Video video, bool Function() isCurrent})? cachedQuality}) {
     final generation = _playbackGeneration;
     final queueId = player.state.currentQueueId;
     late final MusicAudioQualityMenu menu;
@@ -1786,6 +1982,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             _ownsParentPlayback &&
             _playbackGeneration == generation &&
             player.state.currentQueueId == queueId &&
+            (cachedQuality?.isCurrent() ?? true) &&
             identical(player.musicAudioQuality, menu);
         final current = audioPlayer;
         if (current == null ||
@@ -1800,6 +1997,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           return true;
         }
         final previous = _qualityPreference;
+        final previousRevision = _sourceLoadRevision;
         _loadingGeneration = generation;
         _transition.suspend(interrupted: true, keepPausedDecoder: true);
         _qualityPreference = choice;
@@ -1811,8 +2009,28 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               offline: false,
               startAt: null,
               selectionRoute: route,
-              preserveCrossfade: true);
-          if (!loaded && active()) _qualityPreference = previous;
+              preserveCrossfade: true,
+              cachedQuality: cachedQuality);
+          if (!loaded && active()) {
+            _qualityPreference = previous;
+            if (cachedQuality != null) {
+              if (_sourceLoadRevision != previousRevision) {
+                _loadingGeneration = generation;
+                await _loadAudioSource(current, generation,
+                    offline: false,
+                    startAt: _pendingSeek,
+                    selectionRoute: route,
+                    cachedQuality: effective == null ? null : cachedQuality);
+              } else {
+                final pending = _pendingSeek;
+                if (pending != null) {
+                  _pendingSeek = null;
+                  seek(pending);
+                }
+                if (_wantsToPlay && !current.playing) play();
+              }
+            }
+          }
           return loaded &&
               _playbackGeneration == generation &&
               (choice == null || _qualityPreference == choice);
@@ -1829,6 +2047,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       required Duration? startAt,
       NativePlaybackProgress? stalledAt,
       BackendPlayback? selectionRoute,
+      ({Video video, bool Function() isCurrent})? cachedQuality,
       String? requestedWatchTrack,
       _StandbyAudio? standby,
       _ManualMusicDecoder? selection,
@@ -1888,6 +2107,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             modeGeneration == player.playbackPositionGeneration) &&
         generation == _playbackGeneration &&
         identical(audioPlayer, current) &&
+        (cachedQuality?.isCurrent() ?? true) &&
         ((originFallbackRoute == null && selectionRoute == null) ||
             (identical(db, database) &&
                 player.state.currentQueueId == queueId)) &&
@@ -1917,6 +2137,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       final connection = (instanceFallback ?? video)?.playbackConnection;
       final route = connection?.isInstanceFallback == true ||
               connection?.activityRoute != null ||
+              video?.playbackSourceId is ReusedMusicAudio ||
+              video?.playbackSourceId is PreparedMusicSource ||
               video?.playbackSourceId is MusicAlternateUpload
           ? connection
           : originFallbackRoute;
@@ -1946,6 +2168,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               !failureFromDownload &&
               source?.downloadPlaybackOnly != true &&
               route?.manualSelection != true;
+          final refreshPrepared = canRecoverRoute &&
+              settings.state.musicAutoReconnect &&
+              source != null &&
+              shouldRefreshPreparedMusic(source, failure);
           final missingBackupRendition = canRecoverRoute &&
               canTryBackupForMissingRendition(source, failure);
           final missingBackendRendition = canRecoverRoute &&
@@ -1955,6 +2181,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           }
           if (_playbackOffline ||
               (!_retryableAudioFailure(failure) &&
+                  !refreshPrepared &&
+                  source?.playbackSourceId is! ReusedMusicAudio &&
                   !missingBackupRendition &&
                   !missingBackendRendition) ||
               source?.playbackSourceId is MusicAlternateUpload ||
@@ -1973,7 +2201,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           var sameRoute = false;
           try {
             if ((allowStreamRefresh && instanceFallback == null) ||
-                source.downloadPlaybackOnly) {
+                source.downloadPlaybackOnly ||
+                source.playbackSourceId is ReusedMusicAudio ||
+                refreshPrepared ||
+                failure is _StalledOpening && failure.refresh) {
               try {
                 next = await player.refreshCurrentPlayback(source,
                     isCurrent: active);
@@ -2073,7 +2304,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           standby = null;
           final manual = selection;
           selection = null;
-          final warmPlan = manual?.admittedPlan ?? await staged?.ready;
+          final warmPlan = manual?.admittedPlan ??
+              await staged?.awaitSelection(player.musicStartupBudgetFor(entry),
+                  player.musicTraceForCurrentSource, active);
           if (!active()) return false;
           final provider =
               providerMusicTrackForPlayback((offlineVideo ?? video)?.videoId);
@@ -2094,7 +2327,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           final warmSource = warmPlan?.sources.firstOrNull;
           final plan = manual?.admittedPlan ??
               await resolveAudioPlaybackSources(
-                video: instanceFallback ?? video,
+                video: cachedQuality?.video ?? instanceFallback ?? video,
                 offlineVideo: offline ? offlineVideo : null,
                 openedAudioTrack: player.openedAudioTrack,
                 sessionId:
@@ -2117,7 +2350,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 // the profile default changed in the middle of the overlap.
                 streamingQualityOverride:
                     continueOverlap ? warmPlan?.streamingQuality : null,
-                skipDownload: _downloadReuseFailed ||
+                skipDownload: cachedQuality != null ||
+                    _downloadReuseFailed ||
                     (video != null &&
                         player.androidMusicResumeUsesRemote(video)),
                 verifyPinnedCompletion: !continueOverlap,
@@ -2152,13 +2386,18 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   .where(
                       (source) => watchTrackIds[source] == requestedWatchTrack)
                   .toList()
-              : remaining == null
+              : cachedQuality != null && _qualityPreference != null
                   ? admitted
-                  : admitted
-                      .whereType<UriAudioSource>()
                       .where((source) =>
-                          remaining.contains(_audioFormatRoute(source)))
-                      .toList();
+                          sourceQualities[source] == _qualityPreference)
+                      .toList()
+                  : remaining == null
+                      ? admitted
+                      : admitted
+                          .whereType<UriAudioSource>()
+                          .where((source) =>
+                              remaining.contains(_audioFormatRoute(source)))
+                          .toList();
           MusicAudioQuality? effective;
           String? watchTrackId;
           AudioSource? mountedSource;
@@ -2282,11 +2521,15 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   player.setEvent(const MediaEvent(state: MediaState.loading));
                 }
                 openingSource = true;
+                staged?.checkOpening(sources, index);
                 await _openAudioSource(current, sources[index],
                     entry: entry,
                     position: start,
                     budget: player.musicStartupBudgetFor(entry),
                     route: playbackRoute,
+                    nextOpening: selectionRoute == null
+                        ? _nextOpening(sources, index)
+                        : null,
                     foreground: true,
                     isCurrent: active);
                 openingSource = false;
@@ -2325,6 +2568,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   _remoteAudioSource(sources[index]) &&
                   _transientAudioOpenFailure(error)) {
                 playbackRoute?.recordDecoderOutcome(database, success: false);
+              }
+              if (error is _StalledOpening) {
+                if (error.refresh) rethrow;
+                originFallbackRoute = playbackRoute;
+                otherRenditionFailure = error;
+                index = error.next - 1;
+                continue;
               }
               if (sources[index] is ProgressiveAudioSource &&
                   (sources[index] as ProgressiveAudioSource)
@@ -2507,7 +2757,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           _sourceAdmitted = true;
           if (_setupPlaybackError case final error?) {
             _setupPlaybackError = null;
-            if (requestedWatchTrack != null) throw error;
+            if (requestedWatchTrack != null || cachedQuality != null) {
+              throw error;
+            }
             final revision = _sourceLoadRevision;
             scheduleMicrotask(() {
               if (active() && revision == _sourceLoadRevision) {
@@ -2558,7 +2810,12 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           if (menuRoute != null && video != null) {
             if (_qualityPreference != effective) _qualityPreference = null;
             _publishMusicQuality(
-                video, menuRoute, qualities, effective, streamingQuality);
+                video, menuRoute, qualities, effective, streamingQuality,
+                cachedQuality: cachedQuality);
+          } else if (video?.playbackSourceId is ReusedMusicAudio &&
+              playbackRoute != null &&
+              selectionRoute == null) {
+            _enableCachedMusicQuality(video!, playbackRoute);
           }
           final interrupted = _focusInterrupted || player.playbackInterrupted;
           final endedOnAdmission =
@@ -2626,7 +2883,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           return true;
         } catch (error) {
           if (!active()) return false;
-          if (requestedWatchTrack != null) {
+          if (requestedWatchTrack != null || cachedQuality != null) {
             // The original track can play throughout source resolution. Restore
             // the position where it stopped, including a newer deferred seek.
             _pendingSeek ??= startAt;
@@ -2754,6 +3011,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             reservation != null &&
             reservation.admittedPlan != null &&
             reservation.inScope &&
+            reservation.startupRouteIsCurrent &&
             reservation.startAt == (startAt ?? Duration.zero) &&
             reservation.slot.matches(entry)
         ? reservation

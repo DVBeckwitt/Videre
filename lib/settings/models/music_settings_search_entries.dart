@@ -201,6 +201,9 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
     setting(
         queue, 'music-queue-prefetch-setting', locals.musicQueuePrefetchSetting,
         description: locals.musicQueuePrefetchHelp),
+    setting(
+        queue, 'music-browse-preload-setting', locals.musicBrowsePreloadSetting,
+        description: locals.musicBrowsePreloadHelp),
     setting(queue, 'music-remember-queue-after-restart-setting',
         locals.musicRememberQueueAfterRestartSetting,
         description: locals.musicRememberQueueAfterRestartHelp,

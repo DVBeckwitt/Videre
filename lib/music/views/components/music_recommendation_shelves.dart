@@ -30,6 +30,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import 'music_card_playback.dart';
+import 'music_browse_preload.dart';
 import 'community_music_artwork.dart';
 import 'music_discovery_snooze.dart';
 import 'music_discovery_song_selection.dart';
@@ -998,6 +999,7 @@ class _QuickPickRowsState extends State<_QuickPickRows> {
                               : 'music-quick-pick-${pick.track.videoId}'),
                           familiar: widget.familiar,
                           pick: pick,
+                          slot: slot,
                           compact: compact,
                           titleLines: titleLines,
                           focusNode: widget.focusForSlot?.call(slot),
@@ -1026,6 +1028,7 @@ MusicCardOrigin _pickOrigin(MusicTrack track, bool familiar) => (
 
 class _QuickPickRow extends StatelessWidget {
   final MusicHomeSong pick;
+  final int slot;
   final bool familiar;
   final bool compact;
   final int titleLines;
@@ -1039,6 +1042,7 @@ class _QuickPickRow extends StatelessWidget {
   const _QuickPickRow(
       {super.key,
       required this.pick,
+      required this.slot,
       required this.familiar,
       required this.compact,
       required this.titleLines,
@@ -1064,8 +1068,9 @@ class _QuickPickRow extends StatelessWidget {
     final playing = watchMusicCardPlaying(context, origin);
     final playbackIcon = musicCardPlaybackIcon(playing);
     void activate() => activateMusicCard(context, origin, onOpen);
+    final video = track.toVideo();
     final actions = MusicLibraryActions(
-      videos: [track.toVideo()],
+      videos: [video],
       onPlay: onOpen,
       recommendation: recommendation,
       onSelectSong: onSelect,
@@ -1126,6 +1131,12 @@ class _QuickPickRow extends StatelessWidget {
         ]),
       ),
     );
-    return MusicSongHold(onHold: hold, child: row);
+    return MusicSongHold(
+        onHold: hold,
+        child: MusicBrowsePreload(
+            song: video,
+            index: slot,
+            isCurrent: () => selected == null && isCurrent(),
+            child: row));
   }
 }

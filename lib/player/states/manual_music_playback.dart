@@ -44,13 +44,22 @@ class _ManualMusicDecoder {
 
   bool get inScope => isCurrent() && samePlaybackContext;
 
-  bool _routeIsCurrent(BackendPlayback? route) {
+  // Check startup candidates at audible handoffs without a database lookup on
+  // each mixer tick for primary playback.
+  bool get startupRouteIsCurrent =>
+      _routeIsCurrent(admittedPlan?.playbackRoute, includeStartupSource: true);
+
+  bool _routeIsCurrent(BackendPlayback? route,
+      {bool includeStartupSource = false}) {
     final entry = slot.entry;
+    final source = entry is Video ? entry.playbackSourceId : null;
     return route == null ||
         (!route.isInstanceFallback &&
             route.activityRoute == null &&
-            !(entry is Video &&
-                entry.playbackSourceId is MusicAlternateUpload)) ||
+            source is! MusicAlternateUpload &&
+            !(includeStartupSource &&
+                (source is ReusedMusicAudio ||
+                    source is PreparedMusicSource))) ||
         audioPlaybackRouteIsCurrent(route);
   }
 
@@ -74,7 +83,10 @@ class _ManualMusicDecoder {
             onBlockedMediaOrigin: () => blockedMediaOrigin = true,
             verifyPinnedCompletion: verifyCompletion);
     try {
-      final adjacent = await slot.ready;
+      final adjacent = borrowedAdjacent
+          ? await slot.awaitSelection(
+              MusicStartupBudget.current, MusicPlaybackTrace.current, active)
+          : await slot.ready;
       if (!active()) return false;
       final plan = await resolve();
       if (!active()) return false;
@@ -140,11 +152,13 @@ class _ManualMusicDecoder {
             // Android completes this call after ExoPlayer reports STATE_READY.
             changedDecoder = true;
             openingSource = true;
+            slot.checkOpening(plan.sources, index);
             await owner._openAudioSource(decoder, plan.sources[index],
                 entry: entry,
                 position: position,
                 isCurrent: admitted,
                 route: plan.playbackRoute,
+                nextOpening: _nextOpening(plan.sources, index),
                 budget: MusicStartupBudget.current);
             openingSource = false;
           }
@@ -173,6 +187,17 @@ class _ManualMusicDecoder {
                   error.uploadUnavailable &&
                       _remoteAudioSource(plan.sources[index]));
           if (!admitted()) return false;
+          if (error is _StalledOpening) {
+            if (error.refresh) {
+              exhaustedSourceFailure = ManualMusicSourceFailure(error,
+                  refreshStalledOpening: true, canTryInstanceFallback: true);
+              return false;
+            }
+            blockedRoute = plan.playbackRoute;
+            otherRenditionFailure = error;
+            index = error.next - 1;
+            continue;
+          }
           if (!missingMusicRendition &&
               !error.backendRetryable &&
               !error.mediaOriginBlocked) {

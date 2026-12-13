@@ -382,7 +382,12 @@ class _AdjacentMusicPreparation {
     }
     final id = playbackQueueId(entry);
     final song = _songs[id];
-    if (!_active || song == null || song.entry != entry) return downloaded;
+    if (!_active ||
+        song == null ||
+        song.entry != entry ||
+        player._originatingMusicTap?.retry == true) {
+      return downloaded;
+    }
     // A newly finished download wins immediately, even while a speculative
     // online request is still in flight. Keep native identity when it is the
     // same complete and freshly admitted saved rendition.

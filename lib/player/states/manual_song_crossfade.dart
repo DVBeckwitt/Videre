@@ -17,6 +17,7 @@ class _ManualSongCrossfade {
   StreamSubscription<PlayerException>? errors;
   bool reading = false;
   bool promoted = false;
+  bool incomingRouteChecked = false;
   double gain = 0;
   double confirmedUs = 0;
   Duration lastTick = Duration.zero;
@@ -117,7 +118,7 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
       if (current() && _checkNativeProgress && decoder.pitch != pitch) {
         await decoder.setPitch(pitch);
       }
-      if (!current()) return false;
+      if (!current() || !request.startupRouteIsCurrent) return false;
       if (budget.remaining == Duration.zero) {
         throw const MusicStartupBudgetExceeded();
       }
@@ -129,7 +130,7 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
       } else if (decoder.volume != 0) {
         await decoder.setVolume(0);
       }
-      if (!current()) return false;
+      if (!current() || !request.startupRouteIsCurrent) return false;
       request.changedDecoder = true;
       fade.errors =
           decoder.errorStream.listen((error) => _failManual(fade, error));
@@ -283,6 +284,17 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
   }
 
   void _applyManualGain(_ManualSongCrossfade fade, double level) {
+    final incomingGain = fade.incomingGain;
+    if (!fade.incomingRouteChecked &&
+        !fade.promoted &&
+        identical(manualFade, fade) &&
+        _volumeAt(level * incomingGain, music: true) > 0) {
+      if (!fade.selection.startupRouteIsCurrent) {
+        _endManual(fade);
+        return;
+      }
+      fade.incomingRouteChecked = true;
+    }
     final previous = fade.previous;
     final outgoing = level * (1 - fade.gain);
     final release = (fade.clock.elapsedMicroseconds /
@@ -310,7 +322,7 @@ extension _ManualCrossfadePlayback on _SongTransitionPlayback {
         if (release >= 1) _releaseAutomaticTail(fade);
       }
     }
-    _gain(fade.incoming, level * fade.incomingGain);
+    _gain(fade.incoming, level * incomingGain);
   }
 
   void _updateManual(_ManualSongCrossfade fade) {

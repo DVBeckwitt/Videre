@@ -12,6 +12,7 @@ import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -515,6 +516,17 @@ void main() {
         await api.refreshPlaybackVideo(original, isCurrent: () => true);
     expect(refreshed.canRoutePublicly, isFalse);
     expect(refreshed.isListed, original.isListed);
+  });
+
+  test('a stalled music opening gets only one same-route refresh', () async {
+    final startup = MusicStartupBudget();
+    expect(startup.retryStalledOpening(refresh: true), isTrue);
+    respond = (request) async => _response(request, 503);
+    await expectLater(startup.run(() => refresh(original)),
+        throwsA(isA<InvidiousServiceError>()));
+    expect(requests, hasLength(1));
+    expect(delays, [const Duration(seconds: 1)]);
+    expect(player.state.recoveringPlayback, isFalse);
   });
 
   test('transient metadata consumes the second reservation without inner retry',

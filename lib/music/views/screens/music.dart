@@ -57,6 +57,7 @@ import 'package:clipious/music/views/components/music_player.dart';
 import 'package:clipious/music/views/components/music_playback_backup_button.dart';
 import 'package:clipious/music/views/components/music_screen_privacy.dart';
 import 'package:clipious/music/views/components/music_selection_feedback.dart';
+import 'package:clipious/music/views/components/music_browse_preload.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/music/views/components/music_playlist_recommendation_toggle.dart';
 import 'package:clipious/music/views/components/music_playlist_resume.dart';
@@ -3329,6 +3330,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
   Widget _song(List<MusicTrack> queue, int index, MusicLayout layout,
       {required Object selectionId,
+      int? preloadIndex,
       bool numbered = true,
       bool resultSong = false,
       String? section,
@@ -3478,7 +3480,21 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           ? null
           : (action) => MusicLibraryActions.queueSong(context, video, action,
               recommendationSource: reference),
-      child: tile,
+      child: preloadIndex == null
+          ? tile
+          : MusicBrowsePreload(
+              song: video,
+              index: preloadIndex,
+              isCurrent: () =>
+                  generation == _generation &&
+                  intent == _searchIntentRevision &&
+                  !_songSelection.active &&
+                  (!resultSong ||
+                      (_onlineListing?.connectionCurrent == true &&
+                          _onlineListing!.query ==
+                              _onlineSearch.text.trim())) &&
+                  isPlaylistOccurrenceCurrent?.call() != false,
+              child: tile),
     );
   }
 
@@ -3776,6 +3792,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             final songIndex = songIndices[sourceIndex]!;
             return _song(queue, songIndex, layout,
                 selectionId: songId(sourceIndex, track),
+                preloadIndex: listing.backup == null ? songIndex : null,
                 numbered: false,
                 queueTitle: locals.search,
                 resultSong: true,
@@ -4288,6 +4305,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             final queueIndex = onlineIndices.indexOf(index);
             return _song(collection.tracks, index, layout,
                 selectionId: videos[index].queueEntryId!,
+                preloadIndex: !offline.enabled && collection.isListed == true
+                    ? position - header.length
+                    : null,
                 reference: reference,
                 collectionDetail: true,
                 playlistEntry: video,

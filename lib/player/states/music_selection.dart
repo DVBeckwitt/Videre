@@ -25,6 +25,7 @@ class _MusicTap {
   final ({Video video, Server server})? instanceChoice;
   final bool showOpeningPlayer;
   final Route<dynamic>? openingRoute;
+  final bool retry;
   _MusicRecordingBackup? offeredBackup;
   RecordingPlaybackFailure? failure;
   Video? refusedInstanceEntry;
@@ -38,7 +39,8 @@ class _MusicTap {
       this.backupAttempt,
       this.instanceChoice,
       this.showOpeningPlayer,
-      this.openingRoute);
+      this.openingRoute,
+      {required this.retry});
 
   bool get current =>
       identical(this, owner._musicTap) &&

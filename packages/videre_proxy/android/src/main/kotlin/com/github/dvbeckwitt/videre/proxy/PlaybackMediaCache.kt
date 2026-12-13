@@ -165,6 +165,27 @@ object PlaybackMediaCache {
         }
     }
 
+    /** Only inspect disk spans for the requested ID and quality. A newer
+     * upload revision can leave two proven keys; resolve it online if ambiguous. */
+    internal fun cachedMusicForPlayback(values: Map<*, *>): Map<String, Any>? {
+        val contentId = values["contentId"] as? String ?: return null
+        val preference = values["preference"] as? String ?: return null
+        if (contentId.length !in 1..128 || preference.length != 64) return null
+        val owner = PlaybackCacheOwner.parse(values)
+        val admission = ReaderAdmission(owner.profileKey, owner.gateway)
+        admission.requireCurrent()
+        return synchronized(lock) {
+            admission.requireEpochLocked()
+            if (!enabled) return@synchronized null
+            val local = cacheLocked()
+            val prefix = owner.persistentKey(contentId, "")
+            val key = local.keys.singleOrNull {
+                it.startsWith(prefix) && CachedMusicSong.preferred(local, it, preference)
+            } ?: return@synchronized null
+            CachedMusicSong.complete(local, owner, key)?.toMap()
+        }
+    }
+
     /** Probe the owner's real spans before asking Invidious for a stream URL. */
     internal fun musicOpening(values: Map<*, *>, contentId: String): String {
         require(contentId.length in 1..4096)

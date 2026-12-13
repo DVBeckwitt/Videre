@@ -821,6 +821,44 @@ class AudioPlayer {
     }
   }
 
+  /// Time since the last network activity on this particular pending Android
+  /// open. A missing observation or superseded load provides no stall evidence.
+  Future<Duration?> getNetworkOpeningIdle(ProgressiveAudioSource source) async {
+    final id = _id;
+    final native = _nativePlatform;
+    final revision = _sourceLoadRevision;
+    final request = _pluginLoadRequest;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        id == null ||
+        native == null ||
+        request == null) {
+      return null;
+    }
+    bool current() =>
+        !_disposed &&
+        _active &&
+        _id == id &&
+        identical(_nativePlatform, native) &&
+        identical(_pluginLoadRequest, request) &&
+        revision == _sourceLoadRevision &&
+        identical(audioSource, source);
+    try {
+      await native;
+      if (!current()) return null;
+      final value = await MethodChannel('com.ryanheise.just_audio.methods.$id')
+          .invokeMethod<int>(
+              'getNetworkOpeningIdleMillis', {'audioSourceId': source._id});
+      return current() && value != null && value >= 0
+          ? Duration(milliseconds: value)
+          : null;
+    } on MissingPluginException {
+      return null;
+    } on PlatformException {
+      return null;
+    }
+  }
+
   /// The requested PCM gain, independent of the player's volume.
   double get androidMusicGain => _androidMusicGain;
 

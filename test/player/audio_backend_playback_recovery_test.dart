@@ -17,6 +17,7 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/local_music_library.dart';
+import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
@@ -266,6 +267,7 @@ class _NativeAudio implements AudioPlayer {
   Object? progressError;
   int progressCalls = 0;
   final progressSamples = <NativePlaybackProgress?>[];
+  Future<Duration?> Function(ProgressiveAudioSource)? readOpening;
   final advisorySources = <AudioSource>[];
   Future<int?> Function(AudioSource source)? readAdvisory;
 
@@ -287,6 +289,11 @@ class _NativeAudio implements AudioPlayer {
     if (progressError != null) throw progressError!;
     return sample;
   }
+
+  @override
+  Future<Duration?> getNetworkOpeningIdle(
+          ProgressiveAudioSource source) async =>
+      readOpening?.call(source);
 
   @override
   Future<int?> getCurrentFileAdvisory(AudioSource source) async {
@@ -367,6 +374,10 @@ class _Audio extends AudioPlayerCubit {
   _Audio(super.initialState, super.player, super.settings, this.native);
 
   Duration? openLimit;
+  Duration? idleLimit;
+  @override
+  Duration get musicOpeningIdleLimit =>
+      idleLimit ?? super.musicOpeningIdleLimit;
   @override
   Duration get musicNativeOpenLimit => openLimit ?? super.musicNativeOpenLimit;
 
@@ -383,6 +394,8 @@ class _RetryService extends Service {
   int retryCalls = 0;
   int metadataCalls = 0;
   int refreshMetadataCalls = 0;
+  Video? refreshMetadataResult;
+  Completer<void>? refreshMetadataGate;
   int instanceFallbackCalls = 0;
   Video? instanceFallbackVideo;
   Video? metadataResult;
@@ -418,6 +431,19 @@ class _RetryService extends Service {
     return video.copyWith(
         playbackConnection: video.playbackConnection ?? video.backendPlayback,
         playbackSourceId: Object());
+  }
+
+  @override
+  Future<Video> loadCachedMusicQualityDetails(Video video,
+      {required bool Function() isCurrent}) async {
+    refreshMetadataCalls++;
+    await refreshMetadataGate?.future;
+    if (!isCurrent()) throw StateError('Stale recovery');
+    return refreshMetadataResult ??
+        video.copyWith(
+            playbackConnection:
+                video.playbackConnection ?? video.backendPlayback,
+            playbackSourceId: Object());
   }
 
   @override
@@ -594,6 +620,38 @@ void main() {
             queueEntryId: source.queueEntryId,
             musicMetadata: source.musicMetadata);
     return target;
+  }
+
+  for (final explicit in [false, true]) {
+    test('cache evicted on cold open (explicit offline pin: $explicit)',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final server = await db.getCurrentlySelectedServer();
+      final pin = CachedMusicPlayback(cachedMusicOwner(server)!, 'b' * 64,
+          currentRangesOnly: true);
+      final song = Video(
+          videoId: 'evicted',
+          isListed: true,
+          playbackConnection: BackendPlayback(server),
+          playbackSourceId: explicit
+              ? pin
+              : ReusedMusicAudio(pin,
+                  cachedMusicPreference(server, MusicStreamingQuality.auto)),
+          musicMetadata: const MusicMetadata(title: 'Evicted', artist: 'Band'));
+      player.refreshedVideo = song.copyWith(
+          playbackSourceId: Object(),
+          adaptiveFormats: [_adaptive('${server.url}/audio')]);
+      final native = _NativeAudio()
+        ..errors.add(PlayerException(1, 'Missing bytes', 0));
+      final audio = create(native, video: song);
+      await audio.playVideo(false);
+      expect((native.sources.first as ProgressiveAudioSource).uri.scheme,
+          'videre-cache');
+      expect(player.refreshCalls, explicit ? 0 : 1);
+      expect(native.sources.length, explicit ? 1 : 2);
+      expect(native.playCalls, explicit ? 0 : 1);
+    });
   }
 
   Future<Video> savedAudio({AudioTrack? track}) async {
@@ -2314,6 +2372,118 @@ void main() {
     expect(retryService.retryCalls, 0);
   });
 
+  for (final refresh in [true, false]) {
+    test('Android retries a measured transfer stall once, refresh=$refresh',
+        () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final music = _video('chosen', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist'),
+          adaptiveFormats: [_adaptive('${preferred.url}/first')]);
+      final source = refresh ? music.copyWith(formatStreams: []) : music;
+      player.refreshedVideo = source.copyWith(
+          playbackSourceId: Object(),
+          adaptiveFormats: [_adaptive('${preferred.url}/fresh')]);
+      player.startupBudget = MusicStartupBudget();
+      final gate = Completer<void>();
+      final recovered = Completer<void>();
+      final native = _NativeAudio()..loadGate = gate;
+      var reads = 0;
+      native.readOpening = (pending) async {
+        expect(pending, same(native.sources.first));
+        // Missing and progressing reads cannot justify interrupting an open.
+        expect(native.stopCalls, 0);
+        reads++;
+        if (reads == 1) return null;
+        return reads == 2 ? Duration.zero : const Duration(seconds: 12);
+      };
+      native.onLoad = () {
+        if (native.sources.length == 2) recovered.complete();
+      };
+      final audio = create(native, video: source)
+        ..idleLimit = const Duration(milliseconds: 10);
+      final play = audio.playVideo(false);
+      await recovered.future.timeout(const Duration(seconds: 3));
+      await Future<void>.delayed(const Duration(milliseconds: 30));
+      expect(reads, 3);
+      expect(native.stopCalls, 1);
+      expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path),
+          ['/first', refresh ? '/fresh' : '/chosen.mp4']);
+      expect(player.refreshCalls, refresh ? 1 : 0);
+      gate.complete();
+      await play;
+      expect(native.playCalls, 1);
+      expect(audio.state.error, isNull);
+    });
+  }
+
+  test('a suspended transfer probe cannot stop a newer Music selection',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    const music = MusicMetadata(title: 'Song', artist: 'Artist');
+    final stalled = Completer<Duration?>();
+    final requested = Completer<void>();
+    final gate = Completer<void>();
+    final native = _NativeAudio()
+      ..loadGate = gate
+      ..readOpening = (_) {
+        requested.complete();
+        return stalled.future;
+      };
+    player.startupBudget = MusicStartupBudget();
+    final audio = create(native,
+        video: _video('old', preferred).copyWith(musicMetadata: music))
+      ..idleLimit = const Duration(milliseconds: 10);
+    final old = audio.playVideo(false);
+    await requested.future.timeout(const Duration(seconds: 3));
+    native.loadGate = null;
+    audio.switchVideo(_video('new', preferred).copyWith(musicMetadata: music));
+    await _flush();
+    stalled.complete(const Duration(seconds: 30));
+    gate.complete();
+    await old;
+    expect(native.stopCalls, 0);
+    expect(player.refreshCalls, 0);
+    expect(native.playCalls, 1);
+    expect(audio.state.video?.videoId, 'new');
+  });
+
+  test('stall recovery requires enough room for both a refresh and an open',
+      () {
+    final budget = MusicStartupBudget(operationLimit: 3)
+      ..reserveRequest()
+      ..reserveSource();
+    expect(budget.retryStalledOpening(refresh: true), isFalse);
+    expect(budget.retryStalledOpening(refresh: false), isTrue);
+    expect(budget.retryStalledOpening(refresh: false), isFalse);
+  });
+
+  test('an expired Music handoff gets fresh same-recording audio first',
+      () async {
+    const id = 'abcdefghijk';
+    final source = _video(id, preferred).copyWith(
+        playbackSourceId: PreparedMusicSource(),
+        musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist'),
+        formatStreams: [],
+        adaptiveFormats: [_adaptive('${preferred.url}/expired')]);
+    player.refreshedVideo = source.copyWith(
+        playbackSourceId: Object(),
+        adaptiveFormats: [_adaptive('${preferred.url}/fresh')]);
+    player.startupBudget = MusicStartupBudget();
+    final native = _NativeAudio()
+      ..errors
+          .add(PlayerException(2004, 'Missing', 0, uploadUnavailable: true));
+    final audio = create(native, video: source);
+    await audio.playVideo(false);
+    expect(player.refreshCalls, 1);
+    expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path),
+        ['/expired', '/fresh']);
+    expect(native.playCalls, 1);
+    expect(retryService.instanceFallbackCalls, 0);
+    expect(audio.state.video?.videoId, id);
+  });
+
   test(
       'the shared deadline stops a hung decoder before another rendition opens',
       () async {
@@ -2899,6 +3069,53 @@ void main() {
     expect(selected, low);
   });
 
+  testWidgets('Music quality lookup stays in a dismissible dialog',
+      (tester) async {
+    final video = _video('song', preferred);
+    player.emit(player.state.copyWith(currentlyPlaying: video));
+    final held = Completer<MusicAudioQualityMenu?>();
+    var lookups = 0;
+    player.loadCachedMusicAudioQuality = () {
+      lookups++;
+      return held.future;
+    };
+    await tester.pumpWidget(BlocProvider<PlayerCubit>.value(
+      value: player,
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        home: Scaffold(body: MusicAudioQualityButton()),
+      ),
+    ));
+
+    await tester.tap(find.byTooltip('Audio quality'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    expect(find.text('Loading Audio quality…'), findsOneWidget);
+    expect(find.byType(CircularProgressIndicator), findsOneWidget);
+    expect(
+        tester
+            .widget<TextButton>(find.widgetWithText(TextButton, 'Close'))
+            .autofocus,
+        isTrue);
+    expect(lookups, 1);
+
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    const quality = (itag: '140', bitrate: 128000, codec: 'AAC', trackId: null);
+    final menu = player.musicAudioQuality = MusicAudioQualityMenu(
+        videoId: video.videoId,
+        choices: [quality],
+        selected: null,
+        effective: quality,
+        saved: false,
+        select: (_) async => true);
+    held.complete(menu);
+    await tester.pumpAndSettle();
+    expect(find.byType(AlertDialog), findsNothing);
+    expect(find.byType(SimpleDialog), findsNothing);
+    expect(lookups, 1);
+  });
+
   for (final taggedDefault in [false, true]) {
     test('ordinary audio prefers the original language, tagged=$taggedDefault',
         () async {
@@ -2955,6 +3172,90 @@ void main() {
     expect(player.musicAudioQuality!.effective?.bitrate, 128000);
     expect(player.musicAudioQuality!.selected, isNull);
     expect(native.nativePlaying, isFalse);
+  });
+
+  Future<Video> reusedCacheSong() async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final server = await db.getCurrentlySelectedServer();
+    final pin = CachedMusicPlayback(cachedMusicOwner(server)!, 'a' * 64,
+        currentRangesOnly: true);
+    final song = Video(
+        videoId: 'cached-song',
+        lengthSeconds: 120,
+        isListed: true,
+        playbackConnection: BackendPlayback(server),
+        playbackSourceId: ReusedMusicAudio(
+            pin, cachedMusicPreference(server, MusicStreamingQuality.auto)),
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    retryService.refreshMetadataResult =
+        song.copyWith(playbackSourceId: Object(), adaptiveFormats: [
+      _adaptive('${server.url}/hi'),
+      _adaptive('${server.url}/low', bitrate: '64000'),
+    ]);
+    player.emit(player.state.copyWith(isHidden: false));
+    return song;
+  }
+
+  test('cached Music fetches quality choices on demand and keeps its playhead',
+      () async {
+    final song = await reusedCacheSong();
+    final native = _NativeAudio();
+    final audio = create(native, video: song);
+    await audio.playVideo(false);
+    expect(retryService.refreshMetadataCalls, 0);
+    expect(player.musicAudioQuality, isNull);
+    expect(native.nativePlaying, isTrue);
+    expect(
+        (native.sources.single as UriAudioSource).uri.scheme, 'videre-cache');
+
+    final loadMenu = player.loadCachedMusicAudioQuality!;
+    final gate = Completer<void>();
+    retryService.refreshMetadataGate = gate;
+    final loading = loadMenu();
+    expect(loadMenu(), same(loading));
+    expect(retryService.refreshMetadataCalls, 1);
+    expect(native.nativePlaying, isTrue);
+    expect(native.sources, hasLength(1));
+
+    gate.complete();
+    final menu = (await loading)!;
+    expect(menu.choices.map((choice) => choice.bitrate), [128000, 64000]);
+    expect(await menu.select(null), isTrue);
+    expect(native.sources, hasLength(1));
+
+    final position = const Duration(seconds: 31);
+    native.nativePosition = position;
+    native.errors.add(_retryable());
+    expect(await menu.select(menu.choices.last), isFalse);
+    expect((native.sources.last as UriAudioSource).uri.scheme, 'videre-cache');
+    expect(native.sourcePositions.last, position);
+    expect(native.nativePlaying, isTrue);
+
+    expect(await menu.select(menu.choices.last), isTrue);
+    expect((native.sources.last as UriAudioSource).uri.path, '/low');
+    expect(native.sourcePositions.last, position);
+    expect(native.nativePlaying, isTrue);
+    expect(player.state.currentQueueId, playbackQueueId(song));
+    expect(retryService.refreshMetadataCalls, 1);
+    expect(retryService.retryCalls, 0);
+    expect(retryService.instanceFallbackCalls, 0);
+  });
+
+  test('cached Music discards quality choices when playback changes', () async {
+    final song = await reusedCacheSong();
+    final native = _NativeAudio();
+    final audio = create(native, video: song);
+    await audio.playVideo(false);
+    final gate = Completer<void>();
+    retryService.refreshMetadataGate = gate;
+    final loading = player.loadCachedMusicAudioQuality!();
+    player.requestedSwitches++;
+    gate.complete();
+    expect(await loading, isNull);
+    expect(player.musicAudioQuality, isNull);
+    expect(native.sources, hasLength(1));
+    expect(native.nativePlaying, isTrue);
   });
 
   Video multilingualWatch() => _video('watch', preferred).copyWith(

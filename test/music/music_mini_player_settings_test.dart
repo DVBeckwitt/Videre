@@ -80,6 +80,32 @@ void main() {
     }
   });
 
+  testWidgets('browse preloading needs local consent and shows when paused',
+      (tester) async {
+    await showSettings(tester);
+    final tile = find.byKey(const ValueKey('music-browse-preload-setting'));
+    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+    expect(find.textContaining('song IDs'), findsOneWidget);
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(SettingsState.init().preloadMusicWhileBrowsing, isTrue);
+    expect(
+        UserBackup.validSetting(
+            SettingsValue(preloadMusicWhileBrowsingSettingName, 'true')),
+        isFalse);
+
+    await tester.runAsync(() => settings.setMusicQueuePrefetchCount(0));
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Paused because Buffer upcoming songs is off'),
+        findsOneWidget);
+    // The user can revoke consent even when buffering is suspended.
+    await tester.ensureVisible(tile);
+    await tester.tap(tile);
+    await tester.pumpAndSettle();
+    expect(SettingsState.init().preloadMusicWhileBrowsing, isFalse);
+  });
+
   testWidgets('selects the mini-player layout and shortcut independently',
       (tester) async {
     await showSettings(tester);

@@ -1,5 +1,9 @@
 import 'dart:async';
 
+/// Unique identity of a consumed Music metadata handoff. A fresh lookup
+/// replaces this marker, so a stale link can be refreshed once.
+final class PreparedMusicSource {}
+
 /// Terminal for this startup. It conveys no evidence about the recording.
 class MusicStartupBudgetExceeded implements Exception {
   const MusicStartupBudgetExceeded();
@@ -32,6 +36,7 @@ class MusicStartupBudget {
   int _requests = 0;
   int _sources = 0;
   bool _finished = false;
+  bool _retriedStalledOpening = false;
 
   MusicStartupBudget({
     this.requestLimit = 10,
@@ -53,6 +58,23 @@ class MusicStartupBudget {
 
   bool get finished => _finished;
   void finish() => _finished = true;
+
+  bool get retriedStalledOpening => _retriedStalledOpening;
+
+  /// Interrupt a measured stall only when the selection can still open
+  /// another source. The request and open charge the budget when dispatched.
+  bool retryStalledOpening({required bool refresh}) {
+    if (_finished ||
+        _retriedStalledOpening ||
+        remaining <= Duration.zero ||
+        _sources >= sourceLimit ||
+        (refresh && _requests >= requestLimit) ||
+        _requests + _sources + (refresh ? 2 : 1) > operationLimit) {
+      return false;
+    }
+    _retriedStalledOpening = true;
+    return true;
+  }
 
   T run<T>(T Function() operation) => runZoned(operation,
       zoneValues: {MusicStartupBudget: this, _speculation: false});

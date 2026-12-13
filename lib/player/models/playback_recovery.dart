@@ -11,6 +11,7 @@ import '../../videos/models/video.dart';
 import 'backend_playback.dart';
 import 'local_music_playback.dart';
 import 'media_event.dart';
+import 'music_startup_budget.dart';
 
 /// Invidious also returns 404 for missing endpoints. Only its structured
 /// recording-specific response establishes that this upload is unavailable.
@@ -73,6 +74,27 @@ bool isMissingMusicPlaybackSource(Object error) =>
         !error.backendRetryable &&
         !error.mediaOriginBlocked &&
         !error.hasInstanceCooldown;
+
+/// A refused or interrupted stream from a recent metadata handoff can
+/// become playable after a fresh lookup of the same ID on the same route.
+/// The refresh creates a new source token, so this path cannot repeat.
+bool shouldRefreshPreparedMusic(Video failed, Object cause) {
+  final route = failed.playbackConnection ?? failed.backendPlayback;
+  return failed.playbackSourceId is PreparedMusicSource &&
+      isKnownPublicRecording(failed) &&
+      failed.musicMetadata != null &&
+      route != null &&
+      !route.isInstanceFallback &&
+      !route.manualSelection &&
+      route.activityRoute?.isPlaybackChoice != true &&
+      cause is PlayerException &&
+      !cause.hasInstanceCooldown &&
+      cause.retryAfter == null &&
+      !cause.mediaOriginBlocked &&
+      !cause.nadekoMediaRefused &&
+      !cause.renditionUnplayable &&
+      (cause.backendRetryable || cause.uploadUnavailable);
+}
 
 bool _canRecoverMissingMusicRendition(Video? video, Object error) {
   if (!isMissingMusicPlaybackSource(error) ||

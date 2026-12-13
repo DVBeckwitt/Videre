@@ -13,6 +13,7 @@ import 'package:clipious/music/views/components/music_offline_recovery.dart';
 import 'package:clipious/music/views/components/music_pagination_boundary.dart';
 import 'package:clipious/music/views/components/music_screen_privacy.dart';
 import 'package:clipious/music/views/components/music_selection_row.dart';
+import 'package:clipious/music/views/components/music_browse_preload.dart';
 import 'package:clipious/music/views/components/music_track_results.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -509,18 +510,23 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
       children: [
         if (showSongs) ...[
           ListTile(title: Text(locals.musicSongs)),
-          for (final (song, _) in visible)
-            ListTile(
-              key: ValueKey('music-artist-search-song-${song.videoId}'),
-              leading: MusicSelectionRowIndicator(
-                  occurrence: occurrence(song),
-                  child: const Icon(Icons.audiotrack_outlined)),
-              title: Text(song.title),
-              subtitle: song.albumTitle == null ? null : Text(song.albumTitle!),
-              trailing: MusicLibraryActions(
-                  videos: [song.toVideo()], onPlay: () => play(song)),
-              onTap: () => play(song),
-            ),
+          for (final (index, (song, _)) in visible.indexed)
+            MusicBrowsePreload(
+                song: song.toVideo(),
+                index: index,
+                isCurrent: () => _current(revision),
+                child: ListTile(
+                  key: ValueKey('music-artist-search-song-${song.videoId}'),
+                  leading: MusicSelectionRowIndicator(
+                      occurrence: occurrence(song),
+                      child: const Icon(Icons.audiotrack_outlined)),
+                  title: Text(song.title),
+                  subtitle:
+                      song.albumTitle == null ? null : Text(song.albumTitle!),
+                  trailing: MusicLibraryActions(
+                      videos: [song.toVideo()], onPlay: () => play(song)),
+                  onTap: () => play(song),
+                )),
           Builder(
             builder: (footer) => _sectionStatus(
               section: locals.musicSongs,
