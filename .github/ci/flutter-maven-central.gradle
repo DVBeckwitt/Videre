@@ -1,9 +1,21 @@
-// Keep the pinned Flutter Gradle build available when Maven Central rate-limits CI.
+// GitHub runners can hit Central rate limits both through the plugin portal
+// and directly while compiling Flutter's included build and Android plugins.
+def centralMirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+def mirrorCentral = { repositories ->
+    repositories.withType(org.gradle.api.artifacts.repositories.MavenArtifactRepository).all { repo ->
+        if (repo.url?.host == 'repo.maven.apache.org' && repo.url.path in ['/maven2', '/maven2/']) {
+            repo.setUrl(centralMirror)
+        }
+    }
+}
+
 gradle.beforeSettings { settings ->
+    mirrorCentral(settings.pluginManagement.repositories)
+    mirrorCentral(settings.dependencyResolutionManagement.repositories)
     if (settings.settingsDir.path.replace(File.separatorChar, '/' as char).endsWith('/submodules/flutter/packages/flutter_tools/gradle')) {
         settings.pluginManagement.repositories {
             maven {
-                url = uri('https://maven-central.storage-download.googleapis.com/maven2/')
+                url = uri(centralMirror)
                 content {
                     includeGroup('org.jetbrains.kotlin')
                     // The Kotlin plugin also needs these before Flutter's
@@ -17,4 +29,11 @@ gradle.beforeSettings { settings ->
             gradlePluginPortal()
         }
     }
+}
+
+// Preserve repository order and content filters, including Google Maven,
+// Flutter's artifact store and the portal's plugin marker resolution.
+gradle.beforeProject { project ->
+    mirrorCentral(project.buildscript.repositories)
+    mirrorCentral(project.repositories)
 }
