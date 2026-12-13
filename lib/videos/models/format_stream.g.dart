@@ -8,9 +8,9 @@ part of 'format_stream.dart';
 
 FormatStream _$FormatStreamFromJson(Map<String, dynamic> json) => FormatStream(
       json['url'] as String,
-      json['itag'] as String,
+      parseStreamItag(json['itag']),
       json['type'] as String,
-      json['quality'] as String,
+      json['quality'] as String? ?? '',
       json['container'] as String?,
       json['encoding'] as String?,
       json['qualityLabel'] as String?,

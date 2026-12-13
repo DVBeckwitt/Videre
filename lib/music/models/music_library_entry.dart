@@ -1,6 +1,7 @@
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist.dart';
+import 'package:clipious/music/models/music_version_origin.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
@@ -58,6 +59,7 @@ class MusicLibraryEntry {
   final bool isArtTrack;
   final bool? isListed;
   final WatchVideoAccount? watchSource;
+  final MusicVersionOrigin? versionOrigin;
 
   String get displayTitle => savedTitle ?? title;
 
@@ -87,6 +89,7 @@ class MusicLibraryEntry {
     this.isArtTrack = false,
     this.isListed,
     this.watchSource,
+    this.versionOrigin,
   });
 
   factory MusicLibraryEntry.song(Video video) {
@@ -119,6 +122,7 @@ class MusicLibraryEntry {
     return MusicLibraryEntry(
         kind: MusicLibraryKind.song,
         id: video.videoId,
+        versionOrigin: metadata.versionOrigin,
         title: metadata.title,
         subtitle: metadata.artist,
         artistCredits: metadata.artistCredits,
@@ -172,6 +176,7 @@ class MusicLibraryEntry {
         id: id,
         title: title,
         savedTitle: savedTitle,
+        versionOrigin: versionOrigin,
         subtitle: subtitle,
         artistCredits: artistCredits,
         album: album,
@@ -207,12 +212,15 @@ class MusicLibraryEntry {
             album: album,
             albumPlaylistId: albumPlaylistId,
             thumbnails: covers,
-            isArtTrack: isArtTrack));
+            isArtTrack: isArtTrack,
+            versionOrigin: versionOrigin));
   }
 
   Map<String, dynamic> toJson() => {
         'kind': kind.name,
         'id': id,
+        if (versionOrigin != null && kind == MusicLibraryKind.song)
+          'versionOrigin': versionOrigin!.encode(),
         'title': title,
         if (kind == MusicLibraryKind.song && savedTitle != null)
           'savedTitle': savedTitle,
@@ -306,6 +314,9 @@ class MusicLibraryEntry {
         kind: kind,
         id: id,
         title: title,
+        versionOrigin: kind == MusicLibraryKind.song
+            ? MusicVersionOrigin.decode(value['versionOrigin'], id)
+            : null,
         savedTitle: kind == MusicLibraryKind.song
             ? normalizeSavedSongTitle(value['savedTitle'])
             : null,

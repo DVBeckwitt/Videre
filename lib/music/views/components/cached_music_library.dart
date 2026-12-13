@@ -103,12 +103,15 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
     WidgetsBinding.instance.ensureVisualUpdate();
   }
 
-  bool Function() _captureCurrentView(Server server) {
+  bool Function() _captureCurrentView(Server server,
+      {bool Function()? allowHidden}) {
     final app = context.read<AppCubit>();
     final session = app.state;
     final database = db;
     return () {
-      if (!mounted || !_visible || app.isClosed || !identical(db, database)) {
+      if (app.isClosed ||
+          !identical(db, database) ||
+          (allowHidden?.call() != true && (!mounted || !_visible))) {
         return false;
       }
       final state = app.state;
@@ -162,24 +165,49 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
   (String, String) _songId(CachedMusicSong song) =>
       (song.videoId, song.rendition);
 
+  Future<void> _selectSong(CachedMusicSong song, Server server,
+      MusicSelectionOccurrence occurrence) {
+    var presenting = false;
+    final route = ModalRoute.of(context);
+    final current = _captureCurrentView(server,
+        allowHidden: () => presenting && mounted && route?.isCurrent == false);
+    return selectMusicRow(
+        context,
+        occurrence,
+        (ownsRequest) => _refresh(
+            selected: song,
+            selectionCurrent: ownsRequest,
+            onPresent: () => presenting = true),
+        isCurrent: current);
+  }
+
   Future<void> _refresh({
     CachedMusicSong? selected,
     List<CachedMusicSong>? playInOrder,
     List<CachedMusicSong> remove = const [],
     bool Function()? selectionCurrent,
+    VoidCallback? onPresent,
   }) async {
     final server = widget.server;
     if (!_visible || server == null) return;
     final onPlay = widget.onPlay;
-    final player = remove.isNotEmpty || (selected != null && onPlay == null)
+    final player = remove.isNotEmpty || selected != null
         ? context.read<PlayerCubit?>()
         : null;
+    final route = ModalRoute.of(context);
+    bool submittedAfterPop() =>
+        selectionCurrent != null &&
+        route?.isActive == false &&
+        player != null &&
+        !player.isClosed &&
+        player.ownsAudioDecoder;
     final messenger = ScaffoldMessenger.maybeOf(context);
     final locals = AppLocalizations.of(context)!;
-    final viewIsCurrent = _captureCurrentView(server);
+    final viewIsCurrent =
+        _captureCurrentView(server, allowHidden: submittedAfterPop);
     final request = ++_request;
     bool current() =>
-        request == _request &&
+        (request == _request || submittedAfterPop()) &&
         viewIsCurrent() &&
         (selectionCurrent?.call() ?? true);
 
@@ -246,22 +274,26 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
             (playInOrder != null && queue.length != playInOrder.length)
         ? -1
         : queue.indexWhere((song) => _songId(song) == _songId(selected));
-    setState(() {
-      _songs = songs;
-      _selection.retain(byId.keys);
-      if (remove.isNotEmpty && !byId.keys.any(_selection.contains)) {
-        _selection.clear();
-      }
-      _checking = index >= 0 && selectionCurrent == null;
-      _songEvicted = selected != null && index < 0;
-    });
+    if (!submittedAfterPop()) {
+      setState(() {
+        _songs = songs;
+        _selection.retain(byId.keys);
+        if (remove.isNotEmpty && !byId.keys.any(_selection.contains)) {
+          _selection.clear();
+        }
+        _checking = index >= 0 && selectionCurrent == null;
+        _songEvicted = selected != null && index < 0;
+      });
+    }
     if (index < 0) {
-      if (selectionCurrent != null)
+      if (selectionCurrent != null) {
         throw StateError('Selected cache entry is unavailable');
+      }
       return;
     }
     try {
-      if (onPlay != null) {
+      if (onPlay != null && !submittedAfterPop()) {
+        onPresent?.call();
         await onPlay(
           queue,
           startIndex: index,
@@ -285,7 +317,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
         );
       }
     }
-    if (current()) await _refresh();
+    if (current() && !submittedAfterPop()) await _refresh();
   }
 
   Widget _songActions(
@@ -485,13 +517,7 @@ class _CachedMusicLibraryState extends State<CachedMusicLibrary>
                           ? null
                           : selecting
                               ? toggle
-                              : () => selectMusicRow(
-                                  this.context,
-                                  occurrence,
-                                  (current) => _refresh(
-                                      selected: song,
-                                      selectionCurrent: current),
-                                  isCurrent: viewIsCurrent),
+                              : () => _selectSong(song, server, occurrence),
                       onLongPress: hold,
                     );
                     return MusicSongHold(

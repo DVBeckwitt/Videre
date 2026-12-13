@@ -68,6 +68,63 @@ void main() {
     }
   });
 
+  for (final state in [ProcessingState.ready, ProcessingState.buffering]) {
+    test('Music startup uses continuous native evidence in $state', () {
+      final detector = AudioStallDetector();
+      final threshold = state == ProcessingState.ready ? 20000 : 60000;
+      for (var at = 0; at <= threshold + 4000; at += 2000) {
+        final sample = _sample(at,
+            position: 0,
+            processing: state,
+            isPlaying: state == ProcessingState.ready);
+        expect(detector.observe(sample, eligible: true, watchStartup: true),
+            at == threshold);
+        expect(detector.confirmsPlayback(sample), isFalse);
+      }
+    });
+  }
+
+  test('slow initial buffering, focus loss and sampling gaps reset evidence',
+      () {
+    final detector = AudioStallDetector();
+    bool observe(int at, int buffer, {int suppression = 0}) => detector.observe(
+        _sample(at,
+            position: 0,
+            buffer: buffer,
+            suppression: suppression,
+            processing: ProcessingState.buffering,
+            isPlaying: false),
+        eligible: true,
+        watchStartup: true);
+    for (var at = 0; at <= 90000; at += 2000) {
+      expect(observe(at, at ~/ 20), isFalse);
+    }
+    for (var at = 92000; at <= 145000; at += 2000) {
+      expect(observe(at, 4500), isFalse);
+    }
+    expect(observe(146000, 4500, suppression: 1), isFalse);
+    for (var at = 148000; at <= 198000; at += 2000) {
+      expect(observe(at, 4500), isFalse);
+    }
+    for (var at = 210000; at <= 270000; at += 2000) {
+      expect(observe(at, 4500), at == 270000);
+    }
+  });
+
+  test(
+      'READY with a thin initial buffer recovers only after buffer growth stops',
+      () {
+    final detector = AudioStallDetector();
+    for (var at = 0; at <= 144000; at += 2000) {
+      expect(
+          detector.observe(
+              _sample(at, position: 0, buffer: at >= 84000 ? 840 : at ~/ 100),
+              eligible: true,
+              watchStartup: true),
+          at == 144000);
+    }
+  });
+
   test('requires 250 milliseconds of cumulative native progress', () {
     final detector = AudioStallDetector();
     for (var index = 0; index < 5; index++) {

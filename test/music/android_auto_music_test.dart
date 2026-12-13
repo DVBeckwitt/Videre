@@ -4,6 +4,7 @@ import 'package:audio_service/audio_service.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/android_auto_music.dart';
@@ -334,6 +335,49 @@ void main() {
     expect(remotePlays.last.index, 0);
     expect(remotePlays.last.entries.map((entry) => entry.videoId),
         [remote.videoId, anotherRemote.videoId]);
+  });
+
+  test(
+      'voice picks an eligible exact recording and keeps a tapped version intact',
+      () async {
+    const artistId = 'UC0123456789012345678901';
+    const upcoming = MusicTrack(
+        videoId: 'upcoming001',
+        title: 'Lights',
+        isUpcoming: true,
+        durationSeconds: 0);
+    const live = MusicTrack(
+        videoId: 'concert0001',
+        title: 'Lights (Live)',
+        artists: ['The Band'],
+        durationSeconds: 200);
+    const ordinary = MusicTrack(
+        videoId: 'regular0001',
+        title: 'Lights',
+        artists: ['The Band'],
+        durationSeconds: 180);
+    const art = MusicTrack(
+        videoId: 'arttrack001',
+        title: 'Lights',
+        isArtTrack: true,
+        artists: ['The Band'],
+        uploaderChannelId: artistId,
+        artistLinks: [MusicArtist(id: artistId, name: 'The Band')],
+        durationSeconds: 180);
+    catalog.results = (_) async => [upcoming, live, ordinary, art];
+    await browser.playFromSearch('Lights by The Band');
+    expect(remotePlays.single.entries.first.videoId, art.videoId);
+    expect(remotePlays.single.entries.map((song) => song.videoId),
+        isNot(contains(upcoming.videoId)));
+    await browser.playFromSearch('Lights live by The Band');
+    expect(remotePlays.last.entries.first.videoId, live.videoId);
+    final hits = await browser.search('Lights');
+    expect(
+        hits.map((row) => row.title), [live.title, ordinary.title, art.title]);
+    await browser.playFromMediaId(hits[1].id);
+    expect(remotePlays.last.entries[remotePlays.last.index].videoId,
+        ordinary.videoId);
+    expect(catalog.queries, hasLength(3));
   });
 
   test('discards catalog results across an account change in the same profile',

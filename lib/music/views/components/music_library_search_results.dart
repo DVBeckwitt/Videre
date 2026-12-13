@@ -323,6 +323,8 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
     bool Function()? selectionCurrent,
   }) async {
     final activation = ++_activationRevision;
+    final route = ModalRoute.of(context);
+    final app = context.read<AppCubit>();
     bool current() =>
         _current(owner) &&
         activation == _activationRevision &&
@@ -330,6 +332,13 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
         setEquals(widget.types, types) &&
         (ownsSearch?.call() ?? true) &&
         (selectionCurrent?.call() ?? true);
+    bool departed() => selectionCurrent != null && route?.isActive == false;
+    bool playbackCurrent() => departed()
+        ? !app.isClosed &&
+            _owner(app.state) == owner &&
+            activation == _activationRevision &&
+            selectionCurrent!()
+        : current();
     if (!current() || !_visible) return;
     final hits = _hits(owner);
     final hit = hits.where((item) => item.key == requested.key).firstOrNull;
@@ -348,7 +357,7 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
           await MusicScreen.playResultSong(context, song,
               queueTitle:
                   _lyricsMode ? locals.musicLyrics : locals.musicSavedSongs,
-              isCurrent: current);
+              isCurrent: playbackCurrent);
         case MusicLibrarySearchBookmark(:final entry):
           searchFocus?.unfocus();
           await Navigator.of(context).push<void>(MaterialPageRoute(
@@ -407,29 +416,43 @@ class _MusicLibrarySearchResultsState extends State<MusicLibrarySearchResults>
             currentHits = _hits(owner);
           }
           if (!mounted) return;
+          final manager = context.read<DownloadManagerCubit?>();
           bool present(MusicLibrarySearchFile file) =>
               file.entry.download == null ||
-              _completedFiles(context.read<DownloadManagerCubit?>())
-                  .contains(file.entry.download);
+              (manager?.isClosed == false &&
+                  _completedFiles(manager).contains(file.entry.download));
           final file = currentHits
               .whereType<MusicLibrarySearchFile>()
               .where((file) => file.key == hit.key && present(file))
               .firstOrNull;
           if (file == null) return;
+          final selectedTrack = file.entry.deviceTrack;
+          final selection = _device.selectionId;
+          final fileSource = _device.tracks;
+          bool exactFileCurrent() {
+            if (selectedTrack != null) {
+              return _device.acceptsSessionSelection(selection) &&
+                  identical(_device.visibleTrackById(selectedTrack.playbackId),
+                      selectedTrack);
+            }
+            return present(file) &&
+                !_device.hiddenDownloadProofs
+                    .contains(file.entry.downloadFileProof) &&
+                (file.entry.download!.storageUri == null ||
+                    (selection == _device.selectionId &&
+                        identical(fileSource, _device.tracks)));
+          }
           searchFocus?.unfocus();
           await MusicScreen.playOnDeviceResultSong(context, file.entry,
               queueTitle: locals.onDevice,
               isCurrent: () =>
-                  current() &&
-                  (track != null
-                      // TV playback opens a route over search and needs the
-                      // selected file to stay valid after the snippets clear.
-                      ? _device.enabled &&
-                          !_device.unavailable &&
-                          identical(
-                              _device.visibleTrackById(track.playbackId), track)
-                      : _hits(owner).whereType<MusicLibrarySearchFile>().any(
-                          (file) => file.key == hit.key && present(file))));
+                  playbackCurrent() &&
+                  exactFileCurrent() &&
+                  (departed() ||
+                      track != null ||
+                      _hits(owner)
+                          .whereType<MusicLibrarySearchFile>()
+                          .any((candidate) => candidate.key == file.key)));
       }
     } catch (_) {
       if (selectionCurrent != null) rethrow;

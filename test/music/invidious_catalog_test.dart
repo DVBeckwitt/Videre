@@ -13,9 +13,11 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_availability_history.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -1034,6 +1036,51 @@ void main() {
       });
     }
 
+    for (final changeAccount in [false, true]) {
+      test(
+          'a ranked page resumes once on its original account: changed=$changeAccount',
+          () async {
+        final other = _discoveryId(2);
+        final uncertain = candidate(other, channel: 'UC9999999999999999999999');
+        respond = (req) async {
+          if (req.url.path.endsWith('/search')) {
+            return _json([candidate(alternate), uncertain], req);
+          }
+          return _json(
+              req.url.path.endsWith(alternate)
+                  ? candidate(alternate)
+                  : uncertain,
+              req);
+        };
+        final result = await catalog.prepareAlternateUpload(
+            await _playingSong(),
+            isCurrent: () => true);
+        final cursor = result.remainingCandidates!;
+        expect(result.automatic?.videoId, alternate);
+        expect(requests, hasLength(2));
+        if (changeAccount) {
+          await db.upsertServer(musicBackup);
+          await db.useServer(musicBackup);
+        }
+        final next = cursor.next(() => true);
+        final duplicate = await cursor.next(() => true);
+        expect(duplicate.status, MusicAlternateUploadStatus.cancelled);
+        final remaining = await next;
+        expect(
+            remaining.status,
+            changeAccount
+                ? MusicAlternateUploadStatus.cancelled
+                : MusicAlternateUploadStatus.choose);
+        expect(remaining.choices.map((v) => v.videoId),
+            [if (!changeAccount) other]);
+        expect(requests.map((req) => req.url.path), [
+          '/api/v1/search',
+          '/api/v1/videos/$alternate',
+          if (!changeAccount) '/api/v1/videos/$other',
+        ]);
+      });
+    }
+
     test('skips a preferred upload whose audio URL has conflicting tracks',
         () async {
       final replacement = _discoveryId(2);
@@ -1062,6 +1109,64 @@ void main() {
         '/api/v1/videos/$alternate',
         '/api/v1/videos/$replacement',
       ]);
+    });
+
+    for (final useChoice in [false, true]) {
+      test(
+          'an admitted playback backup cannot run a catalog search (choice=$useChoice)',
+          () async {
+        await setMusicSource();
+        final plan = await ActivityInstanceRoute.resolve(
+            db, InstanceActivity.music,
+            publicContent: true);
+        final route = useChoice
+            ? BackendPlayback(musicBackup,
+                activityRoute: ActivityInstanceRoute.forPlaybackChoice(
+                    db, InstanceActivity.music, musicBackup))
+            : BackendPlayback(musicPrimary, activityRoute: plan)
+                .nextInstance(musicBackup);
+        final song = (await _playingSong())
+            .copyWith(isListed: true, playbackConnection: route);
+        expect(route.isAdmitted(db), isTrue);
+        final alternate =
+            await catalog.findAlternateUploads(song, isCurrent: () => true);
+        expect(alternate.status, MusicAlternateUploadStatus.cancelled);
+        await expectLater(catalog.findMusicVideo(song, isCurrent: () => true),
+            throwsA(isA<MusicCatalogException>()));
+        expect(requests, isEmpty);
+      });
+    }
+
+    test('changing Music first choice retires a playing catalog cursor',
+        () async {
+      await setMusicSource();
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: true);
+      final route = BackendPlayback(musicPrimary, activityRoute: plan);
+      final song = (await _playingSong())
+          .copyWith(isListed: true, playbackConnection: route);
+      final second = _discoveryId(2);
+      final rows = [
+        candidate(alternate, host: musicPrimary.url),
+        candidate(second, host: musicPrimary.url),
+      ];
+      respond = (req) async =>
+          _json(req.url.path.endsWith('/search') ? rows : rows.first, req);
+      final result =
+          await catalog.prepareAlternateUpload(song, isCurrent: () => true);
+      expect(result.automatic?.videoId, alternate);
+      await InstanceActivityPreferences.save(
+          db,
+          InstanceActivity.music,
+          InstanceActivityPreference(
+              primaryChoice:
+                  InstanceActivityPreferences.choiceId(musicBackup)));
+      expect(route.isAdmitted(db), isTrue);
+      final next = await result.remainingCandidates!.next(() => true);
+      expect(next.status, MusicAlternateUploadStatus.cancelled);
+      expect(requests.map((request) => request.url.path),
+          ['/api/v1/search', '/api/v1/videos/$alternate']);
     });
 
     test('manual search uses sparse playlist labels on their owning account',
@@ -1633,6 +1738,49 @@ void main() {
       expect(requests.map((request) => request.url.pathSegments.last),
           [source, weak, strong]);
     });
+  });
+
+  test(
+      'ordinary and verified song search skip unavailable rows before any detail lookup',
+      () async {
+    final rows = [
+      {..._discoveryVideo(0), 'isUpcoming': true, 'lengthSeconds': 0},
+      {..._discoveryVideo(1), 'isListed': false},
+      {..._discoveryVideo(2), 'title': '[Deleted video]'},
+      {..._discoveryVideo(3), 'paid': true},
+      {..._discoveryVideo(4), 'liveNow': true},
+      _discoveryVideo(5),
+    ];
+    respond = (request) async =>
+        _json(request.url.path.endsWith('/search') ? rows : rows.last, request);
+    final songs = await catalog.searchSongs('Song');
+    expect(songs.single.videoId, _discoveryId(5));
+    final page =
+        await catalog.searchPage('Song', MusicCatalogSearchType.songs, 1);
+    expect(page.hits.single.id, songs.single.videoId);
+    expect(page.rawCount, 6);
+    final verified = await catalog.searchVerifiedSongsPage('Song', 1);
+    expect(verified.hits.single.id, songs.single.videoId);
+    expect(
+        requests
+            .where((request) => request.url.path.startsWith('/api/v1/videos/'))
+            .map((request) => request.url.pathSegments.last),
+        [songs.single.videoId]);
+  });
+
+  test('a recent scoped playback breaks a voice tie without probing the rows',
+      () async {
+    final server = await db.getCurrentlySelectedServer();
+    final first = _discoveryId(0);
+    final recent = _discoveryId(1);
+    respond = (request) async =>
+        _json([_song(id: first), _song(id: recent)], request);
+    final history = MusicAvailabilityHistory.forConnection(db, server);
+    history.recordPlayed(recent);
+    expect((await catalog.searchAutomaticSongs('Test song')).first.videoId,
+        recent);
+    expect((await catalog.searchSongs('Test song')).first.videoId, first);
+    expect(requests.map((request) => request.url.path), ['/api/v1/search']);
   });
 
   group('stock Music search pages', () {

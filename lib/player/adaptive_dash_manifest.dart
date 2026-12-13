@@ -33,7 +33,7 @@ String? buildAdaptiveDashManifest({
     final type = _mediaType.firstMatch(format.type.trim());
     final itag = int.tryParse(format.itag);
     final bitrate = int.tryParse(format.bitrate ?? '');
-    final length = int.tryParse(format.clen);
+    final length = int.tryParse(format.clen ?? '');
     final init = _parseRange(format.init);
     final index = _parseRange(format.index);
     if (type == null ||

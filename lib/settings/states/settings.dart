@@ -753,6 +753,20 @@ class SettingsCubit extends Cubit<SettingsState> {
         songTransitionSecondsSettingName, seconds.toString);
   }
 
+  Future<void> setManualReadyCrossfadeSeconds(int seconds) =>
+      _setManualCrossfadeSeconds(
+          manualReadyCrossfadeSecondsSettingName, seconds);
+
+  Future<void> setManualLoadingCrossfadeSeconds(int seconds) =>
+      _setManualCrossfadeSeconds(
+          manualLoadingCrossfadeSecondsSettingName, seconds);
+
+  Future<void> _setManualCrossfadeSeconds(String name, int seconds) {
+    RangeError.checkValueInInterval(seconds, manualCrossfadeOffSeconds,
+        maxSongTransitionSeconds, 'seconds');
+    return _saveSettingInOrder(name, seconds.toString);
+  }
+
   Future<void> setMusicLayout(MusicLayout layout) =>
       updateMusicLayout((_) => layout);
 
@@ -1195,6 +1209,21 @@ sealed class SettingsState with _$SettingsState {
             saved <= maxSongTransitionSeconds
         ? saved
         : defaultSongTransitionSeconds;
+  }
+
+  int get manualReadyCrossfadeSeconds =>
+      _manualCrossfadeSeconds(manualReadyCrossfadeSecondsSettingName);
+
+  int get manualLoadingCrossfadeSeconds =>
+      _manualCrossfadeSeconds(manualLoadingCrossfadeSecondsSettingName);
+
+  int _manualCrossfadeSeconds(String name) {
+    final saved = int.tryParse(_get(name)?.value ?? '');
+    return saved != null &&
+            saved >= minSongTransitionSeconds &&
+            saved <= maxSongTransitionSeconds
+        ? saved
+        : manualCrossfadeOffSeconds;
   }
 
   MusicLayout get musicLayout =>

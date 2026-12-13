@@ -1425,6 +1425,11 @@ class AudioPlayer {
       if (!playing) return; // defensive
       await platform.play(PlayRequest());
       playCompleter?.complete();
+    } on PlatformException catch (error, stackTrace) {
+      // Numeric native playback errors carry the same rendition flags as load.
+      playCompleter?.completeError(
+          int.tryParse(error.code) == null ? error : _convertException(error),
+          stackTrace);
     } catch (e, stackTrace) {
       playCompleter?.completeError(e, stackTrace);
     }
@@ -2100,9 +2105,10 @@ class AudioPlayer {
   Exception _convertException(PlatformException e) {
     const kUnknownErrorCode = 9999999;
     const kInterruptedErrorCode = 10000000;
-    final details =
-        (e.details as Map<dynamic, dynamic>?)?.cast<String, dynamic>();
-    final index = details?['index'] as int? ?? currentIndex;
+    final payload = e.details;
+    final details = payload is Map ? payload : null;
+    final nativeIndex = details?['index'];
+    final index = nativeIndex is int ? nativeIndex : currentIndex;
     final code = int.tryParse(e.code);
     if (code == null) {
       if (e.code == 'abort') {
@@ -3109,6 +3115,41 @@ abstract class AudioSource {
     }
   }
 
+  /// Creates a network source preserving the signed query supplied by the
+  /// caller. Dart's [Uri] normalizes the case of percent escapes and decodes
+  /// escaped unreserved characters even when the query is never edited.
+  static UriAudioSource network(String url,
+      {Map<String, String>? headers,
+      Map<String, Object?>? playbackCache,
+      Map<String, Object?>? mediaCompanions,
+      bool progressiveOnly = false}) {
+    final parsed = Uri.parse(url);
+    if (!(parsed.isScheme('https') || parsed.isScheme('http')) ||
+        parsed.host.isEmpty ||
+        parsed.userInfo.isNotEmpty) {
+      throw const FormatException('Expected a network media URI');
+    }
+    final source = progressiveOnly
+        ? ProgressiveAudioSource(parsed,
+            headers: headers,
+            playbackCache: playbackCache,
+            mediaCompanions: mediaCompanions)
+        : uri(parsed,
+            headers: headers,
+            playbackCache: playbackCache,
+            mediaCompanions: mediaCompanions);
+    if (parsed.hasQuery && !RegExp(r'[^\x21-\x7e]').hasMatch(url)) {
+      final normalized = parsed.toString();
+      final fragment = normalized.indexOf('#');
+      final rawFragment = url.indexOf('#');
+      source._networkUrl = normalized.substring(0, normalized.indexOf('?')) +
+          url.substring(
+              url.indexOf('?'), rawFragment < 0 ? url.length : rawFragment) +
+          (fragment < 0 ? '' : normalized.substring(fragment));
+    }
+    return source;
+  }
+
   /// Convenience method to create an audio source for a file.
   ///
   /// This is equivalent to:
@@ -3199,6 +3240,12 @@ abstract class UriAudioSource extends IndexedAudioSource {
   /// Per-source Android media origins. Passed only to the native transport.
   final Map<String, Object?>? mediaCompanions;
   Uri? _overrideUri;
+  String? _networkUrl;
+
+  /// Original source address, before a local asset or header-proxy override.
+  String get sourceUrl => _networkUrl ?? uri.toString();
+
+  String get _effectiveUrl => _overrideUri?.toString() ?? sourceUrl;
 
   UriAudioSource(this.uri,
       {this.headers, this.mediaCompanions, dynamic tag, Duration? duration})
@@ -3314,7 +3361,7 @@ class ProgressiveAudioSource extends UriAudioSource {
   @override
   AudioSourceMessage _toMessage() => _CachedProgressiveAudioSourceMessage(
         id: _id,
-        uri: _effectiveUri.toString(),
+        uri: _effectiveUrl,
         headers: _mergedHeaders,
         tag: tag,
         options: options?._toMessage(),
@@ -3391,7 +3438,7 @@ class DashAudioSource extends UriAudioSource {
   @override
   AudioSourceMessage _toMessage() => _CachedDashAudioSourceMessage(
         id: _id,
-        uri: _effectiveUri.toString(),
+        uri: _effectiveUrl,
         headers: _mergedHeaders,
         tag: tag,
         playbackCache: playbackCache,
@@ -3442,7 +3489,7 @@ class HlsAudioSource extends UriAudioSource {
   @override
   AudioSourceMessage _toMessage() => _CachedHlsAudioSourceMessage(
         id: _id,
-        uri: _effectiveUri.toString(),
+        uri: _effectiveUrl,
         headers: _mergedHeaders,
         tag: tag,
         playbackCache: playbackCache,

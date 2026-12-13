@@ -294,7 +294,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       if (!current()) return MusicPreparationStatus.deferred;
       if (first is ProgressiveAudioSource && first.playbackCache != null) {
         final exact = await PlaybackCache.warmMusicOpening(
-            uri: first.uri.toString(),
+            uri: first.sourceUrl,
             playbackCache: first.playbackCache!,
             headers: first.headers,
             requestId: ++_AdjacentMusicPreparation._openingRequest,
@@ -303,7 +303,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         final result = _openingStatus(exact);
         if (result != null) {
           song.source = known;
-          song.preparedOpening = first.uri;
+          song.preparedOpening = first.sourceUrl;
           if (known.playbackSourceId is MusicAlternateUpload) {
             return MusicPreparationStatus.buffered;
           }
@@ -312,7 +312,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
             final descriptor = resources is List ? resources.firstOrNull : null;
             final representation = descriptor is Map &&
                     descriptor['persistent'] == true &&
-                    descriptor['url'] == first.uri.toString()
+                    descriptor['url'] == first.sourceUrl
                 ? descriptor['key']
                 : null;
             if (representation is String && ownerId != null) {
@@ -366,6 +366,11 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       };
 
   Future<MusicPreparationStatus> _warmOpening(
+          IdedVideo entry, MusicPreparationToken token) =>
+      MusicStartupBudget.speculate(() => MusicPlaybackTrace.withRole(
+          MusicRequestRole.prefetch, () => _warmAdjacentOpening(entry, token)));
+
+  Future<MusicPreparationStatus> _warmAdjacentOpening(
       IdedVideo entry, MusicPreparationToken token) async {
     if (!_mayWarm(token)) return _waiting;
     final song = _song(entry);
@@ -378,6 +383,10 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         !_mayWarm(token) ||
         !identical(database, db)) return _waiting;
     final selected = activity.primary;
+    if (MusicAvailabilityHistory.forConnection(database, selected)
+        .recentlyMissing(entry.videoId)) {
+      return MusicPreparationStatus.deferred;
+    }
     try {
       song.speculativeMetadata = true;
       Video? opening;
@@ -399,6 +408,11 @@ extension _RollingMusic on _AdjacentMusicPreparation {
             source is Video &&
                 source.playbackSourceId is MusicAlternateUpload) {
           rethrow;
+        }
+        if (entry.musicMetadata?.versionOrigin != null) {
+          // A deliberate selection can recheck its own original identity. A
+          // speculative search must not substitute a pinned or repaired row.
+          return MusicPreparationStatus.deferred;
         }
         if (!_findAlternates) return MusicPreparationStatus.failed;
         bool current() =>
@@ -424,8 +438,9 @@ extension _RollingMusic on _AdjacentMusicPreparation {
             upload == null) {
           return MusicPreparationStatus.failed;
         }
-        final replacement =
-            MusicAlternateUpload(upload, confident: true).playbackFor(entry);
+        final replacement = MusicAlternateUpload(upload,
+                confident: true, remainingCandidates: match.remainingCandidates)
+            .playbackFor(entry);
         song.preparedOpening = null;
         song.source = replacement;
         return await _warmSource(song, replacement, token);
@@ -498,7 +513,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       return failedOpening();
     }
     if (first is! ProgressiveAudioSource ||
-        validatedMediaUrl(first.uri.toString(), route.server) == null) {
+        validatedMediaUrl(first.sourceUrl, route.server) == null) {
       if (!isAlternate) {
         if (canRecoverOriginal()) {
           return failedOpening(MusicPreparationStatus.deferred);
@@ -523,7 +538,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         // playback enforces the source origin on every redirect.
         final ready = await _stageOpening(song, resolved, token);
         if (!current()) return _waiting;
-        if (ready) song.preparedOpening = first.uri;
+        if (ready) song.preparedOpening = first.sourceUrl;
         return ready ? MusicPreparationStatus.buffered : failedOpening();
       }
       final identity = first.playbackCache;
@@ -531,11 +546,27 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       final id = ++_AdjacentMusicPreparation._openingRequest;
       token.onCancel(() => unawaited(PlaybackCache.cancelMusicOpening(id)));
       result = await PlaybackCache.warmMusicOpening(
-          uri: first.uri.toString(),
+          uri: first.sourceUrl,
           playbackCache: identity,
           headers: first.headers,
           requestId: id);
     } catch (error) {
+      if (current() &&
+          audioPlaybackRouteIsCurrent(route) &&
+          first.uri.origin == Uri.parse(route.server.url).origin) {
+        final delay = switch (error) {
+          MusicPreparationCooldown(:final duration) => duration,
+          PlatformException(
+            code: 'MUSIC_PREFETCH_RETRY',
+            details: final int ms
+          ) =>
+            Duration(milliseconds: ms),
+          _ => null,
+        };
+        if (delay != null) {
+          service.rememberMusicMediaCooldown(route.server, delay);
+        }
+      }
       final prefetchCode = error is PlatformException ? error.code : null;
       if (prefetchCode == 'MUSIC_PREFETCH_FAILED') return failedOpening();
       if (prefetchCode != 'MUSIC_PREFETCH_UPLOAD_UNAVAILABLE' &&
@@ -568,7 +599,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     }
     if (!current()) return _waiting;
     if (_openingStatus(result) != null) {
-      song.preparedOpening = first.uri;
+      song.preparedOpening = first.sourceUrl;
       if (isAlternate) {
         return MusicPreparationStatus.buffered;
       }

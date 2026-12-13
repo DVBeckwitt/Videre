@@ -39,6 +39,8 @@ import 'package:clipious/music/services/music_lyrics_corrections.dart';
 import 'package:clipious/music/models/music_player_appearance.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/views/components/music_selection_feedback.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart'
+    show selectMusicRow;
 import 'package:clipious/music/views/components/previous_music_queue_action.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
@@ -162,18 +164,24 @@ class _ReleaseCatalog extends MusicCatalogService {
 class _ReleasePlaybackService extends Service {
   final int? lengthSeconds;
 
-  _ReleasePlaybackService({this.lengthSeconds});
+  final Completer<void>? details;
+  final requested = Completer<void>();
+
+  _ReleasePlaybackService({this.lengthSeconds, this.details});
 
   @override
   Future<Video> getMusicVideo(String videoId,
-          {Server? serverOverride,
-          void Function(BackendPlayback request)? onBackendRequest,
-          VideoLoadObserver? loadObserver}) async =>
-      Video(
-          videoId: videoId,
-          lengthSeconds: lengthSeconds,
-          formatStreams: [],
-          adaptiveFormats: []);
+      {Server? serverOverride,
+      void Function(BackendPlayback request)? onBackendRequest,
+      VideoLoadObserver? loadObserver}) async {
+    if (!requested.isCompleted) requested.complete();
+    await details?.future;
+    return Video(
+        videoId: videoId,
+        lengthSeconds: lengthSeconds,
+        formatStreams: [],
+        adaptiveFormats: []);
+  }
 
   @override
   Future<List<SponsorSegment>> getSponsorSegments(
@@ -2738,6 +2746,116 @@ void main() {
     expect(catalog.requests, isEmpty);
     expect(videoToggle, findsNothing);
   });
+
+  for (final activeSong in [false, true]) {
+    testWidgets(
+        'Back to browse during ${activeSong ? "decoder" : "metadata"} preparation still opens the picked recording in mini',
+        (tester) async {
+      final previousService = service;
+      final details = Completer<void>();
+      final api = _ReleasePlaybackService(lengthSeconds: 180, details: details);
+      service = api;
+      addTearDown(() {
+        if (!details.isCompleted) details.complete();
+        service = previousService;
+        api.httpClient.close();
+      });
+      await tester.runAsync(() async {
+        await db.upsertServer(
+            const Server(url: 'https://instance.example', inUse: true));
+      });
+      final queue = TestPlayerCubit(
+          PlayerState.init(activeSong ? [song] : null).copyWith(
+              currentlyPlaying: activeSong ? song : null,
+              isAudio: true,
+              isPlaying: activeSong,
+              isHidden: !activeSong,
+              isMini: true,
+              mediaEvent: const MediaEvent(state: MediaState.ready)),
+          settings)
+        ..audioSession = (_PendingAudioFocus()..activation.complete(true));
+      final held = HeldMusicPreparer();
+      if (activeSong) queue.manualMusicPreparer = held;
+      addTearDown(queue.close);
+      final zone = (await tester.runAsync(() async => Zone.current))!;
+      late Future<void> selection;
+      Widget source(BuildContext page) => Scaffold(
+          body: ValueListenableBuilder(
+              valueListenable: queue.musicSelectionFeedback,
+              builder: (context, pending, _) => Stack(children: [
+                    TextButton(
+                        child: const Text('Pick next'),
+                        onPressed: () {
+                          selection = zone.run(() => selectMusicRow(
+                              context,
+                              queue.musicQueueSelectionOccurrence(next),
+                              (current) => queue.playMusicResultSong(next,
+                                  isCurrent: current),
+                              isCurrent: () => page.mounted));
+                        }),
+                    if (pending?.showOpeningPlayer == true)
+                      activeSong
+                          ? MusicPlayerOpening.loading(
+                              entry: next,
+                              onBack: queue.dismissMusicOpeningPlayer)
+                          : Player(844),
+                  ])));
+      await pump(tester,
+          queuePlayer: queue,
+          child: Builder(
+              builder: (root) => TextButton(
+                  child: const Text('Browse results'),
+                  onPressed: () {
+                    Navigator.of(root)
+                        .push<void>(MaterialPageRoute(builder: source));
+                  })));
+      BackButtonInterceptor.add(queue.handleBackButton,
+          name: 'miniPlayer', zIndex: 2, ifNotYetIntercepted: true);
+      await tester.tap(find.text('Browse results'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Pick next'));
+      for (var i = 0; i < 10 && !api.requested.isCompleted; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 20)));
+        await tester.pump();
+      }
+      expect(api.requested.isCompleted, isTrue);
+      if (activeSong) {
+        details.complete();
+        await tester.runAsync(
+            () => held.started.future.timeout(const Duration(seconds: 3)));
+      }
+      await tester.pump();
+      expect(find.byType(MusicPlayerOpening), findsOneWidget);
+      await pressAndroidBack(tester);
+      expect(find.text('Pick next').hitTestable(), findsOneWidget);
+      expect(queue.state.currentlyPlaying?.videoId,
+          activeSong ? song.videoId : null);
+      await pressAndroidBack(tester);
+      expect(find.text('Browse results').hitTestable(), findsOneWidget);
+      expect(find.text('Pick next'), findsNothing);
+      if (activeSong) {
+        expect(held.current[next.videoId]!(), isTrue);
+        held.requests[next.videoId]!.complete(true);
+      } else {
+        details.complete();
+      }
+      var finished = false;
+      unawaited(selection.then((_) => finished = true));
+      for (var i = 0; i < 30 && !finished; i++) {
+        await tester.runAsync(
+            () => Future<void>.delayed(const Duration(milliseconds: 10)));
+        await tester.pump(const Duration(milliseconds: 20));
+      }
+      expect(finished, isTrue);
+      expect(queue.state.currentQueueId, next.videoId);
+      expect(queue.state.isHidden, isFalse);
+      expect(queue.state.isMini, isTrue);
+      expect(find.text('Browse results').hitTestable(), findsOneWidget);
+      expect(queue.musicSelectionFeedback.value, isNull);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   const longOpeningTitle = 'Night train across the water and through the city '
       'before the closing reprise';

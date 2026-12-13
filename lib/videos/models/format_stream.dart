@@ -7,8 +7,11 @@ part 'format_stream.g.dart';
 @JsonSerializable(explicitToJson: true)
 class FormatStream {
   String url;
+  @JsonKey(fromJson: parseStreamItag)
   String itag;
   String type;
+  // A missing display label does not prevent opening an identified stream.
+  @JsonKey(defaultValue: '')
   String quality;
   String? container;
   String? encoding;

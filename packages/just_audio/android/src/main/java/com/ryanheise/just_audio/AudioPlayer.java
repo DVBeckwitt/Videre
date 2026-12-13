@@ -375,7 +375,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                     }
                 }
             } catch (Exception e) {
-                e.printStackTrace();
+                Log.e(TAG, "Timeline seek failed: " + e.getClass().getSimpleName());
             }
         }
         lastPlaylistLength = player.getMediaItemCount();
@@ -459,29 +459,10 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         // final playhead now so recovery resumes where playback stopped.
         final Result failedSeek = takeSeekResult();
         updatePosition();
-        int code = error.errorCode;
-        if (error instanceof ExoPlaybackException) {
-            final ExoPlaybackException exoError = (ExoPlaybackException)error;
-            code = exoError.type;
-            switch (exoError.type) {
-            case ExoPlaybackException.TYPE_SOURCE:
-                Log.e(TAG, "TYPE_SOURCE: " + exoError.getSourceException().getMessage());
-                break;
-
-            case ExoPlaybackException.TYPE_RENDERER:
-                Log.e(TAG, "TYPE_RENDERER: " + exoError.getRendererException().getMessage());
-                break;
-
-            case ExoPlaybackException.TYPE_UNEXPECTED:
-                Log.e(TAG, "TYPE_UNEXPECTED: " + exoError.getUnexpectedException().getMessage());
-                break;
-
-            default:
-                Log.e(TAG, "default ExoPlaybackException: " + exoError.getUnexpectedException().getMessage());
-            }
-        } else {
-            Log.e(TAG, "default PlaybackException: " + error.getMessage());
-        }
+        // The typed callback below feeds the opt-in diagnostics in Dart.
+        // Native exception messages can contain the entire signed media URI.
+        final int code = error instanceof ExoPlaybackException
+                ? ((ExoPlaybackException) error).type : error.errorCode;
         final Long retryAfterMillis = NativeHttpRetryPolicy.retryAfterMillis(error);
         final Map<String, Object> details = mapOf(
                 "index", currentIndex,
@@ -671,10 +652,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 break;
             }
         } catch (IllegalStateException e) {
-            e.printStackTrace();
             failCommand(result, "Illegal state: " + e.getMessage(), e);
         } catch (Exception e) {
-            e.printStackTrace();
             failCommand(result, "Error: " + e, e);
         } finally {
             broadcastPendingPlaybackEvent();

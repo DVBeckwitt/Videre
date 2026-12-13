@@ -4,6 +4,17 @@ part 'adaptive_format.g.dart';
 
 String? _parseSize(Object? value) => value is String ? value : null;
 
+// Invidious deployments represent numeric stream fields as JSON integers or
+// decimal strings. The byte-identity check validates the original strings.
+String? parseStreamNumber(Object? value) => switch (value) {
+      String() => value,
+      int() => value.toString(),
+      _ => null,
+    };
+
+String parseStreamItag(Object? value) =>
+    parseStreamNumber(value) ?? (throw const FormatException('Invalid itag'));
+
 int? _parseFps(Object? value) => switch (value) {
       int() => value,
       String() => int.tryParse(value),
@@ -41,14 +52,18 @@ class AudioTrack {
 @JsonSerializable(explicitToJson: true)
 class AdaptiveFormat {
   String? index;
+  @JsonKey(fromJson: parseStreamNumber)
   String? bitrate;
   String? init;
   String url;
+  @JsonKey(fromJson: parseStreamItag)
   String itag;
   String type;
-  String clen;
-  String lmt;
-  String projectionType;
+  @JsonKey(fromJson: parseStreamNumber)
+  String? clen;
+  @JsonKey(fromJson: parseStreamNumber)
+  String? lmt;
+  String? projectionType;
   String? container;
   String? encoding;
   String? qualityLabel;

@@ -1,4 +1,5 @@
 import '../../music/models/music_artist.dart';
+import '../../music/models/music_version_origin.dart';
 import '../../utils/models/image_object.dart';
 import '../../utils/invidious_image.dart';
 
@@ -24,6 +25,7 @@ class MusicMetadata {
   /// The stock recording is an automatically generated Art Track. Its image
   /// candidates remain video thumbnails, distinct from catalog cover URLs.
   final bool isArtTrack;
+  final MusicVersionOrigin? versionOrigin;
 
   const MusicMetadata({
     required this.title,
@@ -33,6 +35,7 @@ class MusicMetadata {
     String? albumPlaylistId,
     this.thumbnails = const [],
     this.isArtTrack = false,
+    this.versionOrigin,
   }) : _albumPlaylistId = albumPlaylistId;
 
   /// Preserve an older flat byline as a single editable artist search.
@@ -69,6 +72,16 @@ class MusicMetadata {
         'thumbnails': thumbnails.map((image) => image.toJson()).toList(),
       };
 
+  MusicMetadata withVersionOrigin(MusicVersionOrigin? origin) => MusicMetadata(
+      title: title,
+      artist: artist,
+      artistCredits: artistCredits,
+      album: album,
+      albumPlaylistId: albumPlaylistId,
+      thumbnails: thumbnails,
+      isArtTrack: isArtTrack,
+      versionOrigin: origin);
+
   MusicMetadata withThumbnails(List<ImageObject> images) => MusicMetadata(
       title: title,
       artist: artist,
@@ -76,7 +89,8 @@ class MusicMetadata {
       album: album,
       albumPlaylistId: albumPlaylistId,
       thumbnails: images,
-      isArtTrack: isArtTrack);
+      isArtTrack: isArtTrack,
+      versionOrigin: versionOrigin);
 
   /// Refresh stream metadata without losing the selected occurrence's release.
   MusicMetadata withAlbumFrom(MusicMetadata? source) {
@@ -92,6 +106,7 @@ class MusicMetadata {
       albumPlaylistId: id,
       thumbnails: thumbnails,
       isArtTrack: isArtTrack,
+      versionOrigin: versionOrigin,
     );
   }
 

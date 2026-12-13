@@ -90,6 +90,10 @@ int? parseMusicQueuePrefetchCount(String? value) {
 
 const songTransitionModeSettingName = 'music-song-transition';
 const songTransitionSecondsSettingName = 'music-song-transition-seconds';
+const manualReadyCrossfadeSecondsSettingName =
+    'music-manual-ready-crossfade-seconds';
+const manualLoadingCrossfadeSecondsSettingName =
+    'music-manual-loading-crossfade-seconds';
 const preserveAlbumTransitionsSettingName = 'music-preserve-album-transitions';
 const musicStreamingQualitySettingName = 'music-streaming-quality';
 const musicResumeAfterAudioFocusLossSettingName =

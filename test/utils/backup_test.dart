@@ -1728,6 +1728,7 @@ void main() {
             'videos': [
               {
                 ...song.toJson(),
+                'versionOrigin': 'manual',
                 'dashUrl': 'https://private-stream.invalid/media',
                 'musicMetadata': {
                   ...music.toJson(),
@@ -1746,6 +1747,9 @@ void main() {
         (jsonDecode(target.getSettings(localPlaylistsSetting)!.value) as List)
             .single);
 
+    final stored =
+        jsonDecode(target.getSettings(localPlaylistsSetting)!.value) as List;
+    expect(stored.single['videos'].first['versionOrigin'], 'manual');
     final restoredMusic = restored.videos.first.musicMetadata;
     expect(restoredMusic, isNotNull);
     expect(restoredMusic!.toJson(), {

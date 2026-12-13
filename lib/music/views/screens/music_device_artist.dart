@@ -85,14 +85,13 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
   MusicLibraryService get _aliases =>
       MusicLibraryService.forProfile(db, db.profileId);
 
-  bool get _isCurrent {
-    if (!mounted ||
-        _app.isClosed ||
-        !identical(_app, context.read<AppCubit>())) {
-      return false;
-    }
+  bool get _isCurrent =>
+      mounted && identical(_app, context.read<AppCubit>()) && _sessionCurrent;
+
+  bool get _sessionCurrent {
     final current = _app.state;
-    return !current.globalLoading &&
+    return !_app.isClosed &&
+        !current.globalLoading &&
         !current.sessionRecoveryRequired &&
         current.profileId == _session.profileId &&
         db.profileId == _session.profileId &&
@@ -206,7 +205,7 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
   }
 
   Future<void> _play(LocalMusicTrack? song,
-      {BuildContext? searchContext}) async {
+      {BuildContext? searchContext, bool Function()? selectionCurrent}) async {
     final artist = _checking ? null : _currentArtist;
     if (artist == null) return;
     final tracks = searchContext != null && song != null
@@ -215,12 +214,17 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
     final playbackContext = searchContext ?? context;
     final library = _library;
     final selection = widget.selectionId;
+    final route = ModalRoute.of(playbackContext);
     bool current() =>
-        playbackContext.mounted &&
-        _sourceCurrent &&
-        library == _library &&
-        selection == widget.selectionId &&
-        artist.key == widget.artistKey &&
+        selectionCurrent?.call() != false &&
+        _sessionCurrent &&
+        library.acceptsSessionSelection(selection) &&
+        (selectionCurrent != null && route?.isActive == false ||
+            playbackContext.mounted &&
+                _isCurrent &&
+                identical(library, _library) &&
+                selection == widget.selectionId &&
+                artist.key == widget.artistKey) &&
         tracks.every((track) =>
             identical(library.visibleTrackById(track.playbackId), track));
     try {
@@ -417,7 +421,9 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
                         _artistTrackTile(context, locals, scopedArtist, song,
                             searchQuery: query,
                             isCurrent: current,
-                            play: () => _play(song, searchContext: context)),
+                            play: (current) => _play(song,
+                                searchContext: context,
+                                selectionCurrent: current)),
                     ],
                     if (releases.isNotEmpty) ...[
                       ListTile(title: Text(locals.musicArtistReleases)),
@@ -520,11 +526,11 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
             track,
             autofocus: isTv && trackIndex == 0,
             checked: selection.active ? selection.contains(trackIndex) : null,
-            play: () => _play(track),
+            play: (current) => _play(track, selectionCurrent: current),
             toggle:
                 selection.active ? () => selection.toggle(trackIndex) : null,
-            onLongPress: () =>
-                selection.showActions(context, trackIndex, () => _play(track)),
+            onHoldPlay: (play) =>
+                selection.showActions(context, trackIndex, play),
           );
         },
       ),
@@ -537,26 +543,29 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
     LocalMusicArtist artist,
     LocalMusicTrack track, {
     bool autofocus = false,
-    required Future<void> Function() play,
+    required Future<void> Function(bool Function() current) play,
     String? searchQuery,
     bool Function()? isCurrent,
     VoidCallback? toggle,
     bool? checked,
-    VoidCallback? onLongPress,
+    void Function(Future<void> Function() play)? onHoldPlay,
   }) {
     final selected = checked ?? (track.playbackId == widget.anchorId);
     final occurrence = MusicSelectionOccurrence(
         source: ('device-artist', widget.selectionId, artist.key, searchQuery),
         id: track.playbackId,
         title: track.title);
+    Future<void> playSelected() =>
+        selectMusicRow(context, occurrence, play, isCurrent: isCurrent);
     final hold = checked != null
         ? null
-        : onLongPress ??
-            () => showOnDeviceSongMenu(
+        : onHoldPlay != null
+            ? () => onHoldPlay(playSelected)
+            : () => showOnDeviceSongMenu(
                 context, OnDeviceMusicEntry.device(track),
                 library: _library,
                 isCurrent: () => _sourceCurrent && (isCurrent?.call() ?? true),
-                onPlay: play);
+                onPlay: playSelected);
     return MusicSongHold(
         key: ValueKey(('hold', artist.key, track.playbackId, track.uri)),
         onHold: hold,
@@ -581,9 +590,7 @@ class _MusicDeviceArtistPageState extends State<MusicDeviceArtistPage> {
             maxLines: 2,
             overflow: TextOverflow.ellipsis,
           ),
-          onTap: toggle ??
-              () => selectMusicRow(context, occurrence, (_) => play(),
-                  isCurrent: isCurrent),
+          onTap: toggle ?? playSelected,
           onLongPress: hold,
         ));
   }

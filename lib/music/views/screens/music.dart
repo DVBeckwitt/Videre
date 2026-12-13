@@ -79,6 +79,7 @@ import 'package:clipious/player/models/recording_playback_failure.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/player/views/components/sponsor_skip_notice.dart';
 import 'package:clipious/player/views/components/backend_recovery_notice.dart';
 import 'package:clipious/player/views/components/video_retry_notice.dart';
@@ -134,6 +135,7 @@ typedef _ResolveSong = Future<void> Function(bool Function() current);
 class MusicSongLaunch {
   final _resolver = Completer<_ResolveSong?>();
   bool _returningToSource = false;
+  bool _accepted = false;
   VoidCallback? _onAbandon;
 }
 
@@ -366,10 +368,22 @@ class MusicScreen extends StatefulWidget {
       required int startIndex,
       required MusicSelectionOccurrence occurrence,
       MusicCardOrigin? cardOrigin}) {
-    final router = context.router;
     final player = context.read<PlayerCubit?>();
-    final source = ModalRoute.of(context);
     final song = queue[startIndex];
+    if (player?.ownsAudioDecoder == true) {
+      // The tap supplies a concrete recording. Start it on the engine owner
+      // before presenting the player so Back cannot strand a route resolver.
+      final selected = assignPlaybackQueueIds(queue)[startIndex];
+      return selectMusicRow(
+          context,
+          occurrence,
+          (current) => playResultSong(context, selected,
+              queueTitle: queueTitle,
+              cardOrigin: cardOrigin,
+              isCurrent: current));
+    }
+    final router = context.router;
+    final source = ModalRoute.of(context);
     var launching = false;
     return selectMusicRow(context, occurrence, (current) async {
       final launch = MusicSongLaunch();
@@ -393,7 +407,11 @@ class MusicScreen extends StatefulWidget {
         launching = false;
         if (!launch._resolver.isCompleted) launch._resolver.complete(null);
         if (!launch._returningToSource && current()) {
-          player?.cancelPendingMusicSelection();
+          if (launch._accepted) {
+            player?.dismissMusicOpeningPlayer(minimize: false);
+          } else {
+            player?.cancelPendingMusicSelection();
+          }
         }
       });
       final resolve = await Future.any<_ResolveSong?>([
@@ -402,7 +420,9 @@ class MusicScreen extends StatefulWidget {
       ]);
       if (resolve != null && !abandoned && current()) {
         await resolve(() =>
-            !abandoned && current() && (!closed || launch._returningToSource));
+            !abandoned &&
+            current() &&
+            (!closed || launch._accepted || launch._returningToSource));
       }
       if (isTv) await closing;
     },
@@ -499,12 +519,20 @@ class MusicScreen extends StatefulWidget {
 
   static Future<void> _openTvPlayer(
       BuildContext context, _MusicTvPlayer page) async {
-    final origin = page.songTap ? context.read<PlayerCubit?>() : null;
+    final owner = context.read<PlayerCubit?>();
+    if (owner != null &&
+        owner.ownsAudioDecoder &&
+        (page.songTap ||
+            page.resultSong ||
+            owner.ownsOriginatingMusicSelection)) {
+      return _presentTvMusicSelection(context, owner, page.presentation(owner),
+          () => page.startSelection(owner));
+    }
+    final origin = page.songTap ? owner : null;
     final pending = origin?.musicSelectionFeedback.value;
     await Navigator.of(context)
         .push<void>(MaterialPageRoute(builder: (_) => page));
-    // This route owns a separate player. Returning to the results dismisses
-    // the originating row's request, even if TV playback was still starting.
+    // Platforms without an engine decoder release this route-owned player.
     if (origin != null &&
         !origin.isClosed &&
         pending != null &&
@@ -512,6 +540,57 @@ class MusicScreen extends StatefulWidget {
         identical(origin.musicSelectionFeedback.value, pending)) {
       origin.cancelPendingMusicSelection();
     }
+  }
+
+  static Future<void> _presentTvMusicSelection(BuildContext context,
+      PlayerCubit owner, Widget page, Future<void> Function() start) async {
+    final selected = owner.musicSelectionFeedback.value?.occurrence;
+    final popped = Navigator.of(context)
+        .push<void>(MaterialPageRoute(builder: (_) => page));
+    await Future.wait<void>([
+      start(),
+      popped.then((_) {
+        if (selected != null &&
+            !owner.isClosed &&
+            identical(
+                owner.musicSelectionFeedback.value?.occurrence, selected)) {
+          owner.dismissMusicOpeningPlayer(minimize: false);
+        }
+      })
+    ], eagerError: true);
+  }
+
+  /// Replay the exact saved rendition, including older downloads without
+  /// online substitution provenance.
+  static Future<void> playLegacyMusicDownload(
+      BuildContext context, DownloadedVideo download) async {
+    final saved = db.getDownloadByVideoId(download.videoId);
+    if (saved == null ||
+        saved.profileId != db.profileId ||
+        !saved.downloadComplete ||
+        saved.downloadFailed ||
+        saved.storageFailed ||
+        saved.authenticationRequired ||
+        musicDownloadFingerprint(saved) != musicDownloadFingerprint(download)) {
+      throw StateError('Selected download is unavailable');
+    }
+    final owner = context.read<PlayerCubit?>();
+    if (!isTv) {
+      return owner!.playOfflineVideos([saved], fromMusic: true);
+    }
+    if (owner != null &&
+        owner.ownsAudioDecoder &&
+        owner.ownsOriginatingMusicSelection) {
+      return _presentTvMusicSelection(
+          context,
+          owner,
+          TvPlayerScreen.download(
+              download: saved, fromMusic: true, musicOwner: owner),
+          () => owner.playOfflineVideos([saved], fromMusic: true));
+    }
+    await Navigator.of(context).push<void>(MaterialPageRoute(
+        builder: (_) =>
+            TvPlayerScreen.download(download: saved, fromMusic: true)));
   }
 
   static Future<void> playSongOnTvInstance(
@@ -539,12 +618,14 @@ class MusicScreen extends StatefulWidget {
 
     final player = context.read<PlayerCubit>();
     final generation = player.playlistGeneration;
+    final presentation = player.musicSelectionPresentationRevision;
     await player.playVideoOnInstance(song, choice,
         expectedGeneration: player.playbackInstanceChoiceGeneration,
         audio: true,
         isCurrent: current);
     if (current() &&
         source.isCurrent &&
+        player.musicSelectionPresentationRevision == presentation &&
         player.playlistGeneration != generation &&
         player.state.currentlyPlaying?.videoId == song.videoId) {
       source.navigator!.pop();
@@ -590,6 +671,7 @@ class MusicScreen extends StatefulWidget {
 
     final player = context.read<PlayerCubit>();
     final occurrence = player.playbackOccurrenceRevision;
+    final presentation = player.musicSelectionPresentationRevision;
     await player.playPlaylistOnInstance(queue, choice,
         reference: reference,
         startIndex: startIndex,
@@ -599,6 +681,7 @@ class MusicScreen extends StatefulWidget {
     if (current() &&
         source is _PlayingMusicSourceRoute &&
         source.isCurrent &&
+        player.musicSelectionPresentationRevision == presentation &&
         player.playbackOccurrenceRevision != occurrence &&
         player.state.currentQueueId == playbackQueueId(queue[startIndex])) {
       source.navigator!.pop();
@@ -631,6 +714,7 @@ class MusicScreen extends StatefulWidget {
       final generation = songTap && route is _PlayingMusicSourceRoute
           ? player.playlistGeneration
           : null;
+      final presentation = player.musicSelectionPresentationRevision;
       await player.playLocalMusic(tracks,
           startIndex: startIndex,
           queueTitle: queueTitle,
@@ -641,6 +725,7 @@ class MusicScreen extends StatefulWidget {
           !player.isClosed &&
           route.isCurrent &&
           player.musicSelectionFailureRevision.value == failure &&
+          player.musicSelectionPresentationRevision == presentation &&
           (generation == null || player.playlistGeneration != generation) &&
           player.isLocalMusicSession &&
           localMusicTrackId(player.state.currentQueueId ?? '') ==
@@ -707,6 +792,7 @@ class MusicScreen extends StatefulWidget {
     final generation = songTap && route is _PlayingMusicSourceRoute
         ? player.playlistGeneration
         : null;
+    final presentation = player.musicSelectionPresentationRevision;
     if (resultSong) {
       await player.playOnDeviceResultSong(tracks.single,
           queueTitle: queueTitle, isCurrent: isCurrent);
@@ -724,6 +810,7 @@ class MusicScreen extends StatefulWidget {
         !route.isCurrent ||
         isCurrent?.call() == false ||
         player.musicSelectionFailureRevision.value != failure ||
+        player.musicSelectionPresentationRevision != presentation ||
         (generation != null && player.playlistGeneration == generation) ||
         player.state.mediaEvent.state == MediaState.error) {
       return;
@@ -857,22 +944,22 @@ class MusicScreen extends StatefulWidget {
     if (shuffle && startIndex == null) rows.shuffle();
     final playable = tracks();
     final alignedSources = sources();
-    await Navigator.of(context).push<void>(MaterialPageRoute(
-        builder: (routeContext) => _MusicTvPlayer(
-                videos: playable,
-                startIndex: playableStart,
-                songTap: songTap,
-                collectionDetail: collectionDetail,
-                collectionQueue: (
-                  title: queueTitle,
-                  startIndex: startIndex == null ? null : playableStart,
-                  isCurrent: () =>
-                      routeContext.mounted &&
-                      session.isCurrent &&
-                      (startIndex == null || isCurrent?.call() != false) &&
-                      isTvQueueCurrent?.call() != false,
-                  recommendationSources: alignedSources,
-                ))));
+    await _openTvPlayer(
+        context,
+        _MusicTvPlayer(
+            videos: playable,
+            startIndex: playableStart,
+            songTap: songTap,
+            collectionDetail: collectionDetail,
+            collectionQueue: (
+              title: queueTitle,
+              startIndex: startIndex == null ? null : playableStart,
+              isCurrent: () =>
+                  session.isCurrent &&
+                  (startIndex == null || isCurrent?.call() != false) &&
+                  isTvQueueCurrent?.call() != false,
+              recommendationSources: alignedSources,
+            )));
   }
 
   static Future<void> playSongRadio(BuildContext context, Video seed,
@@ -899,11 +986,13 @@ class MusicScreen extends StatefulWidget {
 
     final player = context.read<PlayerCubit>();
     final generation = player.playlistGeneration;
+    final presentation = player.musicSelectionPresentationRevision;
     if (player.canKeepMountedMusicSongRadioSeed(seed)) {
       await player.playMusicSongRadio(seed,
           queueTitle: queueTitle, isCurrent: current);
       if (!isTv &&
           current() &&
+          player.musicSelectionPresentationRevision == presentation &&
           player.playlistGeneration != generation &&
           player.state.isMini) {
         player.showBigPlayer();
@@ -926,6 +1015,7 @@ class MusicScreen extends StatefulWidget {
         current() &&
         route.isCurrent &&
         !player.isClosed &&
+        player.musicSelectionPresentationRevision == presentation &&
         player.playlistGeneration != generation &&
         player.isCurrentMusicSongRadioSeed(seed)) {
       route.navigator?.pop();
@@ -1095,6 +1185,7 @@ class MusicScreen extends StatefulWidget {
           collectionDetail: collectionDetail);
     }
 
+    final presentation = player.musicSelectionPresentationRevision;
     final playback = startPlayback();
     if (returnRoute == null) return playback;
     final songOnly = scope == MusicSongTapQueueScope.songOnly;
@@ -1103,6 +1194,7 @@ class MusicScreen extends StatefulWidget {
         context.mounted &&
         !player.isClosed &&
         player.musicSelectionRequestRevision == request &&
+        player.musicSelectionPresentationRevision == presentation &&
         returnRoute.isCurrent &&
         (isCurrent?.call() ?? true);
     bool playable(Video video) =>
@@ -1275,16 +1367,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   bool _showCommunityHidden = false;
   bool _starting = false;
   int _playRequest = 0;
-  ({
-    List<Video> videos,
-    int startIndex,
-    Duration startAt,
-    String? queueTitle,
-    bool songTap,
-    bool collectionDetail,
-    bool resultSong,
-    MusicCardOrigin? cardOrigin,
-  })? _tvSong;
+  Widget? _tvSong;
   int _generation = 0;
   int? _abandonedSongRequest;
   Future<void> Function()? _retry;
@@ -2702,27 +2785,32 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         final occurrence = assignPlaybackQueueIds(widget.queue)[index];
         final selected = known.copyWith(queueEntryId: occurrence.queueEntryId);
         setState(() => _resolvedSong = selected);
-        Future<void> play() => _playVideos([selected],
-            startIndex: 0,
-            queueTitle: widget.queueTitle,
-            cardOrigin: widget.cardOrigin,
-            startAt: startAt,
-            songTap: true,
-            resultSong: true,
-            songLauncher: route);
+        Future<void> play(bool Function()? ownsRequest) =>
+            _playVideos([selected],
+                startIndex: 0,
+                queueTitle: widget.queueTitle,
+                cardOrigin: widget.cardOrigin,
+                startAt: startAt,
+                songTap: true,
+                resultSong: true,
+                songLauncher: route,
+                selectionCurrent: ownsRequest);
         if (isTv || widget.songLaunch != null) {
           // The originating row, or the TV player, already owns this tap.
-          await play();
+          await play(selectionCurrent);
         } else {
           final player = context.read<PlayerCubit>();
+          final playbackSession = MusicLibrarySession(context.read<AppCubit>());
           await player.selectMusicOccurrence(
               MusicSelectionOccurrence(
                   source: this,
                   id: playbackQueueId(selected),
                   title: selected.musicMetadata!.title,
                   entry: selected),
-              (_) => play(),
-              isCurrent: current);
+              play,
+              isCurrent: () =>
+                  playbackSession.isCurrent &&
+                  (route?.isActive == false || current()));
         }
         return;
       }
@@ -2800,7 +2888,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           startAt: startAt,
           songTap: fromShelf,
           resultSong: fromShelf,
-          songLauncher: route);
+          songLauncher: route,
+          selectionCurrent: selectionCurrent);
     }, () => _openSong(id, startAt: startAt));
   }
 
@@ -2845,6 +2934,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     }
     return MusicTrack(
         videoId: saved.videoId,
+        versionOrigin: music.versionOrigin,
+        watchSource: saved.watchSource,
+        isListed: saved.isListed,
         title: music.title,
         artists: [music.artist],
         artistCredits: credits,
@@ -2883,21 +2975,37 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       bool collectionDetail = false,
       ModalRoute<dynamic>? songLauncher,
       bool resultSong = false,
+      bool Function()? selectionCurrent,
       MusicCardOrigin? cardOrigin}) async {
     final session = context.read<AppCubit>().state;
-    if (videos.isEmpty || !_sameSession(session)) return;
+    if (videos.isEmpty ||
+        !_sameSession(session) ||
+        selectionCurrent?.call() == false) {
+      return;
+    }
+    widget.songLaunch?._accepted = true;
     if (songLauncher != null && isTv) {
-      // This route owns the TV player and returns directly to its caller.
-      setState(() => _tvSong = (
-            videos: videos,
-            startIndex: startIndex ?? 0,
-            startAt: startAt,
-            queueTitle: queueTitle,
-            songTap: songTap,
-            collectionDetail: collectionDetail,
-            resultSong: resultSong,
-            cardOrigin: cardOrigin,
-          ));
+      final player = context.read<PlayerCubit?>();
+      final playbackSession = MusicLibrarySession(context.read<AppCubit>());
+      final page = _MusicTvPlayer(
+          videos: videos,
+          startIndex: startIndex ?? 0,
+          startAt: startAt,
+          queueTitle: queueTitle,
+          songTap: songTap,
+          collectionDetail: collectionDetail,
+          resultSong: resultSong,
+          cardOrigin: cardOrigin,
+          resultSongIsCurrent:
+              selectionCurrent ?? () => playbackSession.isCurrent);
+      if (player != null &&
+          player.ownsAudioDecoder &&
+          (songTap || resultSong)) {
+        setState(() => _tvSong = page.presentation(player));
+        await page.startSelection(player);
+      } else {
+        setState(() => _tvSong = page);
+      }
       return;
     }
     final request = ++_playRequest;
@@ -2921,7 +3029,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           resultSong: resultSong,
           onReturnAfterCommit: () =>
               widget.songLaunch?._returningToSource = true,
-          isCurrent: current);
+          isCurrent: selectionCurrent ?? current);
     } catch (_) {
       if (!mounted || !current() || ModalRoute.isCurrentOf(context) == false) {
         return;
@@ -3257,14 +3365,16 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
     void toggleSelection() =>
         _changeSongSelection(() => _songSelection.toggle(selectionId));
-    Future<void> play({bool songTap = false}) {
+    Future<void> play(
+        {bool songTap = false, bool Function()? selectionCurrent}) {
       if (_findingPlaylist) _playlistFindInput.unfocus();
       if (resultSong) {
         return _playVideos([video],
             queueTitle: queueTitle,
             startIndex: 0,
             songTap: true,
-            resultSong: true);
+            resultSong: true,
+            selectionCurrent: selectionCurrent);
       }
       if (onPlay != null) return onPlay(songTap: songTap);
       return _play(queue,
@@ -3275,10 +3385,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           collectionDetail: collectionDetail);
     }
 
-    Future<void> playRow() =>
-        selectMusicRow(context, occurrence, (_) => play(songTap: true),
-            isCurrent: () =>
-                generation == _generation && intent == _searchIntentRevision);
+    Future<void> playRow() => selectMusicRow(context, occurrence,
+        (current) => play(songTap: true, selectionCurrent: current),
+        isCurrent: () =>
+            generation == _generation && intent == _searchIntentRevision);
 
     final actions = MusicLibraryActions(
       videos: [video],
@@ -4667,6 +4777,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             entry.artistCredits.any((credit) => artistIds.contains(credit.id)))
           MusicTrack(
             videoId: entry.id,
+            versionOrigin: entry.versionOrigin,
             title: entry.title,
             artistCredits: entry.artistCredits,
             albumPlaylistId: entry.albumPlaylistId,
@@ -4869,6 +4980,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         if (!route.isCurrent &&
             _loading &&
             (_resolvedSong == null || launch != null) &&
+            launch?._accepted != true &&
             launch?._returningToSource != true) {
           _abandonedSongRequest = _generation;
           final abandon = launch?._onAbandon;
@@ -4912,15 +5024,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           ),
       ],
       child: switch (_tvSong) {
-        final song? => _MusicTvPlayer(
-            videos: song.videos,
-            queueTitle: song.queueTitle,
-            startIndex: song.startIndex,
-            startAt: song.startAt,
-            songTap: song.songTap,
-            resultSong: song.resultSong,
-            collectionDetail: song.collectionDetail,
-            cardOrigin: song.cardOrigin),
+        final song? => song,
         null when widget.videoId != null && widget.playlistId == null =>
           _openingPlayer(context),
         null => PlayerModalBackHandler(
@@ -5360,7 +5464,8 @@ class _PlayingMusicSourceRoute extends MaterialPageRoute<void>
                   return PlayerModalBackHandler(
                     priority: 5,
                     onBack: opening != null
-                        ? player.cancelPendingMusicSelection
+                        ? () =>
+                            player.dismissMusicOpeningPlayer(minimize: false)
                         : () => unawaited(Navigator.of(context).maybePop()),
                     child: Stack(fit: StackFit.expand, children: [
                       Offstage(
@@ -5380,7 +5485,8 @@ class _PlayingMusicSourceRoute extends MaterialPageRoute<void>
                         MusicPlayerOpening.loading(
                           entry: entry ?? opening.occurrence.entry,
                           title: opening.occurrence.title,
-                          onBack: player.cancelPendingMusicSelection,
+                          onBack: () =>
+                              player.dismissMusicOpeningPlayer(minimize: false),
                         ),
                     ]),
                   );
@@ -5391,7 +5497,8 @@ class _PlayingMusicSourceRoute extends MaterialPageRoute<void>
         });
 }
 
-/// TV routes own their player, as the TV home does not mount the phone player.
+/// TV Now Playing presents the engine's selected song or initializes a separate
+/// player for other destinations such as restoring a suspended session.
 class _MusicTvPlayer extends StatelessWidget {
   final List<Video> videos;
   final String? queueTitle;
@@ -5449,50 +5556,112 @@ class _MusicTvPlayer extends StatelessWidget {
   Widget build(BuildContext context) =>
       MusicScreenPrivacySurface(child: _buildPlayer(context));
 
-  Widget _buildPlayer(BuildContext context) {
-    Future<void> playResult(PlayerCubit player) async {
-      if (playbackInstance case final choice?) {
-        player.setEvent(const MediaEvent(state: MediaState.loading));
-        try {
-          final generation = player.playbackInstanceChoiceGeneration;
-          if (reference case final playlist?) {
-            await player.playPlaylistOnInstance(videos, choice,
-                reference: playlist,
-                startIndex: startIndex,
-                expectedGeneration: generation,
-                audio: true,
-                startAt: startAt,
-                isCurrent: resultSongIsCurrent);
-          } else {
-            await player.playVideoOnInstance(videos.single, choice,
-                expectedGeneration: generation,
-                audio: true,
-                isCurrent: resultSongIsCurrent);
-          }
-        } catch (_) {
-          // The route owns this attempt and keeps its retry on the chosen account.
-        }
-        if (!player.isClosed &&
-            !player.state.isClosing &&
-            !player.state.hasVideo) {
-          player.setEvent(const MediaEvent(state: MediaState.error));
-        }
-        return;
-      }
-      if (songRadio) {
-        return player.playMusicSongRadio(videos.single,
-            queueTitle: queueTitle!, isCurrent: resultSongIsCurrent);
-      }
-      return onDeviceTracks != null
-          ? player.playOnDeviceResultSong(onDeviceTracks!.single,
-              queueTitle: queueTitle, isCurrent: onDeviceMusicIsCurrent)
-          : player.playMusicResultSong(videos.single,
-              queueTitle: queueTitle,
-              cardOrigin: cardOrigin,
+  Widget presentation(PlayerCubit owner) => MusicScreenPrivacySurface(
+      child:
+          Builder(builder: (context) => _buildPlayer(context, owner: owner)));
+
+  Future<void> startSelection(PlayerCubit player) {
+    if (resultSong) return playResult(player);
+    if (localTracks case final tracks?) {
+      return player.playLocalMusic(tracks,
+          startIndex: startIndex,
+          queueTitle: queueTitle,
+          songTap: songTap,
+          collectionDetail: collectionDetail);
+    }
+    if (onDeviceTracks case final tracks?) {
+      return player.playOnDeviceMusic(tracks,
+          startIndex: startIndex,
+          queueTitle: queueTitle,
+          retainQueueOrder: retainOnDeviceQueueOrder,
+          isCurrent: onDeviceMusicIsCurrent,
+          songTap: songTap);
+    }
+    if (collectionQueue case final collection?) {
+      return player.playMusicCollectionQueue(videos,
+          queueTitle: collection.title,
+          startIndex: collection.startIndex,
+          isCurrent: collection.isCurrent,
+          recommendationSources: collection.recommendationSources,
+          songTap: songTap,
+          collectionDetail: collectionDetail);
+    }
+    if (reference case final playlist?) {
+      return player.playPlaylist(videos,
+          fromMusic: true,
+          reference: playlist,
+          audio: true,
+          startIndex: startIndex,
+          startAt: startAt,
+          shuffleOnce: shuffleOnce,
+          songTap: songTap,
+          collectionDetail: collectionDetail);
+    }
+    if (cardOrigin case final origin?) {
+      return player.playMusicFromCard(videos,
+          origin: origin,
+          queueTitle: queueTitle,
+          recommendationSource: recommendationSource,
+          startIndex: startIndex,
+          startAt: startAt,
+          songTap: songTap,
+          collectionDetail: collectionDetail);
+    }
+    return player.playVideo(videos,
+        fromMusic: true,
+        audio: true,
+        queueTitle: queueTitle,
+        recommendationSource: recommendationSource,
+        startIndex: startIndex,
+        startAt: startAt,
+        songTap: songTap,
+        collectionDetail: collectionDetail);
+  }
+
+  Future<void> playResult(PlayerCubit player) async {
+    if (playbackInstance case final choice?) {
+      player.setEvent(const MediaEvent(state: MediaState.loading));
+      try {
+        final generation = player.playbackInstanceChoiceGeneration;
+        if (reference case final playlist?) {
+          await player.playPlaylistOnInstance(videos, choice,
+              reference: playlist,
+              startIndex: startIndex,
+              expectedGeneration: generation,
+              audio: true,
               startAt: startAt,
               isCurrent: resultSongIsCurrent);
+        } else {
+          await player.playVideoOnInstance(videos.single, choice,
+              expectedGeneration: generation,
+              audio: true,
+              isCurrent: resultSongIsCurrent);
+        }
+      } catch (_) {
+        // The route owns this attempt and keeps its retry on the chosen account.
+      }
+      if (!player.isClosed &&
+          !player.state.isClosing &&
+          !player.state.hasVideo) {
+        player.setEvent(const MediaEvent(state: MediaState.error));
+      }
+      return;
     }
+    if (songRadio) {
+      return player.playMusicSongRadio(videos.single,
+          queueTitle: queueTitle!, isCurrent: resultSongIsCurrent);
+    }
+    return onDeviceTracks != null
+        ? player.playOnDeviceResultSong(onDeviceTracks!.single,
+            queueTitle: queueTitle, isCurrent: onDeviceMusicIsCurrent)
+        : player.playMusicResultSong(videos.single,
+            queueTitle: queueTitle,
+            cardOrigin: cardOrigin,
+            startAt: startAt,
+            isCurrent: resultSongIsCurrent);
+  }
 
+  Widget _buildPlayer(BuildContext context, {PlayerCubit? owner}) {
     final suspended = resumeSuspended;
     Future<void> playSuspended(PlayerCubit player) async {
       player.setEvent(const MediaEvent(state: MediaState.loading));
@@ -5503,225 +5672,197 @@ class _MusicTvPlayer extends StatelessWidget {
 
     // Startup and retry must assign a tapped occurrence from the same source.
     final initial = PlayerState.init(resumeSession || songTap ? null : videos);
-    return BlocProvider(
-      create: (context) => PlayerCubit(
-          initial.copyWith(
-              videos: songTap && !resumeSession ? videos : initial.videos,
-              isAudio: true,
-              isMini: false,
-              isHidden: false,
-              startAt: startAt),
-          context.read<SettingsCubit>(),
-          resume: resumeSession,
-          fromMusic: true,
-          initialSongTap: songTap,
-          initialCollectionDetail: collectionDetail,
-          initialLocalMusic: localTracks,
-          initialOnDeviceMusic: onDeviceTracks,
-          initialOnDeviceMusicIsCurrent: onDeviceMusicIsCurrent,
-          retainInitialOnDeviceQueueOrder: retainOnDeviceQueueOrder,
-          initialQueueTitle: queueTitle,
-          initialMusicCollection: collectionQueue,
-          initialMusicMix: startMix,
-          initialMusicResult: suspended != null
-              // The restore waits for the TV player to finish initializing.
-              ? (player) async => unawaited(playSuspended(player))
-              : resultSong
-                  ? playResult
-                  : null,
-          playlistReference: reference,
-          initialRecommendationSource: recommendationSource,
-          initialMusicCardOrigin: cardOrigin,
-          startIndex: startIndex,
-          playlistShuffleOnce: shuffleOnce,
-          playlistAudio: true),
-      child: _TvMusicSelectionScope(
-          child: Shortcuts(
-        shortcuts: {
-          LogicalKeySet(LogicalKeyboardKey.select): const ActivateIntent(),
-        },
-        child: Scaffold(
-          appBar: AppBar(title: Text(AppLocalizations.of(context)!.music)),
-          body: SafeArea(
-            child: BlocBuilder<PlayerCubit, PlayerState>(
-              builder: (context, state) {
-                final player = context.read<PlayerCubit>();
-                if (suspended != null && !state.hasVideo) {
-                  if (state.mediaEvent.state == MediaState.error) {
-                    return _MusicPlaybackFailure(
-                        onRetry: () => playSuspended(player));
-                  }
-                  return const Center(child: CircularProgressIndicator());
+    PlayerCubit createPlayer(BuildContext context) => PlayerCubit(
+        initial.copyWith(
+            videos: songTap && !resumeSession ? videos : initial.videos,
+            isAudio: true,
+            isMini: false,
+            isHidden: false,
+            startAt: startAt),
+        context.read<SettingsCubit>(),
+        resume: resumeSession,
+        fromMusic: true,
+        initialSongTap: songTap,
+        initialCollectionDetail: collectionDetail,
+        initialLocalMusic: localTracks,
+        initialOnDeviceMusic: onDeviceTracks,
+        initialOnDeviceMusicIsCurrent: onDeviceMusicIsCurrent,
+        retainInitialOnDeviceQueueOrder: retainOnDeviceQueueOrder,
+        initialQueueTitle: queueTitle,
+        initialMusicCollection: collectionQueue,
+        initialMusicMix: startMix,
+        initialMusicResult: suspended != null
+            // The restore waits for the TV player to finish initializing.
+            ? (player) async => unawaited(playSuspended(player))
+            : resultSong
+                ? playResult
+                : null,
+        playlistReference: reference,
+        initialRecommendationSource: recommendationSource,
+        initialMusicCardOrigin: cardOrigin,
+        startIndex: startIndex,
+        playlistShuffleOnce: shuffleOnce,
+        playlistAudio: true);
+    final controls = _TvMusicSelectionScope(
+        child: Shortcuts(
+      shortcuts: {
+        LogicalKeySet(LogicalKeyboardKey.select): const ActivateIntent(),
+      },
+      child: Scaffold(
+        appBar: AppBar(title: Text(AppLocalizations.of(context)!.music)),
+        body: SafeArea(
+          child: BlocBuilder<PlayerCubit, PlayerState>(
+            builder: (context, state) {
+              final player = context.read<PlayerCubit>();
+              if (suspended != null && !state.hasVideo) {
+                if (state.mediaEvent.state == MediaState.error) {
+                  return _MusicPlaybackFailure(
+                      onRetry: () => playSuspended(player));
                 }
-                final mix = startMix;
-                if (mix != null && state.currentlyPlaying == null) {
-                  if (state.mediaEvent.state == MediaState.error) {
-                    return _MusicPlaybackFailure(
-                        onRetry: () => player.startInitialMusicMix(mix));
-                  }
-                  return const Center(child: CircularProgressIndicator());
+                return const Center(child: CircularProgressIndicator());
+              }
+              final mix = startMix;
+              if (mix != null && state.currentlyPlaying == null) {
+                if (state.mediaEvent.state == MediaState.error) {
+                  return _MusicPlaybackFailure(
+                      onRetry: () => player.startInitialMusicMix(mix));
                 }
-                final tracks = localTracks;
-                final onDevice = onDeviceTracks;
-                final requested =
-                    startIndex >= 0 ? videos.elementAtOrNull(startIndex) : null;
-                final requestedTitle = songTap && startIndex >= 0
-                    ? tracks?.elementAtOrNull(startIndex)?.title ??
-                        onDevice?.elementAtOrNull(startIndex)?.title ??
-                        requested?.musicMetadata?.title ??
-                        requested?.title
-                    : null;
-                final loading = MusicPlayerOpening.loading(
-                    entry: requested, title: requestedTitle, showHeader: false);
-                final saved = player.savedSession;
-                final pinned = saved != null &&
-                    saved.offlineFingerprints.containsKey(saved.currentId);
-                if (resultSong &&
-                    state.currentlyPlaying == null &&
-                    state.offlineCurrentlyPlaying == null &&
-                    (state.isClosing ||
-                        state.mediaEvent.state == MediaState.error ||
-                        (onDevice == null && state.videos.isEmpty))) {
-                  return MusicSelectionNotice(
-                      failuresOnly: true,
-                      fallback: state.isClosing ||
-                              state.mediaEvent.state == MediaState.error
-                          ? _MusicPlaybackFailure(
-                              reason: player.playbackFailureReason,
-                              failure: player.recordingPlaybackFailure,
-                              offerInstanceSettings:
-                                  isOnlineMusicPlaybackEntry(requested),
-                              showBackup: playbackInstance == null &&
-                                  player.playbackFailureReason ==
-                                      PlaybackFailureReason
-                                          .temporaryStreamFailure &&
-                                  PlayerCubit.supportsPlaybackBackup(
-                                      videos.firstOrNull),
-                              onRetry: () => playResult(player))
-                          : loading);
-                }
-                if (collectionQueue case final collection?) {
-                  context.watch<AppCubit>();
-                  if (!collection.isCurrent()) {
-                    return Center(
-                        child: Text(AppLocalizations.of(context)!
-                            .musicSourceUnavailable));
-                  }
-                  if (state.isClosing ||
-                      state.videos.isEmpty ||
-                      (state.currentlyPlaying == null &&
-                          state.mediaEvent.state == MediaState.error)) {
-                    return _MusicPlaybackFailure(
-                        offerInstanceSettings: isOnlineMusicPlaybackEntry(
-                            videos.elementAtOrNull(collection.startIndex ?? 0)),
-                        showBackup: player.playbackFailureReason ==
-                                PlaybackFailureReason.temporaryStreamFailure &&
-                            PlayerCubit.supportsPlaybackBackup(videos
-                                .elementAtOrNull(collection.startIndex ?? 0)),
-                        onRetry: () => player.playMusicCollectionQueue(videos,
-                            queueTitle: collection.title,
-                            startIndex: collection.startIndex ?? 0,
-                            songTap: songTap,
-                            collectionDetail: collectionDetail,
-                            isCurrent: collection.isCurrent,
-                            recommendationSources:
-                                collection.recommendationSources));
-                  }
-                }
-                if (state.currentlyPlaying == null &&
-                    state.offlineCurrentlyPlaying == null &&
-                    (tracks != null ||
-                        onDevice != null ||
-                        resumeSession &&
-                            (saved?.currentDeviceId != null || pinned))) {
-                  if (state.isClosing ||
-                      state.mediaEvent.state == MediaState.error) {
-                    return _MusicPlaybackFailure(
-                        onRetry: onDevice != null
-                            ? () => player.playOnDeviceMusic(onDevice,
-                                startIndex: startIndex,
-                                queueTitle: queueTitle,
-                                songTap: songTap,
-                                retainQueueOrder: retainOnDeviceQueueOrder,
-                                isCurrent: onDeviceMusicIsCurrent)
-                            : tracks == null
-                                ? player.resumeSession
-                                : () => player.playLocalMusic(tracks,
-                                    startIndex: startIndex,
-                                    queueTitle: queueTitle,
-                                    songTap: songTap,
-                                    collectionDetail: collectionDetail));
-                  }
-                  return loading;
+                return const Center(child: CircularProgressIndicator());
+              }
+              final tracks = localTracks;
+              final onDevice = onDeviceTracks;
+              final requested =
+                  startIndex >= 0 ? videos.elementAtOrNull(startIndex) : null;
+              final requestedTitle = songTap && startIndex >= 0
+                  ? tracks?.elementAtOrNull(startIndex)?.title ??
+                      onDevice?.elementAtOrNull(startIndex)?.title ??
+                      requested?.musicMetadata?.title ??
+                      requested?.title
+                  : null;
+              final loading = MusicPlayerOpening.loading(
+                  entry: requested, title: requestedTitle, showHeader: false);
+              final saved = player.savedSession;
+              final pinned = saved != null &&
+                  saved.offlineFingerprints.containsKey(saved.currentId);
+              if (resultSong &&
+                  state.currentlyPlaying == null &&
+                  state.offlineCurrentlyPlaying == null &&
+                  (state.isClosing ||
+                      state.mediaEvent.state == MediaState.error ||
+                      (onDevice == null && state.videos.isEmpty))) {
+                return MusicSelectionNotice(
+                    failuresOnly: true,
+                    fallback: state.isClosing ||
+                            state.mediaEvent.state == MediaState.error
+                        ? _MusicPlaybackFailure(
+                            reason: player.playbackFailureReason,
+                            failure: player.recordingPlaybackFailure,
+                            offerInstanceSettings:
+                                isOnlineMusicPlaybackEntry(requested),
+                            showBackup: playbackInstance == null &&
+                                player.playbackFailureReason ==
+                                    PlaybackFailureReason
+                                        .temporaryStreamFailure &&
+                                PlayerCubit.supportsPlaybackBackup(
+                                    videos.firstOrNull),
+                            onRetry: () => playResult(player))
+                        : loading);
+              }
+              if (collectionQueue case final collection?) {
+                context.watch<AppCubit>();
+                if (!collection.isCurrent()) {
+                  return Center(
+                      child: Text(AppLocalizations.of(context)!
+                          .musicSourceUnavailable));
                 }
                 if (state.isClosing ||
-                    (state.videos.isEmpty && state.offlineVideos.isEmpty)) {
+                    state.videos.isEmpty ||
+                    (state.currentlyPlaying == null &&
+                        state.mediaEvent.state == MediaState.error)) {
                   return _MusicPlaybackFailure(
-                      offerInstanceSettings:
-                          isOnlineMusicPlaybackEntry(requested),
+                      offerInstanceSettings: isOnlineMusicPlaybackEntry(
+                          videos.elementAtOrNull(collection.startIndex ?? 0)),
                       showBackup: player.playbackFailureReason ==
                               PlaybackFailureReason.temporaryStreamFailure &&
-                          PlayerCubit.supportsPlaybackBackup(
-                              videos.elementAtOrNull(startIndex)),
-                      onRetry: mix != null
-                          ? () => player.startInitialMusicMix(mix)
-                          : resumeSession
+                          PlayerCubit.supportsPlaybackBackup(videos
+                              .elementAtOrNull(collection.startIndex ?? 0)),
+                      onRetry: () => player.playMusicCollectionQueue(videos,
+                          queueTitle: collection.title,
+                          startIndex: collection.startIndex ?? 0,
+                          songTap: songTap,
+                          collectionDetail: collectionDetail,
+                          isCurrent: collection.isCurrent,
+                          recommendationSources:
+                              collection.recommendationSources));
+                }
+              }
+              if (state.currentlyPlaying == null &&
+                  state.offlineCurrentlyPlaying == null &&
+                  (tracks != null ||
+                      onDevice != null ||
+                      resumeSession &&
+                          (saved?.currentDeviceId != null || pinned))) {
+                if (state.isClosing ||
+                    state.mediaEvent.state == MediaState.error) {
+                  return _MusicPlaybackFailure(
+                      onRetry: onDevice != null
+                          ? () => player.playOnDeviceMusic(onDevice,
+                              startIndex: startIndex,
+                              queueTitle: queueTitle,
+                              songTap: songTap,
+                              retainQueueOrder: retainOnDeviceQueueOrder,
+                              isCurrent: onDeviceMusicIsCurrent)
+                          : tracks == null
                               ? player.resumeSession
-                              : () => reference == null && cardOrigin != null
-                                  ? player.playMusicFromCard(videos,
-                                      origin: cardOrigin!,
-                                      queueTitle: queueTitle,
-                                      startAt: startAt,
-                                      startIndex: startIndex,
-                                      recommendationSource:
-                                          recommendationSource,
-                                      songTap: songTap,
-                                      collectionDetail: collectionDetail)
-                                  : reference == null
-                                      ? player.playVideo(videos,
-                                          queueTitle: queueTitle,
-                                          fromMusic: true,
-                                          recommendationSource:
-                                              recommendationSource,
-                                          audio: true,
-                                          startAt: startAt,
-                                          startIndex: startIndex,
-                                          songTap: songTap,
-                                          collectionDetail: collectionDetail)
-                                      : player.playPlaylist(videos,
-                                          fromMusic: true,
-                                          reference: reference!,
-                                          startIndex: startIndex,
-                                          shuffleOnce: shuffleOnce,
-                                          audio: true,
-                                          startAt: startAt,
-                                          songTap: songTap,
-                                          collectionDetail: collectionDetail));
+                              : () => player.playLocalMusic(tracks,
+                                  startIndex: startIndex,
+                                  queueTitle: queueTitle,
+                                  songTap: songTap,
+                                  collectionDetail: collectionDetail));
                 }
-                if (state.currentlyPlaying == null &&
-                    state.offlineCurrentlyPlaying == null) {
-                  return MusicSelectionNotice(
-                    failuresOnly: true,
-                    fallback: PlayerRetryIndicator.visibleFor(state)
-                        ? const Center(child: PlayerRetryIndicator())
-                        : loading,
-                  );
-                }
-                return Stack(
-                  fit: StackFit.passthrough,
-                  children: [
-                    _MusicTvAudio(
-                        video: state.currentlyPlaying,
-                        offlineVideo: state.offlineCurrentlyPlaying),
-                    const Positioned.fill(child: PlayerRetryIndicator()),
-                  ],
+                return loading;
+              }
+              if (state.isClosing ||
+                  (state.videos.isEmpty && state.offlineVideos.isEmpty)) {
+                return _MusicPlaybackFailure(
+                    offerInstanceSettings:
+                        isOnlineMusicPlaybackEntry(requested),
+                    showBackup: player.playbackFailureReason ==
+                            PlaybackFailureReason.temporaryStreamFailure &&
+                        PlayerCubit.supportsPlaybackBackup(
+                            videos.elementAtOrNull(startIndex)),
+                    onRetry: mix != null
+                        ? () => player.startInitialMusicMix(mix)
+                        : resumeSession
+                            ? player.resumeSession
+                            : () => startSelection(player));
+              }
+              if (state.currentlyPlaying == null &&
+                  state.offlineCurrentlyPlaying == null) {
+                return MusicSelectionNotice(
+                  failuresOnly: true,
+                  fallback: PlayerRetryIndicator.visibleFor(state)
+                      ? const Center(child: PlayerRetryIndicator())
+                      : loading,
                 );
-              },
-            ),
+              }
+              return Stack(
+                fit: StackFit.passthrough,
+                children: [
+                  _MusicTvAudio(
+                      video: state.currentlyPlaying,
+                      offlineVideo: state.offlineCurrentlyPlaying),
+                  const Positioned.fill(child: PlayerRetryIndicator()),
+                ],
+              );
+            },
           ),
         ),
-      )),
-    );
+      ),
+    ));
+    return owner == null
+        ? BlocProvider(create: createPlayer, child: controls)
+        : BlocProvider.value(value: owner, child: controls);
   }
 }
 
@@ -5736,7 +5877,9 @@ class _TvMusicSelectionScope extends StatelessWidget {
     return MusicSelectionFeedback(
       child: PopScope<void>(
         onPopInvokedWithResult: (didPop, _) {
-          if (didPop) player.cancelPendingMusicSelection();
+          if (didPop && !player.ownsAudioDecoder) {
+            player.cancelPendingMusicSelection();
+          }
         },
         child: child,
       ),
@@ -5950,7 +6093,7 @@ class _MusicTvAudio extends StatelessWidget {
         );
       },
     );
-    if (!television && player.ownsAudioDecoder) {
+    if (player.ownsAudioDecoder) {
       final decoder = context.select((PlayerCubit p) => p.runtimeAudioDecoder);
       if (decoder == null) {
         return const Center(child: CircularProgressIndicator());

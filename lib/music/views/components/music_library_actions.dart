@@ -1613,7 +1613,7 @@ class MusicLibraryActions extends StatefulWidget {
 
       final navigator = Navigator.of(context);
       final source = ModalRoute.of(context);
-      ({Video song, bool Function() isCurrent})? fullSong;
+      MusicPreviewSelection? fullSong;
       await showDialog<void>(
           context: context,
           useRootNavigator: false,
@@ -1627,29 +1627,31 @@ class MusicLibraryActions extends StatefulWidget {
                   session: session,
                   entry: MusicLibraryEntry.song(song),
                   isCurrent: isCurrent),
-              onPlayFullSong: (selected, isCurrent) {
-                fullSong = (song: selected, isCurrent: isCurrent);
-              }));
+              onPlayFullSong: (selection) => fullSong = selection));
       if (fullSong case final request?) {
-        if (!navigator.mounted ||
-            source?.isCurrent == false ||
-            !session.isCurrent ||
-            player.isClosed ||
-            !request.isCurrent()) {
-          return;
-        }
+        await request.released;
+        if (!request.isCurrent()) return;
         final selected = request.song;
+        final dismissed = request.dismissed() ||
+            !navigator.mounted ||
+            !context.mounted ||
+            source?.isCurrent == false;
         // The original row callback retains its collection and occurrence.
-        if (identical(selected, song) && onPlay != null && current()) {
+        if (!dismissed &&
+            identical(selected, song) &&
+            onPlay != null &&
+            current()) {
           await onPlay();
         } else if (inPlayer &&
             identical(selected, song) &&
             player.state.currentQueueId == playbackQueueId(selected)) {
           player.seek(Duration.zero);
           player.play();
-        } else if (isTv ? inPlayer : !context.mounted) {
-          await player.playVideo([selected],
+        } else if (dismissed || isTv && inPlayer) {
+          final playback = player.playVideo([selected],
               startAt: Duration.zero, audio: true, fromMusic: true);
+          if (dismissed) player.dismissMusicOpeningPlayer();
+          await playback;
         } else {
           await MusicScreen.playTracks(
               context.mounted ? context : navigator.context, [selected]);

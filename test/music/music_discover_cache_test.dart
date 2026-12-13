@@ -2,6 +2,9 @@ import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
+import 'package:clipious/music/services/music_availability_history.dart';
+import 'package:clipious/music/services/music_listening_history.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/settings/models/db/person_profile.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -68,6 +71,70 @@ void main() {
     final other = await database.createProfile('Other listener');
     expect(cache(server: source.copyWith(profileId: other.id)).readSongs(null),
         isNull);
+  });
+
+  test('Discover hides definitive misses only within their route and lifetime',
+      () async {
+    final shelf = cache();
+    await shelf.writeSongs(null, [song],
+        isCurrent: () => true, publicCandidates: [song]);
+    final scoped = shelf.availability;
+    final miss = InvidiousServiceError('missing',
+        statusCode: 410, errorCode: 'Video unavailable');
+    for (final error in [
+      InvidiousServiceError('missing endpoint', statusCode: 404),
+      InvidiousServiceError('gateway', statusCode: 403),
+      InvidiousServiceError('unavailable', statusCode: 503),
+      InvidiousServiceError('limited', statusCode: 429),
+      InvidiousServiceError('cooldown',
+          statusCode: 404,
+          errorCode: 'Video unavailable',
+          retryAfter: const Duration(seconds: 30)),
+    ]) {
+      scoped.recordFailure(song.videoId, error, check: scoped.beginCheck());
+      expect(shelf.readSongs(null)?.single.videoId, song.videoId);
+    }
+    final older = scoped.beginCheck();
+    scoped.recordFailure(song.videoId, miss, check: older);
+    expect(shelf.readSongs(null), isNull);
+    expect(
+        cache(server: source.copyWith(id: 'different'))
+            .readSongs(null)
+            ?.single
+            .videoId,
+        song.videoId);
+    expect(
+        MusicAvailabilityHistory.forConnection(
+                database, source.copyWith(authToken: 'changed'))
+            .recentlyMissing(song.videoId),
+        isFalse);
+    scoped.recordPlayed(song.videoId);
+    scoped.recordFailure(song.videoId, miss, check: older);
+    expect(shelf.readSongs(null)?.single.videoId, song.videoId);
+    expect(scoped.recentlyPlayed(song.videoId), isTrue);
+    var clock = DateTime.utc(2026);
+    final timed = MusicAvailabilityHistory.forConnection(database, source,
+        now: () => clock);
+    timed.recordFailure(song.videoId, miss, check: timed.beginCheck());
+    clock = clock.add(MusicAvailabilityHistory.failedLifetime);
+    expect(timed.recentlyMissing(song.videoId), isFalse);
+    for (var index = 0;
+        index <= MusicAvailabilityHistory.maximumEntries;
+        index++) {
+      timed.recordPlayed(index.toString().padLeft(11, '0'));
+    }
+    expect(timed.recentlyPlayed('00000000000'), isFalse);
+    expect(timed.recentlyPlayed('00000000001'), isTrue);
+    final privacy = MusicListeningHistory.forProfile(database, profile);
+    final pending = timed.beginCheck();
+    await privacy.setRecordingPaused(true);
+    timed.recordPlayed(song.videoId);
+    expect(timed.recentlyPlayed('00000000001'), isFalse);
+    await privacy.setRecordingPaused(false);
+    timed.recordFailure(song.videoId, miss, check: pending);
+    expect(timed.recentlyMissing(song.videoId), isFalse);
+    expect(timed.recentlyPlayed('00000000001'), isFalse);
+    expect(timed.recentlyPlayed(song.videoId), isFalse);
   });
 
   test('chart cache preserves only current bound entries with unknown listing',

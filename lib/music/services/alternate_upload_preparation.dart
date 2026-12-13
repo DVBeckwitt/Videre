@@ -26,13 +26,49 @@ extension on InvidiousMusicCatalogService {
       return exhausted;
     }
 
-    try {
+    Future<MusicAlternateUploadResult> guarded(bool Function() current,
+        Future<MusicAlternateUploadResult> Function() resolve) async {
+      try {
+        if (!current()) return cancelled;
+        final result = await resolve();
+        if (!current()) return cancelled;
+        if (!musicVideoAllowed(original)) return exhausted;
+        if (result.automatic case final upload?) {
+          if (!musicVideoAllowed(upload)) return exhausted;
+        }
+        if (result.status == MusicAlternateUploadStatus.choose) {
+          final allowed = result.choices.where(musicVideoAllowed).toList();
+          return allowed.isEmpty
+              ? exhausted
+              : MusicAlternateUploadResult(MusicAlternateUploadStatus.choose,
+                  choices: List.unmodifiable(allowed));
+        }
+        return result;
+      } on MusicCatalogException {
+        // _inSession and _checkDiscovery revoke an account or occurrence.
+        return cancelled;
+      } catch (error) {
+        if (!current()) return cancelled;
+        final status = classifyMusicAlternateFailure(error);
+        // Even a structured 404 on the search endpoint says nothing about
+        // the requested recording. Item refusals are consumed above on details.
+        return MusicAlternateUploadResult(
+          status == MusicAlternateUploadStatus.exhausted
+              ? MusicAlternateUploadStatus.instanceUnavailable
+              : status,
+          failure: error,
+        );
+      }
+    }
+
+    final budget = MusicStartupBudget.current;
+    return guarded(isCurrent, () async {
       final connection =
           original.backendPlayback ?? original.playbackConnection;
       final source = original.watchSource;
       final account = source?.resolve(db);
       if (source != null && account == null) return cancelled;
-      final result = await _inSession((api, selected, checkSession) async {
+      return _inSession((api, selected, checkSession) async {
         final activity = connection == null &&
                 (original.canRoutePublicly || account != null)
             ? await ActivityInstanceRoute.resolve(db, InstanceActivity.music,
@@ -59,11 +95,15 @@ extension on InvidiousMusicCatalogService {
             MusicAlternateUploadStatus.blockedOrigin,
           );
         }
-        Future<void> check() async {
+        Future<void> checkWith(bool Function() current) async {
           await InvidiousMusicCatalogService._checkDiscovery(
             checkSession,
-            isCurrent,
+            current,
           );
+          if (!musicVideoAllowed(original)) {
+            throw const MusicCatalogException(
+                'The Music recording is no longer allowed.');
+          }
           final cooldown = _alternateCooldown;
           if (cooldown != null &&
               identical(cooldown.owner, db) &&
@@ -79,32 +119,66 @@ extension on InvidiousMusicCatalogService {
           }
         }
 
-        await check();
-        try {
-          // Rank at most one search page. Inspect details sequentially so a
-          // refusal or cooldown can stop the very next candidate lookup.
-          final results = await api.searchMusic(
-            '${recording.artist} ${recording.title}',
-            SearchType.video,
-            server,
-            check,
-          );
-          await check();
-          final eligible = results.videos.take(12).where((row) =>
-              row.videoId != original.videoId &&
-              InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) &&
-              musicVideoAllowed(row));
-          final ids = {
-            for (final row in recording.rankAudioSearchRows(eligible))
-              row.videoId,
-          };
-          final choices = <Video>[];
-          var blocked = false;
-          for (final id in ids.take(3)) {
+        Future<T> withCooldown<T>(Future<T> Function() request) async {
+          try {
+            return await request();
+          } on InvidiousServiceError catch (error) {
+            await checkSession();
+            final delay = error.localRetryAfterFor(server.url);
+            if (delay != null && delay > Duration.zero) {
+              final until = _now().add(delay);
+              final previous = _alternateCooldown;
+              if (previous == null ||
+                  !identical(previous.owner, db) ||
+                  !previous.route.matchesConnection(selected) ||
+                  until.isAfter(previous.until)) {
+                _alternateCooldown = (owner: db, route: route, until: until);
+              }
+            }
+            rethrow;
+          }
+        }
+
+        // Rank at most one search page. Inspect details sequentially so a
+        // refusal or cooldown can stop the very next candidate lookup.
+        Future<void> checkSearch() => checkWith(isCurrent);
+        await checkSearch();
+        final results = await withCooldown(() => MusicPlaybackTrace.withRole(
+            MusicRequestRole.alternate,
+            () => api.searchMusic(
+                  '${recording.artist} ${recording.title}',
+                  SearchType.video,
+                  server,
+                  checkSearch,
+                )));
+        await checkSearch();
+        // Restoring the saved original has its own scoped metadata/decoder
+        // attempt. The replacement page must never schedule it a second time.
+        final savedOriginal = original.musicMetadata?.versionOrigin?.originalId;
+        final eligible = results.videos.take(12).where((row) =>
+            row.videoId != original.videoId &&
+            row.videoId != savedOriginal &&
+            InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) &&
+            musicVideoAllowed(row));
+        final ranked = {
+          for (final row in recording.rankAudioSearchRows(eligible))
+            row.videoId,
+        }.take(3).toList(growable: false);
+        final choices = <Video>[];
+        var blocked = false;
+        var index = 0;
+        Future<MusicAlternateUploadResult> inspect(
+            bool Function() current) async {
+          Future<void> check() => checkWith(current);
+          while (index < ranked.length) {
+            final id = ranked[index++];
             await check();
             final Video detail;
             try {
-              detail = await api.getCatalogSongVideo(id, server, null, check);
+              detail = await withCooldown(() => MusicPlaybackTrace.withRole(
+                  MusicRequestRole.alternate,
+                  () => api.getCatalogSongVideo(id, server, null, check),
+                  candidate: index));
             } on InvidiousServiceError catch (error) {
               if (classifyMusicAlternateFailure(error) !=
                   MusicAlternateUploadStatus.exhausted) {
@@ -136,12 +210,19 @@ extension on InvidiousMusicCatalogService {
               dashUrl: null,
               playbackConnection: route,
               backendPlayback: original.backendPlayback,
-              playbackSourceId: Object(),
+              playbackSourceId: MusicUploadCandidate(index),
             );
             if (match == AudioUploadMatch.preferred) {
               return MusicAlternateUploadResult(
                 MusicAlternateUploadStatus.ready,
                 automatic: upload,
+                remainingCandidates: index == ranked.length && choices.isEmpty
+                    ? null
+                    : MusicAlternateUploadCursor((active) {
+                        Future<MusicAlternateUploadResult> resume() =>
+                            guarded(active, () => inspect(active));
+                        return budget == null ? resume() : budget.run(resume);
+                      }),
               );
             }
             choices.add(upload);
@@ -158,53 +239,14 @@ extension on InvidiousMusicCatalogService {
                   MusicAlternateUploadStatus.blockedOrigin,
                 )
               : exhausted;
-        } on InvidiousServiceError catch (error) {
-          await checkSession();
-          final delay = error.localRetryAfterFor(server.url);
-          if (delay != null && delay > Duration.zero) {
-            final until = _now().add(delay);
-            final previous = _alternateCooldown;
-            if (previous == null ||
-                !identical(previous.owner, db) ||
-                !previous.route.matchesConnection(selected) ||
-                until.isAfter(previous.until)) {
-              _alternateCooldown = (owner: db, route: route, until: until);
-            }
-          }
-          rethrow;
         }
+
+        return inspect(isCurrent);
       },
           expectedServer: expectedServer,
           playbackSource: connection,
           sourceBound: !original.canRoutePublicly,
           originatingAccount: account);
-      if (!isCurrent()) return cancelled;
-      if (!musicVideoAllowed(original)) return exhausted;
-      if (result.automatic case final upload?) {
-        if (!musicVideoAllowed(upload)) return exhausted;
-      }
-      if (result.status == MusicAlternateUploadStatus.choose) {
-        final allowed = result.choices.where(musicVideoAllowed).toList();
-        return allowed.isEmpty
-            ? exhausted
-            : MusicAlternateUploadResult(MusicAlternateUploadStatus.choose,
-                choices: List.unmodifiable(allowed));
-      }
-      return result;
-    } on MusicCatalogException {
-      // _inSession and _checkDiscovery revoke an account or occurrence.
-      return cancelled;
-    } catch (error) {
-      if (!isCurrent()) return cancelled;
-      final status = classifyMusicAlternateFailure(error);
-      // Even a structured 404 on the search endpoint says nothing about
-      // the requested recording. Item refusals are consumed above on details.
-      return MusicAlternateUploadResult(
-        status == MusicAlternateUploadStatus.exhausted
-            ? MusicAlternateUploadStatus.instanceUnavailable
-            : status,
-        failure: error,
-      );
-    }
+    });
   }
 }

@@ -25,9 +25,7 @@ import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
-import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_instance_picker.dart';
-import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/tv/components/tv_overscan.dart';
@@ -325,7 +323,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
         await MusicScreen.playOnDeviceTracks(context, entries,
             queueTitle: locals.musicPlaybackHistory,
             isCurrent: () =>
-                mounted &&
+                (mounted || selectionCurrent != null) &&
                 (selectionCurrent?.call() ?? true) &&
                 _replayRequest == request &&
                 _sameSession(_app.state) &&
@@ -381,12 +379,20 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
       bool Function() selectionCurrent) async {
     if (!_current) return;
     final request = ++_replayRequest;
-    bool rowsCurrent() =>
-        mounted &&
-        selectionCurrent() &&
-        _replayRequest == request &&
-        _sameSession(_app.state) &&
-        rows.every((row) => _listens.containsKey(row.event.id));
+    bool rowsCurrent() {
+      if (!selectionCurrent() ||
+          _replayRequest != request ||
+          !_sameSession(_app.state)) {
+        return false;
+      }
+      if (mounted) {
+        return rows.every((row) => _listens.containsKey(row.event.id));
+      }
+      // Only the already-captured events can finish after History closes.
+      final ids = _history.events().map((event) => event.id).toSet();
+      return rows.every((row) => ids.contains(row.event.id));
+    }
+
     if (!rowsCurrent()) return;
 
     final library = LocalMusicLibrary.instance;
@@ -438,13 +444,8 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
         isCurrent: () => rowsCurrent() && devicesCurrent());
   }
 
-  Future<void> _playLegacyDownload(DownloadedVideo download) => isTv
-      ? Navigator.of(context).push<void>(MaterialPageRoute(
-          builder: (_) =>
-              TvPlayerScreen.download(download: download, fromMusic: true)))
-      : context
-          .read<PlayerCubit>()
-          .playOfflineVideos([download], fromMusic: true);
+  Future<void> _playLegacyDownload(DownloadedVideo download) =>
+      MusicScreen.playLegacyMusicDownload(context, download);
 
   Widget _queryField(AppLocalizations locals) => Padding(
         padding: const EdgeInsetsDirectional.fromSTEB(16, 4, 16, 4),
@@ -633,6 +634,20 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
         ? material.formatCompactDate(row.localPlayedAt)
         : material.formatTimeOfDay(TimeOfDay.fromDateTime(row.localPlayedAt),
             alwaysUse24HourFormat: MediaQuery.alwaysUse24HourFormatOf(context));
+    Future<void> playSelected({bool Function()? isCurrent}) => selectMusicRow(
+        context,
+        occurrence,
+        (current) => replayRows == null
+            ? _play([row], selectionCurrent: current)
+            : _replayFrom(row, replayRows, current),
+        isCurrent: isCurrent ??
+            () =>
+                mounted &&
+                _sameSession(_app.state) &&
+                (replayRows == null
+                    ? !_everyListen && _rows[row.id]?.event.id == row.event.id
+                    : _everyListen && _listens.containsKey(row.event.id)));
+
     Future<void> openMenu() async {
       final everyListen = _everyListen;
       final route = ModalRoute.of(context);
@@ -645,14 +660,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
           (everyListen ? _listens[row.event.id] : _rows[row.id])?.event.id ==
               row.event.id;
       if (!rowCurrent()) return;
-      Future<void> play() async {
-        if (!rowCurrent()) return;
-        if (replayRows == null) {
-          await _play([row]);
-        } else {
-          await _replayFrom(row, replayRows, rowCurrent);
-        }
-      }
+      Future<void> play() => playSelected(isCurrent: rowCurrent);
 
       if (row.isDevice) {
         final library = LocalMusicLibrary.instance;
@@ -709,18 +717,7 @@ class _MusicHistoryScreenState extends State<MusicHistoryScreen> {
           overflow: TextOverflow.ellipsis),
       onTap: _selection.active
           ? () => setState(() => _selection.toggle(id))
-          : () => selectMusicRow(
-              context,
-              occurrence,
-              (current) => replayRows == null
-                  ? _play([row], selectionCurrent: current)
-                  : _replayFrom(row, replayRows, current),
-              isCurrent: () =>
-                  mounted &&
-                  _sameSession(_app.state) &&
-                  (replayRows == null
-                      ? !_everyListen && _rows[row.id]?.event.id == row.event.id
-                      : _everyListen && _listens.containsKey(row.event.id))),
+          : playSelected,
       onLongPress: hold,
       trailing: _selection.active
           ? null

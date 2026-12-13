@@ -19,9 +19,13 @@ final _routeSelections = Expando<_RouteMusicSelection>();
 
 class _RouteMusicSelection extends ValueNotifier<MusicSelectionStatus?> {
   _RouteMusicSelection(Route<dynamic> route) : super(null) {
-    route.popped.then((_) => clear());
+    route.popped.then((_) {
+      onDeparture?.call(true);
+      clear();
+    });
   }
 
+  void Function(bool popped)? onDeparture;
   VoidCallback? retry;
   StreamSubscription<AppState>? sessionChanges;
 
@@ -36,10 +40,10 @@ class _RouteMusicSelection extends ValueNotifier<MusicSelectionStatus?> {
 _RouteMusicSelection _selectionFor(Route<dynamic> route) =>
     _routeSelections[route] ??= _RouteMusicSelection(route);
 
-final _routeDepartures = Expando<VoidCallback>();
-
 void retireMusicSelectionOnRouteDeparture(Route<dynamic>? route) {
-  if (route != null) _routeDepartures[route]?.call();
+  if (route != null) {
+    _routeSelections[route]?.onDeparture?.call(!route.isActive);
+  }
 }
 
 /// A source route layered above the active player can present its own opening.
@@ -55,26 +59,42 @@ Future<void> selectMusicRow(
   final route = ModalRoute.of(context);
   final openingRoute =
       !opensRoute && route is MusicSelectionPlayerRoute ? route : null;
-  bool current() =>
-      context.mounted &&
-      (opensRoute || (isTv && openingRoute == null)
-              ? route?.isActive
-              : route?.isCurrent) !=
-          false &&
-      isCurrent?.call() != false;
-  if (!current()) return;
+  var submitted = false;
   final player = context.read<PlayerCubit?>();
+  bool current() {
+    // A popped browse route can no longer veto a recording that it submitted.
+    // The player still verifies the request, session, and source at admission.
+    if (submitted && player != null && route != null && !route.isActive) {
+      return true;
+    }
+    return context.mounted &&
+        (opensRoute || (isTv && openingRoute == null)
+                ? route?.isActive
+                : route?.isCurrent) !=
+            false &&
+        isCurrent?.call() != false;
+  }
+
+  if (!current()) return;
   if (player != null) {
     return player.selectMusicOccurrence(occurrence, (ownsRequest) {
+      submitted = true;
       if (!opensRoute && (!isTv || openingRoute != null) && route != null) {
         final feedback = player.musicSelectionFeedback;
+        final selection = _selectionFor(route);
         void release() {
           if (identical(feedback.value?.occurrence, occurrence)) return;
-          _routeDepartures[route] = null;
+          selection.onDeparture = null;
           feedback.removeListener(release);
         }
 
-        _routeDepartures[route] = player.cancelPendingMusicSelection;
+        selection.onDeparture = (popped) {
+          if (popped) {
+            player.dismissMusicOpeningPlayer(minimize: openingRoute == null);
+          } else {
+            player.cancelPendingMusicSelection();
+          }
+        };
         feedback.addListener(release);
       }
       return play(ownsRequest);

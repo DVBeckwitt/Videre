@@ -585,6 +585,7 @@ class MusicLibraryService {
       id: entry.id,
       title: details.title,
       savedTitle: entry.savedTitle,
+      versionOrigin: entry.versionOrigin,
       subtitle: useFreshArtist ? details.subtitle : entry.subtitle,
       artistCredits:
           useFreshArtist ? details.artistCredits : entry.artistCredits,
@@ -660,6 +661,7 @@ class MusicLibraryService {
           id: entry.id,
           title: title,
           savedTitle: entry.savedTitle,
+          versionOrigin: entry.versionOrigin,
           subtitle: artist,
           artistCredits:
               useDetailCredits ? detail.artistCredits : entry.artistCredits,

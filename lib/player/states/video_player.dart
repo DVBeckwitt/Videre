@@ -113,7 +113,7 @@ String? _buildWatchDashManifest(Video video, Server server, Uri manifestUri,
       formats: video.adaptiveFormats ?? const [],
       duration: Duration(seconds: video.lengthSeconds ?? 0),
       resolveMediaUrl: (value) {
-        final url = parseMediaUrl(value);
+        final url = resolveMediaReference(value, server);
         if (url == null) return null;
         final track = Uri.parse(url);
         if (isMediaCompanionAccountRoute(track)) return null;

@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_version_origin.dart';
 import 'package:clipious/music/models/music_recording_replacement.dart';
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_identity.dart';
@@ -79,6 +80,7 @@ void main() {
     expect(replacement.toVideo().videoId, upload.videoId);
     expect(replacement.savedTitle, 'My title');
     expect(replacement.title, song.title);
+    expect(replacement.versionOrigin?.originalId, song.id);
     expect(replacement.albumPlaylistId, song.albumPlaylistId);
     expect(replacement.durationSeconds, 181);
     expect(saved.likedSongs.single.id, upload.videoId);
@@ -122,6 +124,39 @@ void main() {
     expect(library.savedSong(song.id), isNull);
   });
 
+  test('reversing a repaired Like preserves an independently saved replacement',
+      () async {
+    final original = song.toVideo().copyWith(isListed: true);
+    final replacement = original.copyWith(videoId: 'alternate01');
+    final explicit = replacement.copyWith(
+        musicMetadata: replacement.musicMetadata!
+            .withVersionOrigin(const MusicVersionOrigin.manual()));
+    await library.save(MusicLibraryEntry.song(explicit));
+    await library.setSongLiked(MusicLibraryEntry.song(original), liked: true);
+    final automatic = MusicRecordingReplacement(original, replacement);
+    await library.replaceSongRecording(automatic, isCurrent: () => true);
+    final repaired = library.likedSongs.single;
+    expect(repaired.id, replacement.videoId);
+    expect(repaired.versionOrigin?.publiclyListed, isTrue);
+    expect(repaired.versionOrigin?.originalId, original.videoId);
+    final recovered = MusicRecordingReplacement(repaired.toVideo(), original);
+    await library.replaceSongRecording(recovered, isCurrent: () => true);
+    expect(library.entries.single.id, replacement.videoId);
+    expect(library.entries.single.versionOrigin?.manual, isTrue);
+    expect(library.likedSongs.single.id, original.videoId);
+    expect(library.likedSongs.single.versionOrigin, isNull);
+    // A remote response cannot nominate a different ID for a later retry.
+    final remote = Video.fromJson({
+      ...original.toJson(),
+      'versionOrigin': [replacement.videoId, 'public'],
+      'musicMetadata': {
+        ...original.musicMetadata!.toJson(),
+        'versionOrigin': [replacement.videoId, 'public']
+      }
+    });
+    expect(remote.musicMetadata?.versionOrigin, isNull);
+  });
+
   test('public upload on a backup preserves the failed recording account',
       () async {
     final account = Server(
@@ -152,6 +187,11 @@ void main() {
     expect(await library.replaceSongRecording(match, isCurrent: () => true),
         isTrue);
     expect(library.entries.single.watchSource, owner);
+    final version = library.entries.single.versionOrigin!;
+    expect(version.publiclyListed, isFalse);
+    expect(version.admitsAccount(owner), isTrue);
+    expect(
+        version.admitsAccount(WatchVideoAccount.fromServer(backup)), isFalse);
     expect(library.entries.single.toVideo().canRoutePublicly, isFalse);
     expect(
         match.matches(

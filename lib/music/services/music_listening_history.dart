@@ -4,6 +4,7 @@ import '../../player/models/local_music_playback.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/db/progress.dart';
 import '../models/music_listening_event.dart';
+import 'music_availability_history.dart';
 
 export '../models/music_listening_event.dart';
 
@@ -24,8 +25,10 @@ class MusicListeningHistory {
 
   bool get recordingPaused => _database.musicHistoryRecordingPaused;
 
-  Future<void> setRecordingPaused(bool paused) =>
-      _database.setMusicHistoryRecordingPaused(paused);
+  Future<void> setRecordingPaused(bool paused) async {
+    await _database.setMusicHistoryRecordingPaused(paused);
+    if (paused) MusicAvailabilityHistory.forget(_database);
+  }
 
   List<MusicListeningEvent> events({String? trackId}) =>
       _database.getMusicListeningEvents(trackId: trackId);
@@ -42,13 +45,18 @@ class MusicListeningHistory {
     return totals;
   }
 
-  Future<void> removeTracks(Set<String> trackIds) =>
-      _database.removeMusicListeningTracks(trackIds);
+  Future<void> removeTracks(Set<String> trackIds) async {
+    await _database.removeMusicListeningTracks(trackIds);
+    MusicAvailabilityHistory.forget(_database, trackIds: trackIds);
+  }
 
   Future<void> removeEvents(Iterable<MusicListeningEvent> events) =>
       _database.removeMusicListeningEvents(events);
 
-  Future<void> clear() => _database.removeMusicListeningTracks(null);
+  Future<void> clear() async {
+    await _database.removeMusicListeningTracks(null);
+    MusicAvailabilityHistory.forget(_database);
+  }
 
   /// Import explicit history without changing the automatic recording setting.
   Future<int> merge(Iterable<MusicListeningEvent> events) =>

@@ -125,7 +125,7 @@ Future<void> main() async {
   await initializeNotifications(notificationLocale());
   final player = PlayerCubit(PlayerState.init(null), settings,
       ownAudioDecoder:
-          !kIsWeb && defaultTargetPlatform == TargetPlatform.android && !isTv);
+          !kIsWeb && defaultTargetPlatform == TargetPlatform.android);
   final downloads = DownloadManagerCubit(const DownloadManagerState(), player,
       musicPrefetchPolicy: MusicPrefetchNetworkPolicy.instance,
       requestDownloadHostApproval: (origin, cancelled) async {

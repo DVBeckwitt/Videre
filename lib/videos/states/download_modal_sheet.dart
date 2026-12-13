@@ -290,7 +290,7 @@ class DownloadModalSheetCubit extends Cubit<DownloadModalSheetState> {
     final audio = DownloadFormats(_metadata?.adaptiveFormats,
             audioTrackId: state.audioTrackId)
         .audioFor(DownloadContainer.forVideo(video));
-    final videoSize = double.tryParse(video.clen);
+    final videoSize = double.tryParse(video.clen ?? '');
     final audioSize = double.tryParse(audio?.clen ?? '');
     if (videoSize == null ||
         audioSize == null ||

@@ -1,8 +1,10 @@
 import '../test_player_cubit.dart' show TestMusicRowSelection;
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -10,6 +12,7 @@ import 'package:clipious/main.dart' as app_globals;
 import 'package:clipious/music/views/screens/music_listening_recap.dart';
 import 'package:clipious/music/views/screens/music_listening_statistics.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
@@ -59,6 +62,42 @@ class _Player extends Cubit<PlayerState>
 
   @override
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
+}
+
+class _DownloadPlayer extends _Player {
+  final _failures = ValueNotifier(0);
+  @override
+  ValueNotifier<int> get musicSelectionFailureRevision => _failures;
+  @override
+  final ValueNotifier<List<Video>> alternateMusicUploadChoices =
+      ValueNotifier([]);
+  @override
+  final ValueNotifier<Object?> previousMusicQueueOffer = ValueNotifier(null);
+  final opening = Completer<void>();
+  final played = <DownloadedVideo>[];
+
+  @override
+  Future<void> close() {
+    musicSelectionFailureRevision.dispose();
+    alternateMusicUploadChoices.dispose();
+    previousMusicQueueOffer.dispose();
+    return super.close();
+  }
+
+  @override
+  bool get ownsAudioDecoder => true;
+
+  @override
+  Future<void> playOfflineVideos(List<DownloadedVideo> offlineVids,
+      {int startIndex = 0,
+      bool fromMusic = false,
+      bool songTap = false}) async {
+    expect(fromMusic, isTrue);
+    expect(startIndex, 0);
+    expect(offlineVids, hasLength(1));
+    await opening.future;
+    played.addAll(offlineVids);
+  }
 }
 
 void main() {
@@ -116,6 +155,61 @@ void main() {
             .widget<ListTile>(find.widgetWithText(ListTile, 'alpha'))
             .selected,
         isFalse);
+  });
+
+  testWidgets(
+      'Back during a ranked legacy download keeps the exact file opening on TV',
+      (tester) async {
+    final previousTv = app_globals.isTv;
+    app_globals.isTv = true;
+    app_globals.darkColorScheme = const ColorScheme.dark();
+    addTearDown(() => app_globals.isTv = previousTv);
+    final file = DownloadedVideo(
+        videoId: 'savedSong',
+        title: 'Saved song',
+        lengthSeconds: 30,
+        quality: 'audio',
+        audioOnly: true,
+        downloadComplete: true);
+    await tester.runAsync(() async {
+      db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      await db.upsertDownload(file);
+      await db.beginMusicListening(file.videoId)!.record(HistoryVideoCache(
+          file.videoId, file.title, 'Artist', '',
+          playedFromDownload: true));
+    });
+    final app = _App();
+    final player = _DownloadPlayer();
+    addTearDown(app.close);
+    addTearDown(player.close);
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<AppCubit>.value(value: app),
+        BlocProvider<PlayerCubit>.value(value: player),
+      ],
+      child: const MaterialApp(
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
+        home: MusicListeningStatisticsPage(),
+      ),
+    ));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(file.title));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(
+        tester.widget<TvPlayerScreen>(find.byType(TvPlayerScreen)).musicOwner,
+        same(player));
+    expect(player.played, isEmpty);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    player.opening.complete();
+    await tester.pumpAndSettle();
+    expect(player.played.single.videoId, file.videoId);
+    expect(find.text(file.title).hitTestable(), findsOneWidget);
+    expect(find.byType(TvPlayerScreen), findsNothing);
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(

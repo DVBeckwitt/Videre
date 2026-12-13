@@ -2,13 +2,18 @@ import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
 import '../../videos/models/watch_video_selection.dart';
 import 'music_library_entry.dart';
+import 'music_version_origin.dart';
+import '../services/cached_music.dart';
 
 /// The two catalog identities of a match admitted by the Music decoder.
 class MusicRecordingReplacement {
   final Video original;
   final Video upload;
 
-  const MusicRecordingReplacement(this.original, this.upload);
+  final bool userSelected;
+
+  const MusicRecordingReplacement(this.original, this.upload,
+      {this.userSelected = false});
 
   static final _videoId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
@@ -22,6 +27,7 @@ class MusicRecordingReplacement {
 
   bool get usable =>
       original.musicMetadata?.title.trim().isNotEmpty == true &&
+      (userSelected || original.musicMetadata?.versionOrigin?.manual != true) &&
       _videoId.hasMatch(original.videoId) &&
       _videoId.hasMatch(upload.videoId) &&
       original.videoId != upload.videoId &&
@@ -38,7 +44,17 @@ class MusicRecordingReplacement {
           .every((account) => account.resolve(database) != null);
 
   bool matches(Video row) {
-    if (row.videoId != original.videoId) return false;
+    final version = row.musicMetadata?.versionOrigin;
+    if (row.videoId != original.videoId ||
+        row.explicitMusicDownload != null ||
+        row.downloadPlaybackOnly ||
+        CachedMusicPlayback.of(row) != null ||
+        (version?.manual == true && !userSelected) ||
+        (version == null
+            ? original.musicMetadata?.versionOrigin != null
+            : !version.sameOriginal(original.musicMetadata?.versionOrigin))) {
+      return false;
+    }
     if (row.watchSource != null) return row.watchSource == _owner(original);
     // Legacy public catalog rows omitted isListed. A private/account row must
     // still carry the same owner before it can replace anything.
@@ -55,11 +71,25 @@ class MusicRecordingReplacement {
         ? row.musicMetadata!
         : original.musicMetadata!;
     final source = _owner(upload) ?? _owner(original);
+    final attemptedOn = upload.playbackConnection?.preferredServer;
+    final originalOwner = _owner(original) ??
+        (!original.canRoutePublicly && attemptedOn != null
+            ? WatchVideoAccount.fromServer(attemptedOn)
+            : null);
+    final origin = music.versionOrigin ??
+        MusicVersionOrigin.automatic(original.videoId,
+            publiclyListed: original.canRoutePublicly, account: originalOwner);
     final video = Video(
       videoId: upload.videoId,
       title: music.title,
       author: music.artist,
-      musicMetadata: music,
+      musicMetadata: music.withVersionOrigin(
+        userSelected
+            ? const MusicVersionOrigin.manual()
+            : origin.originalId == upload.videoId
+                ? null
+                : origin,
+      ),
       lengthSeconds: upload.lengthSeconds ?? row.lengthSeconds,
       videoThumbnails: upload.videoThumbnails,
       isListed: source == null && upload.canRoutePublicly,

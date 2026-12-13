@@ -6,6 +6,7 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -485,6 +486,7 @@ class RecommendationCandidates {
       if (!_videoId.hasMatch(video.videoId) ||
           video.title?.trim().isNotEmpty != true ||
           video.title == privateVideoString ||
+          music && !automaticMusicCandidate(video) ||
           video.filtered ||
           video.filterHide ||
           video.isUpcoming == true ||
@@ -529,6 +531,9 @@ class RecommendationCandidates {
         genre: video.genre,
         liveNow: video.liveNow,
         isUpcoming: video.isUpcoming,
+        premiereTimestamp: video.premiereTimestamp,
+        paid: video.paid,
+        premium: video.premium,
         isListed:
             video.hasRestrictedDownloadVisibility ? false : video.isListed,
         watchSource: video.watchSource,
@@ -552,6 +557,7 @@ class RecommendationCandidates {
     final covers = songCovers(metadata?.thumbnails ?? const []);
     return MusicTrack(
       videoId: video.videoId,
+      versionOrigin: metadata?.versionOrigin,
       title: metadata?.title ?? video.title ?? video.videoId,
       artists: [if (artist.isNotEmpty) artist],
       artistCredits: credits,
@@ -562,6 +568,13 @@ class RecommendationCandidates {
       durationSeconds: video.lengthSeconds,
       isArtTrack: metadata?.isArtTrack ?? false,
       isListed: video.isListed,
+      isUpcoming: video.isUpcoming,
+      premiereTimestamp: video.premiereTimestamp,
+      liveNow: video.liveNow,
+      paid: video.paid,
+      premium: video.premium,
+      filtered: video.filtered,
+      filterHide: video.filterHide,
       watchSource: video.watchSource,
       thumbnails: savedCovers ?? covers,
       videoThumbnails: video.videoThumbnails,

@@ -161,6 +161,22 @@ List<SettingsSearchEntry> musicSettingsSearchEntries(
           locals.musicPreserveAlbumTransitions,
           description: locals.musicPreserveAlbumTransitionsHelp),
     ],
+    setting(playback, 'music-manual-ready-crossfade-setting',
+        locals.musicManualReadyCrossfade,
+        description: locals.musicManualReadyCrossfadeHelp,
+        keywords: [
+          locals.musicTransitionSetting,
+          locals.musicTransitionCrossfade,
+          locals.settingsSearchManualCrossfadeKeywords
+        ]),
+    setting(playback, 'music-manual-loading-crossfade-setting',
+        locals.musicManualLoadingCrossfade,
+        description: locals.musicManualLoadingCrossfadeHelp,
+        keywords: [
+          locals.musicTransitionSetting,
+          locals.musicTransitionCrossfade,
+          locals.settingsSearchManualCrossfadeKeywords
+        ]),
     setting(
         queue, 'music-song-tap-queue-setting', locals.musicSongTapQueueSetting,
         description: locals.musicSongTapDeviceScopeHelp,

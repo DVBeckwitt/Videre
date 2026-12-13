@@ -222,6 +222,27 @@ final class ActivityInstanceRoute {
   bool get hasBackups =>
       hasAttempt && (_canSelectRankedBackup || _backupIndex < backups.length);
 
+  /// Promote only an already admitted, untried backup. A search observation
+  /// changes the order for this recording and never adds a destination.
+  bool preferUntriedMusicBackup(bool Function(Server) matchesHint) {
+    if (activity != InstanceActivity.music ||
+        !hasBackups ||
+        !hasCurrentPreference) {
+      return false;
+    }
+    for (var index = _backupIndex; index < backups.length; index++) {
+      final live = liveAccount(backups[index]);
+      if (live == null || !matchesHint(live)) continue;
+      if (index != _backupIndex) {
+        final ordered = backups.toList();
+        ordered.insert(_backupIndex, ordered.removeAt(index));
+        _configuredBackups = List.unmodifiable(ordered);
+      }
+      return true;
+    }
+    return false;
+  }
+
   /// Keep one Best saved choice, replacing it only if it is unavailable
   /// before the first backup attempt.
   Future<void> refreshUnavailableRankedBackup(

@@ -1,9 +1,9 @@
 import 'dart:convert';
 
-import 'package:uuid/enums.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../videos/models/video.dart';
+import '../../music/models/music_version_origin.dart';
 import '../../videos/models/watch_video_selection.dart';
 import 'playlist.dart';
 import 'playlist_reference.dart';
@@ -19,6 +19,9 @@ Playlist decodeStoredLocalPlaylist(Map<String, dynamic> row) {
   return playlist.copyWith(videos: [
     for (final (index, video) in playlist.videos.indexed)
       video.copyWith(
+          musicMetadata: video.musicMetadata?.withVersionOrigin(
+              MusicVersionOrigin.decode(
+                  (videos[index] as Map)['versionOrigin'], video.videoId)),
           watchSource: WatchVideoAccount.tryParse(
               (videos[index] as Map)['watchSource'])),
   ]);
@@ -30,6 +33,8 @@ Map<String, Object?> encodeStoredLocalPlaylist(Playlist playlist) => {
         for (final video in playlist.videos)
           {
             ...video.toJson(),
+            if (video.musicMetadata?.versionOrigin case final origin?)
+              'versionOrigin': origin.encode(),
             if (video.watchSourceForStorage case final source?)
               'watchSource': source.toJson(),
           },

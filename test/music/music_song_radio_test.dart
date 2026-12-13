@@ -100,6 +100,28 @@ void main() {
     expect(catalog.artistRequests, isEmpty);
   });
 
+  test('upcoming and restricted rows cannot consume a limited radio lane',
+      () async {
+    const upcoming = MusicTrack(
+        videoId: 'upcoming001',
+        title: 'Upcoming',
+        durationSeconds: 0,
+        isUpcoming: true,
+        premiereTimestamp: 1900000000);
+    const private =
+        MusicTrack(videoId: 'private0001', title: 'Private', isListed: false);
+    const premium =
+        MusicTrack(videoId: 'premium0001', title: 'Premium', premium: true);
+    expect(upcoming.toVideo().isUpcoming, isTrue);
+    expect(upcoming.toVideo().premiereTimestamp, upcoming.premiereTimestamp);
+    expect(premium.toVideo().premium, isTrue);
+    catalog.related
+        .addAll([upcoming, private, premium, _track(1), _track(2), _track(3)]);
+    expect(ids(await refill(eligible: (rows) => rows.take(3))),
+        trackIds([1, 2, 3]));
+    expect(catalog.artistRequests, isEmpty);
+  });
+
   test('queued rows leave room for the artist fallback', () async {
     catalog.related.addAll([_track(1), _track(2), _track(3)]);
     catalog.artistSongs.addAll([_track(0), _track(1), _track(3), _track(4)]);

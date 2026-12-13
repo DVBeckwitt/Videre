@@ -307,7 +307,8 @@ Future<DownloadPlaybackSource?> resolveDownloadPlaybackSource({
                   videoFormat: selectedVideo))) {
         return null;
       }
-      final parsed = parseMediaUrl((selectedVideo ?? audio).url);
+      final parsed =
+          resolveMediaReference((selectedVideo ?? audio).url, server);
       remoteUri = parsed == null
           ? null
           : validatedMediaUrl(proxyMediaUrl(parsed, server), server);

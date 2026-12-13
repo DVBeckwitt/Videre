@@ -46,7 +46,8 @@ void main() {
     store = MusicPlaylistVersions(db);
     final played = store.forPlayback(source, original);
     expect(played.videoId, match.videoId);
-    expect(played.musicMetadata, original.musicMetadata);
+    expect(played.musicMetadata?.toJson(), original.musicMetadata?.toJson());
+    expect(played.musicMetadata?.versionOrigin?.originalId, original.videoId);
     expect(played.hlsUrl, isNull);
     expect(played.lengthSeconds, 123);
     expect(played.index, 8);

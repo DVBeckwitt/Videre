@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
@@ -61,6 +63,8 @@ class _Player extends Cubit<PlayerState>
   bool? lastSongTap;
   bool? lastRetainQueueOrder;
   int playCalls = 0;
+  Completer<void>? holdPlayback;
+  String? admitted;
   final resultSongs = <String>[];
 
   @override
@@ -88,6 +92,11 @@ class _Player extends Cubit<PlayerState>
       bool songTap = false}) async {
     if (isCurrent?.call() == false) return;
     playCalls++;
+    if (holdPlayback case final held?) {
+      await held.future;
+      if (isCurrent?.call() == false) return;
+      admitted = tracks[startIndex].title;
+    }
     queue = tracks;
     title = queueTitle;
     start = startIndex;
@@ -283,6 +292,45 @@ void main() {
     expect(find.text('Guest reprise'), findsOneWidget);
     expect(find.text('Unclassified releases'), findsOneWidget);
   });
+
+  for (final hideFile in [false, true]) {
+    testWidgets(
+        'Back through artist search and detail keeps the selected file subject to visibility (hidden: $hideFile)',
+        (tester) async {
+      await show(
+          tester,
+          MusicDeviceArtistIndexPage(
+              selectionId: 'original', library: library));
+      await tester.tap(find.text('Guest Band'));
+      await tester.pumpAndSettle();
+      await tester
+          .tap(find.byKey(const ValueKey('music-device-artist-search')));
+      await tester.pumpAndSettle();
+      await tester.enterText(
+          find.byKey(const ValueKey('music-artist-search-query')), 'reprise');
+      await tester.pumpAndSettle();
+      player.holdPlayback = Completer<void>();
+      await tester.tap(find.widgetWithText(ListTile, 'Guest reprise'));
+      await tester.pump();
+      expect(player.playCalls, 1);
+      expect(player.admitted, isNull);
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+      expect(find.text('Guest Band').hitTestable(), findsOneWidget);
+      if (hideFile) {
+        final selected = library.visibleTracks
+            .singleWhere((track) => track.title == 'Guest reprise');
+        await tester.runAsync(() => library.hideTrack(selected));
+      }
+      player.holdPlayback!.complete();
+      await tester.pumpAndSettle();
+      expect(player.admitted, hideFile ? isNull : 'Guest reprise');
+      expect(find.text('Guest Band').hitTestable(), findsOneWidget);
+    });
+  }
 
   testWidgets('browse and play a guest contribution or open its exact release',
       (tester) async {

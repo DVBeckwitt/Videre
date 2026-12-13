@@ -754,6 +754,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   bool _availableHere(_DiscoverySession session, MusicVisibility visibility,
           MusicTrack song) =>
       !widget.displayedIds.contains(song.videoId) &&
+      session.cache?.availability.recentlyMissing(song.videoId) != true &&
       !visibility.isSnoozed(song.videoId) &&
       (song.isListed != null ||
           song.watchSource == null ||

@@ -57,6 +57,11 @@ class MusicProviderSettings extends StatelessWidget {
               settings.state.songTransitionSeconds,
               settings.state.preserveAlbumTransitions,
             ));
+    final (manualReadySeconds, manualLoadingSeconds) =
+        context.select((SettingsCubit settings) => (
+              settings.state.manualReadyCrossfadeSeconds,
+              settings.state.manualLoadingCrossfadeSeconds,
+            ));
     final settings = context.read<SettingsCubit>();
     final quality = context.select(
         (SettingsCubit settings) => settings.state.musicStreamingQuality);
@@ -153,6 +158,34 @@ class MusicProviderSettings extends StatelessWidget {
         }
       };
     }
+
+    Widget manualCrossfadeChoice({
+      required String id,
+      required String title,
+      required String help,
+      required int seconds,
+      required Future<void> Function(int) save,
+    }) =>
+        _MusicChoice<int>(
+          tileKey: ValueKey('$id-setting'),
+          focusNode: _focusFor('$id-setting'),
+          icon: Icons.multitrack_audio_rounded,
+          title: title,
+          dialogHelp: help,
+          values: [
+            manualCrossfadeOffSeconds,
+            for (var value = minSongTransitionSeconds;
+                value <= maxSongTransitionSeconds;
+                value++)
+              value,
+          ],
+          read: () => seconds,
+          label: (value) => value == manualCrossfadeOffSeconds
+              ? locals.musicQueuePrefetchOff
+              : locals.musicTransitionSeconds(value),
+          optionKey: (value) => ValueKey('$id-$value'),
+          save: save,
+        );
 
     String modeLabel(SongTransitionMode value) => switch (value) {
           SongTransitionMode.seamless => locals.musicTransitionSeamless,
@@ -321,6 +354,20 @@ class MusicProviderSettings extends StatelessWidget {
             ),
           ),
         ],
+        manualCrossfadeChoice(
+          id: 'music-manual-ready-crossfade',
+          title: locals.musicManualReadyCrossfade,
+          help: locals.musicManualReadyCrossfadeHelp,
+          seconds: manualReadySeconds,
+          save: settings.setManualReadyCrossfadeSeconds,
+        ),
+        manualCrossfadeChoice(
+          id: 'music-manual-loading-crossfade',
+          title: locals.musicManualLoadingCrossfade,
+          help: locals.musicManualLoadingCrossfadeHelp,
+          seconds: manualLoadingSeconds,
+          save: settings.setManualLoadingCrossfadeSeconds,
+        ),
         if (!kIsWeb &&
             defaultTargetPlatform == TargetPlatform.android &&
             !(television ?? isTv))

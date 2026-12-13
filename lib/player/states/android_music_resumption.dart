@@ -3,7 +3,7 @@ part of 'player.dart';
 extension AndroidMusicResumptionPlayer on PlayerCubit {
   /// Only the Android engine's shared phone player owns the system checkpoint.
   bool get _canResumeFromAndroid =>
-      ownsAudioDecoder && androidAutoSession != null;
+      !isTv && ownsAudioDecoder && androidAutoSession != null;
 
   String _resumeIdentity(List<Object?> fields) =>
       sha256.convert(utf8.encode(jsonEncode(fields))).toString();
@@ -140,7 +140,7 @@ extension AndroidMusicResumptionPlayer on PlayerCubit {
   /// Revoke only OS-initiated playback. The saved queue remains available
   /// through the app's explicit Resume action and through named queues.
   Future<void> revokeAndroidMusicResumption() async {
-    if (!ownsAudioDecoder) return;
+    if (isTv || !ownsAudioDecoder) return;
     _androidResumeSuppressed = true;
     _androidResumeSource = null;
     _androidRemoteOccurrence = null;

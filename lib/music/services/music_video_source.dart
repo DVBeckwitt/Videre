@@ -17,7 +17,7 @@ List<DataSource> musicVideoSources(Video video) {
   final seen = <String>{};
 
   String? routed(String? raw, {bool manifest = false}) {
-    final url = parseMediaUrl(raw);
+    final url = resolveMediaReference(raw, server);
     return url == null
         ? null
         : validatedMediaUrl(

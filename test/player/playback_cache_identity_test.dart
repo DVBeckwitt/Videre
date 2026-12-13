@@ -1,5 +1,8 @@
 import 'dart:convert';
 
+import 'package:clipious/downloads/models/download_formats.dart';
+import 'package:clipious/downloads/models/download_playback_provenance.dart';
+import 'package:clipious/player/media_source.dart';
 import 'package:clipious/player/models/playback_cache_identity.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -45,6 +48,42 @@ Map<String, Object?> _resource(Map<String, Object?> payload, String url) =>
         .singleWhere((resource) => resource['url'] == url);
 
 void main() {
+  test('relative instance media keeps signed query and immutable proof rules',
+      () {
+    const raw = '/videoplayback?itag=140&sig=a%2fb%2Bc&part=1&part=2';
+    const url = 'https://inv.example$raw';
+    final full = _audio(url: raw);
+    final partial = AdaptiveFormat.fromJson(full.toJson()..remove('lmt'));
+    for (final format in [full, partial]) {
+      final video = Video(videoId: 'song', adaptiveFormats: [format]);
+      expect(proxiedPlaybackMediaUrl(raw, _server), url);
+      expect(alternateMusicAudioUrl(raw, _server), url);
+      expect(downloadMediaUrl(raw, _server), url);
+      final identity = _identity(video: video, sourceUrl: url)!;
+      expect(_resource(identity, url)['persistent'], format == full);
+      expect(RenditionIdentity.fromSelection(video, format, _server) != null,
+          format == full);
+    }
+    final subpath = _server.copyWith(url: 'https://inv.example/shared');
+    expect(proxiedPlaybackMediaUrl(raw.substring(1), subpath),
+        'https://inv.example/shared$raw');
+    expect(proxiedPlaybackMediaUrl(raw, subpath), isNull);
+    for (final rejected in [
+      '//other.example/videoplayback',
+      '/api/v1/auth/preferences',
+      '/videoplayback/%2e%2e/preferences',
+      '/videoplayback/%252e%252e/preferences',
+      '/videoplayback/%0d',
+      '/videoplayback/login',
+      r'/videoplayback\other',
+      '/videoplayback#redirect',
+      'https://user@inv.example/videoplayback',
+    ]) {
+      expect(proxiedPlaybackMediaUrl(rejected, _server), isNull);
+      expect(downloadMediaUrl(rejected, _server), isNull);
+    }
+  });
+
   test('only admitted immutable progressive Music audio carries song metadata',
       () {
     final audio = _audio();

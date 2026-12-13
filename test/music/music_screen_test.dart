@@ -38,6 +38,8 @@ import 'package:clipious/music/models/music_song_tap_queue_scope.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/models/music_song_selection.dart';
+import 'package:clipious/music/views/components/music_library_search_results.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/services/music_offline_lyrics.dart';
@@ -493,6 +495,10 @@ class _Player extends TestPlayerCubit {
     bool? currentWhenCalled,
   })>[];
   _Player(super.initialState, super.settings);
+  bool retainedOwner = false;
+  final playbackGuards = <bool Function()?>[];
+  @override
+  bool get ownsAudioDecoder => retainedOwner || super.ownsAudioDecoder;
 
   MusicCardOrigin? cardOrigin;
   final resultSongs = <String>[];
@@ -535,6 +541,7 @@ class _Player extends TestPlayerCubit {
       MusicCardOrigin? cardOrigin,
       bool Function()? isCurrent}) async {
     if (isCurrent?.call() == false) return;
+    playbackGuards.add(isCurrent);
     resultSongs.add(song.videoId);
     this.cardOrigin = cardOrigin;
     await playVideo([song],
@@ -3753,6 +3760,34 @@ void main() {
     });
   }
 
+  test('a new TV Watch owner retires retained Music before opening its decoder',
+      () async {
+    isTv = true;
+    addTearDown(() => isTv = false);
+    player.retainedOwner = true;
+    player.commitSelection([first.toVideo()], 0);
+    final stopping = Completer<void>();
+    final stopped = Completer<void>();
+    Future<void> stopDecoder() {
+      stopping.complete();
+      return stopped.future;
+    }
+
+    player.addBeforeProfileSwitch(stopDecoder);
+    final watch = PlayerCubit(
+        PlayerState.init([const Video(videoId: 'watch000001')]), settings);
+    try {
+      await stopping.future.timeout(const Duration(seconds: 3));
+      expect(watch.state.currentlyPlaying, isNull);
+    } finally {
+      final closing = watch.close();
+      stopped.complete();
+      player.removeBeforeProfileSwitch(stopDecoder);
+      await closing;
+    }
+    expect(player.isClosed, isFalse);
+  });
+
   testWidgets('one TV Back from a routed song returns to its original page',
       (tester) async {
     holdTvPlayerStartup(tester);
@@ -4811,7 +4846,7 @@ void main() {
   });
 
   testWidgets(
-      'search taps open Now playing immediately and Back cancels the pending song',
+      'Back dismisses the pending song and a new tap supersedes its playback',
       (tester) async {
     player.holdSelections = true;
     await show(tester,
@@ -4840,11 +4875,13 @@ void main() {
     await tester.pump();
     expect(opening, findsNothing);
     expect(player.musicSelectionFeedback.value, isNull);
+    expect(player.playbackGuards.single?.call(), isTrue);
     await tester.tap(find.text(second.title));
     await tester.pump();
     expect(player.pendingSelections, hasLength(2));
+    expect(player.playbackGuards.first?.call(), isFalse);
     player.pendingSelections.first
-        .completeError(StateError('Cancelled selection'));
+        .completeError(StateError('Superseded selection'));
     await tester.pump();
     expect(find.descendant(of: opening, matching: find.text(second.title)),
         findsOneWidget);
@@ -4876,6 +4913,130 @@ void main() {
     expect(opening, findsNothing);
     expect(player.state.currentQueueId, isNull);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets(
+      'TV Back through Now Playing and Library search keeps the submitted saved song',
+      (tester) async {
+    isTv = true;
+    addTearDown(() => isTv = false);
+    player.retainedOwner = true;
+    player.holdSelections = true;
+    await tester.runAsync(() => MusicLibraryService.forProfile(db, db.profileId)
+        .save(MusicLibraryEntry.song(first.toVideo())));
+    await show(tester,
+        screen: Builder(
+            builder: (context) => Scaffold(
+                    body: TextButton(
+                  onPressed: () =>
+                      Navigator.of(context).push(MaterialPageRoute<void>(
+                    builder: (source) => Scaffold(
+                        body: MusicLibrarySearchResults(
+                      query: first.title,
+                      active: true,
+                      songSelection: MusicSongSelection<Object>(),
+                      selectionRevision: 0,
+                      changeSelection: (_) {},
+                      isCurrent: () => source.mounted,
+                    )),
+                  )),
+                  child: const Text('Search library'),
+                ))));
+    await tester.tap(find.text('Search library'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(first.title));
+    await tester.pump();
+    expect(player.resultSongs, [first.videoId]);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text(first.title).hitTestable(), findsOneWidget);
+    await tester.binding.handlePopRoute();
+    await tester.pumpAndSettle();
+    expect(find.text('Search library').hitTestable(), findsOneWidget);
+    expect(player.playbackGuards.single?.call(), isTrue);
+    player.commitSelection(player.calls.single.videos, 0, mini: true);
+    player.pendingSelections.single.complete();
+    await tester.pumpAndSettle();
+    expect(player.state.currentQueueId, first.videoId);
+    expect(find.text('Search library').hitTestable(), findsOneWidget);
+  });
+
+  testWidgets(
+      'a Discover card keeps its submitted occurrence and browsing page after Back',
+      (tester) async {
+    player.retainedOwner = true;
+    player.holdSelections = true;
+    final card = (
+      surface: MusicCardSurface.discovery,
+      collectionId: 'shelf',
+      entryId: second.videoId
+    );
+    final track = second.toVideo();
+    await show(tester,
+        screen: Scaffold(
+            body: Stack(children: [
+          Builder(
+              builder: (context) => FilledButton(
+                  onPressed: () => MusicScreen.openSongFromRow(context,
+                      queue: [first.toVideo(), track],
+                      queueTitle: 'Discover shelf',
+                      startIndex: 1,
+                      occurrence: MusicSelectionOccurrence(
+                          source: card,
+                          id: track.videoId,
+                          title: second.title,
+                          entry: track),
+                      cardOrigin: card),
+                  child: const Text('Pick a song'))),
+          const Player(600),
+        ])));
+    await tester.tap(find.text('Pick a song'));
+    await tester.pump();
+    expect(player.calls.single.videos.single.videoId, track.videoId);
+    expect(player.cardOrigin, card);
+    expect(player.calls.single.queueTitle, 'Discover shelf');
+    final opening = find.byType(MusicPlayerOpening);
+    await tester
+        .tap(find.descendant(of: opening, matching: find.byTooltip('Back')));
+    await tester.pump();
+    expect(player.playbackGuards.single?.call(), isTrue);
+    expect(find.text('Pick a song').hitTestable(), findsOneWidget);
+    player.commitSelection(player.calls.single.videos, 0, mini: true);
+    player.pendingSelections.single.complete();
+    await tester.pump();
+    expect(opening, findsNothing);
+    expect(player.state.currentQueueId, track.videoId);
+    expect(player.shows, 0);
+  });
+
+  testWidgets(
+      'TV Back returns to search while the engine keeps its submitted song',
+      (tester) async {
+    isTv = true;
+    addTearDown(() => isTv = false);
+    player.retainedOwner = true;
+    player.holdSelections = true;
+    await show(tester, screen: const MusicScreen(initialQuery: 'songs'));
+    catalog.responses.single.complete([first, second]);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(first.title));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(player.resultSongs, [first.videoId]);
+    expect(player.pendingSelections.single.isCompleted, isFalse);
+    await tester.binding.handlePopRoute();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    expect(find.text(second.title).hitTestable(), findsOneWidget);
+    expect(player.playbackGuards.single?.call(), isTrue);
+    player.commitSelection(player.calls.single.videos, 0, mini: true);
+    player.pendingSelections.single.complete();
+    await tester.pumpAndSettle();
+    expect(player.state.currentQueueId, first.videoId);
+    expect(find.text(second.title).hitTestable(), findsOneWidget);
+    expect(player.shows, 0);
+    expect(player.isClosed, isFalse);
   });
 
   testWidgets('search row and overflow Play both play only the chosen result',

@@ -379,6 +379,15 @@ can be set from 1 to 10 seconds and defaults to 3 seconds. Fades shorten for
 very short songs. Crossfade begins once the next song has buffered. Tapping
 Next or swiping still skips immediately.
 
+When you choose another song yourself, two settings under **Playback and sound**
+let you choose the overlap. Set **Crossfade when the song you choose is ready**
+for songs the player has already buffered. Set **Crossfade when the song you
+choose needs to load** to keep listening to the current song while the new one
+loads, then fade between them. Each setting accepts **Off** or **1–10 seconds**
+and starts at **Off**. Search Settings for **manual crossfade** to find both.
+You can press **Back** immediately after selecting a song and keep browsing
+while it loads. Choosing another song replaces the pending selection.
+
 Music playback keeps song titles, artists, albums, and artwork in the player,
 queue, local playlists, offline downloads, and Android media notification.
 Shuffle, repeat, seeking, playback speed, and the sleep timer reuse the existing
@@ -840,6 +849,9 @@ Android acceptance should cover Music search and local Home on both configured
 servers, authenticated artwork, playlist queues, screen-off playback, local
 saving, offline playback, session restoration, and TV D-pad access. A Windows
 APK build or widget test does not establish physical-device or Linux CI coverage.
+
+Recorded beta results cover the two manual crossfade settings, pressing Back
+during startup and selection recovery. [Beta 3 acceptance](verification/music-selection-beta3.md)
 
 ### Historical direct-catalog checks
 

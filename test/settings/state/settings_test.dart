@@ -262,6 +262,54 @@ Future<void> main() async {
     expect(SettingsState.init().preserveAlbumTransitions, isFalse);
   });
 
+  test('manual crossfade durations are independent and portable per profile',
+      () async {
+    final other = await db.createProfile('Other listener');
+    (int, int) durations(SettingsState state) => (
+          state.manualReadyCrossfadeSeconds,
+          state.manualLoadingCrossfadeSeconds
+        );
+    expect(durations(SettingsState.init()), (0, 0));
+
+    await settingsCubit.setManualLoadingCrossfadeSeconds(1);
+    expect(durations(settingsCubit.state), (0, 1));
+    await settingsCubit.setManualReadyCrossfadeSeconds(10);
+    expect(durations(settingsCubit.state), (10, 1));
+    await settingsCubit.setManualLoadingCrossfadeSeconds(0);
+    expect(durations(SettingsState.init()), (10, 0));
+
+    for (final save in [
+      settingsCubit.setManualReadyCrossfadeSeconds,
+      settingsCubit.setManualLoadingCrossfadeSeconds,
+    ]) {
+      expect(() => save(-1), throwsRangeError);
+      expect(() => save(maxSongTransitionSeconds + 1), throwsRangeError);
+    }
+
+    await settingsCubit.setManualLoadingCrossfadeSeconds(5);
+    final backup = UserBackup.parse((await db.exportBackup()).encode());
+    await db.useProfile(other.id);
+    expect(durations(SettingsState.init()), (0, 0));
+    await db.restoreBackup(backup, replace: true);
+    expect(durations(SettingsState.init()), (10, 5));
+    expect(
+        SettingsState.init().songTransitionMode, SongTransitionMode.seamless);
+    expect(SettingsState.init().songTransitionSeconds,
+        defaultSongTransitionSeconds);
+
+    for (final name in [
+      manualReadyCrossfadeSecondsSettingName,
+      manualLoadingCrossfadeSecondsSettingName,
+    ]) {
+      for (final value in ['-1', '11', 'NaN']) {
+        final invalid = SettingsValue(name, value);
+        expect(UserBackup.validSetting(invalid), isFalse);
+        await db.saveSetting(invalid);
+      }
+    }
+    expect(durations(SettingsState.init()), (0, 0));
+  });
+
   test('Bluetooth reconnect resume is opt-in and portable per profile',
       () async {
     final other = await db.createProfile('Other listener');
@@ -1519,7 +1567,8 @@ Future<void> main() async {
 
     for (final width in name == 'TV' ? [1280.0] : [360.0, 800.0]) {
       final surface = width == 800 ? 'tablet' : name;
-      testWidgets('$surface edits automatic song transitions in Music',
+      testWidgets(
+          '$surface edits automatic song transitions and manual crossfades in Music',
           (tester) async {
         final tv = name == 'TV';
         app.isTv = tv;
@@ -1621,6 +1670,30 @@ Future<void> main() async {
         expect(duration, findsNothing);
         expect(preserveAlbum, findsNothing);
         expect(SettingsState.init().preserveAlbumTransitions, isTrue);
+
+        // Manual choices stay available even with automatic transitions off.
+        for (final (kind, length) in [('ready', 2), ('loading', 4)]) {
+          final id = 'music-manual-$kind-crossfade';
+          final manual = keyed('$id-setting');
+          expect(find.descendant(of: manual, matching: find.text('Off')),
+              findsOneWidget);
+          await open(manual);
+          for (var value = 0; value <= maxSongTransitionSeconds; value++) {
+            expect(keyed('$id-$value'), findsOneWidget);
+          }
+          await choose('$id-$length', length);
+          expect(
+              find.descendant(
+                  of: manual, matching: find.text('$length seconds')),
+              findsOneWidget);
+        }
+        await open(keyed('music-manual-ready-crossfade-setting'));
+        await choose('music-manual-ready-crossfade-0', -2);
+        expect(settingsCubit.state.manualReadyCrossfadeSeconds, 0);
+        expect(settingsCubit.state.manualLoadingCrossfadeSeconds, 4);
+        expect(settingsCubit.state.songTransitionMode,
+            SongTransitionMode.seamless);
+        expect(settingsCubit.state.songTransitionSeconds, seconds);
       });
     }
 

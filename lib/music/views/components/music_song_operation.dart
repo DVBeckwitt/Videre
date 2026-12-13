@@ -7,6 +7,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
+import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
@@ -16,6 +17,13 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 import 'package:just_audio/just_audio.dart' as audio;
 
+typedef MusicPreviewSelection = ({
+  Video song,
+  Future<void> released,
+  bool Function() isCurrent,
+  bool Function() dismissed,
+});
+
 class MusicSongOperation extends StatefulWidget {
   final Video song;
   final PlayerCubit player;
@@ -23,7 +31,7 @@ class MusicSongOperation extends StatefulWidget {
   final Stream<Object?> sessionChanges;
   final Widget Function(Video song, bool Function() isCurrent)?
       previewSaveAction;
-  final void Function(Video song, bool Function() isCurrent)? onPlayFullSong;
+  final ValueChanged<MusicPreviewSelection>? onPlayFullSong;
 
   const MusicSongOperation({
     super.key,
@@ -40,6 +48,7 @@ class MusicSongOperation extends StatefulWidget {
 }
 
 class _PreviewSample {
+  final retired = Completer<void>();
   audio.AudioPlayer? decoder;
 }
 
@@ -48,9 +57,14 @@ enum _PreviewState { loading, playing, ended, failed }
 class _MusicSongOperationState extends State<MusicSongOperation>
     with WidgetsBindingObserver {
   static const _previewLimit = Duration(seconds: 15);
+  // A dismissed dialog may still be releasing native audio. The next preview
+  // on this player waits for that release before opening its own decoder.
+  static final _fullSongRelease = Expando<Future<void>>();
   final _proxy = NetworkProxy.instance;
   final _subscriptions = <StreamSubscription<Object?>>[];
-  late final _initialProxy = _proxy.config;
+  late final int _proxyRevision;
+  late final PlayerCubit _player;
+  late final bool Function() _sessionCurrent;
   late final int _occurrence;
   late final int _selection;
   late final int _positionGeneration;
@@ -69,26 +83,28 @@ class _MusicSongOperationState extends State<MusicSongOperation>
   bool _resumeMusic = false;
   bool _sessionInvalidated = false;
   bool _dismissRequested = false;
+  bool _accepted = false;
+  bool _finished = false;
   bool _cancelled = false;
   bool _started = false;
 
   Video get _currentSong => _songs[_songIndex];
 
   bool get _sameOccurrence =>
-      !widget.player.isClosed &&
-      widget.player.playbackOccurrenceRevision == _occurrence &&
-      widget.player.musicSelectionRequestRevision == _selection;
+      !_player.isClosed &&
+      _player.playbackOccurrenceRevision == _occurrence &&
+      _player.musicSelectionRequestRevision == _selection;
 
   bool get _sameTransport =>
       _sameOccurrence &&
-      widget.player.playbackPositionGeneration == _positionGeneration &&
-      widget.player.transportIntentRevision == _transport;
+      _player.playbackPositionGeneration == _positionGeneration &&
+      _player.transportIntentRevision == _transport;
 
   bool get _playbackContextCurrent =>
       !_sessionInvalidated &&
       !_proxy.isChanging &&
-      identical(_initialProxy, _proxy.config) &&
-      widget.isSessionCurrent() &&
+      _proxy.revision == _proxyRevision &&
+      _sessionCurrent() &&
       _sameTransport;
 
   bool get _presentationCurrent =>
@@ -100,6 +116,10 @@ class _MusicSongOperationState extends State<MusicSongOperation>
   @override
   void initState() {
     super.initState();
+    _player = widget.player;
+    _sessionCurrent = widget.isSessionCurrent;
+    _audioIdle = _fullSongRelease[_player] ?? _audioIdle;
+    _proxyRevision = _proxy.revision;
     _occurrence = widget.player.playbackOccurrenceRevision;
     _selection = widget.player.musicSelectionRequestRevision;
     _positionGeneration = widget.player.playbackPositionGeneration;
@@ -138,6 +158,8 @@ class _MusicSongOperationState extends State<MusicSongOperation>
   }
 
   void _finish() {
+    if (_finished) return;
+    _finished = true;
     final route = _route;
     if (route?.isCurrent == true) {
       route!.navigator!.pop();
@@ -147,7 +169,9 @@ class _MusicSongOperationState extends State<MusicSongOperation>
   }
 
   Future<void> _close({bool restore = true}) async {
+    if (_finished) return;
     _dismissRequested = true;
+    if (_accepted && mounted) _finish();
     await _stop(restore: restore);
     if (mounted) _finish();
   }
@@ -156,26 +180,24 @@ class _MusicSongOperationState extends State<MusicSongOperation>
     final onPlay = widget.onPlayFullSong;
     if (onPlay == null || !_current) return;
     final song = _currentSong;
-    final resumeIfDismissed = _resumeMusic;
     late final Future<void> release;
     setState(() {
+      _accepted = true;
       release = _stop(restore: false);
+      _fullSongRelease[_player] = release;
     });
+    // Transfer the explicit selection before waiting for native disposal.
+    // The owner can complete it after the dialog and its row are both gone.
+    onPlay((
+      song: song,
+      released: release,
+      isCurrent: () =>
+          identical(_fullSongRelease[_player], release) &&
+          _playbackContextCurrent,
+      dismissed: () => _dismissRequested,
+    ));
     await release;
-    if (!mounted) return;
-    if (_dismissRequested) {
-      // Close or Back can cancel the transfer while the decoder shuts down.
-      if (resumeIfDismissed &&
-          _playbackContextCurrent &&
-          widget.player.canPreviewMusic) {
-        widget.player.play();
-        _transport = widget.player.transportIntentRevision;
-      }
-      return;
-    }
-    if (!_presentationCurrent || !_playbackContextCurrent) return _invalidate();
-    onPlay(song, () => _playbackContextCurrent);
-    _finish();
+    if (mounted) _finish();
   }
 
   Future<void> _invalidate() {
@@ -197,8 +219,16 @@ class _MusicSongOperationState extends State<MusicSongOperation>
   }
 
   void _retirePreview() {
-    final decoder = _sample?.decoder;
+    final sample = _sample;
     _sample = null;
+    if (sample == null) return;
+    sample.retired.complete();
+    _retireDecoder(sample);
+  }
+
+  void _retireDecoder(_PreviewSample sample) {
+    final decoder = sample.decoder;
+    sample.decoder = null;
     if (decoder == null) return;
     // Begin teardown immediately even if the next song's lookup is still pending.
     _audioIdle = Future.wait([_audioIdle, _disposeDecoder(decoder)]);
@@ -219,10 +249,10 @@ class _MusicSongOperationState extends State<MusicSongOperation>
       final ownsFocus = await activation?.onError((_, __) => false) ?? false;
       final resume = _resumeMusic;
       _resumeMusic = false;
-      if (resume && _playbackContextCurrent && widget.player.canPreviewMusic) {
-        widget.player.play();
-        _transport = widget.player.transportIntentRevision;
-      } else if (ownsFocus && _sameTransport && widget.isSessionCurrent()) {
+      if (resume && _playbackContextCurrent && _player.canPreviewMusic) {
+        _player.play();
+        _transport = _player.transportIntentRevision;
+      } else if (ownsFocus && _sameTransport && _sessionCurrent()) {
         await _audioSession?.setActive(false);
       }
     } catch (_) {
@@ -271,7 +301,8 @@ class _MusicSongOperationState extends State<MusicSongOperation>
 
   void _startSample() {
     final sample = _sample = _PreviewSample();
-    unawaited(_playPreview(sample, _currentSong));
+    unawaited(MusicPlaybackTrace.withRole(
+        MusicRequestRole.preview, () => _playPreview(sample, _currentSong)));
   }
 
   bool _sampleIsCurrent(_PreviewSample sample) =>
@@ -308,76 +339,141 @@ class _MusicSongOperationState extends State<MusicSongOperation>
           skipDownload: true);
       await _audioIdle;
       if (!stillSelected()) return;
-      final source =
-          plan?.sources.whereType<audio.UriAudioSource>().firstOrNull;
       final route = plan?.playbackRoute;
-      if (source == null ||
+      if (plan == null ||
           route == null ||
           !audioPlaybackRouteIsCurrent(route)) {
         throw StateError('Preview source unavailable');
       }
-      final decoder = sample.decoder = audio.AudioPlayer(
-          handleInterruptions: false,
-          handleAudioSessionActivation: false,
-          useProxyForRequestHeaders:
-              kIsWeb || defaultTargetPlatform != TargetPlatform.android);
       final length = resolved.lengthSeconds ?? 0;
       final end = length > 0 && length < _previewLimit.inSeconds
           ? Duration(seconds: length)
           : _previewLimit;
-      await decoder.setAudioSource(audio.ClippingAudioSource(
-          child: source, start: Duration.zero, end: end));
-      if (!stillSelected()) return;
-
-      final session = _audioSession ?? await AudioSession.instance;
-      if (!stillSelected()) return;
-      if (_audioSession == null) {
-        _audioSession = session;
-        _subscriptions.addAll([
-          session.interruptionEventStream.listen((event) {
-            if (event.begin) unawaited(_invalidate());
-          }),
-          session.becomingNoisyEventStream
-              .listen((_) => unawaited(_invalidate())),
-        ]);
-      }
-      decoder.processingStateStream.listen((state) {
-        if (state == audio.ProcessingState.completed) {
-          _settleSample(sample, _PreviewState.ended);
+      // Keep the existing music playing until the first format is ready.
+      // A later renderer failure can resume the same preview on a new format.
+      final opening = Stopwatch()..start();
+      bool admitted() {
+        if (!stillSelected()) return false;
+        if (!audioPlaybackRouteIsCurrent(route) ||
+            !widget.player.canPreviewMusic) {
+          throw StateError('Preview source changed');
         }
-      });
-      decoder.errorStream.listen((_) {
-        _settleSample(sample, _PreviewState.failed);
-      });
-      final player = widget.player;
-      if (!player.canPreviewMusic) throw StateError('Preview unavailable');
-      if (player.state.isPlaying && player.requestedPlaying) {
-        _resumeMusic = true;
-        player.pause();
-        _transport = player.transportIntentRevision;
+        return true;
       }
-      if (player.state.isPlaying) {
-        await player.stream
-            .timeout(const Duration(seconds: 2))
-            .firstWhere((state) => !state.isPlaying || !current());
+
+      var position = Duration.zero;
+      for (final source in plan.sources.whereType<audio.UriAudioSource>()) {
+        if (!admitted()) return;
+        final remaining = const Duration(seconds: 15) - opening.elapsed;
+        if (remaining <= Duration.zero) break;
+        final decoder = sample.decoder = audio.AudioPlayer(
+            handleInterruptions: false,
+            handleAudioSessionActivation: false,
+            useProxyForRequestHeaders:
+                kIsWeb || defaultTargetPlatform != TargetPlatform.android);
+        final outcome = Completer<Object?>();
+        void finish(Object? result) {
+          if (!outcome.isCompleted) outcome.complete(result);
+        }
+
+        final errors = decoder.errorStream.listen(finish);
+        final events = decoder.playbackEventStream.listen((event) {
+          // Android reports the native position just before a renderer error.
+          // A fallback for a partly played clip continues at that offset.
+          if (event.updatePosition > position) position = event.updatePosition;
+          if (event.processingState == audio.ProcessingState.completed) {
+            finish(null);
+          }
+        });
+        try {
+          await decoder
+              .setAudioSource(
+                  audio.ClippingAudioSource(
+                      child: source, start: Duration.zero, end: end),
+                  initialPosition: position)
+              .timeout(remaining);
+          if (!admitted()) return;
+          if (!outcome.isCompleted) {
+            await _activatePreview(decoder, admitted);
+            if (!admitted()) return;
+          }
+          if (!outcome.isCompleted) {
+            setState(() => _previewState = _PreviewState.playing);
+            // play() may stay pending for the clip, or complete ahead of a
+            // native failure. Its return alone does not end this sample.
+            unawaited(
+                decoder.play().catchError((Object error) => finish(error)));
+          }
+          final failure = await Future.any<Object?>([
+            outcome.future,
+            sample.retired.future.then<Object?>((_) => null)
+          ]);
+          if (!stillSelected()) return;
+          if (failure != null) throw failure;
+          _settleSample(sample, _PreviewState.ended);
+          return;
+        } on audio.PlayerException catch (error) {
+          if (!stillSelected()) return;
+          MusicPlaybackTrace.event(MusicPlaybackStage.decoder, error: error);
+          if (error.hasInstanceCooldown ||
+              error.retryAfter != null ||
+              error.backendRetryable ||
+              error.nadekoMediaRefused ||
+              !(error.renditionUnplayable ||
+                  error.uploadUnavailable ||
+                  error.mediaOriginBlocked)) {
+            rethrow;
+          }
+          if (position >= end) {
+            _settleSample(sample, _PreviewState.ended);
+            return;
+          }
+          setState(() => _previewState = _PreviewState.loading);
+        } finally {
+          await errors.cancel();
+          await events.cancel();
+        }
+        if (!admitted()) return;
+        _retireDecoder(sample);
+        await _audioIdle;
       }
-      if (!stillSelected()) return;
-      if (!audioPlaybackRouteIsCurrent(route)) {
-        throw StateError('Preview source changed');
-      }
-      await decoder.setVolume(player.state.muted ? 0 : 1);
-      if (!stillSelected()) return;
-      final ownsFocus = await (_focusActivation ??= session.setActive(true));
-      if (!stillSelected()) return;
-      if (!audioPlaybackRouteIsCurrent(route)) {
-        throw StateError('Preview source changed');
-      }
-      if (!ownsFocus) throw StateError('Preview audio focus denied');
-      setState(() => _previewState = _PreviewState.playing);
-      await decoder.play();
+      throw StateError('Preview source unavailable');
     } catch (_) {
       _settleSample(sample, _PreviewState.failed);
     }
+  }
+
+  Future<void> _activatePreview(
+      audio.AudioPlayer decoder, bool Function() admitted) async {
+    final session = _audioSession ?? await AudioSession.instance;
+    if (!admitted()) return;
+    if (_audioSession == null) {
+      _audioSession = session;
+      _subscriptions.addAll([
+        session.interruptionEventStream.listen((event) {
+          if (event.begin) unawaited(_invalidate());
+        }),
+        session.becomingNoisyEventStream
+            .listen((_) => unawaited(_invalidate())),
+      ]);
+    }
+    final player = widget.player;
+    if (player.state.isPlaying && player.requestedPlaying) {
+      _resumeMusic = true;
+      player.pause();
+      _transport = player.transportIntentRevision;
+    }
+    if (player.state.isPlaying) {
+      await player.stream
+          .timeout(const Duration(seconds: 2))
+          .firstWhere((state) => !state.isPlaying || !_current);
+    }
+    if (!admitted()) return;
+    await decoder.setVolume(player.state.muted ? 0 : 1);
+    if (!admitted()) return;
+    final ownsFocus = await (_focusActivation ??= session.setActive(true));
+    if (!admitted()) return;
+    if (!ownsFocus) throw StateError('Preview audio focus denied');
   }
 
   @override

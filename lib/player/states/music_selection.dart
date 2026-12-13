@@ -16,8 +16,11 @@ class _MusicTap {
   final bool Function()? isCurrent;
   final Object scope;
   final done = Completer<void>();
+  final trace = MusicPlaybackTrace();
+  final startupBudget = MusicStartupBudget();
   int? openingGeneration;
   bool committed = false;
+  bool presentationDismissed = false;
   final _MusicRecordingBackup? backupAttempt;
   final ({Video video, Server server})? instanceChoice;
   final bool showOpeningPlayer;
@@ -44,6 +47,16 @@ class _MusicTap {
 
   void recordFailure(Video? entry, RecordingPlaybackFailure details) {
     failure = details;
+    if (details.error case final error?) {
+      MusicPlaybackTrace.event(
+          details.stage == RecordingFailureStage.metadata
+              ? MusicPlaybackStage.metadata
+              : MusicPlaybackStage.decoder,
+          trace: trace,
+          error: details.reason == PlaybackFailureReason.separateMediaHost
+              ? details.reason
+              : error);
+    }
     refusedInstanceEntry = details.offersNadekoInstanceChoice ? entry : null;
   }
 
@@ -71,6 +84,24 @@ class _MusicTap {
 }
 
 extension on PlayerCubit {
+  T _withMusicTrace<T>(IdedVideo entry, T Function() load) {
+    final enclosing = MusicPlaybackTrace.current;
+    if (enclosing != null && !enclosing.closed ||
+        MusicPlaybackTrace.role != null &&
+            MusicPlaybackTrace.role != MusicRequestRole.selected) {
+      return load();
+    }
+    final id = playbackQueueId(entry);
+    final pending = _pendingMusicTrace;
+    if (pending != null && pending.occurrence == id && !pending.trace.closed) {
+      return pending.trace.run(load);
+    }
+    pending?.trace.finish(MusicPlaybackOutcome.cancelled);
+    final trace = MusicPlaybackTrace();
+    _pendingMusicTrace = (occurrence: id, trace: trace);
+    return trace.run(load);
+  }
+
   _MusicTap? get _originatingMusicTap {
     final tap = Zone.current[_MusicTap] as _MusicTap?;
     return identical(tap?.owner, this) ? tap : null;
@@ -78,8 +109,8 @@ extension on PlayerCubit {
 
   Future<void> _runMusicTap(_MusicTap tap) async {
     try {
-      await runZoned(() => tap.play(() => tap.current),
-          zoneValues: {_MusicTap: tap});
+      await tap.trace.run(() => runZoned(() => tap.play(() => tap.current),
+          zoneValues: {_MusicTap: tap, MusicStartupBudget: tap.startupBudget}));
     } catch (error) {
       log.fine('Could not open selected song (${error.runtimeType})');
     } finally {
@@ -99,6 +130,9 @@ extension on PlayerCubit {
   void _retireMusicTap() {
     final tap = _musicTap;
     if (tap == null) return;
+    if (!tap.committed || !identical(_decoderMusicTrace?.trace, tap.trace)) {
+      tap.trace.finish(MusicPlaybackOutcome.cancelled);
+    }
     _musicTap = null;
     _stopObservingMusicSelectionSession();
     musicSelectionFeedback.value = null;
@@ -112,6 +146,11 @@ extension on PlayerCubit {
     }
     tap.openingGeneration = null;
     if (_preparingSelectedSong) _abandonMusicSelection();
+    tap.trace.finish(MusicPlaybackOutcome.failed, error: tap.failure?.error);
+    if (tap.presentationDismissed) {
+      _retireMusicTap();
+      return;
+    }
     musicSelectionFeedback.value = MusicSelectionStatus(tap.occurrence,
         failed: true,
         showOpeningPlayer: tap.showOpeningPlayer,

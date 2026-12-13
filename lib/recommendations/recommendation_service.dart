@@ -8,6 +8,7 @@ import 'package:logging/logging.dart';
 import '../content_filter/community_filter.dart';
 import '../globals.dart' as globals;
 import '../music/models/music_track.dart';
+import '../music/services/music_video_match.dart';
 import '../settings/models/db/settings.dart';
 import '../settings/models/db/video_filter.dart';
 import '../utils/interfaces/db.dart';
@@ -236,10 +237,12 @@ class RecommendationService extends ChangeNotifier {
   bool _allowed(Video video,
       {required bool music,
       List<VideoFilter>? filters,
+      bool playbackEvent = false,
       bool includeMasked = false,
       bool includeCommunityHidden = false}) {
     final showMask = includeMasked && video.filtered;
-    return !video.filterHide &&
+    return (!music || playbackEvent || automaticMusicCandidate(video)) &&
+        !video.filterHide &&
         (!video.filtered || showMask) &&
         !(filters ?? _database.getAllFilters()).any((filter) =>
             (!showMask || filter.hideFromFeed) && filter.filterVideo(video)) &&
@@ -619,7 +622,8 @@ class RecommendationService extends ChangeNotifier {
     return !_isBlockedId(domain, snapshot, video.videoId) &&
         !snapshot.blockedCreators.contains(creator) &&
         !_nativeCreatorBlocks(domain, snapshot).contains(creator) &&
-        _allowed(video, music: domain == RecommendationDomain.music);
+        _allowed(video,
+            music: domain == RecommendationDomain.music, playbackEvent: true);
   }
 
   Future<void> _retirePlaybackCheckpoint(RecommendationDomain domain,

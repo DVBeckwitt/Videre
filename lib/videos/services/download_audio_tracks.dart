@@ -15,7 +15,7 @@ Future<Video> loadDownloadAudioTracks(Video video, Server server,
     bool Function(Uri)? admitsCompanion,
     void Function()? checkCurrent,
     Duration? timeout}) async {
-  final raw = parseMediaUrl(video.dashUrl);
+  final raw = resolveMediaReference(video.dashUrl, server);
   if (raw == null || video.liveNow == true) return video;
   final url =
       validatedMediaUrl(proxyMediaUrl(raw, server, adaptive: true), server);

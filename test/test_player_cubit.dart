@@ -34,10 +34,20 @@ class TestPlayerCubit extends PlayerCubit {
 /// Gives widget fixtures that record play calls observable pending state.
 /// Player handoff and cancellation are exercised with the real PlayerCubit.
 mixin TestMusicRowSelection on Cubit<PlayerState> {
+  // These recording fixtures use widget-owned decoders.
+  bool get ownsAudioDecoder => false;
+  int musicSelectionPresentationRevision = 0;
+  final _selectionZone = Object();
+  bool get ownsOriginatingMusicSelection {
+    final active = _activeRequest;
+    return active != null && identical(Zone.current[_selectionZone], active);
+  }
+
   final musicSelectionFeedback = ValueNotifier<MusicSelectionStatus?>(null);
   IdedVideo? get selectedMusicOpeningEntry => null;
   Future<void> Function()? _retry;
   Future<void>? _pending;
+  MusicSelectionStatus? _activeRequest;
 
   Future<void> selectMusicOccurrence(MusicSelectionOccurrence occurrence,
       Future<void> Function(bool Function() current) play,
@@ -54,16 +64,18 @@ mixin TestMusicRowSelection on Cubit<PlayerState> {
     _pending = done.future;
     final request = MusicSelectionStatus(occurrence,
         showOpeningPlayer: showOpeningPlayer, openingRoute: openingRoute);
+    _activeRequest = request;
     bool current() =>
         !isClosed &&
-        identical(request, musicSelectionFeedback.value) &&
+        identical(request, _activeRequest) &&
         isCurrent?.call() != false;
     musicSelectionFeedback.value = request;
     _retry = null;
     try {
-      await play(current);
+      await runZoned(() => play(current),
+          zoneValues: {_selectionZone: request});
     } catch (_) {
-      if (current()) {
+      if (current() && identical(request, musicSelectionFeedback.value)) {
         musicSelectionFeedback.value = MusicSelectionStatus(occurrence,
             failed: true,
             showOpeningPlayer: showOpeningPlayer,
@@ -77,6 +89,7 @@ mixin TestMusicRowSelection on Cubit<PlayerState> {
       if (!isClosed && identical(request, musicSelectionFeedback.value)) {
         musicSelectionFeedback.value = null;
       }
+      if (identical(_activeRequest, request)) _activeRequest = null;
       if (identical(_pending, done.future)) _pending = null;
       done.complete();
     }
@@ -86,7 +99,13 @@ mixin TestMusicRowSelection on Cubit<PlayerState> {
     if (identical(expected, musicSelectionFeedback.value)) await _retry?.call();
   }
 
+  void dismissMusicOpeningPlayer({bool minimize = true}) {
+    musicSelectionPresentationRevision++;
+    musicSelectionFeedback.value = null;
+  }
+
   void cancelPendingMusicSelection() {
+    _activeRequest = null;
     _retry = null;
     musicSelectionFeedback.value = null;
   }

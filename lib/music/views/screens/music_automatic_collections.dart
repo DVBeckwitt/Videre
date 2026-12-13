@@ -9,13 +9,10 @@ import '../../../downloads/services/explicit_music_download.dart';
 import '../../../downloads/models/downloaded_video.dart';
 import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
-import '../../../main.dart' show isTv;
 import '../../../player/models/local_music_playback.dart';
 import '../../../utils/views/components/thumbnail.dart';
 import '../../../videos/models/video.dart';
 import '../../../videos/models/music_metadata.dart';
-import '../../../videos/states/history.dart';
-import '../../../videos/views/components/history_video.dart';
 import '../../models/device_playlist_track.dart';
 import '../../models/music_library_entry.dart';
 import '../../models/on_device_music_entry.dart';
@@ -215,7 +212,9 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
   }
 
   Future<void> _playDevice(List<MusicLibraryEntry> songs, String title,
-      {String? from, bool shuffle = false}) async {
+      {String? from,
+      bool shuffle = false,
+      bool Function()? selectionCurrent}) async {
     if (!mounted || !_current) return;
     final queue = songs.map(_deviceEntry).nonNulls.toList();
     if (shuffle) queue.shuffle();
@@ -227,12 +226,12 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
       }
       return;
     }
-    // A TV player pushes its own route before it opens the device queue.
-    // The profile check remains valid while that route covers this page.
+    final session = widget.session;
     await MusicScreen.playOnDeviceTracks(context, queue,
         queueTitle: title,
         startIndex: index,
-        isCurrent: () => mounted && widget.session.isCurrent);
+        isCurrent: () =>
+            session.isCurrent && (selectionCurrent?.call() ?? mounted));
   }
 
   MusicSelectionOccurrence _occurrence(String id, String title) =>
@@ -438,8 +437,15 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                           : null,
                   selection: selection,
                   play: track.legacyDownload
-                      ? () => openHistoryEntry(
-                          context, HistorySource.music, song, television: isTv)
+                      ? () async {
+                          final file = event?.entry.replayDownload(_database);
+                          if (file == null) {
+                            throw StateError(
+                                'Selected download is unavailable');
+                          }
+                          await MusicScreen.playLegacyMusicDownload(
+                              context, file);
+                        }
                       : () => _playSongs(songs, title,
                           index: positions[song.videoId]!),
                   liked: likedById[song.videoId],
@@ -473,6 +479,12 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                   final device = _deviceEntry(song);
                   final occurrence =
                       _occurrence(song.id, device?.title ?? song.title);
+                  Future<void> playSelected() => selectMusicRow(
+                      this.context,
+                      occurrence,
+                      (selected) => _playDevice(deviceSongs, title,
+                          from: song.id, selectionCurrent: selected),
+                      isCurrent: () => current(song.id));
                   final hold = selection.active || device == null
                       ? null
                       : () => showOnDeviceSongMenu(context, device,
@@ -480,8 +492,7 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                           isCurrent: () => current(song.id),
                           resolveEntry: () => _deviceEntry(song),
                           onSelectSong: () => selection.start(song.id),
-                          onPlay: () =>
-                              _playDevice(deviceSongs, title, from: song.id));
+                          onPlay: playSelected);
                   return MusicSongHold(
                       key: ValueKey((widget.collection, song.id)),
                       onHold: hold,
@@ -499,13 +510,7 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                             ? () => selection.toggle(song.id)
                             : device == null
                                 ? null
-                                : () => selectMusicRow(
-                                    this.context,
-                                    occurrence,
-                                    (_) => _playDevice(deviceSongs, title,
-                                        from: song.id),
-                                    isCurrent: () =>
-                                        mounted && widget.session.isCurrent),
+                                : playSelected,
                         onLongPress: hold,
                         trailing: _selectionActions(
                             selection, song.id, _liked ? song : null),
@@ -558,6 +563,9 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
     final music = song.musicMetadata;
     final title = music?.title ?? song.title ?? song.videoId;
     final occurrence = _occurrence(song.videoId, title);
+    Future<void> playSelected() =>
+        selectMusicRow(context, occurrence, (_) => play(),
+            isCurrent: isCurrent);
     final artist = music?.artist ?? song.author ?? '';
     final images = displaySongThumbnails(
         song.videoId, music?.thumbnails ?? const [], song.videoThumbnails,
@@ -585,7 +593,7 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
                 downloads:
                     resolveDownload == null ? null : [if (file != null) file],
                 resolveDownload: resolveDownload,
-                onPlay: play,
+                onPlay: playSelected,
                 onSelectSong: () => selection.start(song.videoId));
           };
     return MusicSongHold(
@@ -596,8 +604,7 @@ class _AutomaticCollectionPageState extends State<_AutomaticCollectionPage> {
           selected: selection.selected(song.videoId) ?? false,
           onTap: selection.active
               ? () => selection.toggle(song.videoId)
-              : () => selectMusicRow(context, occurrence, (_) => play(),
-                  isCurrent: () => mounted && widget.session.isCurrent),
+              : playSelected,
           onLongPress: hold,
           leading: ExcludeSemantics(
             child: SizedBox.square(

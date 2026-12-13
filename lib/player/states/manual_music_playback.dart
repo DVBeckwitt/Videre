@@ -19,6 +19,7 @@ class _ManualMusicDecoder {
   ManualMusicSourceFailure? exhaustedSourceFailure;
   ManualMusicSourceFailure? terminalSourceFailure;
   int sourceIndex = 0;
+  Duration? audibleCutoff;
   bool changedDecoder = false;
 
   _ManualMusicDecoder(this.owner, this.slot, this.startAt, this.isCurrent,
@@ -30,11 +31,14 @@ class _ManualMusicDecoder {
       slot.decoder.processingState == ProcessingState.ready &&
       slot.decoder.playbackEvent.errorCode == null;
 
-  bool get samePlaybackContext =>
+  bool get sameOwnerContext =>
       identical(db, _database) &&
       db.profileId == _profile &&
       !NetworkProxy.instance.isChanging &&
-      identical(_proxy, NetworkProxy.instance.config) &&
+      identical(_proxy, NetworkProxy.instance.config);
+
+  bool get samePlaybackContext =>
+      sameOwnerContext &&
       slot.matches(slot.entry) &&
       _routeIsCurrent(admittedPlan?.playbackRoute);
 
@@ -75,6 +79,11 @@ class _ManualMusicDecoder {
       final plan = await resolve();
       if (!active()) return false;
       if (plan == null) {
+        MusicPlaybackTrace.event(MusicPlaybackStage.admission,
+            candidate: musicCandidateOrdinal(entry),
+            failure: blockedMediaOrigin
+                ? MusicPlaybackFault.blockedOrigin
+                : MusicPlaybackFault.noRendition);
         if (entry is Video && offline == null) {
           terminalSourceFailure = blockedMediaOrigin
               ? const ManualMusicSourceFailure(_NoAdmittedAudioOrigin(),
@@ -92,10 +101,16 @@ class _ManualMusicDecoder {
           !owner._requiresLocalSource(entry) &&
           !entry.downloadPlaybackOnly) {
         if (blockedMediaOrigin) {
+          MusicPlaybackTrace.event(MusicPlaybackStage.admission,
+              candidate: musicCandidateOrdinal(entry),
+              failure: MusicPlaybackFault.blockedOrigin);
           terminalSourceFailure = const ManualMusicSourceFailure(
               _NoAdmittedAudioOrigin(),
               reason: PlaybackFailureReason.separateMediaHost);
         } else {
+          MusicPlaybackTrace.event(MusicPlaybackStage.streams,
+              candidate: musicCandidateOrdinal(entry),
+              failure: MusicPlaybackFault.noRendition);
           exhaustedSourceFailure =
               const ManualMusicSourceFailure(NoPlayableMusicRendition());
         }
@@ -125,8 +140,12 @@ class _ManualMusicDecoder {
             // Android completes this call after ExoPlayer reports STATE_READY.
             changedDecoder = true;
             openingSource = true;
-            await decoder.setAudioSource(plan.sources[index],
-                initialPosition: position);
+            await owner._openAudioSource(decoder, plan.sources[index],
+                entry: entry,
+                position: position,
+                isCurrent: admitted,
+                route: plan.playbackRoute,
+                budget: MusicStartupBudget.current);
             openingSource = false;
           }
           if (!admitted()) return false;
@@ -135,6 +154,16 @@ class _ManualMusicDecoder {
             await decoder.seek(position);
           }
         } on PlayerException catch (error) {
+          MusicPlaybackTrace.event(MusicPlaybackStage.decoder,
+              candidate: musicCandidateOrdinal(entry),
+              error: error,
+              cache: _musicSourceCache(plan.sources[index], standby: false),
+              route: musicPlaybackRoute(plan.playbackRoute));
+          if (error.hasInstanceCooldown) {
+            terminalSourceFailure = ManualMusicSourceFailure(error,
+                reason: PlaybackFailureReason.rateLimited);
+            return false;
+          }
           final alternate =
               entry is Video && entry.playbackSourceId is MusicAlternateUpload;
           final missingMusicRendition = openingSource &&
@@ -200,12 +229,16 @@ class _ManualMusicDecoder {
         }
         sourceIndex = index;
         admittedPlan = confirmed;
-        if (_remoteAudioSource(confirmed.sources[index])) {
-          confirmed.playbackRoute
-              ?.recordDecoderOutcome(_database, success: true);
-        }
+        MusicPlaybackTrace.event(MusicPlaybackStage.ready,
+            candidate: musicCandidateOrdinal(entry),
+            cache: _musicSourceCache(confirmed.sources[index],
+                standby: borrowedAdjacent && !changedDecoder),
+            route: musicPlaybackRoute(confirmed.playbackRoute));
         return true;
       }
+    } on MusicStartupBudgetExceeded catch (error) {
+      terminalSourceFailure = ManualMusicSourceFailure(error,
+          reason: PlaybackFailureReason.temporaryStreamFailure);
     } catch (_) {
       // The parent owns feedback for this selection. The playing song keeps
       // its original recovery, progress and playback state.

@@ -8,7 +8,9 @@ import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
+import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -106,6 +108,169 @@ void main() {
     api.httpClient.close();
     await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
     await database.close();
+  });
+
+  test('metadata retries, media refresh and native opens spend one allowance',
+      () async {
+    final budget = MusicStartupBudget(operationLimit: 4);
+    await budget.run(() async {
+      final selected = await load();
+      expect(requests, hasLength(2)); // Intermittent 503, then success.
+      budget.reserveSource(); // The media URL expired during native open.
+      final refreshed =
+          await api.refreshPlaybackVideo(selected, isCurrent: () => true);
+      expect(refreshed.videoId, selected.videoId);
+      expect(requests, hasLength(3));
+      expect(budget.reserveSource, throwsA(isA<MusicStartupBudgetExceeded>()));
+      await expectLater(load(), throwsA(isA<MusicStartupBudgetExceeded>()));
+      expect(requests, hasLength(3));
+    });
+  });
+
+  test('sustained 503 defers speculation while selected retries remain bounded',
+      () async {
+    await selectFallbacks();
+    respond = (request) async => _response(request, 503);
+    await expectLater(MusicStartupBudget(requestLimit: 3).run(load),
+        throwsA(isA<MusicStartupBudgetExceeded>()));
+    expect(requests, hasLength(3));
+    final server = await database.getCurrentlySelectedServer();
+    Future<Video> discover() => MusicStartupBudget.speculate(
+        () => api.getDiscoveryVideoMetadata(_videoId, serverOverride: server));
+    await expectLater(discover(), throwsA(isA<RecordingRetryCooldown>()));
+    expect(requests, hasLength(3));
+    respond = (request) async => _response(request, 200);
+    expect((await MusicStartupBudget().run(load)).videoId, _videoId);
+    expect((await discover()).videoId, _videoId);
+    expect(requests, hasLength(5));
+  });
+
+  test('foreground metadata does not inherit an in-flight speculative refusal',
+      () async {
+    final dispatched = Completer<http.Request>();
+    final reply = Completer<http.Response>();
+    respond = (request) async {
+      if (!dispatched.isCompleted) {
+        dispatched.complete(request);
+        return reply.future;
+      }
+      return _response(request, 200);
+    };
+    final rejected = expectLater(MusicStartupBudget.speculate(load),
+        throwsA(isA<InvidiousServiceError>()));
+    final first = await dispatched.future;
+    try {
+      expect((await load()).videoId, _videoId);
+      expect(requests, hasLength(2));
+    } finally {
+      reply.complete(_response(first, 403));
+      await rejected;
+    }
+  });
+
+  test('a same-origin redirect consumes another request from the startup',
+      () async {
+    respond = (request) async => http.Response('', 302,
+        request: request, headers: {'location': '/metadata-redirect'});
+    await expectLater(MusicStartupBudget(requestLimit: 1).run(load),
+        throwsA(isA<MusicStartupBudgetExceeded>()));
+    expect(requests, hasLength(1));
+    expect(requests.single.url.path, '/api/v1/videos/$_videoId');
+  });
+
+  test('retired session prevents a late outage delaying new speculative reads',
+      () async {
+    final dispatched = Completer<http.Request>();
+    final reply = Completer<http.Response>();
+    respond = (request) {
+      dispatched.complete(request);
+      return reply.future;
+    };
+    final expected =
+        expectLater(MusicStartupBudget().run(load), throwsStateError);
+    final request = await dispatched.future;
+    api.clearSessionCaches();
+    reply.complete(
+        _response(request, 503, headers: const {'retry-after': '120'}));
+    await expected;
+    expect(api.musicSpeculationCooldown(_account), isNull);
+  });
+
+  test('same-origin media Retry-After defers metadata and expires normally',
+      () async {
+    api.rememberMusicMediaCooldown(_account, const Duration(seconds: 23));
+    expect(
+        api.musicSpeculationCooldown(
+            _account.copyWith(id: 'same-origin-alias')),
+        const Duration(seconds: 23));
+    expect(
+        api.recordingRetryCooldown(
+            _account.copyWith(profileId: 'other-profile')),
+        isNull);
+    await expectLater(
+        MusicStartupBudget().run(load), throwsA(isA<RecordingRetryCooldown>()));
+    await expectLater(
+        MusicStartupBudget.speculate(() =>
+            api.getDiscoveryVideoMetadata(_videoId, serverOverride: _account)),
+        throwsA(isA<RecordingRetryCooldown>()));
+    expect(requests, isEmpty);
+    now = now.add(const Duration(seconds: 24));
+    respond = (request) async => _response(request, 200);
+    expect((await MusicStartupBudget().run(load)).videoId, _videoId);
+    expect(requests, hasLength(1));
+  });
+
+  test('Discover Retry-After defers a selected read across selection budgets',
+      () async {
+    respond = (request) async =>
+        _response(request, 429, headers: const {'retry-after': '60'});
+    await expectLater(
+        MusicStartupBudget.speculate(() =>
+            api.getDiscoveryVideoMetadata(_videoId, serverOverride: _account)),
+        throwsA(isA<InvidiousServiceError>()));
+    expect(requests, hasLength(1));
+    await expectLater(
+        MusicStartupBudget().run(load), throwsA(isA<RecordingRetryCooldown>()));
+    expect(requests, hasLength(1));
+    now = now.add(const Duration(seconds: 61));
+    respond = (request) async => _response(request, 200);
+    expect((await MusicStartupBudget().run(load)).videoId, _videoId);
+  });
+
+  for (final status in [403, 404, 410]) {
+    for (final structured in [false, true]) {
+      test('startup keeps HTTP $status structured=$structured evidence intact',
+          () async {
+        respond = (request) async => structured
+            ? _response(request, status, error: 'Video unavailable')
+            : http.Response('', status, request: request);
+        final specific = structured && status != 403;
+        await expectLater(
+            MusicStartupBudget().run(load),
+            throwsA(isA<InvidiousServiceError>().having(
+                classifyMusicAlternateFailure,
+                'classification',
+                specific
+                    ? MusicAlternateUploadStatus.exhausted
+                    : MusicAlternateUploadStatus.instanceUnavailable)));
+        expect(requests, hasLength(1));
+        expect(api.musicSpeculationCooldown(_account), isNull);
+      });
+    }
+  }
+
+  test('elapsed end-to-end deadline rejects the next read and decoder open',
+      () async {
+    var elapsed = Duration.zero;
+    final budget = MusicStartupBudget(
+        deadline: const Duration(seconds: 5), elapsed: () => elapsed);
+    wait = (delay) async => elapsed += const Duration(seconds: 5);
+    await expectLater(
+        budget.run(load), throwsA(isA<MusicStartupBudgetExceeded>()));
+    expect(requests, hasLength(1));
+    expect(budget.reserveSource, throwsA(isA<MusicStartupBudgetExceeded>()));
+    budget.run(() => MusicStartupBudget.speculate(
+        () => expect(MusicStartupBudget.current, isNull)));
   });
 
   for (final interactive in [false, true]) {

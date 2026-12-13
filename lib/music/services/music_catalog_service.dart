@@ -11,6 +11,7 @@ import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
+import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/service.dart' show VideoLoadObserver;
@@ -101,6 +102,15 @@ abstract class MusicCatalogService {
 
   Future<List<MusicTrack>> searchSongs(String query) async =>
       throw const MusicCatalogUnsupported();
+
+  /// Voice playback chooses a recording before the listener sees a result.
+  Future<List<Video>> searchAutomaticSongs(String query,
+          {String artist = '', String title = ''}) async =>
+      rankAutomaticMusicVideos(
+          (await searchSongs(query)).map((track) => track.toVideo()),
+          query: query,
+          artist: artist,
+          title: title);
 
   Future<List<MusicAlbum>> searchAlbums(String query) async =>
       throw const MusicCatalogUnsupported();

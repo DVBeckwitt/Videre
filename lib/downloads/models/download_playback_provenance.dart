@@ -41,7 +41,7 @@ class RenditionIdentity {
   /// Ambiguous and live sources cannot identify bytes across requests.
   static RenditionIdentity? fromSelection(
       Video video, AdaptiveFormat format, Server server) {
-    final parsed = parseMediaUrl(format.url);
+    final parsed = resolveMediaReference(format.url, server);
     if (parsed == null) return null;
     final source = validatedMediaUrl(proxyMediaUrl(parsed, server), server);
     if (source == null) return null;

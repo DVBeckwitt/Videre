@@ -14,6 +14,8 @@ import '../models/music_collection.dart';
 import '../models/music_library_entry.dart';
 import '../models/music_track.dart';
 import '../models/song_artwork.dart';
+import 'music_availability_history.dart';
+import 'music_video_match.dart';
 
 /// Warm catalog snapshots for Discover. Playback sources are resolved afresh
 /// when a track is opened. Verified public metadata can seed another profile's
@@ -54,11 +56,20 @@ class MusicDiscoverCache {
         _DiscoverStore(database, musicPublicDiscoverCacheSettingName);
     final publicScope = _digest([country, _publicFilterPolicy(filters)]);
     return MusicDiscoverCache._(
-        store, publicStore, account, source.url, scope, publicScope);
+        store,
+        publicStore,
+        account,
+        source.url,
+        scope,
+        publicScope,
+        MusicAvailabilityHistory.forConnection(
+            database.forProfile(profileId), source));
   }
 
   MusicDiscoverCache._(this._store, this._publicStore, this._account,
-      this._instanceUrl, this._scope, this._publicScope);
+      this._instanceUrl, this._scope, this._publicScope, this.availability);
+
+  final MusicAvailabilityHistory availability;
 
   final _DiscoverStore _store;
   final _DiscoverStore _publicStore;
@@ -312,7 +323,8 @@ class MusicDiscoverCache {
           {bool allowBound = false}) =>
       _nonEmpty([
         for (final row in (rows ?? const []).take(maximum))
-          if (_decodeTrack(row, allowBound: allowBound) case final track?)
+          if (_decodeTrack(row, allowBound: allowBound) case final track?
+              when !availability.recentlyMissing(track.videoId))
             track,
       ]);
 
@@ -322,6 +334,7 @@ class MusicDiscoverCache {
     return [
       for (final song in songs.take(maximum))
         if (song.playbackVideo == null &&
+            automaticMusicCandidate(song.toVideo()) &&
             _canCacheTrack(song.isListed, song.watchSource,
                 allowBound: allowBound) &&
             seen.add(song.videoId))
@@ -340,7 +353,11 @@ class MusicDiscoverCache {
   }
 
   MusicLibraryEntry? _encodeSong(MusicTrack song, {required bool portable}) {
-    final video = song.toVideo();
+    final row = song.toVideo();
+    final video = row.musicMetadata?.versionOrigin == null
+        ? row
+        : row.copyWith(
+            musicMetadata: row.musicMetadata!.withVersionOrigin(null));
     if (!portable) {
       return MusicLibraryEntry.tryParse(MusicLibraryEntry.song(video).toJson());
     }

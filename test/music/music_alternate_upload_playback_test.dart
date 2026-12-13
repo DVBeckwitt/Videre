@@ -8,6 +8,8 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' as app_main;
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
+import 'package:clipious/music/models/music_version_origin.dart';
+import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_playlist_versions.dart';
@@ -23,6 +25,8 @@ import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
+import 'package:clipious/search/models/search_results.dart';
+import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -57,6 +61,29 @@ const _song = Video(
 const _otherId = 'alternate01';
 
 class _Service extends Service {
+  final alternateRows = <Video>[];
+  final alternateDetails = <String>[];
+  int alternateSearches = 0;
+
+  @override
+  Future<SearchResults> searchMusic(String query, SearchType type,
+      Server server, Future<void> Function() beforeRequest) async {
+    await beforeRequest();
+    alternateSearches++;
+    return SearchResults()..videos = alternateRows;
+  }
+
+  @override
+  Future<Video> getCatalogSongVideo(
+      String videoId,
+      Server server,
+      VideoLoadObserver? observer,
+      Future<void> Function() beforeRequest) async {
+    await beforeRequest();
+    alternateDetails.add(videoId);
+    return alternateRows.firstWhere((row) => row.videoId == videoId);
+  }
+
   final metadata = <String>[];
   final metadataAccounts = <String>[];
   BackendPlayback? lastMetadataRoute;
@@ -66,6 +93,7 @@ class _Service extends Service {
   Object failure = InvidiousServiceError('Video unavailable',
       statusCode: 404, errorCode: 'Video unavailable');
   Video? loaded;
+  final loadedFor = <String, Video>{};
 
   @override
   Future<Video> getMusicVideo(String videoId,
@@ -90,7 +118,7 @@ class _Service extends Service {
     metadataAccounts.add(request.server.accountId);
     lastMetadataRoute = request;
     onBackendRequest?.call(request);
-    if (loaded case final video?) return video;
+    if (loadedFor[videoId] ?? loaded case final video?) return video;
     throw failure;
   }
 
@@ -127,6 +155,22 @@ class _Service extends Service {
       SponsorSegment('skip', videoId == _otherId ? [10, 14] : [0, 8],
           SponsorSegmentType.sponsor)
     ];
+  }
+}
+
+class _CandidatePreparer extends HeldMusicPreparer {
+  final attempts = <Video>[];
+  final secondStarted = Completer<void>();
+
+  @override
+  Future<bool> prepareMusicSelection(
+      IdedVideo entry, Duration startAt, bool Function() isCurrent,
+      {bool skipDownload = false,
+      void Function(ManualMusicSourceFailure)? onSourceFailure}) {
+    attempts.add(entry as Video);
+    if (attempts.length == 2) secondStarted.complete();
+    return super.prepareMusicSelection(entry, startAt, isCurrent,
+        skipDownload: skipDownload, onSourceFailure: onSourceFailure);
   }
 }
 
@@ -453,6 +497,95 @@ void main() {
     });
   }
 
+  for (final local in [true, false]) {
+    test(
+        'missing remembered replacement reopens the original after progress: local=$local',
+        () async {
+      final row = _song.copyWith(isListed: true);
+      final other = row.copyWith(videoId: _otherId);
+      final id = local
+          ? await api
+              .createLocalPlaylistWithEntries('Return', [row, other, row])
+          : 'PLreturn';
+      final reference = PlaylistReference(
+          kind: local ? PlaylistSourceKind.local : PlaylistSourceKind.public,
+          playlistId: id!,
+          profileId: db.profileId);
+      List<Video> rows() => local
+          ? api
+              .getLocalPlaylists()
+              .singleWhere((p) => p.playlistId == id)
+              .videos
+          : [
+              row.copyWith(index: 0),
+              other.copyWith(index: 1),
+              row.copyWith(index: 2)
+            ];
+      final versions = MusicPlaylistVersions(db);
+      Future<void> waitFor(bool Function() done) async {
+        final changes = db.watchSetting(
+            local ? 'local-playlists' : 'music-playlist-versions-v1');
+        if (!done()) {
+          await changes
+              .firstWhere((_) => done())
+              .timeout(const Duration(seconds: 3));
+        }
+      }
+
+      String selected() => versions.forPlayback(reference, rows().last).videoId;
+      final queueIds =
+          assignPlaylistEntryIds(rows()).map(playbackQueueId).toList();
+      await player.playPlaylist(rows(),
+          reference: reference, startIndex: 2, fromMusic: true);
+      final first = player.state.currentlyPlaying!;
+      expect(musicTimelineId(first), _otherId);
+      player.reportMusicUploadProgress(first);
+      await waitFor(() => selected() == _otherId);
+      final admitted = BackendPlayback(await db.getCurrentlySelectedServer());
+      api.loadedFor[row.videoId] = row.copyWith(
+          playbackConnection: admitted,
+          adaptiveFormats: alternate.adaptiveFormats,
+          formatStreams: [],
+          playbackSourceId: Object());
+      api.metadata.clear();
+      catalog.requests.clear();
+      await player.playPlaylist(rows(),
+          reference: reference, startIndex: 2, fromMusic: true);
+      final recovered = player.state.currentlyPlaying!;
+      expect(api.metadata, [_otherId, row.videoId]);
+      expect(catalog.requests, isEmpty);
+      expect(musicTimelineId(recovered), row.videoId);
+      expect(selected(), _otherId,
+          reason: 'READY alone cannot reverse the saved identity');
+      player.reportMusicUploadProgress(recovered);
+      await waitFor(() => selected() == row.videoId);
+      expect(rows()[1].videoId, _otherId);
+      expect(assignPlaylistEntryIds(rows()).map(playbackQueueId), queueIds);
+    });
+  }
+
+  for (final pinned in [true, false]) {
+    test(
+        'manual and foreign original identities stay protected: pinned=$pinned',
+        () async {
+      final version = pinned
+          ? const MusicVersionOrigin.manual()
+          : MusicVersionOrigin.automatic(_song.videoId,
+              publiclyListed: false,
+              account: WatchVideoAccount.fromServer(_backup));
+      final row = _song.copyWith(
+          videoId: _otherId,
+          isListed: true,
+          musicMetadata: _song.musicMetadata!.withVersionOrigin(version));
+      catalog.result = const MusicAlternateUploadResult(
+          MusicAlternateUploadStatus.exhausted);
+      await playTapped(row);
+      expect(api.metadata, [_otherId]);
+      expect(catalog.requests.map((video) => video.videoId),
+          pinned ? isEmpty : [_otherId]);
+    });
+  }
+
   test('only foreground native play commits a confident version to saved Music',
       () async {
     final library = MusicLibraryService.forProfile(db, db.profileId);
@@ -600,6 +733,103 @@ void main() {
       player.alternateMusicUploadChoices.removeListener(observe);
     }
   });
+
+  const second = 'alternate02';
+  const third = 'alternate03';
+  void stageRankedPage() {
+    musicCatalogService = InvidiousMusicCatalogService(api: api);
+    api.alternateRows.addAll([
+      alternate,
+      alternate,
+      alternate.copyWith(videoId: second),
+      alternate.copyWith(videoId: third),
+      alternate.copyWith(videoId: 'alternate04'),
+    ]);
+  }
+
+  for (final routeWide in [false, true]) {
+    test(
+        'silent selection keeps playing during candidate recovery: routeWide=$routeWide',
+        () async {
+      await seedActiveQueue();
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      final before = player.state.currentlyPlaying;
+      final library = MusicLibraryService.forProfile(db, db.profileId);
+      await library.save(MusicLibraryEntry.song(_song));
+      stageRankedPage();
+      final preparation = _CandidatePreparer();
+      player.manualMusicPreparer = preparation;
+      final opening = playTapped(_song);
+      final first =
+          await preparation.started.future.timeout(const Duration(seconds: 5));
+      final queueId = playbackQueueId(first);
+      expect(api.alternateDetails, [_otherId]);
+      expect(player.state.currentlyPlaying, same(before));
+      final failure = routeWide
+          ? InvidiousServiceError('Unavailable', statusCode: 503)
+          : const NoPlayableMusicRendition();
+      preparation.requests[queueId]!
+          .completeError(ManualMusicSourceFailure(failure));
+      if (routeWide) {
+        await opening;
+        expect(api.alternateDetails, [_otherId]);
+        expect(player.state.currentlyPlaying, same(before));
+      } else {
+        await preparation.secondStarted.future
+            .timeout(const Duration(seconds: 5));
+        expect(preparation.attempts.map(musicTimelineId), [_otherId, second]);
+        expect(player.state.currentlyPlaying, same(before));
+        expect(api.alternateDetails, [_otherId, second]);
+        preparation.requests[queueId]!.complete(true);
+        await opening;
+        final played = player.state.currentlyPlaying!;
+        expect(musicTimelineId(played), second);
+        expect(played.videoId, _song.videoId);
+        expect(library.savedSong(second), isNull);
+        expect(library.savedSong(_song.videoId), isNotNull);
+      }
+      expect(api.alternateSearches, 1);
+      expect(library.savedSong(_otherId), isNull);
+    });
+  }
+
+  for (final fromQueue in [false, true]) {
+    test(
+        'native startup consumes at most three ranked uploads: fromQueue=$fromQueue',
+        () async {
+      stageRankedPage();
+      if (fromQueue) {
+        final first = _song.copyWith(
+            videoId: 'firstItem01', formatStreams: [], adaptiveFormats: []);
+        await player.playVideo([first, _song], audio: true, fromMusic: true);
+        player.setEvent(const MediaEvent(
+            state: MediaState.playing, type: MediaEventType.play));
+        final mounted = player.stream.firstWhere((s) =>
+            s.currentlyPlaying?.playbackSourceId is MusicAlternateUpload);
+        player.playNext(userInitiated: false);
+        await mounted.timeout(const Duration(seconds: 5));
+      } else {
+        await player.playVideo([_song], audio: true, fromMusic: true);
+      }
+      final occurrence = player.state.currentQueueId;
+      for (final candidate in [_otherId, second, third]) {
+        final source = player.state.currentlyPlaying!;
+        expect(musicTimelineId(source), candidate);
+        expect(
+            (source.playbackSourceId as MusicAlternateUpload).candidateOrdinal,
+            [_otherId, second, third].indexOf(candidate) + 1);
+        expect(player.state.currentQueueId, occurrence);
+        expect(
+            await player.recoverMusicUpload(
+                source, const NoPlayableMusicRendition(),
+                isCurrent: () => true),
+            candidate != third);
+      }
+      expect(api.alternateDetails, [_otherId, second, third]);
+      expect(api.alternateSearches, 1);
+    });
+  }
 
   test('decoder recovery resumes the same occurrence at its native playhead',
       () async {

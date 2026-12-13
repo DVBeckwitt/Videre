@@ -50,7 +50,7 @@ String downloadRenditionSelection(DownloadContainer container,
 
 String? downloadMediaUrl(String source, Server server,
     {bool Function(Uri)? admitsCompanion}) {
-  final parsed = parseMediaUrl(source);
+  final parsed = resolveMediaReference(source, server);
   if (parsed == null) return null;
   final local = validatedMediaUrl(proxyMediaUrl(parsed, server), server);
   if (local != null) return local;

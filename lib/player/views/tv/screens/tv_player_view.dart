@@ -35,6 +35,7 @@ class TvPlayerScreen extends StatefulWidget {
   final DownloadedVideo? _download;
   final Server? _instance;
   final bool _fromMusic;
+  final PlayerCubit? musicOwner;
 
   const TvPlayerScreen(
       {super.key,
@@ -47,13 +48,18 @@ class TvPlayerScreen extends StatefulWidget {
       this.skipUnavailableOnStart = true,
       this.audio,
       this.receiveRemote = false})
-      : _download = null,
+      : musicOwner = null,
+        _download = null,
         _instance = null,
         _fromMusic = false;
 
   const TvPlayerScreen.download(
-      {super.key, required DownloadedVideo download, required bool fromMusic})
-      : _download = download,
+      {super.key,
+      required DownloadedVideo download,
+      required bool fromMusic,
+      this.musicOwner})
+      : assert(musicOwner == null || fromMusic),
+        _download = download,
         _instance = null,
         _fromMusic = fromMusic,
         videos = const [],
@@ -74,7 +80,8 @@ class TvPlayerScreen extends StatefulWidget {
     this.startIndex = 0,
     this.startAt,
     this.audio = false,
-  })  : _instance = choice,
+  })  : musicOwner = null,
+        _instance = choice,
         _download = null,
         _fromMusic = false,
         resumeSession = false,
@@ -119,9 +126,11 @@ class TvPlayerScreen extends StatefulWidget {
 class _TvPlayerScreenState extends State<TvPlayerScreen> {
   bool _openedReceiver = false;
 
-  @override
-  Widget build(BuildContext context) {
-    var settings = context.read<SettingsCubit>();
+  Widget _providePlayer(BuildContext context, {required Widget child}) {
+    if (widget.musicOwner case final owner?) {
+      return BlocProvider.value(value: owner, child: child);
+    }
+    final settings = context.read<SettingsCubit>();
     return BlocProvider(
       create: (context) => PlayerCubit(
           PlayerState.init(widget.videos).copyWith(
@@ -136,6 +145,14 @@ class _TvPlayerScreenState extends State<TvPlayerScreen> {
           skipUnavailableOnStart: widget.skipUnavailableOnStart,
           initialPlaybackInstance: widget._instance,
           playlistAudio: widget.audio),
+      child: child,
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return _providePlayer(
+      context,
       child: Theme(
         data: ThemeData(useMaterial3: true, colorScheme: darkColorScheme),
         child: Shortcuts(

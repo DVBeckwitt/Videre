@@ -1,14 +1,25 @@
 import '../../content_filter/community_filter.dart';
 import '../../globals.dart' show db;
+import '../models/music_search_text.dart';
 import '../../utils/video_post_processing.dart' show privateVideoString;
 import '../../videos/models/video.dart';
 
 bool musicVideoAvailable(Video video) =>
-    video.title != privateVideoString &&
+    video.title?.trim() != privateVideoString &&
+    video.title?.trim() != '[Deleted video]' &&
     video.liveNow != true &&
     video.isUpcoming != true &&
     (video.premiereTimestamp ?? 0) <=
         DateTime.now().millisecondsSinceEpoch ~/ 1000;
+
+/// Missing duration is common in search snippets. An explicit zero-length,
+/// restricted or upcoming recording cannot be an automatic Music pick.
+bool automaticMusicCandidate(Video video, {bool allowMasked = false}) =>
+    musicVideoAvailable(video) &&
+    !video.hasRestrictedDownloadVisibility &&
+    (video.lengthSeconds == null || video.lengthSeconds! > 0) &&
+    (!video.filtered || allowMasked) &&
+    !video.filterHide;
 
 bool musicVideoAllowed(Video video) =>
     !video.filtered &&
@@ -70,6 +81,131 @@ String _recordingTitle(String label, Set<String> artists,
 }
 
 String _titleKey(String text) => text.toLowerCase().replaceAll('’', "'");
+
+/// Preserve the provider's order across different recordings with equal
+/// relevance. Only comparable artist/title/version rows compete on source.
+List<Video> rankAutomaticMusicVideos(
+  Iterable<Video> videos, {
+  String query = '',
+  String artist = '',
+  String title = '',
+  bool Function(String)? recentlyPlayed,
+}) {
+  String spoken(String text) => normalizeMusicSearchText(text)
+      .replaceAll(RegExp(r'[\s()\[\]\-–—|]+'), ' ')
+      .trim();
+  final request = spoken(query);
+  final requestedArtist = spoken(artist);
+  final requestedTitle = spoken(title);
+  final rows = <({
+    Video video,
+    int index,
+    int relevance,
+    int source,
+    bool played,
+    (String, String) identity
+  })>[];
+  for (final (index, video) in videos.indexed) {
+    if (!automaticMusicCandidate(video)) continue;
+    final music = video.musicMetadata;
+    final credits = music?.artistCredits ?? video.stockArtTrackCredits;
+    final name = (credits.isNotEmpty
+            ? credits.map((credit) => credit.name).join(', ')
+            : music?.artist ?? video.author ?? '')
+        .trim()
+        .replaceFirst(_channelSuffix, '');
+    final names = {
+      _artistKey(name),
+      for (final credit in credits) _artistKey(credit.name)
+    };
+    final recording =
+        _recordingTitle(music?.title ?? video.title ?? '', names, audio: true);
+    final label = spoken(recording);
+    final performers = {
+      spoken(name),
+      for (final credit in credits)
+        spoken(credit.name.trim().replaceFirst(_channelSuffix, ''))
+    }..remove('');
+    final artistMatch =
+        requestedArtist.isEmpty || performers.contains(requestedArtist);
+    final titleMatch = requestedTitle.isEmpty || label == requestedTitle;
+    final precise = request.isNotEmpty &&
+        (label == request ||
+            performers.any((artist) =>
+                request == '$artist $label' ||
+                request == '$label $artist' ||
+                request == '$label by $artist'));
+    final explicitMatch =
+        (requestedTitle.isNotEmpty || requestedArtist.isNotEmpty) &&
+            artistMatch &&
+            titleMatch;
+    if (requestedArtist.isNotEmpty &&
+        requestedTitle.isNotEmpty &&
+        !explicitMatch) {
+      continue;
+    }
+    final uploader = normalizeChannelId(video.authorId) ??
+        channelIdFromAuthorUrl(video.authorUrl);
+    final linked = uploader != null &&
+        (credits.isEmpty ||
+            credits.any((credit) => normalizeChannelId(credit.id) == uploader));
+    final audio = music?.isArtTrack == true ||
+        video.isStockArtTrack ||
+        _officialAudioLabel.hasMatch(video.title ?? '') ||
+        (video.author ?? '').toLowerCase().endsWith(' - topic');
+    rows.add((
+      video: video,
+      index: index,
+      relevance: precise
+          ? 2
+          : explicitMatch
+              ? 1
+              : 0,
+      source: linked ? (audio ? 2 : 1) : 0,
+      played: recentlyPlayed?.call(video.videoId) == true,
+      identity: (
+        performers.isEmpty ? video.videoId : _artistKey(name),
+        _titleKey(recording)
+      )
+    ));
+  }
+  final groups = <(String, String), List<int>>{};
+  for (var index = 0; index < rows.length; index++) {
+    (groups[rows[index].identity] ??= []).add(index);
+  }
+  for (final indices in groups.values.where((group) => group.length > 1)) {
+    final group = [for (final index in indices) rows[index]];
+    final durations =
+        group.map((row) => row.video.lengthSeconds).nonNulls.toList()..sort();
+    final albums = {
+      for (final row in group)
+        if (row.video.musicMetadata?.album ?? row.video.stockArtTrackAlbum
+            case final album? when album.trim().isNotEmpty)
+          _titleKey(album.trim()),
+    };
+    if (durations.length != group.length ||
+        durations.last - durations.first > 2 ||
+        albums.length > 1) {
+      continue;
+    }
+    group.sort((a, b) {
+      if (a.relevance != b.relevance) {
+        return b.relevance.compareTo(a.relevance);
+      }
+      if (a.played != b.played) return a.played ? -1 : 1;
+      if (a.source != b.source) return b.source.compareTo(a.source);
+      return a.index.compareTo(b.index);
+    });
+    for (final (offset, index) in indices.indexed) {
+      rows[index] = group[offset];
+    }
+  }
+  return [
+    for (final relevance in [2, 1, 0])
+      for (final row in rows)
+        if (row.relevance == relevance) row.video
+  ];
+}
 
 enum AudioUploadMatch { rejected, possible, preferred }
 
@@ -244,8 +380,7 @@ class MusicVideoRecording {
         candidate.filtered ||
         candidate.filterHide ||
         !musicVideoAvailable(candidate) ||
-        candidate.paid == true ||
-        candidate.premium == true ||
+        candidate.hasRestrictedDownloadVisibility ||
         label.isEmpty ||
         label.length > 512 ||
         _controls.hasMatch(label) ||
@@ -273,15 +408,70 @@ class MusicVideoRecording {
       return AudioUploadMatch.rejected;
     }
 
+    // Distributor and catalog credits describe the recording. A matching
+    // uploader cannot override an incompatible credited artist or edition.
+    final sourceCredits = sourceMusic.artistCredits;
+    final expectedNames = sourceCredits.isEmpty
+        ? {_artistKey(sourceMusic.artist)}
+        : sourceCredits.map((credit) => _artistKey(credit.name)).toSet();
+    final stockCredits = candidate.stockArtTrackCredits;
+    var uncertainCredits = candidate.isStockArtTrack && stockCredits.isEmpty;
+    for (final credits in [
+      stockCredits,
+      if (music != null) music.artistCredits
+    ]) {
+      if (credits.isEmpty) continue;
+      final names = credits.map((credit) => _artistKey(credit.name)).toSet();
+      if (!names.any(expectedNames.contains)) return AudioUploadMatch.rejected;
+      if (credits.any((credit) {
+        final id = normalizeChannelId(credit.id);
+        final expectedIds = sourceCredits
+            .where(
+                (source) => _artistKey(source.name) == _artistKey(credit.name))
+            .map((source) => normalizeChannelId(source.id))
+            .nonNulls;
+        return id != null &&
+            expectedIds.isNotEmpty &&
+            !expectedIds.contains(id);
+      })) {
+        return AudioUploadMatch.rejected;
+      }
+      if (names.length != expectedNames.length ||
+          !names.containsAll(expectedNames) ||
+          names.length != credits.length ||
+          (sourceCredits.isNotEmpty &&
+              (sourceCredits.length != credits.length ||
+                  _artistKey(sourceCredits.first.name) !=
+                      _artistKey(credits.first.name)))) {
+        uncertainCredits = true;
+      }
+    }
+    final album = sourceMusic.album?.trim();
+    if (album != null && album.isNotEmpty) {
+      for (final other
+          in [candidate.stockArtTrackAlbum, music?.album].nonNulls) {
+        if (other.trim().isNotEmpty &&
+            _titleKey(other.trim()) != _titleKey(album)) {
+          return AudioUploadMatch.possible;
+        }
+      }
+    }
+    if (sourceMusic.albumPlaylistId != null &&
+        music?.albumPlaylistId != null &&
+        sourceMusic.albumPlaylistId != music!.albumPlaylistId) {
+      return AudioUploadMatch.possible;
+    }
     final confirmedMusic = !fullMetadata ||
         candidate.genre?.trim().toLowerCase() == 'music' ||
         music != null;
     if (knownDuration &&
         _matchesArtistChannel(candidate) &&
         namedUploader &&
+        !uncertainCredits &&
         confirmedMusic &&
-        (sourceMusic.artistCredits.length <= 1 ||
-            music != null ||
+        (sourceCredits.length <= 1 ||
+            stockCredits.isNotEmpty ||
+            music?.artistCredits.isNotEmpty == true ||
             _artistKey(candidate.author) == _artistKey(sourceMusic.artist)) &&
         (difference == null || difference <= 2)) {
       return AudioUploadMatch.preferred;

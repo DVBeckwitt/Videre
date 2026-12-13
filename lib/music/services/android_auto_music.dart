@@ -12,6 +12,7 @@ import '../models/music_library_entry.dart';
 import '../models/on_device_music_entry.dart';
 import 'music_catalog_service.dart';
 import 'music_library_service.dart';
+import 'music_video_match.dart';
 
 typedef AndroidAutoPlayback<T> = Future<void> Function(
     List<T> entries, int index, String? title, bool Function() isCurrent);
@@ -370,9 +371,20 @@ class AndroidAutoMusic {
       );
 
   Future<(_Songs, Future<_Songs> Function())> _searchSongs(
-      String query, bool Function() current) async {
+      String query, bool Function() current,
+      {bool automatic = false, String artist = '', String title = ''}) async {
     final saved = _searchSaved(query);
-    if (saved.videos.isNotEmpty || !current()) {
+    if (automatic && saved.videos.isNotEmpty) {
+      final ranked = rankAutomaticMusicVideos(saved.videos,
+          query: query, artist: artist, title: title);
+      if (ranked.isNotEmpty) {
+        return (
+          (videos: ranked, device: const <OnDeviceMusicEntry>[]),
+          () async => _searchSaved(query)
+        );
+      }
+    }
+    if ((!automatic && saved.videos.isNotEmpty) || !current()) {
       return (saved, () async => _searchSaved(query));
     }
     final device = await _searchDevice(query);
@@ -381,12 +393,16 @@ class AndroidAutoMusic {
     }
     _Songs result;
     try {
-      final tracks = await catalog.searchSongs(query);
+      final videos = automatic
+          ? await catalog.searchAutomaticSongs(query,
+              artist: artist, title: title)
+          : (await catalog.searchSongs(query)).map((track) => track.toVideo());
       result = (
-        videos: [
-          for (final track in tracks.take(_pageSize))
-            if (_validId(track.videoId)) track.toVideo()
-        ],
+        videos: videos
+            .where((video) =>
+                _validId(video.videoId) && automaticMusicCandidate(video))
+            .take(_pageSize)
+            .toList(),
         device: const [],
       );
     } on Exception {
@@ -433,8 +449,17 @@ class AndroidAutoMusic {
             .where((playlist) =>
                 playlist.title.toLowerCase() == text.toLowerCase())
             .firstOrNull;
+    String field(String name) =>
+        switch (extras?['android.intent.extra.$name']) {
+          final String value => _text(value),
+          _ => '',
+        };
     final songs = playlist == null
-        ? (await _searchSongs(text, canCommit)).$1
+        ? (await _searchSongs(text, canCommit,
+                automatic: true,
+                artist: field('artist'),
+                title: field('title')))
+            .$1
         : _playlistSongs(playlist.playlistId);
     if (canCommit() && _length(songs) != 0) {
       await _play(songs, 0, playlist?.title, canCommit);

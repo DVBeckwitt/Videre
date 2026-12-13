@@ -1741,7 +1741,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           final audioPath = '$staging.audio.part';
           ({int? size, String path, String url, String identity}) mediaPart(
               AdaptiveFormat format, String path) {
-            final size = int.tryParse(format.clen);
+            final size = int.tryParse(format.clen ?? '');
             final rendition =
                 RenditionIdentity.fromSelection(vid, format, server);
             // Without immutable rendition proof, a refreshed URL (even on

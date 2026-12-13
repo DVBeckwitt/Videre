@@ -73,7 +73,7 @@ Map<String, Object?>? playbackCacheIdentity({
           ? null
           : alternateMusicAudioUrl(candidate, server);
     }
-    final parsed = parseMediaUrl(candidate);
+    final parsed = resolveMediaReference(candidate, server);
     return parsed == null
         ? null
         : validatedMediaUrl(

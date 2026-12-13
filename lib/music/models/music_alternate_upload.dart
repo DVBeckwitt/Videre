@@ -15,17 +15,41 @@ enum MusicAlternateUploadStatus {
   cancelled,
 }
 
+/// The remainder of one ranked page, reserved synchronously before another
+/// decoder or a duplicate failure notification can consume the same candidate.
+class MusicAlternateUploadCursor {
+  Future<MusicAlternateUploadResult> Function(bool Function())? _next;
+
+  MusicAlternateUploadCursor(this._next);
+
+  bool get hasNext => _next != null;
+
+  Future<MusicAlternateUploadResult> next(bool Function() isCurrent) {
+    final next = _next;
+    discard();
+    if (next == null || !isCurrent()) {
+      return Future.value(const MusicAlternateUploadResult(
+          MusicAlternateUploadStatus.cancelled));
+    }
+    return next(isCurrent);
+  }
+
+  void discard() => _next = null;
+}
+
 class MusicAlternateUploadResult {
   final MusicAlternateUploadStatus status;
   final Video? automatic;
   final List<Video> choices;
   final Object? failure;
+  final MusicAlternateUploadCursor? remainingCandidates;
 
   const MusicAlternateUploadResult(
     this.status, {
     this.automatic,
     this.choices = const [],
     this.failure,
+    this.remainingCandidates,
   });
 }
 
@@ -80,24 +104,46 @@ String musicTimelineId(Video video) => switch (video.playbackSourceId) {
       _ => video.videoId,
     };
 
+/// Identity of one verified detail read. Even identical ordinals on different
+/// search pages identify different transport snapshots.
+class MusicUploadCandidate {
+  final int ordinal;
+  MusicUploadCandidate(this.ordinal);
+}
+
 /// Ephemeral transport identity. Queue/library actions continue to refer to
 /// the original occurrence, while the decoder and timed data use [upload].
 class MusicAlternateUpload {
   final Video upload;
   final bool confident;
+  final bool userSelected;
   final Video? original;
+  final MusicAlternateUploadCursor? remainingCandidates;
 
-  const MusicAlternateUpload(this.upload, {this.confident = false})
+  int? get candidateOrdinal => switch (upload.playbackSourceId) {
+        MusicUploadCandidate(:final ordinal) => ordinal,
+        _ => null,
+      };
+
+  bool get hasRemainingCandidates => remainingCandidates?.hasNext == true;
+
+  const MusicAlternateUpload(this.upload,
+      {this.confident = false,
+      this.userSelected = false,
+      this.remainingCandidates})
       : original = null;
 
-  const MusicAlternateUpload._matched(this.upload, this.original)
+  const MusicAlternateUpload._matched(
+      this.upload, this.original, this.remainingCandidates, this.userSelected)
       : confident = true;
 
   Video playbackFor(Video original) => original.copyWith(
         // The decoder uses the upload's connection. Keep the failed
         // recording's own provenance for a later, local-only saved edit.
-        playbackSourceId:
-            confident ? MusicAlternateUpload._matched(upload, original) : this,
+        playbackSourceId: confident
+            ? MusicAlternateUpload._matched(
+                upload, original, remainingCandidates, userSelected)
+            : this,
         lengthSeconds: upload.lengthSeconds,
         adaptiveFormats: upload.adaptiveFormats,
         formatStreams: null,

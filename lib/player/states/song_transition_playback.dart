@@ -22,6 +22,9 @@ class _SongTransitionPlayback {
   static const _sampleLimit = Duration(milliseconds: 350);
 
   final AudioPlayerCubit owner;
+  _ManualSongCrossfade? manualFade;
+  int? _tapRevision;
+  Expando<AudioSource> _readyAtTap = Expando();
   _StandbyAudio? incoming;
   Timer? _timer;
   String? _afterEof;
@@ -64,7 +67,9 @@ class _SongTransitionPlayback {
         _progressClock.elapsed - advancedAt < _sampleLimit;
   }
 
-  double get startVolume => _volumeAt(_primaryGain, music: primaryIsMusic);
+  double get startVolume => _volumeAt(
+      manualFade?.promoted == true ? manualFade!.incomingGain : _primaryGain,
+      music: primaryIsMusic);
   SongTransitionMode get _mode => owner.settings.state.songTransitionMode;
 
   double _volumeAt(double gain, {required bool music}) => muted
@@ -77,7 +82,9 @@ class _SongTransitionPlayback {
     if (decoder == null) return;
     final volume = _volumeAt(factor, music: music);
     if (decoder.volume == volume ||
-        (volume != 0 && (decoder.volume - volume).abs() < 0.001)) {
+        (volume != 0 &&
+            factor != 1 &&
+            (decoder.volume - volume).abs() < 0.001)) {
       return;
     }
     final slot = incoming;
@@ -93,10 +100,19 @@ class _SongTransitionPlayback {
     }));
   }
 
-  void applyStartVolume() =>
+  void applyStartVolume() {
+    if (manualFade case final fade?) {
+      _applyManualGain(fade, 1);
+    } else {
       _gain(owner.audioPlayer, _primaryGain, music: primaryIsMusic);
+    }
+  }
 
   void refreshVolume() {
+    if (manualFade case final fade?) {
+      _applyManualGain(fade, _ducked ? .5 : 1);
+      return;
+    }
     final duckGain = _ducked ? .5 : 1.0;
     _gain(owner.audioPlayer, _primaryGain * duckGain, music: primaryIsMusic);
     _gain(incoming?.decoder, _secondaryGain * duckGain);
@@ -145,6 +161,9 @@ class _SongTransitionPlayback {
 
   void stop({bool release = false, bool keepPosition = false}) {
     final slot = incoming;
+    while (manualFade != null) {
+      _endManual(manualFade!);
+    }
     final started = _started;
     final changedPrimary = _primaryGain != 1;
     incoming = null;
@@ -212,6 +231,10 @@ class _SongTransitionPlayback {
   }
 
   void suspend({bool interrupted = false, bool keepPausedDecoder = false}) {
+    if (manualFade case final fade?) {
+      if (interrupted) _endManual(fade);
+      return;
+    }
     final slot = incoming;
     if (slot != null && interrupted) {
       _fallBackToHandoff(slot, keepPausedDecoder: keepPausedDecoder);
@@ -330,6 +353,10 @@ class _SongTransitionPlayback {
   }
 
   void completed() {
+    if (manualFade case final fade?) {
+      if (!fade.promoted) return;
+      _endManual(fade);
+    }
     final target = owner.player.automaticMusicSuccessor;
     final slot = incoming;
     if (slot != null &&
@@ -350,6 +377,10 @@ class _SongTransitionPlayback {
   }
 
   void update({Duration? position}) {
+    if (manualFade case final fade?) {
+      _updateManual(fade);
+      return;
+    }
     final mode = _mode;
     if (mode != SongTransitionMode.crossfade && incoming != null) {
       // A preference change ends the overlap. The automatic successor still

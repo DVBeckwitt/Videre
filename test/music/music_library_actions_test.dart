@@ -32,7 +32,9 @@ import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/suspended_music_controls.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_automatic_collections.dart';
+import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_session_persistence.dart';
@@ -353,11 +355,14 @@ class _SongOperationCatalog extends MusicCatalogService {
 class _PreviewPlatform extends JustAudioPlatform {
   final disposing = Completer<void>();
   final release = Completer<void>();
-  late final _PreviewDecoder decoder;
+  final decoders = <String, _PreviewDecoder>{};
+  Future<void> Function(LoadRequest)? beforeLoad;
+  Future<void> Function(_PreviewDecoder)? beforePlay;
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async =>
-      decoder = _PreviewDecoder(request.id);
+      decoders[request.id] =
+          _PreviewDecoder(request.id, beforeLoad, beforePlay);
 
   @override
   Future<DisposeAllPlayersResponse> disposeAllPlayers(
@@ -369,13 +374,15 @@ class _PreviewPlatform extends JustAudioPlatform {
       DisposePlayerRequest request) async {
     if (!disposing.isCompleted) disposing.complete();
     await release.future;
-    await decoder.events.close();
+    await decoders.remove(request.id)?.events.close();
     return DisposePlayerResponse();
   }
 }
 
 class _PreviewDecoder extends AudioPlayerPlatform {
-  _PreviewDecoder(super.id);
+  final Future<void> Function(LoadRequest)? beforeLoad;
+  final Future<void> Function(_PreviewDecoder)? beforePlay;
+  _PreviewDecoder(super.id, this.beforeLoad, this.beforePlay);
 
   final events = StreamController<PlaybackEventMessage>.broadcast();
 
@@ -384,6 +391,7 @@ class _PreviewDecoder extends AudioPlayerPlatform {
 
   @override
   Future<LoadResponse> load(LoadRequest request) async {
+    await beforeLoad?.call(request);
     const duration = Duration(seconds: 15);
     events.add(PlaybackEventMessage(
       processingState: ProcessingStateMessage.ready,
@@ -399,7 +407,11 @@ class _PreviewDecoder extends AudioPlayerPlatform {
   }
 
   @override
-  Future<PlayResponse> play(PlayRequest request) async => PlayResponse();
+  Future<PlayResponse> play(PlayRequest request) async {
+    await beforePlay?.call(this);
+    return PlayResponse();
+  }
+
   @override
   Future<SetVolumeResponse> setVolume(SetVolumeRequest request) async =>
       SetVolumeResponse();
@@ -415,7 +427,14 @@ class _PreviewDecoder extends AudioPlayerPlatform {
       SetShuffleModeResponse();
 }
 
-enum _HandoffOutcome { play, profileChanged, cancelled }
+enum _HandoffOutcome {
+  play,
+  back,
+  profileChanged,
+  newerTap,
+  newerPreview,
+  proxyChanged
+}
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -648,6 +667,7 @@ void main() {
 
   Widget songRow(Video video,
           {Future<void> Function()? onPlay,
+          VoidCallback? onMenuDone,
           MusicSongRecommendation? recommendation,
           PlaylistReference? recommendationSource}) =>
       Builder(
@@ -655,10 +675,13 @@ void main() {
           key: const ValueKey('song-long-press-row'),
           title: Text(video.musicMetadata!.title),
           onTap: onPlay ?? () => MusicScreen.playTracks(context, [video]),
-          onLongPress: () => MusicLibraryActions.showSongMenu(context, video,
-              onPlay: onPlay,
-              recommendation: recommendation,
-              recommendationSource: recommendationSource),
+          onLongPress: () async {
+            await MusicLibraryActions.showSongMenu(context, video,
+                onPlay: onPlay,
+                recommendation: recommendation,
+                recommendationSource: recommendationSource);
+            onMenuDone?.call();
+          },
           trailing: MusicLibraryActions(
               videos: [video], recommendationSource: recommendationSource),
         ),
@@ -1800,7 +1823,20 @@ void main() {
       JustAudioPlatform.instance = originalPlatform;
     });
     final catalog = useSongOperationCatalog();
-    final current = await showSongActions(tester, initial: playingPlaylist());
+    final finished = Completer<void>();
+    final secondFinished = Completer<void>();
+    final showRow = ValueNotifier<Video?>(first);
+    addTearDown(showRow.dispose);
+    final current = await showSongActions(tester,
+        initial: playingPlaylist(),
+        body: (_) => ValueListenableBuilder(
+              valueListenable: showRow,
+              builder: (_, visible, __) => visible == null
+                  ? const SizedBox.shrink()
+                  : songRow(visible,
+                      onMenuDone: (visible == first ? finished : secondFinished)
+                          .complete),
+            ));
     current.acknowledgePause = true;
     final originalTransport = current.transportIntentRevision;
     await openPreview(tester);
@@ -1839,40 +1875,227 @@ void main() {
     await pumpUntil(() => platform.disposing.isCompleted);
     expect(platform.disposing.isCompleted, isTrue);
     expect(current.calls, isEmpty);
+    final dialog = find.byType(AlertDialog);
+    if (outcome != _HandoffOutcome.play) {
+      await tester.binding.handlePopRoute();
+      await tester.pump();
+      await tester.pump(const Duration(milliseconds: 400));
+      expect(dialog, findsNothing);
+      expect(current.calls, isEmpty);
+      showRow.value = null;
+      await tester.pump();
+      expect(find.byKey(const ValueKey('song-long-press-row')), findsNothing);
+    }
     switch (outcome) {
-      case _HandoffOutcome.play:
+      case _HandoffOutcome.play || _HandoffOutcome.back:
         break;
       case _HandoffOutcome.profileChanged:
         app.profileChanged('other-profile');
-      case _HandoffOutcome.cancelled:
-        await tester.binding.handlePopRoute();
+      case _HandoffOutcome.proxyChanged:
+        await NetworkProxy.instance
+            .initialize(saved: '{}', configureNative: false);
+      case _HandoffOutcome.newerTap:
+        await current.selectMusicOccurrence(
+            const MusicSelectionOccurrence(
+                source: 'other row',
+                id: 'secondsong2',
+                title: 'Second song',
+                entry: second),
+            (_) => current.playVideo([second], audio: true, fromMusic: true));
+      case _HandoffOutcome.newerPreview:
+        showRow.value = second;
+        await tester.pump();
+        await openPreview(tester);
+        await tester.tap(find.text('Play full song'));
+        await tester.pump();
+        expect(current.calls, isEmpty);
     }
     await tester.pump();
     platform.release.complete();
-    final dialog = find.byType(AlertDialog);
-    await pumpUntil(() => dialog.evaluate().isEmpty);
+    await pumpUntil(() =>
+        finished.isCompleted &&
+        (outcome != _HandoffOutcome.newerPreview ||
+            secondFinished.isCompleted) &&
+        dialog.evaluate().isEmpty);
+    expect(finished.isCompleted, isTrue);
     expect(dialog, findsNothing);
     await tester.pumpAndSettle();
-    if (outcome == _HandoffOutcome.play) {
+    if (outcome == _HandoffOutcome.play || outcome == _HandoffOutcome.back) {
       expect(current.calls.single.videos, [first]);
+      expect(current.calls.single.startAt, Duration.zero);
+      if (outcome == _HandoffOutcome.back) expect(current.state.isMini, isTrue);
+    } else if (outcome == _HandoffOutcome.newerTap ||
+        outcome == _HandoffOutcome.newerPreview) {
+      expect(current.calls.single.videos, [second]);
     } else {
       expect(current.calls, isEmpty);
       expect(current.state.playQueue.toList(), [second.videoId]);
     }
-    final cancelled = outcome == _HandoffOutcome.cancelled;
-    expect(current.transportIntentRevision,
-        originalTransport + (cancelled ? 2 : 1));
-    expect(current.requestedPlaying, cancelled);
+    expect(current.transportIntentRevision, originalTransport + 1);
+    expect(current.requestedPlaying, isFalse);
   }
 
   testWidgets('Play full song waits for the preview decoder to shut down',
       (tester) => verifyPreviewHandoff(tester, _HandoffOutcome.play));
 
+  for (final failure in [
+    'renditionUnplayable',
+    'hasInstanceCooldown',
+    'playRendition',
+    'nativeRendition',
+    'nativeCooldown',
+    'cancelled'
+  ]) {
+    testWidgets('preview handles $failure within the chosen recording',
+        (tester) async {
+      const server = Server(url: 'https://preview.example');
+      await tester.runAsync(() async {
+        await db.upsertServer(server);
+        await db.useServer(server);
+      });
+      final loads = <String>[];
+      final firstLoad = Completer<void>();
+      final firstPlay = Completer<void>();
+      final positions = <Duration>[];
+      final postOpen =
+          failure.startsWith('native') || failure == 'playRendition';
+      final platform = _PreviewPlatform()..release.complete();
+      platform.beforePlay = (decoder) async {
+        if (loads.length != 1 || !postOpen) return;
+        firstPlay.complete();
+        await firstLoad.future;
+        final error =
+            PlatformException(code: '0', message: 'Preview error', details: {
+          'index': 0,
+          'renditionUnplayable': true,
+          if (failure == 'nativeCooldown') 'hasInstanceCooldown': true,
+        });
+        if (failure == 'playRendition') throw error;
+        // Android sends typed transport details followed by the final native
+        // playhead, regardless of whether the play method has returned.
+        decoder.events.addError(error);
+        decoder.events.add(PlaybackEventMessage(
+          processingState: ProcessingStateMessage.idle,
+          errorCode: 0,
+          errorMessage: error.message,
+          updateTime: DateTime.now(),
+          updatePosition: const Duration(seconds: 2),
+          bufferedPosition: const Duration(seconds: 5),
+          duration: const Duration(seconds: 15),
+          icyMetadata: null,
+          currentIndex: 0,
+          androidAudioSessionId: null,
+        ));
+      };
+      platform.beforeLoad = (request) async {
+        AudioSourceMessage source = request.audioSourceMessage;
+        if (source is ConcatenatingAudioSourceMessage) {
+          source = source.children.single;
+        }
+        final clipped = source as ClippingAudioSourceMessage;
+        loads.add(clipped.child.uri);
+        positions.add(request.initialPosition ?? Duration.zero);
+        expect(clipped.end, const Duration(seconds: 15));
+        if (loads.length == 1 && !postOpen) {
+          await firstLoad.future;
+          throw PlatformException(code: '0', details: {
+            'index': 0,
+            failure == 'cancelled' ? 'renditionUnplayable' : failure: true,
+          });
+        }
+      };
+      final original = JustAudioPlatform.instance;
+      JustAudioPlatform.instance = platform;
+      addTearDown(() => JustAudioPlatform.instance = original);
+      final catalog = useSongOperationCatalog();
+      final current = await showSongActions(tester, initial: playingPlaylist());
+      current.acknowledgePause = true;
+      final before = current.transportIntentRevision;
+      await openPreview(tester);
+      const signed = '&sig=a%2fb%2Bc&part=1&part=2';
+      catalog.previews.single.result.complete(MusicTrack(
+          videoId: first.videoId,
+          title: first.musicMetadata!.title,
+          playbackVideo: first.copyWith(lengthSeconds: 180, adaptiveFormats: [
+            for (final itag in [251, 140])
+              AdaptiveFormat.fromJson({
+                'url': '/videoplayback?itag=$itag$signed',
+                'type': itag == 251 ? 'audio/webm' : 'audio/mp4',
+                'itag': itag,
+                'bitrate': itag * 1000,
+              }),
+          ])));
+      Future<void> waitFor(bool Function() condition) async {
+        for (var i = 0; i < 30 && !condition(); i++) {
+          await tester.runAsync(
+              () => Future<void>.delayed(const Duration(milliseconds: 10)));
+          await tester.pump(const Duration(milliseconds: 20));
+        }
+        expect(condition(), isTrue);
+      }
+
+      await waitFor(() => postOpen ? firstPlay.isCompleted : loads.isNotEmpty);
+      expect(current.state.isPlaying, !postOpen);
+      expect(current.transportIntentRevision, before + (postOpen ? 1 : 0));
+      if (failure == 'cancelled') {
+        await tester.binding.handlePopRoute();
+        await tester.pump();
+      }
+      firstLoad.complete();
+      final recovered = {
+        'renditionUnplayable',
+        'nativeRendition',
+        'playRendition'
+      }.contains(failure);
+      final status = recovered
+          ? find.textContaining('Playing up to 15 seconds')
+          : find.text('This song couldn’t be previewed.');
+      await waitFor(() => failure == 'cancelled'
+          ? find.byType(AlertDialog).evaluate().isEmpty
+          : status.evaluate().isNotEmpty && (!recovered || loads.length == 2));
+      expect(loads, [
+        '${server.url}/videoplayback?itag=251$signed',
+        if (recovered) '${server.url}/videoplayback?itag=140$signed',
+      ]);
+      expect(catalog.previews.map((row) => row.id), [first.videoId]);
+      expect(current.calls, isEmpty);
+      expect(current.state.playQueue.toList(), [second.videoId]);
+      expect(positions, [
+        Duration.zero,
+        if (recovered)
+          failure == 'nativeRendition'
+              ? const Duration(seconds: 2)
+              : Duration.zero,
+      ]);
+      if (failure == 'nativeCooldown') {
+        await waitFor(() => current.transportIntentRevision == before + 2);
+        expect(current.requestedPlaying, isTrue);
+      } else {
+        expect(current.transportIntentRevision, before + (recovered ? 1 : 0));
+      }
+      expect(
+          MusicListeningHistory.forProfile(db, db.profileId).events(), isEmpty);
+      expect(db.getPlaybackHistory(PlaybackHistoryOrigin.music), isEmpty);
+      if (failure != 'cancelled') await tester.binding.handlePopRoute();
+      await tester.pumpAndSettle();
+    });
+  }
+
   testWidgets('Play full song cancels the handoff when the profile changes',
       (tester) => verifyPreviewHandoff(tester, _HandoffOutcome.profileChanged));
 
-  testWidgets('Back cancels Play full song and restores the previous track',
-      (tester) => verifyPreviewHandoff(tester, _HandoffOutcome.cancelled));
+  testWidgets('Back dismisses the preview while Play full song keeps loading',
+      (tester) => verifyPreviewHandoff(tester, _HandoffOutcome.back));
+
+  testWidgets('a newer tap supersedes Play full song after Back',
+      (tester) => verifyPreviewHandoff(tester, _HandoffOutcome.newerTap));
+
+  testWidgets(
+      'two Play full song handoffs waiting on a decoder keep the newest song',
+      (tester) => verifyPreviewHandoff(tester, _HandoffOutcome.newerPreview));
+
+  testWidgets('a proxy change after Back invalidates Play full song',
+      (tester) => verifyPreviewHandoff(tester, _HandoffOutcome.proxyChanged));
 
   testWidgets('Play full song preserves the original row playback queue',
       (tester) async {

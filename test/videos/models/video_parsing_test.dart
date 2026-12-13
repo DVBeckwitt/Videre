@@ -178,4 +178,44 @@ void main() {
     expect(video.formatStreams!.single.qualityLabel, isNull);
     expect(video.adaptiveFormats, hasLength(1));
   });
+
+  test('numeric stream fields normalize without inventing byte identity', () {
+    final video = Video.fromJson({
+      'videoId': 'recording',
+      'adaptiveFormats': [
+        {
+          'url': '/videoplayback?itag=140',
+          'type': 'audio/mp4',
+          'itag': 140,
+          'bitrate': 128000,
+          'clen': 8300
+        },
+        {
+          'url': '/videoplayback?itag=251',
+          'type': 'audio/webm',
+          'itag': '251',
+          'lmt': 123,
+          'bitrate': '160000'
+        },
+        {'url': 42, 'itag': 1, 'type': 'audio/mp4'},
+        {'url': '/videoplayback', 'itag': [], 'type': 'audio/mp4'},
+      ],
+      'formatStreams': [
+        {'url': '/videoplayback?itag=18', 'itag': 18, 'type': 'video/mp4'},
+        {'url': '/videoplayback', 'itag': true, 'type': 'video/mp4'},
+      ],
+    });
+    final audio = video.adaptiveFormats!;
+    expect(audio.map((row) => row.itag), ['140', '251']);
+    expect(audio.map((row) => row.bitrate), ['128000', '160000']);
+    expect(audio.map((row) => row.clen), ['8300', null]);
+    expect(audio.map((row) => row.lmt), [null, '123']);
+    expect(video.formatStreams!.single.itag, '18');
+    expect(
+        Video.fromJson(jsonDecode(jsonEncode(video)))
+            .adaptiveFormats!
+            .first
+            .lmt,
+        isNull);
+  });
 }

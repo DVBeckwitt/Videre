@@ -1,5 +1,10 @@
 # Android Back during a slow Music open
 
+This record describes the earlier Back behavior and its original acceptance case.
+Starting with 1.22.71 Beta 3, pressing Back after an explicit song selection
+keeps the selected song loading and dismisses its player presentation.
+See [Music playback](../music.md) for the current behavior.
+
 ## Recorded Android evidence
 
 The persistent Android 16 phone AVD previously ran Videre

@@ -82,7 +82,7 @@ class BackendHealth {
 
   // Store a fingerprint and an advertised option index. The table never
   // retains credentials, raw headers, URLs, content IDs or proxy settings.
-  String _scope(Server server) {
+  static String connectionFingerprint(Server server) {
     final headers = server.customHeaders.entries.toList()
       ..sort((a, b) => a.key.compareTo(b.key));
     return sha256
@@ -113,12 +113,16 @@ class BackendHealth {
 
   void recordInstanceStartupFailure(Server server) {
     if (NetworkProxy.instance.isChanging) return;
-    _record(NetworkProxy.instance.config, _scope(server), -1, ++_attempt,
-        _BackendResult.upstreamError);
+    _record(NetworkProxy.instance.config, connectionFingerprint(server), -1,
+        ++_attempt, _BackendResult.upstreamError);
   }
 
   bool hasRecentInstanceStartupFailure(Server server) =>
-      _recent(NetworkProxy.instance.config)?[(_scope(server), -1)]?.result ==
+      _recent(NetworkProxy.instance.config)?[(
+        connectionFingerprint(server),
+        -1
+      )]
+          ?.result ==
       _BackendResult.upstreamError;
 
   void _record(Object proxy, String scope, int option, int attempt,
@@ -152,13 +156,15 @@ class _BackendRetryBudget {
   int retries = 0;
   bool busy = false;
   bool initialPlaybackHandoff = false;
+  bool hadMetadataOutage = false;
 
   _BackendRetryBudget(Server server, this.health,
       {int retries = PlaybackInstanceFallback.defaultBackendRetries,
       this.reliabilityOwner})
       : limit = retries.clamp(0, PlaybackInstanceFallback.maxBackendRetries),
-        healthScope =
-            server.backendSelector == null ? null : health?._scope(server);
+        healthScope = server.backendSelector == null || health == null
+            ? null
+            : BackendHealth.connectionFingerprint(server);
 }
 
 /// Ephemeral per-video routing. Returned videos retain an immutable server
@@ -314,6 +320,17 @@ class BackendPlayback {
   }
 
   bool get canRetry => _nextValue != null;
+
+  /// An outage on an earlier backend cannot establish that a recording is
+  /// missing there, even if another backend subsequently returns a 404.
+  bool get hadMetadataOutage => _budget.hadMetadataOutage;
+
+  BackendPlayback? nextAfterMetadataFailure(Object error) {
+    recordFailure(error);
+    final attempt = next();
+    if (attempt != null) _budget.hadMetadataOutage = true;
+    return attempt;
+  }
 
   void recordSuccess() => _record(_BackendResult.success);
 

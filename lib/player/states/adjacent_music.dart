@@ -4,7 +4,7 @@ class _AdjacentSong {
   final IdedVideo entry;
   Future<IdedVideo?>? preparation;
   IdedVideo? source;
-  Uri? preparedOpening;
+  String? preparedOpening;
   bool refreshOpening = false;
   bool stage = false;
   bool speculativeMetadata = false;
@@ -218,7 +218,12 @@ class _AdjacentMusicPreparation {
           PlaybackInstanceFallback.backendRetries(database);
 
   Future<IdedVideo?> _prepare(_AdjacentSong song,
-      {MusicPreparationToken? token}) async {
+          {MusicPreparationToken? token}) =>
+      MusicStartupBudget.speculate(() => MusicPlaybackTrace.withRole(
+          MusicRequestRole.prefetch, () => _prepareAdjacent(song, token)));
+
+  Future<IdedVideo?> _prepareAdjacent(
+      _AdjacentSong song, MusicPreparationToken? token) async {
     final entry = song.entry;
     final id = playbackQueueId(entry);
     final database = db;
@@ -283,6 +288,8 @@ class _AdjacentMusicPreparation {
                   MusicPrefetchAdmission.allowed) {
             return null;
           }
+          final cooldown = service.musicSpeculationCooldown(selected);
+          if (cooldown != null) throw MusicPreparationCooldown(cooldown);
           final recent = recentlyPlayed;
           final cached = switch (song.source) {
             final Video prepared
@@ -294,6 +301,11 @@ class _AdjacentMusicPreparation {
           };
           final connection =
               cached.playbackConnection ?? cached.backendPlayback;
+          if (connection == null &&
+              MusicAvailabilityHistory.forConnection(database, selected)
+                  .recentlyMissing(entry.videoId)) {
+            return null;
+          }
           final video = !song.refreshOpening &&
                   _admitsPreparedSource(entry, cached) &&
                   !cached.downloadPlaybackOnly &&

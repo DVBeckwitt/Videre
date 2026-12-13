@@ -394,6 +394,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
             albumPlaylistId: music.albumPlaylistId,
             thumbnails: music.thumbnails,
             isArtTrack: artTrack,
+            versionOrigin: music.versionOrigin,
           );
   }
 

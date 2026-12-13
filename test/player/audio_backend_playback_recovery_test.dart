@@ -26,6 +26,7 @@ import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/music/views/components/music_audio_quality_button.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/player/models/recording_playback_failure.dart';
@@ -39,6 +40,7 @@ import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
+import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
@@ -55,6 +57,7 @@ import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:flutter/foundation.dart'
@@ -127,12 +130,17 @@ class _RecordingPlayer extends TestPlayerCubit {
   int requestedSwitches = 0;
   final recoveryProgress = <Duration>[];
   final backendProgress = <Duration>[];
-  Uri? preparedOpening;
+  String? preparedOpening;
+  MusicStartupBudget? startupBudget;
+
+  @override
+  MusicStartupBudget? musicStartupBudgetFor(IdedVideo? entry) =>
+      startupBudget ?? super.musicStartupBudgetFor(entry);
 
   _RecordingPlayer(super.initialState, super.settings);
 
   @override
-  Uri? preparedMusicOpening(Video? video) =>
+  String? preparedMusicOpening(Video? video) =>
       preparedOpening ?? super.preparedMusicOpening(video);
 
   @override
@@ -192,6 +200,12 @@ class _RecordingPlayer extends TestPlayerCubit {
 }
 
 class _MediaSessionPlayer extends PlayerCubit {
+  MusicPlaybackTrace? observedTrace;
+
+  @override
+  MusicPlaybackTrace? get musicTraceForCurrentSource =>
+      observedTrace ?? super.musicTraceForCurrentSource;
+
   _MediaSessionPlayer(super.initialState, super.settings)
       : super(playbackRecoveryDelay: (_) async {});
 
@@ -351,6 +365,10 @@ class _Audio extends AudioPlayerCubit {
   final _NativeAudio native;
 
   _Audio(super.initialState, super.player, super.settings, this.native);
+
+  Duration? openLimit;
+  @override
+  Duration get musicNativeOpenLimit => openLimit ?? super.musicNativeOpenLimit;
 
   @override
   void onInit() {}
@@ -1440,6 +1458,63 @@ void main() {
     });
   }
 
+  for (final blocked in [false, true]) {
+    test(
+        'terminal trace preserves ${blocked ? "blocked origin" : "no rendition"} after HTTP 200',
+        () async {
+      const id = 'emptysong01';
+      final statuses = <int>[];
+      final client = MockClient((request) async {
+        expect(request.url.path, '/api/v1/videos/$id');
+        statuses.add(200);
+        return http.Response(
+            jsonEncode(Video(videoId: id, isListed: true, adaptiveFormats: [
+              if (blocked) _adaptive('https://unapproved.example/audio')
+            ], formatStreams: const []).toJson()),
+            200,
+            request: request,
+            headers: {'content-type': 'application/json'});
+      });
+      addTearDown(client.close);
+      service = Service(httpClient: client, wait: (_) async {});
+      final catalog = _MissingMusicCatalog();
+      final originalCatalog = musicCatalogService;
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = originalCatalog);
+      final rows = <String>[];
+      final trace = MusicPlaybackTrace(permitted: () => true, write: rows.add);
+      final details = await trace.run(() => service.getMusicVideo(id));
+      final video = details.copyWith(
+          musicMetadata:
+              const MusicMetadata(title: 'Fixture', artist: 'Artist'));
+      final controller = _MediaSessionPlayer(
+          PlayerState.init(null).copyWith(
+              isAudio: true,
+              isHidden: false,
+              videos: [video],
+              currentlyPlaying: video),
+          settings)
+        ..observedTrace = trace;
+      app_main.mediaHandler = MediaHandler(controller);
+      final native = _NativeAudio();
+      final audio =
+          _Audio(AudioPlayerState(video: video), controller, settings, native);
+      try {
+        await audio.playVideo(false);
+        expect(native.sources, isEmpty);
+        expect(statuses, blocked ? [200] : [200, 200, 200]);
+        final finalRow = rows.where((row) => row.contains('outcome=')).single;
+        expect(finalRow, contains('outcome=failed'));
+        expect(finalRow,
+            contains(blocked ? 'fault=blockedOrigin' : 'fault=noRendition'));
+        expect(rows.join(), isNot(contains('missingRecording')));
+      } finally {
+        await audio.close();
+        await controller.close();
+      }
+    });
+  }
+
   for (final (primaryEmpty, firstBackup, lastHasAudio) in [
     (false, 'empty', true),
     (false, 'blocked host', true),
@@ -1592,6 +1667,12 @@ void main() {
         () => PlaybackReliability.revision.removeListener(observeOutcome));
     ready.complete();
     await playback;
+    await _flush();
+    expect(PlaybackReliability.account(db, target).attempts, 0);
+    native.progressSamples.addAll([_progress(2, 25), _progress(4, 27)]);
+    await audio.checkForStalledPlayback();
+    expect(PlaybackReliability.account(db, target).attempts, 0);
+    await audio.checkForStalledPlayback();
     await recorded.future.timeout(const Duration(seconds: 5));
     expect(PlaybackReliability.account(db, target).successes, 1);
     expect(PlaybackReliability.account(db, preferred).failures, 3);
@@ -2206,6 +2287,126 @@ void main() {
     expect(native.nativePlaying, isFalse);
     expect(native.playCalls, 1);
   });
+
+  test(
+      'a hung Music open retires only the owned load and tries the same recording',
+      () async {
+    final source = _video('chosen', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist'),
+        adaptiveFormats: [_adaptive('${preferred.url}/chosen-audio')]);
+    final gate = Completer<void>();
+    final native = _NativeAudio()..loadGate = gate;
+    native.onLoad = () {
+      if (native.sources.length == 2) native.loadGate = null;
+    };
+    final audio = create(native, video: source)
+      ..openLimit = const Duration(milliseconds: 25);
+    await audio.playVideo(false);
+    expect(native.stopCalls, 1);
+    expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path),
+        ['/chosen-audio', '/chosen.mp4']);
+    expect(native.playCalls, 1);
+    gate.complete();
+    await _flush();
+    expect(native.playCalls, 1);
+    expect(audio.state.error, isNull);
+    expect(retryService.metadataCalls, 0);
+    expect(retryService.retryCalls, 0);
+  });
+
+  test(
+      'the shared deadline stops a hung decoder before another rendition opens',
+      () async {
+    final source = _video('chosen', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist'),
+        adaptiveFormats: [_adaptive('${preferred.url}/chosen-audio')]);
+    final gate = Completer<void>();
+    final native = _NativeAudio()..loadGate = gate;
+    // Metadata has spent nearly all the selection's original wall time.
+    player.startupBudget = MusicStartupBudget(
+        deadline: const Duration(minutes: 3),
+        elapsed: () =>
+            const Duration(minutes: 2, seconds: 59, milliseconds: 975));
+    final audio = create(native, video: source);
+    await audio.playVideo(false);
+    expect(native.sources, hasLength(1));
+    expect(native.stopCalls, 1);
+    expect(retryService.retryCalls, 0);
+    expect(retryService.instanceFallbackCalls, 0);
+    expect(audio.state.error, isNotNull);
+    gate.complete();
+    await _flush();
+    expect(native.nativePlaying, isFalse);
+  });
+
+  test(
+      'a native opening cooldown defers discovery and every remaining same-instance format',
+      () async {
+    final source = _video('chosen', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist'),
+        adaptiveFormats: [_adaptive('${preferred.url}/chosen-audio')]);
+    final native = _NativeAudio()
+      ..errors.add(PlayerException(2004, 'Rate limited', 0,
+          retryAfter: const Duration(seconds: 60), hasInstanceCooldown: true));
+    final audio = create(native, video: source);
+    await audio.playVideo(false);
+    expect(native.sources, hasLength(1));
+    expect(retryService.retryCalls, 0);
+    expect(retryService.instanceFallbackCalls, 0);
+    expect(retryService.musicSpeculationCooldown(preferred)?.inSeconds,
+        inInclusiveRange(58, 60));
+    expect(audio.state.error, isNotNull);
+  });
+
+  test('a superseded hung open cannot stop its successor at the deadline',
+      () async {
+    final source = _video('old', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Old', artist: 'Artist'));
+    final gate = Completer<void>();
+    final opened = Completer<void>();
+    final native = _NativeAudio()..loadGate = gate;
+    native.onLoad = opened.complete;
+    final audio = create(native, video: source)
+      ..openLimit = const Duration(milliseconds: 150);
+    final first = audio.playVideo(false);
+    await opened.future;
+    native.loadGate = null;
+    native.onLoad = null;
+    audio.switchVideo(_video('chosen', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist')));
+    await first;
+    expect(native.stopCalls, 0);
+    expect(native.nativePlaying, isTrue);
+    expect(audio.state.video?.videoId, 'chosen');
+    gate.complete();
+    await _flush();
+    expect(native.playCalls, 1);
+  });
+
+  for (final state in [ProcessingState.ready, ProcessingState.buffering]) {
+    test(
+        'Music with no first native advancement retries a same-ID format in $state',
+        () async {
+      final source = _video('chosen', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist'),
+          adaptiveFormats: [_adaptive('${preferred.url}/chosen-audio')]);
+      final native = _NativeAudio();
+      final audio = create(native, video: source);
+      await audio.playVideo(false);
+      final threshold = state == ProcessingState.ready ? 20 : 60;
+      for (var at = 0; at <= threshold; at += 2) {
+        native.progressSamples.add(_progress(at, 0, processing: state));
+        await audio.checkForStalledPlayback();
+      }
+      await _flush();
+      expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path),
+          ['/chosen-audio', '/chosen.mp4']);
+      expect(native.sourcePositions.last, Duration.zero);
+      expect(retryService.metadataCalls, 0);
+      expect(player.refreshCalls, 0);
+      expect(audio.state.error, isNull);
+    });
+  }
 
   test(
       'a proved native audio stall refreshes from actual rather than animated position',
@@ -3193,7 +3394,7 @@ void main() {
       addTearDown(() => debugDefaultTargetPlatformOverride = null);
       const origin = 'https://eu.yt.chocolatemoo53.com';
       const companion = 'https://eu.yt-comp1.chocolatemoo53.com';
-      const media = '$origin/videoplayback';
+      const media = '$origin/videoplayback?sig=a%2fb&part=1&part=2';
       const account = Server(url: origin);
       const proxy = MethodChannel('videre/proxy');
       messenger.setMockMethodCallHandler(proxy, (_) async => null);
@@ -3207,12 +3408,12 @@ void main() {
         adaptiveFormats: [_adaptive(media)],
         formatStreams: [],
       );
-      player.preparedOpening = Uri.parse(media);
+      player.preparedOpening = media;
       final native = _NativeAudio();
       final audio = create(native, video: video);
       await audio.playVideo(false, startAt: Duration.zero);
       final prepared = native.sources.single as UriAudioSource;
-      expect(prepared.uri, player.preparedOpening);
+      expect(prepared.sourceUrl, player.preparedOpening);
       expect(prepared.mediaCompanions, isNull);
 
       const beforeSeek = Duration(seconds: 37);
@@ -3369,6 +3570,36 @@ void main() {
     await create(native, video: source).playVideo(false);
     expect(native.sources, isEmpty);
     expect(player.unavailableOccurrences.single.occurrenceId, 'no-renditions');
+  });
+
+  test('a rejected alternate decoder offers a remaining ambiguous recording',
+      () async {
+    player.emit(player.state.copyWith(isHidden: false));
+    final original = _video('original001', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final upload = _video('another0001', preferred).copyWith(
+        playbackConnection: BackendPlayback(preferred),
+        adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
+    final uncertain = upload.copyWith(videoId: 'another0002');
+    var advances = 0;
+    final cursor = MusicAlternateUploadCursor((current) async {
+      expect(current(), isTrue);
+      advances++;
+      return MusicAlternateUploadResult(MusicAlternateUploadStatus.choose,
+          choices: [uncertain]);
+    });
+    final source = MusicAlternateUpload(upload,
+            confident: true, remainingCandidates: cursor)
+        .playbackFor(original);
+    final native = _NativeAudio()
+      ..errors.add(
+          PlayerException(1, 'Renderer error', 0, renditionUnplayable: true));
+    await create(native, video: source).playVideo(false);
+    expect(advances, 1);
+    expect(cursor.hasNext, isFalse);
+    expect(player.alternateMusicUploadChoices.value, [uncertain]);
+    expect(musicTimelineId(player.state.currentlyPlaying!), upload.videoId);
+    expect(player.events.last.value, PlaybackFailureReason.chooseMusicUpload);
   });
 
   test(

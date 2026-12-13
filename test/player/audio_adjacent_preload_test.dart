@@ -19,6 +19,7 @@ import 'package:clipious/player/models/manual_music_preparation.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/playback_queue.dart';
 import 'package:clipious/player/models/sleep_timer.dart';
 import 'package:clipious/player/states/audio_player.dart';
@@ -75,12 +76,20 @@ class _Queue extends TestPlayerCubit {
   final events = <MediaEvent>[];
   @override
   IdedVideo? automaticMusicSuccessor;
+  bool useParentSelectionCommands = false;
+  bool _committingFixtureSelection = false;
   @override
-  bool isCommittingMusicSelection = false;
+  bool get isCommittingMusicSelection => useParentSelectionCommands
+      ? super.isCommittingMusicSelection
+      : _committingFixtureSelection;
+  set isCommittingMusicSelection(bool value) =>
+      _committingFixtureSelection = value;
   MediaCommand? committedCommand;
   @override
   bool isManualMusicSelectionCommand(MediaCommand command) =>
-      isCommittingMusicSelection && identical(command, committedCommand);
+      useParentSelectionCommands
+          ? super.isManualMusicSelectionCommand(command)
+          : isCommittingMusicSelection && identical(command, committedCommand);
   String? automaticTarget;
   VoidCallback? onNaturalCompletion;
   Video? refreshedCurrent;
@@ -514,6 +523,239 @@ void main() {
     }
   }
 
+  for (final recover in [false, true]) {
+    test(
+        'manual Off cuts immediately and restores old audio on a frozen READY, recover=$recover',
+        () async {
+      final outgoing = loaded('current').single;
+      player.publish([next]);
+      await _until(
+          () => player.isMusicStandbyBuffered!(next), 'Incoming is prepared');
+      final incoming = loaded('next').single..fixedNativePositionMs = 17;
+      player.captureManualMusicReadiness!();
+      final budget =
+          MusicStartupBudget(deadline: const Duration(milliseconds: 3200));
+      final pending = budget.run(
+          () => audio.prepareMusicSelection(next, Duration.zero, () => true));
+      // Attach the expectation before the intentionally short attempt deadline.
+      final result = recover
+          ? pending
+          : pending.then((_) => false,
+              onError: (Object e) => e is ManualMusicSourceFailure);
+      await _until(
+          () =>
+              incoming.playing && incoming.volume == 1 && outgoing.volume == 0,
+          'Immediate cut has no gain ramp');
+      await _until(
+          () =>
+              outgoing.volume == 1 && incoming.volume == 0 && incoming.playing,
+          'Still-frozen incoming warms silently with outgoing restored');
+      expectOriginalPlaying(outgoing);
+      if (recover) {
+        incoming.fixedNativePositionMs = null;
+        expect(await result, isTrue);
+        commitManual(next);
+        await _until(
+            () => outgoing.disposed && incoming.playing && incoming.volume == 1,
+            'Only verified incoming remains after cut');
+        expect(incoming.playPositions.last, const Duration(milliseconds: 17));
+        expect(incoming.loads, ['next']);
+      } else {
+        expect(await result, isTrue);
+        expectOriginalPlaying(outgoing);
+        await _until(() => incoming.disposed, 'Unproven decoder released');
+        expect(audio.state.error, isNull);
+      }
+    });
+  }
+
+  test(
+      'superseding an Off cut restores old audio and discards late confirmation',
+      () async {
+    final outgoing = loaded('current').single;
+    player.publish([next]);
+    await _until(
+        () => player.isMusicStandbyBuffered!(next), 'Incoming is prepared');
+    final incoming = loaded('next').single..fixedNativePositionMs = 0;
+    player.captureManualMusicReadiness!();
+    final pending =
+        audio.prepareMusicSelection(next, Duration.zero, () => true);
+    await _until(() => incoming.playing && outgoing.volume == 0, 'Cut started');
+    audio.cancelMusicSelection();
+    expect(await pending, isFalse);
+    await _until(() => incoming.disposed && outgoing.volume == 1,
+        'Cancelled cut decoder released and old gain restored');
+    expectOriginalPlaying(outgoing);
+  });
+
+  for (final readyAtTap in [true, false]) {
+    test('manual crossfade uses the decoder readiness at the tap ($readyAtTap)',
+        () async {
+      await settings.setManualReadyCrossfadeSeconds(readyAtTap ? 1 : 0);
+      await settings.setManualLoadingCrossfadeSeconds(readyAtTap ? 0 : 1);
+      final outgoing = loaded('current').single;
+      if (!readyAtTap) {
+        heldTrack = 'next';
+        loadGate = Completer<void>();
+      }
+      player.publish([next]);
+      await _until(
+          () => loaded('next').isNotEmpty, 'Adjacent native load started');
+      if (readyAtTap) {
+        await _until(() => player.isMusicStandbyBuffered!(next),
+            'Native decoder is ready before tap');
+      }
+      player.captureManualMusicReadiness!();
+      if (!readyAtTap) {
+        // A real decoder may finish preloading while row metadata resolves.
+        // Its state at the later preparation call does not change tap policy.
+        expect(outgoing.volume, 1);
+        loadGate!.complete();
+        await _until(() => player.isMusicStandbyBuffered!(next),
+            'Standby became ready after tap');
+      }
+      final incoming = loaded('next').single;
+      expect(await audio.prepareMusicSelection(next, Duration.zero, () => true),
+          isTrue);
+      commitManual(next);
+      await _until(
+          () =>
+              outgoing.volume < 1 && incoming.volume > 0 && !outgoing.disposed,
+          'Both songs overlap');
+      expect(outgoing.volume + incoming.volume, closeTo(1, .015));
+      expect(incoming.playPositions, [Duration.zero]);
+      expect(incoming.playVolumes, [0]);
+      expect(incoming.seeks, isEmpty);
+      expect(incoming.loads, ['next']);
+      await _until(() => outgoing.disposed && incoming.volume == 1,
+          'Old decoder retires at end of ramp');
+      expect(incoming.playing, isTrue);
+      expect(audio.state.video?.queueEntryId, next.queueEntryId);
+    });
+  }
+
+  test('unready selection stays silent through loading and a superseding tap',
+      () async {
+    await settings.setManualLoadingCrossfadeSeconds(3);
+    final outgoing = loaded('current').single;
+    heldTrack = 'next';
+    loadGate = Completer<void>();
+    player.captureManualMusicReadiness!();
+    final first = audio.prepareMusicSelection(next, Duration.zero, () => true);
+    await _until(
+        () => loaded('next').isNotEmpty, 'Selected decoder is loading');
+    final superseded = loaded('next').single;
+    expect(superseded.playing, isFalse);
+    expect(outgoing.volume, 1);
+    expectOriginalPlaying(outgoing);
+    player.captureManualMusicReadiness!();
+    final second =
+        audio.prepareMusicSelection(previous, Duration.zero, () => true);
+    loadGate!.complete();
+    expect(await first, isFalse);
+    expect(await second, isTrue);
+    commitManual(previous);
+    final winner = loaded('previous').single;
+    await _until(
+        () => superseded.disposed && winner.volume > 0 && outgoing.volume < 1,
+        'Latest tap alone overlaps');
+    expect(superseded.playedTracks, isEmpty);
+    await settings.setMusicPlaybackVolume(.5);
+    await _until(() => (winner.volume + outgoing.volume - .5).abs() <= .01,
+        'Music volume scales both streams');
+    audio.pause();
+    await _until(() => outgoing.disposed && !winner.playing,
+        'Pause retires the tail and pauses the selection');
+    expect(winner.volume, .5);
+    expect(winner.playPositions, [Duration.zero]);
+  });
+
+  test(
+      'manual ready without native advancement keeps the current song at full gain',
+      () async {
+    await settings.setManualReadyCrossfadeSeconds(1);
+    final outgoing = loaded('current').single;
+    player.publish([next]);
+    await _until(
+        () => player.isMusicStandbyBuffered!(next), 'Next decoder ready');
+    final frozen = loaded('next').single..advanceNativePosition = false;
+    player.captureManualMusicReadiness!();
+    final attempt =
+        MusicStartupBudget(deadline: const Duration(milliseconds: 650));
+    final pending = attempt.run(
+        () => audio.prepareMusicSelection(next, Duration.zero, () => true));
+    await expectLater(pending, throwsA(isA<ManualMusicSourceFailure>()));
+    expect(outgoing.volume, 1);
+    expectOriginalPlaying(outgoing);
+    await _until(() => frozen.disposed, 'Failed ready decoder released');
+    expect(frozen.nativeProgressReads, greaterThan(1));
+    expect(audio.state.error, isNull);
+  });
+
+  test('a long wait for native advancement does not shorten the manual fade',
+      () async {
+    await settings.setManualReadyCrossfadeSeconds(1);
+    final outgoing = loaded('current').single;
+    player.publish([next]);
+    await _until(() => player.isMusicStandbyBuffered!(next), 'Standby loaded');
+    final incoming = loaded('next').single..fixedNativePositionMs = 0;
+    player.captureManualMusicReadiness!();
+    final selection =
+        audio.prepareMusicSelection(next, Duration.zero, () => true);
+    await _until(() => incoming.nativeProgressReads > 1,
+        'Waiting for a genuine advance');
+    await Future<void>.delayed(const Duration(milliseconds: 1150));
+    expect(outgoing.volume, 1);
+    expect(incoming.volume, lessThan(.02));
+    incoming.fixedNativePositionMs = null;
+    expect(await selection, isTrue);
+    commitManual(next);
+    await _until(() => outgoing.volume < .95, 'Music begins to overlap');
+    expect(outgoing.volume, greaterThan(.65));
+    expect(incoming.volume, lessThan(.35));
+    // Stop only the native media clock. Dart still observes READY and Play.
+    incoming.fixedNativePositionMs = incoming.lastNativePositionMs;
+    await Future<void>.delayed(const Duration(milliseconds: 350));
+    final held = outgoing.volume;
+    await Future<void>.delayed(const Duration(milliseconds: 1100));
+    expect(outgoing.volume, closeTo(held, .01));
+    expect(outgoing.disposed, isFalse);
+    expect(outgoing.playing, isTrue);
+    incoming.fixedNativePositionMs = null;
+    await _until(
+        () => outgoing.disposed, 'Resumed native progress completes the fade');
+    expect(incoming.playPositions, [Duration.zero]);
+  });
+
+  test(
+      'rapid confirmed selections release the previous tail without replaying a start',
+      () async {
+    await settings.setManualLoadingCrossfadeSeconds(6);
+    _Decoder foreground = loaded('current').single;
+    for (final id in ['tap1', 'tap2', 'tap3', 'tap4']) {
+      final selection = _song(id);
+      player.captureManualMusicReadiness!();
+      expect(
+          await audio.prepareMusicSelection(
+              selection, Duration.zero, () => true),
+          isTrue);
+      commitManual(selection);
+      final picked = loaded(id).single;
+      await _until(() => picked.volume > .02, 'Picked song is audible');
+      expect(picked.playPositions, [Duration.zero]);
+      expect(picked.seeks, isEmpty);
+      expect(foreground.playing, isTrue);
+      expect(decoders.where((decoder) => decoder.playing && !decoder.disposed),
+          hasLength(2));
+      foreground = picked;
+    }
+    audio.seek(const Duration(seconds: 8));
+    await _until(() => decoders.where((d) => !d.disposed).length == 1,
+        'Seek retires all tails');
+    expect(foreground.volume, 1);
+    expect(foreground.seeks.last, const Duration(seconds: 8));
+  });
+
   test(
       'a queued stale switch to the same song and offset cannot consume the committed decoder',
       () async {
@@ -833,6 +1075,34 @@ void main() {
         'Both decoders are audible before the outgoing song completes');
     return (outgoing, incoming);
   }
+
+  test(
+      'manual fade takes over an already audible automatic mix at its actual levels',
+      () async {
+    await settings.setManualLoadingCrossfadeSeconds(1);
+    final (old, automatic) =
+        await prepareTransition(SongTransitionMode.crossfade, seconds: 8);
+    await old.report(
+        ProcessingStateMessage.ready, const Duration(seconds: 114));
+    await _until(() => automatic.volume > .40 && old.volume < .60,
+        'Automatic successor is already audible');
+    final oldGain = old.volume;
+    final before = old.volumes.length;
+    final previousVolumeEvents = automatic.volumes.length;
+    player.captureManualMusicReadiness!();
+    expect(
+        await audio.prepareMusicSelection(previous, Duration.zero, () => true),
+        isTrue);
+    commitManual(previous);
+    await _until(() => old.disposed && !automatic.playing,
+        'Selected track finishes taking over');
+    final retiredTail = automatic.volumes.skip(previousVolumeEvents);
+    expect(retiredTail.any((level) => level > 0 && level < .38), isTrue);
+    final restoredPrimary = old.volumes.skip(before);
+    expect(
+        restoredPrimary.any((level) => level > oldGain && level < .98), isTrue);
+    expect(loaded('previous').single.playPositions, [Duration.zero]);
+  });
 
   test('sleep fade scales both decoders in an active crossfade', () async {
     final (outgoing, incoming) =
@@ -1156,6 +1426,48 @@ void main() {
       () => closeTo(0.223872, 0.000001).matches(active.musicGain, {}),
       'The tagged preamp applies to the active decoder',
     );
+  });
+
+  test(
+      'tapping a real device queue row promotes the buffered song with its own ReplayGain',
+      () async {
+    final tracks = await scanDeviceMusic(tagged: true);
+    player.audioSession = await AudioSession.instance;
+    app_main.mediaHandler = MediaHandler(player);
+    player.manualMusicPreparer = null;
+    await player.playLocalMusic(tracks);
+    player.manualMusicPreparer = audio;
+    player.useParentSelectionCommands = true;
+    final queue = player.state.offlineVideos;
+    await settings.setManualReadyCrossfadeSeconds(2);
+    await player.musicSound.setReplayGainMode(ReplayGainMode.track);
+    audio.switchToOfflineVideo(queue.first);
+    await _until(() => loaded('Intro.mp3').any((d) => d.playing),
+        'Local queue is playing');
+    player.publish([queue.last]);
+    await _until(() => player.isMusicStandbyBuffered!(queue.last),
+        'Next local track is prepared');
+    final old = loaded('Intro.mp3').single;
+    final selected = loaded('Finale.mp3').single;
+    final commands =
+        player.stream.map((s) => s.mediaCommand).distinct().listen((command) {
+      if (command != null && player.isManualMusicSelectionCommand(command)) {
+        audio.handleCommand(command);
+      }
+    });
+    try {
+      await player.selectQueueOccurrence(playbackQueueId(queue.last));
+      await _until(() => old.volume < .95 && selected.volume > .05,
+          'Selecting the real queue occurrence activates the ready setting');
+      expect(player.state.currentQueueId, playbackQueueId(queue.last));
+      expect(selected.playPositions, [Duration.zero]);
+      expect(selected.playMusicGains.single, closeTo(1 / .75, .001));
+      expect(old.musicGain, closeTo(.501187, .001));
+      expect(old.disposed, isFalse);
+      await _until(() => old.disposed, 'Prior local decoder is released');
+    } finally {
+      await commands.cancel();
+    }
   });
 
   test('contextual ReplayGain updates current and preloaded device songs',

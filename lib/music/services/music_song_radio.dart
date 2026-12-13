@@ -82,7 +82,9 @@ Future<List<Video>> loadMusicSongRadioCandidates(
   final excluded = {seed.videoId, ...excludeVideoIds};
   List<Video> admit(Iterable<MusicTrack> tracks) {
     final seen = <String>{};
-    return eligible(tracks.where((track) => !excluded.contains(track.videoId)))
+    return eligible(tracks.where((track) =>
+            !excluded.contains(track.videoId) &&
+            automaticMusicCandidate(track.toVideo())))
         .map((track) => track.toVideo())
         .where((song) =>
             canUseOnlineMusicSong(song) &&

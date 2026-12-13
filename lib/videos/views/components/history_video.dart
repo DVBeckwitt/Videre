@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/views/screens/music.dart';
+import 'package:clipious/music/views/components/music_selection_row.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/tv/screens/tv_player_view.dart';
@@ -42,7 +43,7 @@ Future<void> openHistoryEntry(
   final music = source.opensMusic(video, cached);
   final download =
       source == HistorySource.server ? null : cached?.replayDownload(db);
-  if (download != null) {
+  if (download != null && !music) {
     if (television) {
       await Navigator.of(context).push(MaterialPageRoute<void>(
           builder: (_) =>
@@ -66,15 +67,29 @@ Future<void> openHistoryEntry(
     }
     return;
   }
-  try {
-    await MusicScreen.playTracks(context, [video],
-        queueTitle: AppLocalizations.of(context)!.history);
-  } catch (_) {
-    if (context.mounted) {
-      ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-          content: Text(AppLocalizations.of(context)!.musicPlaybackError)));
+  final locals = AppLocalizations.of(context)!;
+  await selectMusicRow(
+      context,
+      MusicSelectionOccurrence(
+          source: (ModalRoute.of(context), source),
+          id: video.videoId,
+          title: video.musicMetadata?.title ?? video.title ?? video.videoId,
+          entry: download ?? video), (current) async {
+    try {
+      if (download != null) {
+        await MusicScreen.playLegacyMusicDownload(context, download);
+      } else {
+        await MusicScreen.playResultSong(context, video,
+            queueTitle: locals.history, isCurrent: current);
+      }
+    } catch (_) {
+      if (current() && context.mounted) {
+        ScaffoldMessenger.of(context)
+            .showSnackBar(SnackBar(content: Text(locals.musicPlaybackError)));
+      }
+      rethrow;
     }
-  }
+  });
 }
 
 class HistoryVideoView extends StatelessWidget {

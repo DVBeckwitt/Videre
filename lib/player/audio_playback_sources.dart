@@ -98,7 +98,7 @@ bool _sameAudioSource(AudioSource? first, AudioSource? next) {
   if (first is! UriAudioSource ||
       next is! UriAudioSource ||
       first.runtimeType != next.runtimeType ||
-      first.uri != next.uri ||
+      first.sourceUrl != next.sourceUrl ||
       _usesNetworkOnlyPlaybackCache(first) !=
           _usesNetworkOnlyPlaybackCache(next) ||
       !mapEquals(first.headers, next.headers) ||
@@ -134,7 +134,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   WatchAudioPreference? watchAudio,
   bool skipDownload = false,
   bool selectedOriginOnly = false,
-  Uri? preparedOpening,
+  String? preparedOpening,
   bool verifyPinnedCompletion = true,
   void Function()? onBlockedMediaOrigin,
 }) async {
@@ -333,7 +333,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
         return url;
       }
       if (selectedOriginOnly) {
-        final url = parseMediaUrl(candidate);
+        final url = resolveMediaReference(candidate, mediaServer);
         return url == null
             ? null
             : validatedMediaUrl(
@@ -422,14 +422,12 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
               progressiveMusicAudio:
                   music && !instanceFallback ? audioByUrl[url] : null,
             );
-      final uri = Uri.parse(url);
       final headers = mediaHeaders(server, url);
-      final source = isAlternate
-          ? ProgressiveAudioSource(uri, headers: headers, playbackCache: cache)
-          : AudioSource.uri(uri,
-              headers: headers,
-              mediaCompanions: companionGrant,
-              playbackCache: cache);
+      final source = AudioSource.network(url,
+          headers: headers,
+          mediaCompanions: companionGrant,
+          playbackCache: cache,
+          progressiveOnly: isAlternate);
       sources.add(source);
       final quality = qualityByUrl[url];
       if (quality != null) sourceQualities[source] = quality;
@@ -438,7 +436,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
 
     // On promotion keep the prepared source's redirect restrictions and byte
     // cache key. A foreground open still has the account's normal fallbacks.
-    final prepared = preparedOpening?.toString();
+    final prepared = preparedOpening;
     if (music &&
         !instanceFallback &&
         companions != null &&

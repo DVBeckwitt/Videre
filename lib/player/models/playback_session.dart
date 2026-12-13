@@ -1,5 +1,7 @@
 import 'dart:convert';
 
+import '../../music/models/music_version_origin.dart';
+
 import '../../downloads/models/downloaded_video.dart';
 import '../../downloads/services/explicit_music_download.dart';
 import '../../music/models/device_playlist_track.dart';
@@ -147,6 +149,8 @@ class PlaybackSession {
                 if (v.canRoutePublicly) 'isListed': true,
                 if (v.watchSourceForStorage case final source?)
                   'watchSource': source.toJson(),
+                if (v.musicMetadata?.versionOrigin case final origin?)
+                  'versionOrigin': origin.encode(),
                 if (v.musicMetadata != null)
                   'musicMetadata': v.musicMetadata!.toJson(),
                 'videoThumbnails':
@@ -265,6 +269,7 @@ class PlaybackSession {
       }
       Video decodeVideo(dynamic value, {bool source = false}) {
         final entry = Map<String, dynamic>.from(value);
+        final localOrigin = entry['versionOrigin'];
         final marked = entry.containsKey('explicitMusicDownload');
         final fingerprint = entry['explicitMusicDownload'];
         if (marked &&
@@ -297,7 +302,10 @@ class PlaybackSession {
                 'videoThumbnails'
               }.contains(key));
         }
-        final video = Video.fromJson(entry).copyWith(
+        final row = Video.fromJson(entry);
+        final video = row.copyWith(
+            musicMetadata: row.musicMetadata?.withVersionOrigin(
+                MusicVersionOrigin.decode(localOrigin, row.videoId)),
             queueEntryId: entry['queueEntryId'] as String?,
             explicitMusicDownload: fingerprint as String?,
             watchSource: watchSource,

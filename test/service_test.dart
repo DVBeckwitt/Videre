@@ -11,6 +11,7 @@ import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/playlists/models/playlist.dart';
@@ -2166,6 +2167,31 @@ void main() {
         return http.Response('{"videoId":"video-id"}', 200);
       });
       await Service(httpClient: client).getVideo('video-id');
+    });
+
+    test('malformed stream rows retain the recording and report a typed fault',
+        () async {
+      const id = 'firstsong01';
+      final client = MockClient((request) async => http.Response(
+          jsonEncode({
+            'videoId': id,
+            'adaptiveFormats': [
+              {'url': 'private-signed-field', 'itag': {}},
+            ],
+          }),
+          200,
+          request: request));
+      addTearDown(client.close);
+      final lines = <String>[];
+      final trace = MusicPlaybackTrace(permitted: () => true, write: lines.add);
+      final video =
+          await trace.run(() => Service(httpClient: client).getMusicVideo(id));
+      expect(video.videoId, id);
+      expect(video.adaptiveFormats, isEmpty);
+      expect(lines.where((line) => line.contains('stage=streams')).single,
+          contains('fault=invalidMetadata'));
+      expect(lines.join(' '), isNot(contains(id)));
+      expect(lines.join(' '), isNot(contains('private-signed-field')));
     });
 
     test('Music and Watch retain the actual status of a private placeholder',

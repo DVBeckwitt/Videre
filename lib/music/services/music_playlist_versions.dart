@@ -12,6 +12,8 @@ import '../../utils/sembast_sqflite_database.dart';
 import '../../videos/models/video.dart';
 import '../../videos/models/watch_video_selection.dart';
 import '../models/music_library_entry.dart';
+import '../models/music_version_origin.dart';
+import 'cached_music.dart';
 
 /// A local choice for a playlist row that Videre cannot edit at its source.
 /// The source playlist and its occurrence IDs stay intact on subsequent loads.
@@ -56,6 +58,9 @@ class MusicPlaylistVersions {
         (song.musicMetadata == null &&
             song.genre?.trim().toLowerCase() != 'music') ||
         song.explicitMusicDownload != null ||
+        song.downloadPlaybackOnly ||
+        CachedMusicPlayback.of(song) != null ||
+        song.musicMetadata?.versionOrigin?.manual == true ||
         !_songId.hasMatch(song.videoId)) {
       return null;
     }
@@ -113,11 +118,20 @@ class MusicPlaylistVersions {
         songOwner?.isProvisionalPlaylistOrigin == false) {
       source = source?.asBound();
     }
+    final storedOrigin = MusicVersionOrigin.decode(row['origin'], id);
+    final origin = row['manual'] == true
+        ? const MusicVersionOrigin.manual()
+        : storedOrigin != null && storedOrigin.originalId == original.videoId
+            ? storedOrigin
+            : MusicVersionOrigin.automatic(original.videoId,
+                publiclyListed: original.canRoutePublicly,
+                account:
+                    songOwner ?? (original.canRoutePublicly ? null : source));
     // Start a fresh metadata lookup for this ID. Transport, timed metadata and
     // old decoder/download tokens belong to the original upload.
     return Video(
         videoId: id,
-        musicMetadata: original.musicMetadata,
+        musicMetadata: original.musicMetadata?.withVersionOrigin(origin),
         title: original.title,
         author: original.author,
         lengthSeconds: row['seconds'] is int ? row['seconds'] as int : null,
@@ -189,7 +203,9 @@ class MusicPlaylistVersions {
         return;
       }
       final previous = forPlayback(reference, original);
-      if (previous.videoId != playedId ||
+      final manual = replacement.musicMetadata?.versionOrigin?.manual == true;
+      if ((!manual && previous.musicMetadata?.versionOrigin?.manual == true) ||
+          previous.videoId != playedId ||
           previous.videoId == replacement.videoId) {
         return;
       }
@@ -207,6 +223,10 @@ class MusicPlaylistVersions {
       } else {
         rows[keys.key] = {
           'id': replacement.videoId,
+          if (manual) 'manual': true,
+          if (replacement.musicMetadata?.versionOrigin case final origin?
+              when !origin.manual && origin.originalId == original.videoId)
+            'origin': origin.encode(),
           if (source != null) 'source': source.toJson(),
           if (replacement.lengthSeconds case final seconds? when seconds > 0)
             'seconds': seconds,

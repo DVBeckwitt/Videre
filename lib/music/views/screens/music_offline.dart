@@ -199,7 +199,7 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
   String _fileId(MusicFileProbe file) =>
       musicDownloadFileFingerprint(file.download, file.identity)!;
 
-  bool Function() _captureOwner() {
+  bool Function() _captureOwner({bool Function()? submittedAfterPop}) {
     final app = context.read<AppCubit>();
     final state = app.state;
     final manager = widget.manager;
@@ -207,10 +207,10 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
     final profileId = widget.profileId;
     return () {
       final current = app.state;
-      return mounted &&
+      return (submittedAfterPop?.call() == true ||
+              mounted && identical(widget.manager, manager)) &&
           !app.isClosed &&
           !manager.isClosed &&
-          identical(widget.manager, manager) &&
           identical(db, database) &&
           database.profileId == profileId &&
           current.profileId == profileId &&
@@ -225,33 +225,41 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
       {List<MusicFileProbe>? selection,
       bool Function()? selectionCurrent}) async {
     if (_openingSelection) return;
-    final ownerCurrent = _captureOwner();
     final player = context.read<PlayerCubit?>();
     final manager = widget.manager;
     final route = ModalRoute.of(context);
+    bool submittedAfterPop() =>
+        selection == null &&
+        selectionCurrent != null &&
+        route?.isActive == false &&
+        player != null &&
+        !player.isClosed &&
+        player.ownsAudioDecoder;
+    final ownerCurrent = _captureOwner(submittedAfterPop: submittedAfterPop);
     final messenger = ScaffoldMessenger.maybeOf(context);
     final locals = AppLocalizations.of(context)!;
     var openingTvPlayer = false;
     bool current() =>
         ownerCurrent() &&
         (selectionCurrent?.call() ?? true) &&
-        (openingTvPlayer
-            ? route?.isActive != false
-            : route?.isCurrent != false);
+        (submittedAfterPop() ||
+            (openingTvPlayer
+                ? route?.isActive != false
+                : route?.isCurrent != false));
 
     if (player == null || player.isClosed || !current()) return;
     if (selection != null) setState(() => _openingSelection = true);
     try {
       final downloads = manager.state.videos;
       final checked = await _probe(downloads);
-      if (!mounted || !current() || player.isClosed) return;
+      if (!current() || player.isClosed) return;
 
       final present = manager.state.videos.toSet();
       final ready = [
         for (final file in checked)
           if (present.contains(file.download)) file,
       ];
-      if (listEquals(downloads, manager.state.videos)) {
+      if (mounted && listEquals(downloads, manager.state.videos)) {
         setState(() {
           _files = Future.value(ready);
         });
@@ -269,26 +277,32 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
       final index =
           queue.indexWhere((file) => _fileId(file) == _fileId(selected));
       if (index < 0) throw StateError('Selected download is unavailable');
-      openingTvPlayer = isTv;
-      await MusicScreen.playOnDeviceTracks(
-        context,
-        [
-          for (final file in queue)
-            OnDeviceMusicEntry.download(
-              file.download,
-              file.identity,
-              sizeBytes: file.byteLength,
-            ),
-        ],
-        startIndex: index,
-        queueTitle: locals.downloads,
-        isCurrent: () =>
-            current() &&
-            (selection == null
-                ? manager.state.videos.contains(selected.download)
-                : queue.every(
-                    (file) => manager.state.videos.contains(file.download))),
-      );
+      final tracks = [
+        for (final file in queue)
+          OnDeviceMusicEntry.download(
+            file.download,
+            file.identity,
+            sizeBytes: file.byteLength,
+          ),
+      ];
+      bool available() =>
+          current() &&
+          (selection == null
+              ? manager.state.videos.contains(selected.download)
+              : queue.every(
+                  (file) => manager.state.videos.contains(file.download)));
+      if (submittedAfterPop()) {
+        await player.playOnDeviceMusic(tracks,
+            startIndex: index,
+            queueTitle: locals.downloads,
+            isCurrent: available);
+      } else if (mounted) {
+        openingTvPlayer = isTv;
+        await MusicScreen.playOnDeviceTracks(context, tracks,
+            startIndex: index,
+            queueTitle: locals.downloads,
+            isCurrent: available);
+      }
     } catch (_) {
       if (selectionCurrent != null) rethrow;
       if (current() && messenger?.mounted == true) {
@@ -296,8 +310,9 @@ class _VerifiedDownloadsState extends State<_VerifiedDownloads> {
             .showSnackBar(SnackBar(content: Text(locals.musicPlaybackError)));
       }
     } finally {
-      if (selection != null && mounted)
+      if (selection != null && mounted) {
         setState(() => _openingSelection = false);
+      }
     }
   }
 

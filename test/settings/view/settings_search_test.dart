@@ -505,6 +505,27 @@ void main() {
     expect(durationResult, findsNothing);
   });
 
+  testWidgets(
+      'manual crossfade search focuses both choices with automatic transitions off',
+      (tester) async {
+    await mountSettings(tester);
+    await tapAndSettle(tester, entry);
+    await tester.enterText(input, 'manual crossfade');
+    await tester.pumpAndSettle();
+    for (final kind in ['ready', 'loading']) {
+      final id = 'music-manual-$kind-crossfade-setting';
+      final result = searchResult(id);
+      await tapAndSettle(tester, result);
+      final tile = find.byKey(ValueKey(id));
+      expect(tile.hitTestable(), findsOneWidget);
+      expect(hasPrimaryFocus(tester, tile), isTrue);
+      expect(find.descendant(of: tile, matching: find.text('Off')),
+          findsOneWidget);
+      await back(tester);
+      expect(hasPrimaryFocus(tester, result), isTrue);
+    }
+  });
+
   testWidgets('tablet keeps both panes visible at large text size in RTL',
       (tester) async {
     final consentBefore = (

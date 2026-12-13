@@ -248,7 +248,7 @@ class UserBackup {
               }
               return {...filter.toJson(), 'uuid': id};
             case 'playlists':
-              final playlist = Playlist.fromJson(value);
+              final playlist = decodeStoredLocalPlaylist(value);
               if (!playlist.playlistId.startsWith('local:') ||
                   playlist.playlistId.length > 100 ||
                   playlist.title.trim().isEmpty ||
@@ -290,7 +290,13 @@ class UserBackup {
                         _safeHttpUrl(video.authorUrl) ? video.authorUrl : null,
                     videoThumbnails: _safeThumbnails(video.videoThumbnails,
                         videoArtwork: true),
-                    musicMetadata: _safeMusicMetadata(video.musicMetadata),
+                    // A portable playlist carries no original account or
+                    // listing authority. Explicit user pins remain local choices.
+                    musicMetadata: _safeMusicMetadata(video.musicMetadata)
+                        ?.withVersionOrigin(
+                            video.musicMetadata?.versionOrigin?.manual == true
+                                ? video.musicMetadata?.versionOrigin
+                                : null),
                     lengthSeconds: video.lengthSeconds);
               }).toList();
               final updated = value['updated'];
@@ -312,10 +318,7 @@ class UserBackup {
                     if (video.indexId != videos[index].indexId) video.indexId!,
                 };
               }
-              return {
-                ...clean.toJson(),
-                'videos': clean.videos.map((video) => video.toJson()).toList()
-              };
+              return Map<String, dynamic>.of(encodeStoredLocalPlaylist(clean));
           }
           throw const FormatException('Unknown backup section.');
         }).toList();
@@ -529,6 +532,14 @@ class UserBackup {
       playerRepeat: (0, 2),
       songTransitionSecondsSettingName: (
         minSongTransitionSeconds,
+        maxSongTransitionSeconds
+      ),
+      manualReadyCrossfadeSecondsSettingName: (
+        manualCrossfadeOffSeconds,
+        maxSongTransitionSeconds
+      ),
+      manualLoadingCrossfadeSecondsSettingName: (
+        manualCrossfadeOffSeconds,
         maxSongTransitionSeconds
       ),
       searchHistoryLimitSettingName: (1, 100000),

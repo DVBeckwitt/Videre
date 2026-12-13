@@ -321,6 +321,8 @@ void main() {
     final reopened = read(Service());
     expect(ids(reopened), moved);
     expect(reopened.videoCount, original.videoCount);
+    expect(reopened.videos[1].musicMetadata?.versionOrigin?.manual, isTrue);
+    expect(reopened.videos[3].musicMetadata?.versionOrigin, isNull);
     expect(jsonEncode(reopened.videos[0]), jsonEncode(original.videos[0]));
     expect(jsonEncode(reopened.videos[2]), jsonEncode(original.videos[1]));
     expect(jsonEncode(reopened.videos[3]), jsonEncode(original.videos[2]));

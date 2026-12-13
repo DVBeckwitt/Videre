@@ -21,6 +21,8 @@ class AudioStallDetector {
   bool confirmsPlayback(NativePlaybackProgress sample) =>
       identical(_previous, sample) && _hasAdvanced;
 
+  bool get hasAdvanced => _hasAdvanced;
+
   /// Rearms observation after recovery. A seek, new queue occurrence, or new
   /// native player must also forget its predecessor's progress and revision.
   void reset({bool forgetProgress = false}) {
@@ -41,7 +43,8 @@ class AudioStallDetector {
 
   /// Returns true once per explicit reset, using only continuous, current native
   /// observations. [eligible] excludes offline, replaced, or recovering sources.
-  bool observe(NativePlaybackProgress sample, {required bool eligible}) {
+  bool observe(NativePlaybackProgress sample,
+      {required bool eligible, bool watchStartup = false}) {
     if (!eligible) {
       _clearBaseline();
       return false;
@@ -111,10 +114,16 @@ class AudioStallDetector {
 
     final nearEnd = sample.duration != null &&
         sample.duration! - sample.position <= _bufferMargin;
+    final ready = sample.processingState == ProcessingState.ready;
+    final sufficientBuffer =
+        sample.bufferedPosition - sample.position >= _bufferMargin;
+    // Before first audio a READY decoder can still have too little buffered
+    // for normal playback. Give it the buffering grace while data arrives.
+    final waitingForBuffer = !ready || !sufficientBuffer;
     final candidate = !nearEnd &&
-        (sample.processingState == ProcessingState.buffering ||
-            (sample.isPlaying &&
-                sample.bufferedPosition - sample.position >= _bufferMargin));
+        (!ready ||
+            sample.isPlaying &&
+                (sufficientBuffer || watchStartup && !_hasAdvanced));
     _previousCandidate = candidate;
     if (!candidate) {
       _stationarySinceMillis = null;
@@ -125,18 +134,21 @@ class AudioStallDetector {
         continuous &&
         wasCandidate &&
         sample.position == previous.position &&
-        (sample.processingState == ProcessingState.ready ||
+        (!ready ||
+            sufficientBuffer ==
+                (previous.bufferedPosition - previous.position >=
+                    _bufferMargin)) &&
+        (!waitingForBuffer ||
             sample.bufferedPosition == previous.bufferedPosition);
     if (!stationary || _stationarySinceMillis == null) {
       _stationarySinceMillis = sample.sampledAtMillis;
       return false;
     }
 
-    final threshold = sample.processingState == ProcessingState.ready
-        ? _readyThresholdMillis
-        : _bufferingThresholdMillis;
+    final threshold =
+        waitingForBuffer ? _bufferingThresholdMillis : _readyThresholdMillis;
     if (!_reported &&
-        _hasAdvanced &&
+        (_hasAdvanced || watchStartup) &&
         sample.sampledAtMillis - _stationarySinceMillis! >= threshold) {
       _reported = true;
       return true;
