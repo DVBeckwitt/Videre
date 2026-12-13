@@ -67,6 +67,7 @@ android {
 
     defaultConfig {
         applicationId "com.github.dvbeckwitt.videre"
+        testInstrumentationRunner "androidx.test.runner.AndroidJUnitRunner"
         minSdkVersion 24
         targetSdkVersion 36
         versionCode versionCodeBase
@@ -98,6 +99,8 @@ dependencies {
     implementation 'androidx.media:media:1.7.0'
     implementation 'androidx.webkit:webkit:1.12.1'
     testImplementation 'junit:junit:4.13.2'
+    androidTestImplementation 'androidx.test:runner:1.6.2'
+    androidTestImplementation 'androidx.test.ext:junit:1.2.1'
 }
 
 flutter {
