@@ -296,9 +296,9 @@ class _MyAppState extends State<MyApp> {
       await AwesomeNotifications().dismissAllNotifications();
     };
     app.beforeAccountSwitch = () async {
+      await downloads.pauseForProfileSwitch();
       await widget.downloadNotifications?.clear();
       await PodcastDownloads.forProfile(db, db.profileId).cancelAll();
-      await downloads.pauseForProfileSwitch();
       await player.prepareForProfileSwitch();
       await AwesomeNotifications().dismissAllNotifications();
     };

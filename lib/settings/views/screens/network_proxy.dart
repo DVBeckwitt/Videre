@@ -1,4 +1,5 @@
 import 'package:clipious/utils/motion.dart';
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
@@ -117,11 +118,13 @@ class _NetworkProxySettingsScreenState
       if (!mounted) return;
       setState(() {
         _failed = true;
-        _status = error is ProxyTestNeedsServer
-            ? locals.networkProxyTestNeedsServer
-            : testing
-                ? locals.networkProxyTestFailed
-                : locals.networkProxySaveFailed;
+        _status = switch (error) {
+          DownloadStopPending() => locals.downloadStopPending,
+          ProxyTestNeedsServer() => locals.networkProxyTestNeedsServer,
+          _ => testing
+              ? locals.networkProxyTestFailed
+              : locals.networkProxySaveFailed,
+        };
       });
     } finally {
       if (mounted) setState(() => _busy = false);

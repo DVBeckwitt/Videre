@@ -11,6 +11,7 @@ import 'package:logging/logging.dart';
 import 'package:receive_sharing_intent/receive_sharing_intent.dart';
 import 'package:flutter/widgets.dart';
 
+import '../../downloads/services/download_stop_pending.dart';
 import '../../globals.dart';
 import '../../home/models/db/home_layout.dart';
 import '../../main.dart' show isTv;
@@ -47,6 +48,8 @@ typedef _ExternalTarget = ({
   AndroidMusicShortcut? shortcut,
   Uri? audio,
 });
+
+enum ProfileRestoreResult { cancelled, opened, importedOnly }
 
 class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
   late final StreamSubscription intentDataStreamSubscription;
@@ -586,7 +589,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
   }
 
   /// Imports independent profiles before activating the archived selection.
-  Future<bool> restoreProfiles({
+  Future<ProfileRestoreResult> restoreProfiles({
     required String profileId,
     required int sessionRevision,
     required Future<String> Function() importProfiles,
@@ -598,7 +601,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         state.sessionRevision != sessionRevision ||
         state.profileId != profileId ||
         db.profileId != profileId) {
-      return false;
+      return ProfileRestoreResult.cancelled;
     }
     final done = Completer<void>();
     _pendingServerSwitch = done.future;
@@ -606,9 +609,17 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
     try {
       final importedId = await importProfiles();
       await PodcastLibraryService.reconcileRefreshSchedule();
-      if (isClosed) return false;
-      await _switchAccount(profileId: importedId, withinSessionOperation: true);
-      return !isClosed && state.profileId == importedId;
+      if (isClosed) return ProfileRestoreResult.cancelled;
+      try {
+        await _switchAccount(
+            profileId: importedId, withinSessionOperation: true);
+      } on DownloadStopPending {
+        // Import has already committed. Repeating it would duplicate profiles.
+        return ProfileRestoreResult.importedOnly;
+      }
+      return !isClosed && state.profileId == importedId
+          ? ProfileRestoreResult.opened
+          : ProfileRestoreResult.cancelled;
     } finally {
       if (!isClosed) setGlobalLoading(false);
       if (identical(_pendingServerSwitch, done.future)) {
@@ -751,6 +762,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
       final before = beforeAccountSwitch;
       final after = afterAccountSwitch;
       final navigate = resetNavigation;
+      var prepared = false;
       var reloadStarted = false;
       if (profileId != oldOwner.profileId || state.server != null) {
         _pendingExternalContent = null;
@@ -766,10 +778,11 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
           profileId: pending.profileId,
         );
       }
-      _sessionGeneration++;
       setGlobalLoading(true);
       try {
         await before?.call();
+        prepared = true;
+        _sessionGeneration++;
         _requireOpen();
         await RecommendationService.flushPending();
         RecommendationService.invalidateSession();
@@ -809,6 +822,10 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         service.syncHistory();
         return selected;
       } catch (error, stackTrace) {
+        // The download still owns its writer. Retrying the reload here would
+        // wait on the same writer a second time, before ownership has changed.
+        if (!prepared && error is DownloadStopPending) rethrow;
+        if (!prepared) _sessionGeneration++;
         _recoverySelection = oldSelection;
         try {
           await _restoreSession(oldSelection,

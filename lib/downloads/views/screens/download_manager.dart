@@ -15,6 +15,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 
 import '../../models/downloaded_video.dart';
+import '../../services/download_stop_pending.dart';
 import '../../services/explicit_music_download.dart';
 import '../../states/download_manager.dart';
 import '../components/download_folder.dart';
@@ -182,6 +183,8 @@ class _DownloadManagerViewState extends State<_DownloadManagerView> {
       showResult(removed == approval.count
           ? locals.downloadsCleared(removed)
           : locals.downloadsClearPartial(removed, approval.count));
+    } on DownloadStopPending {
+      showResult(locals.downloadStopPending);
     } catch (_) {
       showResult(locals.downloadsClearFailed);
     } finally {

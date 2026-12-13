@@ -1,4 +1,5 @@
 import '../../../downloads/models/downloaded_video.dart';
+import '../../../downloads/services/download_stop_pending.dart';
 import '../../../downloads/services/explicit_music_download.dart';
 import '../../../downloads/states/download_manager.dart';
 import '../../../l10n/generated/app_localizations.dart';
@@ -60,9 +61,18 @@ Future<int?> confirmMusicDownloadRemoval(
 
   final verified = await revalidate?.call(removable);
   if (!context.mounted || !isCurrent()) return null;
-  final removed = verified == false
-      ? 0
-      : await manager.deleteMusicSelection(approval, isCurrent: isCurrent);
+  final int removed;
+  try {
+    removed = verified == false
+        ? 0
+        : await manager.deleteMusicSelection(approval, isCurrent: isCurrent);
+  } on DownloadStopPending {
+    if (messenger.mounted && isCurrent()) {
+      messenger
+          .showSnackBar(SnackBar(content: Text(locals.downloadStopPending)));
+    }
+    return null;
+  }
   if (messenger.mounted && isCurrent() && removed < removable.length) {
     messenger
         .showSnackBar(SnackBar(content: Text(locals.musicLibraryActionError)));

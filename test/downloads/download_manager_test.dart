@@ -17,6 +17,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/network/connectivity.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/gateway_http_client.dart';
@@ -2151,12 +2152,16 @@ void main() {
     const edited = '$shared/13';
     final removed = <String>[];
     final digest = sha256.convert([1, 2]).toString();
+    var canRead = false;
     messenger.setMockMethodCallHandler(storageChannel, (call) async {
       switch (call.method) {
         case 'inspectDocument':
           expect(call.arguments['uri'], edited);
           expect(call.arguments['folderUri'], shared);
+          if (!canRead) throw PlatformException(code: 'DOWNLOAD_STORAGE');
           return {'byteLength': 2, 'sha256': digest};
+        case 'exportExists':
+          return true;
         case 'deleteDocument':
           removed.add(call.arguments['uri'] as String);
           return null;
@@ -2177,6 +2182,10 @@ void main() {
             editSignature: 'saved-recipe', outputSha256: digest));
     await db.upsertDownload(original);
 
+    await expectLater(
+        manager.deleteVideo(original), throwsA(isA<PlatformException>()));
+    expect(removed, isEmpty);
+    canRead = true;
     expect(await manager.deleteVideo(original), isTrue);
     expect(removed, [source]);
     expect(db.getDownloadByVideoId(original.videoId), isNull);
@@ -3484,6 +3493,126 @@ void main() {
     expect(manager.state.videos, isEmpty);
     expect(
         await File('${await audio.downloadPath}.mux.webm').exists(), isFalse);
+  });
+
+  for (final (action, stalledMethod) in [
+    ('pause', 'writeDocument'),
+    ('delete', 'inspectDocument'),
+    ('profile', 'writeDocument'),
+    ('proxy', 'inspectDocument'),
+  ]) {
+    test('a held document operation preserves its owner during $action',
+        () async {
+      final audio = video.copyWith(audioOnly: true, folderUri: folder);
+      await db.upsertDownload(audio);
+      final remote = await audioVideo(audio.videoId);
+      service = _DownloadService((_) async => remote);
+      final started = Completer<void>();
+      final release = Completer<void>();
+      final cancelled = <String>[];
+      String? heldId;
+      var writes = 0;
+      var deletes = 0;
+      messenger.setMockMethodCallHandler(storageChannel, (call) async {
+        if (call.method == 'prepareDocument') return document;
+        if (call.method == 'writeDocument') writes++;
+        if (call.method == 'deleteDocument') deletes++;
+        if (call.method == 'cancelWrite') {
+          cancelled.add(call.arguments['id'] as String);
+        }
+        if (call.method == stalledMethod && !started.isCompleted) {
+          heldId = call.arguments['id'] as String;
+          started.complete();
+          await release.future;
+        }
+        return null;
+      });
+      final owner = db.profileId;
+      final proxy = NetworkProxy.instance;
+      if (action == 'proxy') {
+        await proxy.initialize(saved: '{}', configureNative: false);
+      }
+      try {
+        await manager.setWifiOnly(false);
+        await started.future.timeout(const Duration(seconds: 5));
+        final Future<dynamic> stop = switch (action) {
+          'pause' => manager.pauseDownload(audio),
+          'delete' => manager.deleteVideo(audio),
+          'profile' => manager.pauseForProfileSwitch(),
+          _ => proxy.apply(SocksProxyConfig(enabled: true)),
+        };
+        await expectLater(stop.timeout(const Duration(seconds: 4)),
+            throwsA(isA<DownloadStopPending>()));
+        expect(cancelled, contains(heldId));
+        expect(db.profileId, owner);
+        expect(
+            db.getDownloadByVideoId(audio.videoId)!.downloadComplete, isFalse);
+        expect(writes, 1);
+        expect(deletes, 0);
+        release.complete();
+        await waitFor((state) => state.downloadProgresses.isEmpty);
+        expect(manager.state.pausedVideoIds, contains(audio.videoId));
+        expect(manager.state.videos.single.downloadComplete, isFalse);
+        if (action == 'proxy') {
+          await proxy.apply(SocksProxyConfig(enabled: true));
+        }
+        if (action == 'delete') {
+          expect(await manager.deleteVideo(audio), isTrue);
+          expect(deletes, 1);
+        } else {
+          // Retry explicitly after the late native completion. Only this run
+          // may publish the completed record.
+          await manager.retryDownload(audio);
+          await waitFor((state) => state.videos.single.downloadComplete);
+          expect(writes, 2);
+        }
+      } finally {
+        if (!release.isCompleted) release.complete();
+        if (action == 'proxy') {
+          await proxy.initialize(saved: '{}', configureNative: false);
+        }
+      }
+    });
+  }
+
+  test(
+      'a delete queued behind a stalled removal expires before touching its file',
+      () async {
+    final first = video.copyWith(
+        downloadComplete: true, folderUri: folder, storageUri: document);
+    final second = first.copyWith(videoId: 'next', storageUri: '$document-2');
+    await db.upsertDownload(first);
+    await db.upsertDownload(second);
+    final started = Completer<void>();
+    final release = Completer<void>();
+    final deleted = <String>[];
+    messenger.setMockMethodCallHandler(storageChannel, (call) async {
+      if (call.method == 'deleteDocument') {
+        deleted.add(call.arguments['uri'] as String);
+        if (!started.isCompleted) {
+          started.complete();
+          await release.future;
+        }
+      }
+      return null;
+    });
+    try {
+      final firstWait = expectLater(
+          manager.deleteVideo(first), throwsA(isA<DownloadStopPending>()));
+      await started.future;
+      final queuedWait = expectLater(
+          manager.deleteVideo(second), throwsA(isA<DownloadStopPending>()));
+      await Future.wait([firstWait, queuedWait]);
+      expect(deleted, [document]);
+      release.complete();
+      await waitFor(
+          (state) => state.videos.every((row) => row.videoId != first.videoId));
+      expect(db.getDownloadByVideoId(second.videoId), isNotNull);
+      expect(await manager.deleteVideo(second), isTrue);
+      expect(deleted, [document, second.storageUri]);
+    } finally {
+      if (!release.isCompleted) release.complete();
+    }
   });
 
   test('legacy downloads keep their private path and filenames stay portable',

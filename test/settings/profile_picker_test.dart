@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
@@ -453,6 +454,27 @@ void main() {
     await tester.tap(find.byKey(ValueKey('profile-${second.id}')));
     await settle(tester);
     expect(app.switches, [second.id]);
+    expect(db.profileId, second.id);
+    expect(find.byType(ProfilePicker), findsNothing);
+  });
+
+  testWidgets('a stopping download explains how to retry a profile switch',
+      (tester) async {
+    final second =
+        (await tester.runAsync(() => db.createProfile('Second person')))!;
+    app.beforeProfileSwitch = () async => throw const DownloadStopPending();
+    await openPicker(tester);
+    final row = find.byKey(ValueKey('profile-${second.id}'));
+    await tester.tap(row);
+    await settle(tester);
+    final locals =
+        AppLocalizations.of(tester.element(find.byType(ProfilePicker)))!;
+    expect(find.text(locals.downloadStopPending), findsOneWidget);
+    expect(db.profileId, 'default');
+
+    app.beforeProfileSwitch = null;
+    await tester.tap(row);
+    await settle(tester);
     expect(db.profileId, second.id);
     expect(find.byType(ProfilePicker), findsNothing);
   });

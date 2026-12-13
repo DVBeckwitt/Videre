@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/foundation.dart';
 import 'package:logging/logging.dart';
 
+import '../downloads/services/download_stop_pending.dart';
 import '../globals.dart';
 import '../settings/models/db/settings.dart';
 import 'reloadable_http_client.dart';
@@ -29,6 +30,7 @@ class NetworkProxy {
   final bool _useNative;
   final MethodChannel _channel;
   final _beforeApply = <Future<void> Function()>{};
+  final _stopping = <Future<void> Function(), Future<void>>{};
   SocksProxyConfig _config = SocksProxyConfig();
   bool _changing = false;
   int _revision = 0;
@@ -36,7 +38,7 @@ class NetworkProxy {
   Object? _blocked;
 
   SocksProxyConfig get config => _config;
-  bool get isChanging => _changing;
+  bool get isChanging => _changing || _blocked is DownloadStopPending;
 
   /// Advances even when a settings change returns to a previous configuration.
   int get revision => _revision;
@@ -113,9 +115,16 @@ class NetworkProxy {
     try {
       // Start every cancellation before waiting for native teardown. A slow
       // audio disposal must not delay cancellation of an interrupted download.
-      await Future.wait([
-        for (final listener in List.of(_beforeApply)) Future.sync(listener),
-      ]);
+      for (final listener in List.of(_beforeApply)) {
+        _stopping.putIfAbsent(
+            listener,
+            () => Future<void>.sync(listener).whenComplete(() {
+                  _stopping.remove(listener);
+                }));
+      }
+      // A consumer can leave the screen while its native writer is stopping.
+      // Keep joining that writer on retry, even after its listener is removed.
+      await DownloadStopPending.wait(Future.wait(_stopping.values.toList()));
       phase = 'saving the connection policy';
       if (_useNative) {
         await _channel.invokeMethod<void>('configure', config.toJson());
@@ -131,6 +140,7 @@ class NetworkProxy {
       _initialized = true;
     } catch (error, stack) {
       _blocked = error;
+      if (error is DownloadStopPending) rethrow;
       // Record the failing phase and stack without URLs, headers or settings.
       Logger('NetworkProxy').severe(
           'Proxy change failed while $phase (${error.runtimeType}).\n$stack');

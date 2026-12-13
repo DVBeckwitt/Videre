@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/nerdvpn_origin.dart';
@@ -322,6 +323,70 @@ void main() {
     expect(await read(client, server), 'local response');
     expect(stopped, 0);
     expect(created, 1);
+  });
+
+  testWidgets(
+      'stalled cleanup keeps the previous policy until an explicit retry',
+      (tester) async {
+    const channel = MethodChannel('videre/proxy-stalled-cleanup');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final active = SocksProxyConfig(enabled: true);
+    final saved = <Map<String, dynamic>>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method == 'getConfiguration') return active.toJson();
+      saved.add(Map<String, dynamic>.from(call.arguments as Map));
+      return null;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final manager = NetworkProxy.forTesting(useNative: true, channel: channel);
+    await manager.initialize();
+    final writer = Completer<void>();
+    var stops = 0;
+    Future<void> stopWriter() {
+      stops++;
+      return writer.future;
+    }
+
+    manager.addBeforeApply(stopWriter);
+    final timeout = expectLater(
+        manager.apply(SocksProxyConfig()), throwsA(isA<DownloadStopPending>()));
+    await tester.pump(const Duration(seconds: 3));
+    await timeout;
+    expect(manager.config.toJson(), active.toJson());
+    expect(manager.isChanging, isTrue);
+    expect(saved, isEmpty);
+    await tester.runAsync(() async {
+      final server = await localServer();
+      final client = _DirectHttpOverrides().createHttpClient(null);
+      try {
+        manager.configureClient(client);
+        await expectLater(
+            read(client, server), throwsA(isA<SocketException>()));
+      } finally {
+        client.close(force: true);
+      }
+    });
+    final retry = expectLater(
+        manager.apply(SocksProxyConfig()), throwsA(isA<DownloadStopPending>()));
+    await tester.pump(const Duration(seconds: 3));
+    await retry;
+    expect(stops, 1);
+    // A disposed consumer still owns its outstanding I/O.
+    manager.removeBeforeApply(stopWriter);
+    final third = expectLater(
+        manager.apply(SocksProxyConfig()), throwsA(isA<DownloadStopPending>()));
+    await tester.pump(const Duration(seconds: 3));
+    await third;
+    writer.complete();
+    await tester.pump();
+    expect(saved, isEmpty);
+    expect(manager.isChanging, isTrue);
+
+    final replacement = SocksProxyConfig(enabled: true, port: 19050);
+    await manager.apply(replacement);
+    expect(saved, [replacement.toJson()]);
+    expect(manager.isChanging, isFalse);
   });
 
   test(

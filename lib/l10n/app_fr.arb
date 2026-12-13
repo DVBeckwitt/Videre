@@ -846,6 +846,8 @@
     "description": "Message showing when the user goes to the download screen but there are no offline videos."
   },
   "downloadsPlayAll": "Tout lire",
+  "downloadStopPending": "L’arrêt de l’opération en cours prend du temps. Réessayez dans un instant.",
+  "fullBackupOpenLater": "Une fois le téléchargement arrêté, sélectionnez un profil restauré dans le sélecteur de profils.",
   "@downloadsPlayAll": {
     "description": "Button to play all downloaded videos"
   },

@@ -7,6 +7,7 @@ import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/services/download_mux.dart';
 import 'package:clipious/downloads/services/download_space.dart';
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/player/states/player.dart';
@@ -106,6 +107,19 @@ class DownloadedVideoView extends StatelessWidget {
   void openVideoSheet(BuildContext context) {
     final cubit = context.read<DownloadManagerCubit>();
     final locals = AppLocalizations.of(context)!;
+    Future<void> changeDownload(Future<void> operation) async {
+      try {
+        await operation;
+      } catch (error) {
+        if (context.mounted) {
+          ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+              content: Text(error is DownloadStopPending
+                  ? locals.downloadStopPending
+                  : locals.downloadFolderError)));
+        }
+      }
+    }
+
     final formatSource =
         video.needsFormatChoice ? cubit.formatChoiceSource(video) : null;
     final transcriptAction = VideoMenuTranscriptAction.supportsDownload(video)
@@ -143,11 +157,9 @@ class DownloadedVideoView extends StatelessWidget {
                         onTap: waitUntil == null
                             ? () {
                                 Navigator.of(ctx).pop();
-                                if (paused) {
-                                  cubit.retryDownload(video);
-                                } else {
-                                  cubit.pauseDownload(video);
-                                }
+                                changeDownload(paused
+                                    ? cubit.retryDownload(video)
+                                    : cubit.pauseDownload(video));
                               }
                             : null,
                       ),
@@ -168,7 +180,7 @@ class DownloadedVideoView extends StatelessWidget {
                             onTap: waitUntil == null
                                 ? () {
                                     Navigator.of(ctx).pop();
-                                    cubit.retryDownload(video);
+                                    changeDownload(cubit.retryDownload(video));
                                   }
                                 : null,
                           ),
@@ -184,7 +196,7 @@ class DownloadedVideoView extends StatelessWidget {
                 subtitle: Text(downloadFailureLabel(video, locals)),
                 onTap: () {
                   Navigator.of(ctx).pop();
-                  cubit.retryDownload(video);
+                  changeDownload(cubit.retryDownload(video));
                 },
               ),
             if (formatSource != null)
@@ -211,7 +223,7 @@ class DownloadedVideoView extends StatelessWidget {
                   onTap: waitUntil == null
                       ? () {
                           Navigator.of(ctx).pop();
-                          cubit.retryWithoutSponsorBlock(video);
+                          changeDownload(cubit.retryWithoutSponsorBlock(video));
                         }
                       : null,
                 ),
@@ -242,10 +254,12 @@ class DownloadedVideoView extends StatelessWidget {
                 final bool removed;
                 try {
                   removed = await cubit.deleteVideo(video);
-                } catch (_) {
+                } catch (error) {
                   if (context.mounted) {
-                    ScaffoldMessenger.of(context).showSnackBar(
-                        SnackBar(content: Text(locals.downloadFolderError)));
+                    ScaffoldMessenger.of(context).showSnackBar(SnackBar(
+                        content: Text(error is DownloadStopPending
+                            ? locals.downloadStopPending
+                            : locals.downloadFolderError)));
                   }
                   return;
                 }

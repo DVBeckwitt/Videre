@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/music/models/music_artwork_cache.dart';
@@ -190,6 +191,26 @@ void main() {
     await tester.runAsync(() => expectSelected(second));
   });
 
+  testWidgets('a blocked profile switch keeps the active session check',
+      (tester) async {
+    final selected = app.state.server!;
+    final response = Completer<void>();
+    sessionService.validate = () async {
+      await response.future;
+      await db.upsertServer(selected.copyWith(authToken: null));
+    };
+    app.scheduleStartupSessionCheck();
+    await tester.pumpWidget(const SizedBox.shrink());
+    expect(sessionService.validatedAccounts, ['default/first']);
+    app.beforeAccountSwitch = () async => throw const DownloadStopPending();
+    await tester.runAsync(() => expectLater(app.switchProfile(second.profileId),
+        throwsA(isA<DownloadStopPending>())));
+    response.complete();
+    await tester.pumpAndSettle();
+    expect(app.state.profileId, first.profileId);
+    expect(app.isLoggedIn, isFalse);
+  });
+
   test('same-profile account handoff serves Watch before sign-in validation',
       () async {
     const target = Server(
@@ -308,6 +329,29 @@ void main() {
     await expectSelected(second);
   });
 
+  test('a blocked profile switch reports a committed backup import', () async {
+    final source = await SembastSqfDb.createInMemory();
+    addTearDown(source.close);
+    final archive = await source.exportFullBackup();
+    final target = db as SembastSqfDb;
+    final count = (await target.getProfiles()).length;
+    app.beforeAccountSwitch = () async => throw const DownloadStopPending();
+    late String importedId;
+    final result = await app.restoreProfiles(
+      profileId: app.state.profileId,
+      sessionRevision: app.state.sessionRevision,
+      importProfiles: () async => importedId =
+          (await target.restoreFullBackup(archive)).activeProfileId,
+    );
+    expect(result, ProfileRestoreResult.importedOnly);
+    await expectSelected(first);
+    expect(await target.getProfiles(), hasLength(count + 1));
+    app.beforeAccountSwitch = null;
+    await app.switchProfile(importedId);
+    expect(app.state.profileId, importedId);
+    expect(await target.getProfiles(), hasLength(count + 1));
+  });
+
   test('full backup restore schedules imported RSS even if scheduling fails',
       () async {
     final target = db as SembastSqfDb;
@@ -348,7 +392,7 @@ void main() {
           (await target.restoreFullBackup(archive)).activeProfileId,
     );
 
-    expect(restored, isTrue);
+    expect(restored, ProfileRestoreResult.opened);
     expect(app.state.server?.url, importedServer.url);
     expect(scheduled, [app.state.profileId]);
   });
@@ -725,6 +769,33 @@ void main() {
       await expectSelected(second);
     });
   }
+
+  test('a download still stopping keeps the current profile until retry',
+      () async {
+    var pending = true;
+    final reloaded = <String>[];
+    final navigated = <String>[];
+    app.beforeAccountSwitch = () async {
+      if (pending) throw const DownloadStopPending();
+    };
+    app.afterAccountSwitch = () async => reloaded.add(db.profileId);
+    app.resetNavigation = (_) async => navigated.add(db.profileId);
+    final revision = app.state.sessionRevision;
+
+    await expectLater(app.switchProfile(second.profileId),
+        throwsA(isA<DownloadStopPending>()));
+    await expectSelected(first);
+    expect(app.state.sessionRevision, revision);
+    expect(reloaded, isEmpty);
+    expect(navigated, isEmpty);
+    expect(sessionService.validatedAccounts, isEmpty);
+
+    pending = false;
+    await app.switchProfile(second.profileId);
+    await expectSelected(second);
+    expect(reloaded, [second.profileId]);
+    expect(navigated, [second.profileId]);
+  });
 
   test(
       'rollback reloads the latest saved credentials instead of the old snapshot',

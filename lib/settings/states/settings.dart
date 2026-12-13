@@ -487,11 +487,15 @@ class SettingsCubit extends Cubit<SettingsState> {
         return imported.activeProfileId;
       },
     );
-    if (restored && messenger.mounted) {
+    if (restored != ProfileRestoreResult.cancelled && messenger.mounted) {
       messenger.showSnackBar(SnackBar(
-        content: Text(signInIncomplete
-            ? locals.fullBackupSignInIncomplete
-            : locals.fullBackupRestored),
+        content: Text([
+          signInIncomplete
+              ? locals.fullBackupSignInIncomplete
+              : locals.fullBackupRestored,
+          if (restored == ProfileRestoreResult.importedOnly)
+            locals.fullBackupOpenLater,
+        ].join(' ')),
       ));
     }
   }

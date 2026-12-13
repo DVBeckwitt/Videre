@@ -1,4 +1,5 @@
 import 'package:clipious/app/states/app.dart';
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
@@ -117,7 +118,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
   List<PersonProfile> _profiles = [];
   List<Server> _accounts = [];
   bool _busy = true;
-  bool _failed = false;
+  String? _error;
   BuildContext? _pendingFocusRow;
 
   void _revealFocusedRow(BuildContext row, bool focused) {
@@ -148,7 +149,7 @@ class _ProfilePickerState extends State<ProfilePicker> {
     _load();
   }
 
-  Future<void> _load({bool actionFailed = false}) async {
+  Future<void> _load({String? error}) async {
     try {
       final profiles = await db.getProfiles();
       profiles.sort((first, second) {
@@ -163,14 +164,14 @@ class _ProfilePickerState extends State<ProfilePicker> {
           _profiles = profiles;
           _accounts = accounts;
           _busy = false;
-          _failed = actionFailed;
+          _error = error;
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _failed = true;
+          _error = error ?? AppLocalizations.of(context)!.profileActionFailed;
         });
       }
     }
@@ -181,10 +182,10 @@ class _ProfilePickerState extends State<ProfilePicker> {
     if (_busy) return;
     final route = ModalRoute.of(context);
     final messenger = ScaffoldMessenger.maybeOf(context);
-    final failureMessage = AppLocalizations.of(context)!.profileActionFailed;
+    final locals = AppLocalizations.of(context)!;
     setState(() {
       _busy = true;
-      _failed = false;
+      _error = null;
     });
     try {
       await action();
@@ -196,14 +197,17 @@ class _ProfilePickerState extends State<ProfilePicker> {
       } else {
         await _load();
       }
-    } catch (_) {
+    } catch (error) {
+      final failureMessage = error is DownloadStopPending
+          ? locals.downloadStopPending
+          : locals.profileActionFailed;
       if (mounted && (route?.isCurrent ?? false)) {
         if (reloadOnFailure) {
-          await _load(actionFailed: true);
+          await _load(error: failureMessage);
         } else {
           setState(() {
             _busy = false;
-            _failed = true;
+            _error = failureMessage;
           });
         }
       } else if (messenger?.mounted ?? false) {
@@ -311,10 +315,10 @@ class _ProfilePickerState extends State<ProfilePicker> {
                   child:
                       MotionLoadingIndicator(child: LinearProgressIndicator()),
                 ),
-              if (_failed)
+              if (_error case final message?)
                 Padding(
                   padding: const EdgeInsets.symmetric(vertical: 12),
-                  child: Text(locals.profileActionFailed,
+                  child: Text(message,
                       style: TextStyle(
                           color: Theme.of(context).colorScheme.error)),
                 ),

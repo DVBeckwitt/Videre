@@ -9,6 +9,7 @@ import 'package:clipious/downloads/models/music_download_format.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/services/download_mux.dart';
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/downloads/views/components/download_folder.dart';
 import 'package:clipious/downloads/views/components/downloaded_video.dart';
 import 'package:clipious/downloads/views/screens/download_manager.dart';
@@ -92,6 +93,7 @@ class _Downloads extends Cubit<DownloadManagerState>
   late final result = Completer<bool>();
   final destinations = <String>[];
   DateTime? retryAt;
+  bool stopPending = false;
   final actions = <String>[];
   final approvedRemovals = <List<DownloadedVideo>>[];
 
@@ -134,8 +136,10 @@ class _Downloads extends Cubit<DownloadManagerState>
   DateTime? retryAtFor(DownloadedVideo video) => retryAt;
 
   @override
-  Future<void> pauseDownload(DownloadedVideo video) async =>
-      actions.add('pause');
+  Future<void> pauseDownload(DownloadedVideo video) async {
+    actions.add('pause');
+    if (stopPending) throw const DownloadStopPending();
+  }
 
   @override
   Future<void> retryDownload(DownloadedVideo video) async =>
@@ -592,6 +596,17 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(locals.downloadPaused), findsOneWidget);
     expect(find.text(locals.downloadsWaitingForSpace), findsNothing);
+  });
+
+  testWidgets('a stalled pause shows feedback after the options sheet closes',
+      (tester) async {
+    downloads.stopPending = true;
+    final video = _song.copyWith(downloadComplete: false);
+    final locals = await openSheet(tester, video);
+    await tester.tap(find.text(locals.pauseDownload));
+    await tester.pumpAndSettle();
+    expect(find.text(locals.downloadStopPending), findsOneWidget);
+    expect(downloads.actions, ['pause']);
   });
 
   testWidgets('a network wait clears when the connection returns',

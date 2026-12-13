@@ -61,6 +61,7 @@ import 'resumable_download.dart';
 import '../services/download_rename.dart';
 import '../services/download_recovery.dart';
 import '../services/download_storage.dart';
+import '../services/download_stop_pending.dart';
 import '../services/download_space.dart';
 import '../services/download_transfer_rate.dart';
 import '../services/download_mux.dart';
@@ -199,6 +200,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   bool _clearingDownloads = false;
   CancelToken? _activeArtworkToken;
   bool _switchingProfile = false;
+  Future<void>? _profileStop;
+  int _profileStopAttempt = 0;
   int _generation = 0;
   String? _activeId;
   Future<void>? _activeJob;
@@ -302,6 +305,33 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   /// Called before changing the active person or account. A cancelled transfer
   /// can finish only in its original library; switching waits for all writers.
   Future<void> pauseForProfileSwitch() async {
+    final attempt = ++_profileStopAttempt;
+    final stopped = _profileStop ??= _stopForProfileSwitch();
+    try {
+      await DownloadStopPending.wait(stopped);
+    } on DownloadStopPending {
+      // The switch has been refused. Keep its original library fenced until
+      // the actual writer releases it. A newer switch owns its own recovery.
+      void restore() {
+        if (attempt != _profileStopAttempt || _closing) return;
+        _profileStop = null;
+        _switchingProfile = false;
+        if (_current) {
+          _discoveryOfflineChanges.value++;
+          _networkChanged(_connectivity);
+        }
+      }
+
+      unawaited(stopped.then<void>((_) => restore(),
+          onError: (Object _, StackTrace __) => restore()));
+      rethrow;
+    } catch (_) {
+      if (identical(stopped, _profileStop)) _profileStop = null;
+      rethrow;
+    }
+  }
+
+  Future<void> _stopForProfileSwitch() async {
     _switchingProfile = true;
     _downloadHostApprovals.clear();
     musicPrefetchPolicy?.suspend();
@@ -339,6 +369,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     _enqueuing.clear();
     _deletionIncarnations.clear();
     _loadLibrary();
+    _profileStop = null;
     _switchingProfile = false;
     _discoveryOfflineChanges.value++;
     _watchPlaylistMembership();
@@ -351,6 +382,11 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     // Stop current transfers before yielding, even while another consumer is
     // still disposing. Policy changes close the underlying HTTP connections;
     // these failures must be treated as cancellation rather than retried jobs.
+    _keepingCachedMusic?.cancel();
+    final exports = List.of(_exports.values);
+    for (final export in exports) {
+      export.token.cancel();
+    }
     for (final progress in state.downloadProgresses.values) {
       progress.cancelToken.cancel();
     }
@@ -368,6 +404,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     await library.saveSetting(
         SettingsValue(_pausedSetting, jsonEncode(paused.toList())));
     await _activeJob;
+    await Future.wait(List.of(_mutations));
   }
 
   Future<void> onReady() async {
@@ -701,10 +738,19 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             songs.isEmpty ? null : (complete + inProgress) / songs.length);
   }
 
-  Future<T> _queueOfflineMusicWork<T>(Future<T> Function() work) => _mutate(() {
-        final next = _offlineMusicWork.then((_) => work());
-        _offlineMusicWork =
+  Future<T> _queueOfflineMusicWork<T>(Future<T> Function() work,
+          {bool boundAdmission = false}) =>
+      _mutate(() {
+        final previous = _offlineMusicWork;
+        final admission =
+            boundAdmission ? DownloadStopPending.wait(previous) : previous;
+        final next = admission.then((_) => work());
+        final settled =
             next.then<void>((_) {}, onError: (Object _, StackTrace __) {});
+        // An expired queued action cannot run later, nor free the preceding
+        // writer's place in the queue.
+        _offlineMusicWork =
+            boundAdmission ? previous.then((_) => settled) : settled;
         return next;
       });
 
@@ -1626,7 +1672,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               checkCurrent();
             case null:
               _downloadHostApprovals.remove(video.videoId);
-              await pauseDownload(video);
+              await _markDownloadPaused(video);
               throw token.cancelError!;
           }
         }
@@ -2194,7 +2240,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           final editedIntegrity = edit?.integrity;
           if (editedIntegrity != null && video.storageUri != null) {
             final published = await storage.inspectDocument(
-                video.storageUri!, video.folderUri!);
+                video.storageUri!, video.folderUri!,
+                cancelToken: token);
             if (published != editedIntegrity) {
               throw StateError(
                   'The saved audio does not match the verified edit');
@@ -2208,7 +2255,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                   (video.storageUri == null
                       ? await _privateDownloadIntegrity(mediaPath)
                       : await storage.inspectDocument(
-                          video.storageUri!, video.folderUri!));
+                          video.storageUri!, video.folderUri!,
+                          cancelToken: token));
               if (integrity != null) {
                 provenance = DownloadPlaybackProvenance.create(
                     video: vid,
@@ -2552,7 +2600,18 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     }
   }
 
-  Future<void> pauseDownload(DownloadedVideo video) => _mutate(() async {
+  Future<void> pauseDownload(DownloadedVideo video) async {
+    await _markDownloadPaused(video);
+    final job = _activeJob;
+    if (job != null &&
+        video.folderUri != null &&
+        _activeId == video.videoId &&
+        _library.profileId == video.profileId) {
+      await DownloadStopPending.wait(job);
+    }
+  }
+
+  Future<void> _markDownloadPaused(DownloadedVideo video) => _mutate(() async {
         await _ready;
         if (!_current ||
             _switchingProfile ||
@@ -2566,9 +2625,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             SettingsValue(_pausedSetting, jsonEncode(paused.toList())));
       });
 
-  Future<void> retryDownload(DownloadedVideo video) =>
-      _queueOfflineMusicWork(() =>
-          _retryDownload(video.profileId, video.videoId, userInitiated: true));
+  Future<void> retryDownload(DownloadedVideo video) => _queueOfflineMusicWork(
+      () => _retryDownload(video.profileId, video.videoId, userInitiated: true),
+      boundAdmission: true);
 
   Future<bool> changeDownloadFormat(DownloadedVideo requested,
           {required DownloadSourcePlan sourcePlan,
@@ -2670,6 +2729,16 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
     if (!canRetry() || !matchesRequest(library.getDownloadByVideoId(videoId))) {
       return;
+    }
+    if (userInitiated &&
+        _activeId == videoId &&
+        state.downloadProgresses[videoId]?.cancelToken.isCancelled == true) {
+      final stopping = _activeJob;
+      if (stopping != null) await DownloadStopPending.wait(stopping);
+      if (!canRetry() ||
+          !matchesRequest(library.getDownloadByVideoId(videoId))) {
+        return;
+      }
     }
 
     final paused = {...state.pausedVideoIds}..remove(videoId);
@@ -2812,8 +2881,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         approval._generation == _generation &&
         isCurrent();
     if (approval._jobs.isEmpty || !current()) return Future.value(0);
-    if (approval._musicSelection)
+    if (approval._musicSelection) {
       return _deleteApprovedDownloads(approval, current);
+    }
 
     return _queueOfflineMusicWork(() async {
       await _ready;
@@ -2828,7 +2898,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         _clearingDownloads = false;
         unawaited(_drain());
       }
-    });
+    }, boundAdmission: true);
   }
 
   Future<int> _deleteApprovedDownloads(
@@ -2839,16 +2909,20 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     for (final job in approval._jobs) {
       if (!current()) break;
       try {
+        final token = CancelToken();
         Future<bool> remove() => _deleteVideo(job.video,
+            cancelToken: token,
             sourceMatches: (saved) => matches(job.video, saved),
             protectAutomaticDownloads: !approval._musicSelection,
             selectionIsCurrent: () =>
                 current() &&
                 identical(
                     _deletionIncarnations[job.video.videoId], job.incarnation));
-        final deleted = approval._musicSelection
-            ? await _queueOfflineMusicWork(remove)
-            : await remove();
+        final deleted = await DownloadStopPending.wait(
+            approval._musicSelection
+                ? _queueOfflineMusicWork(remove, boundAdmission: true)
+                : remove(),
+            onTimeout: token.cancel);
         if (deleted) {
           removed++;
         }
@@ -2863,11 +2937,17 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     return removed;
   }
 
-  Future<bool> deleteVideo(DownloadedVideo video) =>
-      _queueOfflineMusicWork(() => _deleteVideo(video));
+  Future<bool> deleteVideo(DownloadedVideo video) {
+    final token = CancelToken();
+    return DownloadStopPending.wait(
+        _queueOfflineMusicWork(() => _deleteVideo(video, cancelToken: token),
+            boundAdmission: true),
+        onTimeout: token.cancel);
+  }
 
   Future<bool> _deleteVideo(DownloadedVideo requested,
-          {bool Function()? selectionIsCurrent,
+          {CancelToken? cancelToken,
+          bool Function()? selectionIsCurrent,
           bool Function(DownloadedVideo)? sourceMatches,
           bool protectAutomaticDownloads = false,
           bool managedOnly = false,
@@ -2912,17 +2992,29 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           final export = _exports[video.videoId];
           if (export != null) {
             export.token.cancel();
-            try {
-              await export.result;
-            } catch (_) {
-              // The writer is now detached from the file being removed.
-            }
           }
           final token = state.downloadProgresses[video.videoId]?.cancelToken;
           resumeIfAbandoned =
               _activeId == video.videoId && token != null && !token.isCancelled;
           token?.cancel();
-          if (_activeId == video.videoId) await _activeJob;
+          final joined = Future.wait<void>([
+            if (export != null)
+              export.result
+                  .then<void>((_) {}, onError: (Object _, StackTrace __) {}),
+            if (_activeId == video.videoId && _activeJob != null) _activeJob!,
+          ]);
+          if (cancelToken != null) {
+            await Future.any([joined, cancelToken.whenCancel]);
+            if (cancelToken.isCancelled) {
+              resumeIfAbandoned = false;
+              if (token != null) await _markDownloadPaused(video);
+              // The user can leave immediately, but the deletion lock must
+              // survive until the file is actually released.
+              await joined;
+              return false;
+            }
+          }
+          await joined;
           // The active job may have created a document since this UI snapshot.
           final latest = _library.getDownloadByVideoId(video.videoId);
           if (selectionIsCurrent != null &&
@@ -2932,16 +3024,22 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
             return false;
           }
           video = latest ?? video;
-          if (!canRemove(video)) return false;
+          if (!canRemove(video) || cancelToken?.isCancelled == true) {
+            return false;
+          }
+          final pendingEdit = video.incompleteMusicEdit;
+          final removeEdit = pendingEdit != null &&
+              !pendingEdit.complete &&
+              !await _isPublishedMusicEdit(pendingEdit,
+                  cancelToken: cancelToken);
+          // Only begin irreversible cleanup while this request is still live.
+          // Once it begins, finish the same record under the deletion lock.
+          if (cancelToken?.isCancelled == true) return false;
           if (video.exportedMusic case final copy? when !copy.complete) {
             await storage.deleteDocument(copy.uri);
           }
-          if (video.incompleteMusicEdit case final copy? when !copy.complete) {
-            // An interruption between provider publication and the database
-            // commit can leave an already finished user copy in this slot.
-            if (!await _isPublishedMusicEdit(copy)) {
-              await storage.deleteDocument(copy.uri);
-            }
+          if (removeEdit) {
+            await storage.deleteDocument(pendingEdit.uri);
           }
           if (video.storageUri != null) {
             await storage.deleteDocument(video.storageUri!);
@@ -3080,15 +3178,19 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     return result;
   }
 
-  Future<bool> _isPublishedMusicEdit(ExportedMusicCopy copy) async {
+  Future<bool> _isPublishedMusicEdit(ExportedMusicCopy copy,
+      {CancelToken? cancelToken}) async {
     final digest = copy.outputSha256;
     if (digest == null) return false;
     try {
-      final stored = await storage.inspectDocument(copy.uri, copy.folder);
+      final stored = await storage.inspectDocument(copy.uri, copy.folder,
+          cancelToken: cancelToken);
       return stored != null && stored.byteLength > 0 && stored.sha256 == digest;
     } on PlatformException {
-      // A pending, moved, or missing document cannot prove publication.
-      return false;
+      // A temporary read failure cannot authorize deleting a visible export.
+      if (cancelToken?.cancelError case final error?) throw error;
+      if (!await storage.exportExists(copy.uri, copy.folder)) return false;
+      rethrow;
     }
   }
 
@@ -3227,7 +3329,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           return current();
         }
         if (pendingEdit != null && !conflictsWithSavedCopy(pendingEdit.uri)) {
-          publishedPending = await _isPublishedMusicEdit(pendingEdit);
+          publishedPending =
+              await _isPublishedMusicEdit(pendingEdit, cancelToken: token);
           if (!current()) return false;
           if (publishedPending &&
               pendingEdit.editSignature == signature &&
@@ -3316,7 +3419,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         await storage.writeDocument(input, uri, token);
         if (!current()) return false;
         if (editedOutput != null) {
-          final published = await storage.inspectDocument(uri, folder);
+          final published =
+              await storage.inspectDocument(uri, folder, cancelToken: token);
           if (published != editedOutput) {
             throw const FormatException('The published edit did not verify');
           }

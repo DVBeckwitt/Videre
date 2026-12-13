@@ -4,6 +4,7 @@ import 'dart:math' as math;
 
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/downloads/services/download_stop_pending.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/downloads/views/components/download_retry_time.dart';
@@ -3191,11 +3192,14 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
     }
     try {
       await action(context.read<DownloadManagerCubit>());
-    } catch (_) {
+    } catch (error) {
       if (songTap) rethrow;
       if (mounted && session.isCurrent) {
+        final locals = AppLocalizations.of(context)!;
         ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(AppLocalizations.of(context)!.musicDownloadError)));
+            content: Text(error is DownloadStopPending
+                ? locals.downloadStopPending
+                : locals.musicDownloadError)));
       }
     }
   }
