@@ -1643,10 +1643,16 @@ void main() {
       ...matches,
     ]);
     await tester.pumpAndSettle();
+    // The fixture repeats the same nine songs for every anchor. Let the
+    // station finish checking those anchors after the source page is gone.
+    for (var i = 0; i < matches.length && !current.playlistComplete; i++) {
+      await tester.pump(const Duration(seconds: 1));
+    }
+    expect(current.playlistComplete, isTrue);
     expect(current.calls, isEmpty);
     expect(current.state.currentlyPlaying, same(initial.currentlyPlaying));
-    expect(
-        current.state.playQueue, matches.take(6).map((track) => track.videoId));
+    expect(find.text('Music library'), findsOneWidget);
+    expect(current.state.playQueue, matches.map((track) => track.videoId));
   });
 
   testWidgets('radio keeps manual Play Next entries and skips duplicates',
