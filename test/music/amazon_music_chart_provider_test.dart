@@ -1,0 +1,110 @@
+import 'package:clipious/music/models/ranked_music_chart.dart';
+import 'package:clipious/music/services/amazon_music_chart_provider.dart';
+import 'package:clipious/music/services/music_chart_http.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+const _id = '11e82616-455f-c088-9d6f-aa1c026db3d8';
+const _week = 'Week of December 14, 2026';
+const _global = 'https://soundcharts.com/en/charts/amazon/worldwide';
+
+String _row(int rank,
+        {String title = 'Café &amp; 東京',
+        String artist = 'A &amp; B',
+        String href = '/en/song/$_id'}) =>
+    '<a class="rank" href="$href"><span class="rank__position">$rank</span>'
+    '<span class="rank__name">$title</span>'
+    '<span class="rank__artists">$artist</span></a>';
+
+String _chart(String rows,
+        {String heading = 'Amazon Charts - Global', String week = _week}) =>
+    '<div class="chart-hero__body"><h1>$heading</h1>'
+    '<p class="chart-page__subtitle">$week</p></div>'
+    '<div class="chart-panel__list">$rows</div>';
+
+AmazonMusicChartProvider _provider(MockClientHandler handler) =>
+    AmazonMusicChartProvider(
+      transport: MusicChartHttp(
+        allowedOrigins: const {'https://soundcharts.com'},
+        createClient: () => MockClient(handler),
+      ),
+    );
+
+http.Response _page(String body) => http.Response(body, 200,
+    headers: {'content-type': 'text/html; charset=utf-8'});
+
+Matcher _fails(MusicChartFailure reason) => throwsA(isA<MusicChartUnavailable>()
+    .having((error) => error.reason, 'reason', reason));
+
+void main() {
+  test('preserves published ranks, repeat recordings, credits and edition',
+      () async {
+    var week = _week;
+    final chart = _provider((request) async {
+      expect(request.url.toString(), _global);
+      expect(request.method, 'GET');
+      return _page(_chart(_row(1) + _row(2), week: week));
+    });
+    expect(chart.provider, MusicChartProvider.amazonMusic);
+    expect(chart.sourcePage('global').toString(), _global);
+    expect(chart.editionLabel('GLOBAL'), 'via Soundcharts');
+    final rows = await chart.fetch(' global ', isCurrent: () => true);
+    expect(rows.map((r) => (r.rank, r.title, r.artist)),
+        [(1, 'Café & 東京', 'A & B'), (2, 'Café & 東京', 'A & B')]);
+    expect(rows.first.sourceUrl.toString(),
+        'https://soundcharts.com/en/song/$_id');
+    expect(rows.first.genres, isEmpty);
+    expect(chart.editionLabel('GLOBAL'), '$_week · via Soundcharts');
+    week = 'Week of December 21, 2026';
+    await chart.fetch('GLOBAL', isCurrent: () => true);
+    expect(chart.editionLabel('GLOBAL'), '$week · via Soundcharts');
+  });
+
+  test(
+      'rejects substituted charts, gaps, undisclosed rows and unsafe song links',
+      () async {
+    var page = _chart(_row(1));
+    final chart = _provider((_) async => _page(page));
+    await chart.fetch('GLOBAL', isCurrent: () => true);
+    for (final malformed in [
+      _chart(_row(1), heading: 'Amazon Charts - United States'),
+      _chart(_row(1), heading: 'Spotify Charts - Global'),
+      _chart(_row(1), week: 'Week of February 30, 2026'),
+      _chart(_row(1) + _row(3)),
+      _chart(_row(1, artist: '')),
+      _chart(_row(1, title: '???????')),
+      _chart(_row(1, href: 'https://example.org/en/song/$_id')),
+      _chart('') + _row(1),
+    ]) {
+      page = malformed;
+      await expectLater(chart.fetch('GLOBAL', isCurrent: () => true),
+          _fails(MusicChartFailure.invalidResponse));
+      expect(chart.editionLabel('GLOBAL'), '$_week · via Soundcharts');
+    }
+  });
+
+  test(
+      'clamps reads to public positions and does not request unsupported markets',
+      () async {
+    var calls = 0;
+    final chart = _provider((_) async {
+      calls++;
+      return _page(_chart(List.generate(51, (i) => _row(i + 1)).join()));
+    });
+    expect(chart.sourcePage('US'), isNull);
+    expect(chart.editionLabel('US'), isNull);
+    expect(chart.supportsMarket('GB'), isFalse);
+    await expectLater(chart.fetch('US', isCurrent: () => true),
+        _fails(MusicChartFailure.unsupportedMarket));
+    await expectLater(chart.fetch('GLOBAL', isCurrent: () => false),
+        throwsA(isA<HttpRequestCancelled>()));
+    expect(
+        await chart.fetch('GLOBAL', limit: 0, isCurrent: () => true), isEmpty);
+    expect(calls, 0);
+    final rows = await chart.fetch('GLOBAL', limit: 70, isCurrent: () => true);
+    expect(rows.map((r) => r.rank), List.generate(50, (i) => i + 1));
+    expect(calls, 1);
+  });
+}
