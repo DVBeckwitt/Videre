@@ -589,16 +589,17 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> waitForMusicProof(
-      WidgetTester tester, Completer<void> verified) async {
+  Future<void> waitForMusicState(
+      WidgetTester tester, bool Function() ready) async {
     // Verification links the widget scheduler to asynchronous profile reads.
     // Pump both while waiting, then let the verified rows finish rendering.
-    for (var count = 0; count < 50 && !verified.isCompleted; count++) {
+    final deadline = Stopwatch()..start();
+    while (!ready() && deadline.elapsed < const Duration(seconds: 3)) {
       await tester.pump();
       await tester.runAsync(
           () => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
-    expect(verified.isCompleted, isTrue);
+    expect(ready(), isTrue);
     await tester.pumpAndSettle();
   }
 
@@ -2453,7 +2454,7 @@ void main() {
       } else {
         expect(catalog.relatedResponses, hasLength(2));
         catalog.relatedResponses.last.complete(mixTracks);
-        await tester.pumpAndSettle();
+        await waitForMusicState(tester, () => mix.evaluate().isNotEmpty);
         expect(mix, findsOneWidget);
       }
     });
@@ -4849,7 +4850,7 @@ void main() {
     });
     await show(tester);
     await tester.runAsync(() => library.save(_saved));
-    await waitForMusicProof(tester, observed);
+    await waitForMusicState(tester, () => observed.isCompleted);
     final savedRow = find.byKey(ValueKey('music-listen-now-${_saved.id}'));
     expect(savedRow, findsOneWidget);
     expect(find.text(_saved.title), findsOneWidget);
@@ -4920,7 +4921,7 @@ void main() {
       await library.save(_saved);
       await library.save(second);
     });
-    await waitForMusicProof(tester, savedProof);
+    await waitForMusicState(tester, () => savedProof.isCompleted);
     expect(shelf, findsOneWidget);
     final card = find.byKey(ValueKey('music-listen-now-${_saved.id}'));
     await tester.ensureVisible(card);

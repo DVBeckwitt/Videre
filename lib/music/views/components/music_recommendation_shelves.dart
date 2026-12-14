@@ -226,7 +226,9 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
 
   bool get _current {
     if (!mounted || !identical(widget.database, db)) return false;
-    final current = context.read<AppCubit>().state;
+    final app = context.read<AppCubit>();
+    if (app.isClosed) return false;
+    final current = app.state;
     return !current.globalLoading &&
         !current.sessionRecoveryRequired &&
         current.profileId == widget.session.profileId &&
@@ -697,7 +699,9 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   String _mixKey(_DailyMix mix) => (mix.seeds.toList()..sort()).join(',');
 
   Future<void> _proxyChanging() async {
+    if (!mounted) return;
     setState(() {
+      _generation++;
       _mixVisit++;
       _preparedMixes.clear();
       _mixScope = null;
