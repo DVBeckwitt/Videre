@@ -4602,6 +4602,7 @@ void main() {
     respond = (request) async {
       expect(request.url.path, '/api/v1/mixes/$mixId');
       expect(request.url.queryParameters, isNot(contains('page')));
+      expect(request.url.queryParameters, isNot(contains('continuation')));
       return _json({
         'mixId': mixId,
         'title': 'Test mix',
@@ -4616,6 +4617,58 @@ void main() {
     expect(collection.tracks.map((track) => track.title),
         ['First occurrence', 'Second occurrence']);
     expect(requests, hasLength(1));
+  });
+
+  test(
+      'live mix continuation keeps its originating Invidious account and filters',
+      () async {
+    const mixId = 'RD$_songId';
+    final next = _discoveryId(1);
+    await setMusicSource();
+    await db.useServer(musicBackup);
+    respond = (request) async {
+      expect(request.url.path, '/api/v1/mixes/$mixId');
+      expect(request.url.origin, musicPrimary.url);
+      expect(request.headers['x-activity-account'], 'music');
+      final cursor = request.url.queryParameters['continuation'];
+      expect(request.url.queryParameters, isNot(contains('page')));
+      return _json({
+        'mixId': mixId,
+        'title': 'Test mix',
+        'videos': [
+          _song(),
+          if (cursor == _songId) ...[
+            _song(id: next),
+            {..._song(id: _discoveryId(2)), 'title': 'Hide this track'},
+            {
+              ..._song(id: _discoveryId(3)),
+              'title': Video.privatePlaceholderTitle
+            },
+          ],
+        ],
+      }, request);
+    };
+    final collection = await catalog.getPublicPlaylistProgressively(mixId,
+        onProgress: (_) {}, isCurrent: () => true);
+    expect(requests, hasLength(1));
+    await db
+        .saveFilter(VideoFilter(value: 'Hide this track')..hideFromFeed = true);
+    final followUp =
+        await collection.continueMix!(_songId, isCurrent: () => true);
+    expect(followUp.map((video) => video.videoId),
+        [_songId, next, _discoveryId(2)]);
+    expect(followUp[1].watchSource, collection.catalogAccount);
+    expect(followUp.last.filtered && followUp.last.filterHide, isTrue);
+    expect(requests.last.url.queryParameters['continuation'], _songId);
+
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.music,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(musicBackup)));
+    await expectLater(collection.continueMix!(_songId, isCurrent: () => true),
+        throwsA(isA<MusicPlaylistAccessChanged>()));
+    expect(requests, hasLength(2));
   });
 
   test('mismatched mix metadata is rejected', () async {

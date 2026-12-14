@@ -42,9 +42,13 @@ class AudioStallDetector {
   }
 
   /// Returns true once per explicit reset, using only continuous, current native
-  /// observations. [eligible] excludes offline, replaced, or recovering sources.
+  /// observations. [eligible] excludes replaced or recovering sources.
+  /// [watchMusic] also covers the first audio and decoder/buffer waits,
+  /// including a stall in the final seconds before native completion.
   bool observe(NativePlaybackProgress sample,
-      {required bool eligible, bool watchStartup = false}) {
+      {required bool eligible,
+      bool watchStartup = false,
+      bool watchMusic = false}) {
     if (!eligible) {
       _clearBaseline();
       return false;
@@ -117,13 +121,12 @@ class AudioStallDetector {
     final ready = sample.processingState == ProcessingState.ready;
     final sufficientBuffer =
         sample.bufferedPosition - sample.position >= _bufferMargin;
-    // Before first audio a READY decoder can still have too little buffered
-    // for normal playback. Give it the buffering grace while data arrives.
-    final waitingForBuffer = !ready || !sufficientBuffer;
-    final candidate = !nearEnd &&
-        (!ready ||
-            sample.isPlaying &&
-                (sufficientBuffer || watchStartup && !_hasAdvanced));
+    final waiting = !ready || !sample.isPlaying || !sufficientBuffer;
+    final candidate = watchMusic ||
+        !nearEnd &&
+            (!ready ||
+                sample.isPlaying &&
+                    (sufficientBuffer || watchStartup && !_hasAdvanced));
     _previousCandidate = candidate;
     if (!candidate) {
       _stationarySinceMillis = null;
@@ -135,20 +138,20 @@ class AudioStallDetector {
         wasCandidate &&
         sample.position == previous.position &&
         (!ready ||
-            sufficientBuffer ==
-                (previous.bufferedPosition - previous.position >=
-                    _bufferMargin)) &&
-        (!waitingForBuffer ||
-            sample.bufferedPosition == previous.bufferedPosition);
+            waiting ==
+                (!previous.isPlaying ||
+                    previous.bufferedPosition - previous.position <
+                        _bufferMargin)) &&
+        (!waiting || sample.bufferedPosition == previous.bufferedPosition);
     if (!stationary || _stationarySinceMillis == null) {
       _stationarySinceMillis = sample.sampledAtMillis;
       return false;
     }
 
     final threshold =
-        waitingForBuffer ? _bufferingThresholdMillis : _readyThresholdMillis;
+        waiting ? _bufferingThresholdMillis : _readyThresholdMillis;
     if (!_reported &&
-        (_hasAdvanced || watchStartup) &&
+        (_hasAdvanced || watchStartup || watchMusic) &&
         sample.sampledAtMillis - _stationarySinceMillis! >= threshold) {
       _reported = true;
       return true;

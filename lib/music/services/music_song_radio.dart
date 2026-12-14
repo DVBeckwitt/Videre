@@ -54,6 +54,7 @@ Future<List<Video>> loadMusicSongRadioCandidates(
   required Iterable<MusicTrack> Function(Iterable<MusicTrack>) eligible,
   MusicCatalogService? catalog,
   void Function()? onInstanceFailure,
+  void Function(Object error)? onInstanceError,
 }) async {
   if (!isCurrent() || !canUseOnlineMusicSong(seed)) return const [];
   final source = catalog ?? musicCatalogService;
@@ -104,6 +105,7 @@ Future<List<Video>> loadMusicSongRadioCandidates(
   void checkRefusal(Object error) {
     if (musicDiscoveryMustStop(error) || isMusicGatewayAccessFailure(error)) {
       rejected();
+      onInstanceError?.call(error);
     }
   }
 

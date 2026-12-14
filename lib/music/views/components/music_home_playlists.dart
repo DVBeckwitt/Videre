@@ -353,6 +353,7 @@ class _HomePlaylistContentsState extends State<_HomePlaylistContents> {
   late final MusicLibrarySession _session;
   List<Video> _remote = const [];
   String? _remoteTitle;
+  MusicMixContinuation? _continueMix;
   bool _loadedPreview = false;
 
   bool get _current =>
@@ -405,6 +406,7 @@ class _HomePlaylistContentsState extends State<_HomePlaylistContents> {
             _loadedPreview = page.loadingComplete || page.tracks.length >= 6;
             _remoteTitle = page.title;
             _remote = page.tracks.map((t) => t.toVideo()).toList();
+            _continueMix = info.music != null ? page.continueMix : null;
           });
         }
 
@@ -473,7 +475,11 @@ class _HomePlaylistContentsState extends State<_HomePlaylistContents> {
                     onTap: () {
                       if (_current) {
                         MusicScreen.playTracks(context, songs,
-                            reference: info.local != null ? info.ref : null,
+                            reference:
+                                info.local != null || _continueMix != null
+                                    ? info.ref
+                                    : null,
+                            continueMix: _continueMix,
                             recommendationSource: info.ref,
                             queueTitle: title,
                             startIndex: index,

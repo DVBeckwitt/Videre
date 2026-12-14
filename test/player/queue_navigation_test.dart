@@ -67,6 +67,7 @@ import 'package:clipious/videos/models/ided_video.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:easy_debounce/easy_throttle.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
@@ -185,6 +186,30 @@ class _ScopedAdjacentService extends _AdjacentService {
           {void Function(BackendPlayback)? onBackendRequest,
           VideoLoadObserver? loadObserver}) =>
       getMusicVideo(videoId, serverOverride: route.primary);
+}
+
+class _MixRefillCatalog extends MusicCatalogService {
+  final requested = Completer<(String, Video, Set<String>)>();
+  final page = Completer<List<MusicTrack>>();
+
+  @override
+  Future<List<MusicTrack>> getRelatedToSong(Video seed,
+      {required bool Function() isCurrent,
+      Set<String> excludeVideoIds = const {},
+      void Function()? onInstanceFailure}) {
+    requested.complete(('', seed, excludeVideoIds));
+    return page.future;
+  }
+
+  @override
+  Future<List<MusicTrack>> getSongRadioArtistSongs(String artistId,
+      {required Video seed,
+      required Set<String> excludeVideoIds,
+      required bool Function() isCurrent,
+      required void Function() onInstanceFailure}) {
+    requested.complete((artistId, seed, excludeVideoIds));
+    return page.future;
+  }
 }
 
 class _HeldRollingLookup extends _AdjacentService {
@@ -1860,13 +1885,16 @@ void main() {
     expect(player.playlistGeneration, playlistGeneration);
   });
 
-  test('a failed song mix lookup leaves the seed playing', () async {
+  test('a failed song mix lookup leaves the seed playing and can retry',
+      () async {
     const seed = Video(
         videoId: 'MixSeed0001',
         musicMetadata: MusicMetadata(title: 'Seed', artist: 'Seed Artist'),
         adaptiveFormats: [],
         formatStreams: []);
     final candidates = Completer<List<MusicTrack>>();
+    const related = MusicTrack(videoId: 'MixTrack001', title: 'Related song');
+    var requests = 0;
     addTearDown(() {
       if (!candidates.isCompleted) candidates.complete([]);
     });
@@ -1874,14 +1902,19 @@ void main() {
         await player
             .playMusicMix(seed,
                 queueTitle: 'Mix from Seed',
-                loadCandidates: (_) => candidates.future,
+                loadCandidates: (_) async {
+                  if (requests++ == 0) return candidates.future;
+                  return [related];
+                },
                 isCurrent: () => true)
             .timeout(const Duration(seconds: 2)),
         isTrue);
     final before = player.state;
     final finished = Completer<void>();
     void watchLoading() {
-      if (player.playlistComplete && !finished.isCompleted) finished.complete();
+      if (player.playlistLoadingError != null && !finished.isCompleted) {
+        finished.complete();
+      }
     }
 
     player.playlistLoadingRevision.addListener(watchLoading);
@@ -1893,12 +1926,121 @@ void main() {
     }
 
     expect(player.isPlaylistLoading, isFalse);
-    expect(player.playlistLoadingError, isNull);
+    expect(player.playlistLoadingError, isA<StateError>());
     expect(player.state.playQueue, isEmpty);
     expect(player.state.currentQueueId, seed.videoId);
     expect(player.state.currentlyPlaying, same(before.currentlyPlaying));
     expect(player.state.mediaEvent, same(before.mediaEvent));
     expect(player.state.mediaCommand, same(before.mediaCommand));
+
+    final filled =
+        player.stream.firstWhere((s) => s.playQueue.contains(related.videoId));
+    player.retryPlaylistLoading();
+    expect((await filled.timeout(const Duration(seconds: 2))).playQueue,
+        [related.videoId]);
+    expect(requests, 2);
+    expect(player.playlistComplete, isTrue);
+  });
+
+  test('song mix refills from its pool after advancement and removal',
+      () async {
+    const seed = Video(
+        videoId: 'MixSeed0001',
+        musicMetadata: MusicMetadata(title: 'Seed', artist: 'Seed Artist'),
+        adaptiveFormats: [],
+        formatStreams: []);
+    final priorService = service;
+    service = _AdjacentService();
+    addTearDown(() => service = priorService);
+    final missingAccount = WatchVideoAccount.fromServer(
+        const Server(url: 'https://unavailable-origin.example'));
+    final pool = List.generate(
+        13,
+        (index) => MusicTrack(
+            videoId: 'Track${index.toString().padLeft(6, '0')}',
+            title: 'Song $index'));
+    final initial = player.stream.firstWhere((s) => s.playQueue.length == 10);
+    expect(
+        await player.playMusicMix(seed,
+            queueTitle: 'Mix from Seed',
+            loadCandidates: (_) async => [
+                  for (var i = 0; i < 11; i++)
+                    MusicTrack(
+                        videoId: 'Bound${i.toString().padLeft(6, '0')}',
+                        title: 'Unavailable $i',
+                        watchSource: missingAccount),
+                  ...pool,
+                ],
+            isCurrent: () => true),
+        isTrue);
+    expect((await initial.timeout(const Duration(seconds: 2))).playQueue,
+        pool.take(10).map((track) => track.videoId));
+
+    final played = player.stream.firstWhere((s) =>
+        s.currentQueueId == pool.first.videoId &&
+        s.playQueue.contains(pool[10].videoId));
+    player.playNext();
+    final next = await played.timeout(const Duration(seconds: 2));
+    expect(next.currentQueueId, pool.first.videoId);
+    expect(next.playedVideos, [seed.videoId]);
+    expect(next.playQueue, pool.skip(1).take(10).map((track) => track.videoId));
+
+    final afterRemoval =
+        player.stream.firstWhere((s) => s.playQueue.contains(pool[11].videoId));
+    player.removeInactiveQueueOccurrences({pool[2].videoId});
+    expect((await afterRemoval.timeout(const Duration(seconds: 2))).playQueue, [
+      for (final (index, track) in pool.indexed)
+        if (index > 0 && index <= 11 && index != 2) track.videoId,
+    ]);
+  });
+
+  test('song mix continues from an admitted song once its pool runs out',
+      () async {
+    const seed = Video(
+        videoId: 'MixSeed0001',
+        musicMetadata: MusicMetadata(title: 'Seed', artist: 'Seed Artist'),
+        adaptiveFormats: [],
+        formatStreams: []);
+    final priorService = service;
+    service = _AdjacentService();
+    addTearDown(() => service = priorService);
+    final pool = List.generate(
+        10,
+        (index) => MusicTrack(
+            videoId: 'Track${index.toString().padLeft(6, '0')}',
+            title: 'Song $index'));
+    const fresh = MusicTrack(videoId: 'MixFresh001', title: 'Related');
+    final catalog = _MixRefillCatalog();
+    addTearDown(() {
+      if (!catalog.page.isCompleted) catalog.page.complete([]);
+    });
+    final initial = player.stream.firstWhere((s) => s.playQueue.length == 10);
+    expect(
+        await player.playMusicMix(seed,
+            queueTitle: 'Mix from Seed',
+            catalog: catalog,
+            loadCandidates: (_) async => pool,
+            isCurrent: () => true),
+        isTrue);
+    await initial.timeout(const Duration(seconds: 2));
+    expect(catalog.requested.isCompleted, isFalse);
+
+    player.playNext();
+    final (_, from, excluded) =
+        await catalog.requested.future.timeout(const Duration(seconds: 2));
+    expect(pool.map((track) => track.videoId), contains(from.videoId));
+    expect(
+        excluded, containsAll([seed.videoId, ...pool.map((t) => t.videoId)]));
+    final filled = player.stream.firstWhere((s) =>
+        s.currentQueueId == pool.first.videoId &&
+        s.playQueue.contains(fresh.videoId));
+    catalog.page.complete([pool.last, fresh, fresh]);
+    final after = await filled.timeout(const Duration(seconds: 2));
+    expect(after.currentQueueId, pool.first.videoId);
+    expect(after.playQueue, [
+      ...pool.skip(1).map((track) => track.videoId),
+      fresh.videoId,
+    ]);
   });
 
   for (final userInitiated in [true, false]) {
@@ -2026,7 +2168,7 @@ void main() {
         isTrue);
     await filled.timeout(const Duration(seconds: 2));
     expect(player.state.currentQueueId, seed.videoId);
-    expect(player.state.playQueue, pool.take(4).map((track) => track.videoId));
+    expect(player.state.playQueue, pool.map((track) => track.videoId));
 
     player.enqueueQueueCopies([
       pool.first.toVideo(),
@@ -2047,7 +2189,8 @@ void main() {
       'MixManual01',
       'MixTrack007',
       'MixTrack004',
-      'MixTrack002'
+      'MixTrack002',
+      'MixTrack006',
     ]);
     expect(player.state.currentlyPlaying, same(before.currentlyPlaying));
     expect(player.state.playedVideos, before.playedVideos);
@@ -2060,13 +2203,14 @@ void main() {
       'MixTrack007',
       'MixTrack004',
       'MixTrack002',
+      'MixTrack006',
     ]);
 
     await player.selectQueueOccurrence('MixManual01');
     expect(player.state.playedVideos, [seed.videoId, duplicate]);
     expect(player.steerMusicMix(MusicMixSteering.moreVariety), isTrue);
-    expect(
-        player.state.playQueue, ['MixTrack006', 'MixTrack004', 'MixTrack002']);
+    expect(player.state.playQueue,
+        ['MixTrack006', 'MixTrack004', 'MixTrack002', 'MixTrack007']);
     expect(player.state.currentQueueId, 'MixManual01');
     expect(player.state.playedVideos, [seed.videoId, duplicate]);
     await player.playVideo(videos);
@@ -2118,13 +2262,15 @@ void main() {
 
     expect(player.steerMusicMixFamiliarity(MusicMixFamiliarity.moreFamiliar),
         isTrue);
-    expect(player.state.playQueue, [manual, 'MixTrack005', 'MixTrack006']);
+    expect(player.state.playQueue,
+        [manual, 'MixTrack005', 'MixTrack006', 'MixTrack001', 'MixTrack004']);
     player.steerMusicMix(MusicMixSteering.moreFromSeedArtist);
     expect(player.musicMixFamiliarity, MusicMixFamiliarity.moreFamiliar);
 
     expect(player.steerMusicMixFamiliarity(MusicMixFamiliarity.moreDiscovery),
         isTrue);
-    expect(player.state.playQueue, [manual, 'MixTrack001', 'MixTrack005']);
+    expect(player.state.playQueue,
+        [manual, 'MixTrack001', 'MixTrack005', 'MixTrack006', 'MixTrack004']);
     expect(player.musicMixSteering, MusicMixSteering.moreFromSeedArtist);
     expect(player.state.currentlyPlaying, same(before.currentlyPlaying));
     expect(player.state.playedVideos, before.playedVideos);
@@ -2134,14 +2280,16 @@ void main() {
     await db.setMusicHistoryRecordingPaused(true);
     expect(player.steerMusicMixFamiliarity(MusicMixFamiliarity.moreFamiliar),
         isTrue);
-    expect(player.state.playQueue, [manual, 'MixTrack006', 'MixTrack001']);
+    expect(player.state.playQueue,
+        [manual, 'MixTrack006', 'MixTrack001', 'MixTrack005', 'MixTrack004']);
 
     await db.setMusicHistoryRecordingPaused(false);
     await RecommendationService.forProfile(db, db.profileId)
         .setLearningEnabled(RecommendationDomain.music, false);
     expect(player.musicMixLearningEnabled, isFalse);
     expect(player.steerMusicMix(MusicMixSteering.moreFromSeedArtist), isTrue);
-    expect(player.state.playQueue, [manual, 'MixTrack001', 'MixTrack005']);
+    expect(player.state.playQueue,
+        [manual, 'MixTrack001', 'MixTrack005', 'MixTrack006', 'MixTrack004']);
   });
 
   test('pending song mix tracks cannot enter a newer queue', () async {
@@ -2225,7 +2373,8 @@ void main() {
       unverified.videoId,
       moveTarget.videoId,
       moved.videoId,
-      removed.videoId
+      removed.videoId,
+      replacement.videoId
     ]);
 
     player.enqueueQueueCopies([unverified.toVideo()], next: true);
@@ -2283,6 +2432,65 @@ void main() {
         isTrue);
     expect(player.state.currentQueueId, verified.videoId);
     expect(player.state.playQueue, isEmpty);
+  });
+
+  test('artist mix refills with fresh songs from the selected artist',
+      () async {
+    const artistId = 'UCabcdefghijklmnopqrstuv';
+    const artist = MusicArtist(id: artistId, name: 'Artist');
+    const anchor = MusicTrack(
+        videoId: 'MixTrack000',
+        title: 'Anchor',
+        artistCredits: [MusicArtistCredit(name: 'Artist alias', id: artistId)]);
+    const manual = MusicTrack(videoId: 'MixManual01', title: 'Manual song');
+    const filtered = MusicTrack(videoId: 'MixFilter01', title: 'Hidden song');
+    const related = MusicTrack(videoId: 'MixFresh001', title: 'Related');
+    const verified = MusicTrack(
+        videoId: 'MixFresh002',
+        title: 'Verified',
+        artistCredits: [MusicArtistCredit(name: 'Artist alias', id: artistId)]);
+    final pool = List.generate(
+        10,
+        (index) => MusicTrack(
+            videoId: 'Track${index.toString().padLeft(6, '0')}',
+            title: 'Song $index'));
+    final catalog = _MixRefillCatalog();
+    addTearDown(() {
+      if (!catalog.page.isCompleted) catalog.page.complete([]);
+    });
+    expect(
+        await player.playArtistMusicMix([artist],
+            queueTitle: 'Artist mix',
+            catalog: catalog,
+            loadCandidates: (_) async => [anchor, ...pool],
+            isCurrent: () => true),
+        isTrue);
+    expect(player.state.playQueue, pool.map((track) => track.videoId));
+    expect(catalog.requested.isCompleted, isFalse);
+    player.steerMusicMix(MusicMixSteering.moreFromSeedArtist);
+    final removed = pool.take(2).toList();
+    player
+        .removeInactiveQueueOccurrences(removed.map((t) => t.videoId).toSet());
+    final (requestedArtist, seed, excluded) =
+        await catalog.requested.future.timeout(const Duration(seconds: 2));
+    expect(requestedArtist, artistId);
+    expect(seed.videoId, anchor.videoId);
+    expect(excluded,
+        containsAll([anchor.videoId, ...removed.map((t) => t.videoId)]));
+    player.enqueueQueueCopies([manual.toVideo()], next: true);
+    await db
+        .saveFilter(VideoFilter(value: filtered.title)..hideFromFeed = true);
+
+    final filled =
+        player.stream.firstWhere((s) => s.playQueue.contains(verified.videoId));
+    catalog.page.complete([...removed, filtered, related, verified, verified]);
+    final after = await filled.timeout(const Duration(seconds: 2));
+    expect(after.currentQueueId, anchor.videoId);
+    expect(after.playQueue, [
+      manual.videoId,
+      ...pool.skip(2).map((track) => track.videoId),
+      verified.videoId,
+    ]);
   });
 
   test('sorting while the next song opens leaves its transition intact',
@@ -2596,7 +2804,7 @@ void main() {
     });
 
     Future<void> open(List<String> ids,
-        {Set<String> needsMetadata = const {}}) async {
+        {Set<String> needsMetadata = const {}, int? startIndex}) async {
       await player.playVideo([
         for (final id in ids)
           Video(
@@ -2605,7 +2813,7 @@ void main() {
             formatStreams: needsMetadata.contains(id) ? null : const [],
             adaptiveFormats: needsMetadata.contains(id) ? null : const [],
           ),
-      ], audio: true, fromMusic: true);
+      ], audio: true, fromMusic: true, startIndex: startIndex);
       player.setEvent(const MediaEvent(
           state: MediaState.playing, type: MediaEventType.play));
     }
@@ -2621,6 +2829,36 @@ void main() {
     bool failCurrent() => player.trySkipUnavailableMusicOccurrence(
         generation: player.backendPlaybackGeneration,
         occurrenceId: player.state.currentQueueId!);
+
+    bool failStalledSong() => player.trySkipStalledMusicOccurrence(
+        generation: player.backendPlaybackGeneration,
+        occurrenceId: player.state.currentQueueId!);
+
+    test('a verified stall advances an explicitly started and resumed queue',
+        () async {
+      await open(['a', 'b'], startIndex: 0);
+      player.pause();
+      expect(failStalledSong(), isFalse);
+      expect(player.isMusicQueueOccurrenceUnavailable('a'), isFalse);
+      player.play();
+      expect(player.canSkipUnavailablePlaylistOccurrence, isFalse);
+
+      expect(failStalledSong(), isTrue);
+      await waitFor((s) => s.currentQueueId == 'b');
+      expect(player.state.playedVideos, ['a']);
+      expect(player.isMusicQueueOccurrenceUnavailable('a'), isTrue);
+    });
+
+    test(
+        'a stall on the only song leaves the song eligible for an explicit Retry',
+        () async {
+      await open(['a'], startIndex: 0);
+      await settings.setRepeatMode(PlayerRepeat.repeatAll);
+
+      expect(failStalledSong(), isFalse);
+      expect(player.isMusicQueueOccurrenceUnavailable('a'), isFalse);
+      expect(player.state.currentQueueId, 'a');
+    });
 
     test('EOF skips a missing upload, keeps its row and allows direct Retry',
         () async {

@@ -91,6 +91,7 @@ import 'package:clipious/player/views/components/player_instance_picker.dart';
 import 'package:clipious/player/views/components/player_modal_back_handler.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/playlists/services/playlist_load_session.dart';
 import 'package:clipious/playlists/views/components/playlist_information.dart';
 import 'package:clipious/recommendations/candidate_sources.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
@@ -115,6 +116,7 @@ import 'package:clipious/videos/models/db/progress.dart'
     show musicHistoryPrivacyRevision;
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/views/components/offline_video_thumbnail.dart';
 import 'package:clipious/videos/views/components/video_watch_progress.dart';
 import 'package:flutter/material.dart';
@@ -694,7 +696,9 @@ class MusicScreen extends StatefulWidget {
       {required PlaylistReference reference,
       required int startIndex,
       required int expectedGeneration,
-      required bool Function() isCurrent}) async {
+      required bool Function() isCurrent,
+      PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix}) async {
     final source = ModalRoute.of(context);
     final session = MusicLibrarySession(context.read<AppCubit>());
     bool current() =>
@@ -717,6 +721,8 @@ class MusicScreen extends StatefulWidget {
           _MusicTvPlayer(
             videos: queue,
             reference: reference,
+            playlistLoader: playlistLoader,
+            continueMix: continueMix,
             startIndex: startIndex,
             collectionDetail: true,
             resultSong: true,
@@ -731,6 +737,8 @@ class MusicScreen extends StatefulWidget {
     final presentation = player.musicSelectionPresentationRevision;
     await player.playPlaylistOnInstance(queue, choice,
         reference: reference,
+        playlistLoader: playlistLoader,
+        continueMix: continueMix,
         startIndex: startIndex,
         expectedGeneration: expectedGeneration,
         audio: true,
@@ -918,6 +926,7 @@ class MusicScreen extends StatefulWidget {
 
   static Future<void> playTracks(BuildContext context, List<Video> videos,
           {PlaylistReference? reference,
+          MusicMixContinuation? continueMix,
           PlaylistReference? recommendationSource,
           String? queueTitle,
           MusicCardOrigin? cardOrigin,
@@ -928,6 +937,7 @@ class MusicScreen extends StatefulWidget {
           bool collectionDetail = false}) =>
       _playTracks(context, videos.map(_songEntry).toList(),
           reference: reference,
+          continueMix: continueMix,
           recommendationSource: recommendationSource,
           queueTitle: queueTitle,
           cardOrigin: cardOrigin,
@@ -1091,6 +1101,7 @@ class MusicScreen extends StatefulWidget {
         play: (player, current) => player.playMusicMix(seed,
             keepMountedSeed: inPlayer,
             queueTitle: locals.musicSeededMixTitle(seed.musicMetadata!.title),
+            catalog: musicCatalogService,
             loadCandidates: (isCurrent) => musicCatalogService
                 .getRelatedToSong(seed, isCurrent: isCurrent),
             isCurrent: current));
@@ -1137,6 +1148,8 @@ class MusicScreen extends StatefulWidget {
 
   static Future<void> _playTracks(BuildContext context, List<Video> videos,
       {PlaylistReference? reference,
+      PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       PlaylistReference? recommendationSource,
       String? queueTitle,
       MusicCardOrigin? cardOrigin,
@@ -1165,6 +1178,8 @@ class MusicScreen extends StatefulWidget {
               videos: videos,
               cardOrigin: cardOrigin,
               reference: reference,
+              playlistLoader: playlistLoader,
+              continueMix: continueMix,
               recommendationSource: recommendationSource,
               queueTitle: queueTitle,
               startIndex: startIndex ?? 0,
@@ -1214,6 +1229,8 @@ class MusicScreen extends StatefulWidget {
         return player.playPlaylist(videos,
             fromMusic: true,
             reference: reference,
+            playlistLoader: playlistLoader,
+            continueMix: continueMix,
             startIndex: startIndex ?? 0,
             audio: true,
             startAt: startAt,
@@ -1401,6 +1418,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   bool _foreground = true;
   bool _androidKeyboardVisible = false;
   MusicCollection? _collection;
+  PlaylistLoadSession? _collectionLoader;
+  int _collectionLoadGeneration = -1;
   ({int generation, WidgetBuilder build})? _catalogPagePreview;
   Timer? _catalogPreviewExpiry;
   String? _pendingPlaylistId;
@@ -1411,6 +1430,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   Timer? _artistUploadCooldown;
   final _browseHistory = <({
     MusicCollection? collection,
+    PlaylistLoadSession? loader,
     MusicArtistPage? artist,
     _ArtistReleaseListing? releases,
     Future<void> Function()? retry,
@@ -1852,6 +1872,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _onlineListing?.discardPreview();
       _onlineListing = null;
       _collection = null;
+      _collectionLoader = null;
       _pendingPlaylistId = null;
       _artistPage = null;
       _artistReleases = null;
@@ -1929,6 +1950,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _onlineListing?.discardPreview();
       _onlineListing = null;
       _collection = null;
+      _collectionLoader = null;
       _artistPage = null;
       _artistReleases = null;
       _browseHistory.clear();
@@ -2030,6 +2052,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _starting = false;
       _tvSong = null;
       _collection = null;
+      _collectionLoader = null;
       _pendingPlaylistId = null;
       _artistPage = null;
       _artistReleases = null;
@@ -2094,11 +2117,13 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         _artistReleases?.retirePendingPages();
         _browseHistory.add((
           collection: _collection,
+          loader: _collectionLoader,
           artist: _artistPage,
           releases: _artistReleases,
           retry: _retry,
         ));
         _collection = null;
+        _collectionLoader = null;
         _artistPage = null;
         _artistReleases = null;
       }
@@ -2123,6 +2148,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           if (error is MusicPlaylistAccessChanged ||
               playlistId != null && _invalidatesCatalogResults(error)) {
             _collection = null;
+            _collectionLoader = null;
             _clearSongSelection();
           }
           _failure = error;
@@ -2215,6 +2241,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       _showCommunityHidden = false;
       _resetPlaylistFind();
       _collection = null;
+      _collectionLoader = null;
       _artistPage = null;
       _artistReleases = null;
       _browseHistory.clear();
@@ -2379,6 +2406,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           _clearSongSelection();
           _resetPlaylistFind();
           _collection = null;
+          _collectionLoader = null;
           _pendingPlaylistId = null;
           _loading = false;
           _failure = const MusicPlaylistAccessChanged();
@@ -2707,14 +2735,29 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       bool forceRefresh = false,
       bool knownPublic = false}) async {
     await _run((generation, session) async {
-      bool current() => _active(generation, session);
-      final previousLength = _collection?.tracks.length ?? 0;
+      final playlistId = id.startsWith('VL') ? id.substring(2) : id;
+      final previous = _collectionLoader;
+      if (retrying &&
+          _collection?.loadingComplete == false &&
+          previous != null &&
+          previous.reference?.playlistId == playlistId) {
+        _collectionLoadGeneration = generation;
+        await previous.retry();
+        if (previous.error case final error?) throw error;
+        return;
+      }
+
+      late final PlaylistLoadSession loader;
+      bool current() =>
+          _active(_collectionLoadGeneration, session) &&
+          identical(_collectionLoader, loader);
       void progress(MusicCollection snapshot) {
         // Keep a complete snapshot visible until the refresh is complete.
         if (current() &&
             (snapshot.loadingComplete ||
                 (_collection?.loadingComplete != true &&
-                    snapshot.tracks.length >= previousLength))) {
+                    snapshot.tracks.length >=
+                        (_collection?.tracks.length ?? 0)))) {
           setState(() {
             _clearCatalogPagePreview();
             _collection = snapshot;
@@ -2723,20 +2766,88 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       }
 
       final catalog = musicCatalogService;
-      final collection = await (knownPublic
-          ? catalog.getPublicPlaylistWithPreview(id,
-              isCurrent: current,
-              onProgress: progress,
-              onPreview: (preview, validFor) => _showCatalogPagePreview(
-                  preview, validFor, generation, session))
-          : _isSavedPublicPlaylist(id)
-              ? catalog.getSavedPlaylistProgressively(id,
-                  isCurrent: current,
-                  onProgress: progress,
-                  forceRefresh: forceRefresh)
-              : catalog.getPlaylistProgressively(id,
-                  isCurrent: current, onProgress: progress));
-      if (current()) setState(() => _collection = collection);
+      final owner = db;
+      final scope = MusicLibrarySession(context.read<AppCubit>());
+      final primary = _effectiveMusicPrimary(session);
+      final proxyRevision = NetworkProxy.instance.revision;
+      final reference = PlaylistReference(
+          kind: PlaylistSourceKind.public,
+          playlistId: playlistId,
+          profileId: session.profileId);
+      final visibility = MusicVisibility.forProfile(owner, session.profileId);
+      final saved = !knownPublic && _isSavedPublicPlaylist(id);
+      WatchVideoAccount? account;
+      var refresh = forceRefresh;
+      loader = PlaylistLoadSession.progressive(
+          playlist: Playlist(
+              title: id, playlistId: playlistId, author: '', videoCount: 0),
+          database: owner,
+          reference: reference,
+          browserIsActive: current,
+          ownerIsActive: () =>
+              scope.isCurrent &&
+              identical(owner, db) &&
+              identical(catalog, musicCatalogService) &&
+              !NetworkProxy.instance.isChanging &&
+              NetworkProxy.instance.revision == proxyRevision &&
+              ActivityInstanceRoute.primaryFor(
+                      owner, InstanceActivity.music, scope.app.state.server) ==
+                  primary,
+          fetch: (publish, isCurrent) async {
+            final refreshing = refresh;
+            refresh = true;
+            void accept(MusicCollection snapshot, {bool finished = false}) {
+              if (!isCurrent()) return;
+              if (snapshot.id != playlistId ||
+                  account != null && snapshot.catalogAccount != account) {
+                if (finished) throw const MusicPlaylistAccessChanged();
+                return;
+              }
+              account ??= snapshot.catalogAccount;
+              final videos = assignPlaylistEntryIds(
+                  snapshot.tracks.map((track) => track.toVideo()));
+              publish(
+                  Playlist(
+                      title: snapshot.title,
+                      playlistId: snapshot.id,
+                      author: snapshot.artists.join(', '),
+                      videoCount: snapshot.videoCount ?? videos.length,
+                      isListed: snapshot.isListed,
+                      updated: snapshot.updated,
+                      videos: videos
+                          .where((video) => !visibility.isHiddenInPlaylist(
+                              reference, video.videoId))
+                          .toList()),
+                  complete: snapshot.loadingComplete);
+              if (finished && current()) {
+                setState(() {
+                  _collection = snapshot;
+                  _failure = null;
+                });
+              } else {
+                progress(snapshot);
+              }
+            }
+
+            final collection = await (knownPublic
+                ? catalog.getPublicPlaylistWithPreview(id,
+                    isCurrent: isCurrent,
+                    onProgress: accept,
+                    onPreview: (preview, validFor) => _showCatalogPagePreview(
+                        preview, validFor, generation, session))
+                : saved
+                    ? catalog.getSavedPlaylistProgressively(id,
+                        isCurrent: isCurrent,
+                        onProgress: accept,
+                        forceRefresh: refreshing)
+                    : catalog.getPlaylistProgressively(id,
+                        isCurrent: isCurrent, onProgress: accept));
+            accept(collection, finished: true);
+          });
+      _collectionLoader = loader;
+      _collectionLoadGeneration = generation;
+      await loader.retry();
+      if (loader.error case final error?) throw error;
     },
         () => _openCollection(id,
             retrying: _collection != null,
@@ -3266,6 +3377,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
 
   Future<void> _playVideos(List<Video> videos,
       {PlaylistReference? reference,
+      PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       String? queueTitle,
       int? startIndex,
       Duration startAt = Duration.zero,
@@ -3317,6 +3430,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
     try {
       await MusicScreen._playTracks(context, videos,
           reference: reference,
+          playlistLoader: playlistLoader,
+          continueMix: continueMix,
           queueTitle: queueTitle,
           cardOrigin: cardOrigin,
           startIndex: startIndex,
@@ -3348,11 +3463,14 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
       if (_browseHistory.isNotEmpty) {
         final previous = _browseHistory.removeLast();
         _collection = previous.collection;
+        _collectionLoader = previous.loader;
+        _collectionLoadGeneration = _generation;
         _artistPage = previous.artist;
         _artistReleases = previous.releases;
         _retry = previous.retry;
       } else {
         _collection = null;
+        _collectionLoader = null;
         _artistPage = null;
         _artistReleases = null;
         _retry = null;
@@ -4401,6 +4519,16 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         if (!hidden.containsKey(video.videoId)) index
     ];
     final onlineQueue = [for (final index in onlineIndices) videos[index]];
+    MusicMixContinuation? mixContinuation() => collection.continueMix != null &&
+            MusicLibraryService.forProfile(db, session.profileId)
+                .contains(MusicLibraryKind.playlist, collection.id)
+        ? collection.continueMix
+        : null;
+    final loader = _collectionLoader;
+    final pendingPlaylist =
+        !collection.loadingComplete && loader?.reference == reference
+            ? loader
+            : null;
     final displayIndices = order.orderIndices(videos, sortValue: sortValue);
     final entries = offline.entries;
     final visible = offline.enabled
@@ -4533,7 +4661,10 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             videos: onlineQueue,
             enabled: collection.loadingComplete && !_starting,
             onPlay: (index, position) => _playVideos(onlineQueue,
-                reference: reference, startIndex: index, startAt: position)),
+                reference: reference,
+                continueMix: mixContinuation(),
+                startIndex: index,
+                startAt: position)),
       const SizedBox(height: 8),
       if (collection.isListed != false &&
           collection.tracks.isNotEmpty &&
@@ -4580,7 +4711,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                     ? null
                     : offline.enabled
                         ? () => playOffline(0)
-                        : () => _playVideos(onlineQueue, reference: reference),
+                        : () => _playVideos(onlineQueue,
+                            reference: reference,
+                            continueMix: mixContinuation()),
                 icon: const Icon(Icons.play_arrow),
                 label: Text(locals.musicPlayAll)),
             if (collection.tracks.isNotEmpty)
@@ -4604,7 +4737,9 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                 onPlay: (shuffle) => offline.enabled
                     ? playOffline(0, shuffle: shuffle)
                     : _playVideos(onlineQueue,
-                        reference: reference, shuffleOnce: shuffle),
+                        reference: reference,
+                        continueMix: mixContinuation(),
+                        shuffleOnce: shuffle),
               ),
             musicOfflineFilterButton(context, offline,
                 key: const ValueKey('music-catalog-offline-toggle'),
@@ -4697,6 +4832,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                         MusicScreen.playPlaylistEntryOnInstance(
                             context, onlineQueue, verified, choice,
                             reference: reference,
+                            playlistLoader: pendingPlaylist,
+                            continueMix: mixContinuation(),
                             startIndex: queueIndex,
                             expectedGeneration: expectedGeneration,
                             isCurrent: current),
@@ -4706,6 +4843,8 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
                     ? playOffline(visible.indexOf(index), songTap: songTap)
                     : _playVideos(onlineQueue,
                         reference: reference,
+                        playlistLoader: pendingPlaylist,
+                        continueMix: mixContinuation(),
                         startIndex: queueIndex,
                         songTap: songTap,
                         collectionDetail: true));
@@ -4805,6 +4944,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
         unavailableLabel: locals.musicArtistMixUnavailable,
         play: (player, isCurrent) => player.playArtistMusicMix(artists,
             queueTitle: locals.musicArtistMixTitle,
+            catalog: musicCatalogService,
             loadCandidates: (current) => musicCatalogService.getArtistMixSongs(
                 artists.map((artist) => artist.id),
                 isCurrent: current),
@@ -5910,6 +6050,8 @@ class _MusicTvPlayer extends StatelessWidget {
   final bool resumeSession;
   final Future<bool> Function(PlayerCubit)? resumeSuspended;
   final PlaylistReference? reference;
+  final PlaylistLoadSession? playlistLoader;
+  final MusicMixContinuation? continueMix;
   final PlaylistReference? recommendationSource;
   final MusicCardOrigin? cardOrigin;
   final int startIndex;
@@ -5934,6 +6076,8 @@ class _MusicTvPlayer extends StatelessWidget {
       this.resumeSession = false,
       this.resumeSuspended,
       this.reference,
+      this.playlistLoader,
+      this.continueMix,
       this.cardOrigin,
       this.recommendationSource,
       this.startIndex = 0,
@@ -5985,6 +6129,8 @@ class _MusicTvPlayer extends StatelessWidget {
       return player.playPlaylist(videos,
           fromMusic: true,
           reference: playlist,
+          playlistLoader: playlistLoader,
+          continueMix: continueMix,
           audio: true,
           startIndex: startIndex,
           startAt: startAt,
@@ -6021,6 +6167,8 @@ class _MusicTvPlayer extends StatelessWidget {
         if (reference case final playlist?) {
           await player.playPlaylistOnInstance(videos, choice,
               reference: playlist,
+              playlistLoader: playlistLoader,
+              continueMix: continueMix,
               startIndex: startIndex,
               expectedGeneration: generation,
               audio: true,
@@ -6093,6 +6241,8 @@ class _MusicTvPlayer extends StatelessWidget {
                 ? playResult
                 : null,
         playlistReference: reference,
+        playlistLoader: playlistLoader,
+        continueMix: continueMix,
         initialRecommendationSource: recommendationSource,
         initialMusicCardOrigin: cardOrigin,
         startIndex: startIndex,

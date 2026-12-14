@@ -44,7 +44,8 @@ eligible results can stay visible with **Retry**. The preview clears when
 access or the connection changes.
 
 Tap a song in Search, artist search, or a discovery shelf to play that song
-on its own. Choose **Start related radio** from its menu to build a mix.
+on its own. For eligible online songs, the song menu also offers **Start a
+mix** and **Start related radio**.
 The tapped row and the player show which song is loading. If another song is
 playing, you can keep listening until the new one starts. After a tap replaces
 a multi-song queue, **Restore previous queue** brings back your place in it.
@@ -229,11 +230,13 @@ the beginning. **Resume listening** continues the saved Music session at its
 saved position.
 
 Public playlists, including `OLAK5uy_` IDs, use Invidious's standard playlist
-endpoint. Saved mixes with `RD` IDs use its standard mixes endpoint.
-A dynamic mix plays the batch returned by that endpoint;
-it does not claim to load an endless radio stream. Public playlist pagination
-merges overlapping pages by source position while retaining repeated recordings
-at different positions.
+endpoint. Public playlist pagination merges overlapping pages by source position
+while retaining repeated recordings at different positions.
+
+Opening a saved mix with an `RD` ID shows the first batch from your Invidious
+instance. When you play a supported mix, Videre asks the instance for more songs
+as you listen, aiming to keep ten distinct songs ahead. The mix can run out when
+the instance has no more eligible tracks to offer.
 
 On a wide tablet, a collection opens with its information and actions beside
 the track list. Scroll each pane independently. Back returns to the previous
@@ -244,15 +247,18 @@ previews can show up to 12 visible track titles. Playback and library actions
 become available when the current catalog response arrives. The preview
 expires or clears if access changes.
 
-Selecting a track in a public or local playlist keeps the full playlist in the
-queue, including earlier tracks and repeated occurrences. **Resume playlist**
-returns to that playlist's last occurrence and exact timestamp, independently
-of the most recently opened Music session. Progress indicators use the same
-per-video resume position as Videos. Each profile keeps separate Music and
-Video histories. Open **Music → Library → Music history** to see what you
-played from Music. Playing a video in audio-only mode keeps it in Video
-history. A recording played from both sections appears in both lists. Removing
-it from one list preserves its entry in the other and its resume position.
+Selecting a track in a public or local playlist keeps the playlist in the
+queue, including earlier tracks and repeated occurrences. If you tap a track
+before the rest of a public playlist loads, its remaining tracks join the queue
+in playlist order as the pages arrive, even after you leave the playlist page.
+**Resume playlist** returns to that playlist's last occurrence and exact
+timestamp, independently of the most recently opened Music session. Progress
+indicators use the same per-video resume position as Videos. Each profile keeps
+separate Music and Video histories. Open **Music → Library → Music history** to
+see what you played from Music. Playing a video in audio-only mode keeps it in
+Video history. A recording played from both sections appears in both lists.
+Removing it from one list preserves its entry in the other and its resume
+position.
 
 Select the instance beside the song title in Now Playing, or open **Song
 actions → Switch instance** to choose a saved account for the current
@@ -311,6 +317,21 @@ The queue shows its source when available, the song count and the combined
 duration of the displayed entries. Repeated songs count each time they appear.
 If some durations are missing or a playlist is still loading, **Known duration**
 shows the sum of the entries with a known length.
+
+**Start related radio** plays the chosen song and looks for related tracks.
+If that song is already playing, it continues from the same position.
+**Start a mix** builds from an online song. On an online artist page, choose
+**Build artist mix** and select up to three artists.
+
+Related radio and generated song and artist mixes aim to keep ten distinct
+eligible songs ahead as you listen. New songs join the end of the queue, and
+eligible songs you've added count toward the ten. If loading more songs fails,
+the songs already queued remain available. In **Queue**, choose **Retry** when
+it appears.
+
+In **Queue**, use **Steer mix** to adjust artist variety. With recommendation
+learning enabled, you can also favor familiar songs or new discoveries.
+
 The queue stays in place when the next playing row is already visible. If the
 row is offscreen, the list waits for an active scroll or drag to finish before
 revealing it. Tap **Jump to current song** in the queue to return to that row.
@@ -350,6 +371,8 @@ double-tap window.
 Under **Settings → YT Music → Buffer upcoming songs**, choose **Off**, **1**,
 **3**, or **5**. The default is three. Videre follows the queue's playback
 order and uses available device files, downloads, and cached audio first.
+This setting controls how many song openings Videre prepares. Radio and mixes
+can fill their upcoming track lists with this setting off.
 New openings share the playback cache and follow **Download on Wi-Fi only**.
 The next song can use the existing standby player when the current song ends.
 If the instance reports that an upload is unavailable, preparation can use
@@ -417,6 +440,8 @@ with **Skip to the next song** selected.
 Return to a skipped song and choose **Find another version** to search for
 that song yourself. If the instance is down or asks Videre to wait, the queue
 waits with it.
+If playback of a device file or download stays stalled, Music can skip to the
+next song during autoplay without searching for another version.
 
 After a confident replacement plays, Videre remembers that version for the
 saved song or playlist in your profile. Read-only playlists keep their
@@ -436,11 +461,8 @@ transition settings. Use the lock-screen media controls to pause, resume
 or skip a song.
 
 On Android 13 and later, the expanded media controls can also like or unlike
-the current song. While an eligible online song is playing, choose **Start
-related radio** to play related songs after it. When only a few eligible songs
-come back, Videre can look for more tracks from a verified artist through the
-selected instance. If the card runs out of action slots, pause playback to see
-**Save to playlist**.
+the current song and start related radio for an eligible online song. If the
+card runs out of action slots, pause playback to see **Save to playlist**.
 
 In **Now Playing**, tap the heart to like or unlike the song. **Passage
 bookmarks** opens the timestamp list for a track that supports seeking. Tap
@@ -926,8 +948,11 @@ permitted stream refresh. Music can make one such retry per selection.
 Once the player reports playback state, recovery can begin after at least 20
 seconds with a ready, buffered stream at a fixed position, or after at least
 60 seconds without progress while waiting for more data. Pauses, seeks,
-audio-focus interruptions, and missing observations break the check. Recovery
-follows the current retry limits and connection permissions.
+audio-focus interruptions, and missing observations break the check. Videre
+first tries to recover the same song. If those attempts fail and the problem
+is specific to that song, playback can continue with the next queued song.
+Connection problems, account restrictions, and server cooldowns can interrupt
+recovery.
 
 YouTube Music artwork uses the Invidious image proxy. Music discovery, playback,
 downloads, and notifications can use the selected instance for these images.

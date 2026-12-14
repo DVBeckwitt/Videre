@@ -2782,11 +2782,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     });
   }
 
-  Future<MusicCollection> _inPlaylistSession(
-      String id,
-      bool knownPublic,
-      Future<MusicCollection> Function(Service, Server, Future<void> Function())
-          load) {
+  Future<T> _inPlaylistSession<T>(String id, bool knownPublic,
+      Future<T> Function(Service, Server, Future<void> Function()) load) {
     final library = MusicLibraryService.forProfile(db, db.profileId);
     WatchVideoAccount? binding() =>
         library.restrictedPlaylistSource(id, includeUnverified: !knownPublic);
@@ -2971,6 +2968,57 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
   }
 
+  MusicMixContinuation _mixContinuation(
+      String id, bool knownPublic, Service sourceApi, Server sourceServer) {
+    final database = db;
+    final route = BackendPlayback(sourceServer);
+    final sessionRevision = sourceApi.sessionRevision;
+    final proxyRevision = NetworkProxy.instance.revision;
+    return (tailVideoId, {required isCurrent}) async {
+      void checkSource() {
+        if (!isCurrent() ||
+            !identical(database, db) ||
+            database.profileId != sourceServer.profileId ||
+            !identical(_service ?? service, sourceApi) ||
+            sessionRevision != sourceApi.sessionRevision ||
+            proxyRevision != NetworkProxy.instance.revision ||
+            NetworkProxy.instance.isChanging) {
+          throw const MusicPlaylistAccessChanged();
+        }
+      }
+
+      checkSource();
+      if (!_videoId.hasMatch(tailVideoId)) {
+        throw const MusicCatalogException('Invalid mix continuation.');
+      }
+      return _inPlaylistSession(id, knownPublic,
+          (api, server, checkSession) async {
+        Future<void> check() async {
+          checkSource();
+          await checkSession();
+          checkSource();
+          if (!route.matchesConnection(server) ||
+              sourceServer.gatewayEnabled != server.gatewayEnabled) {
+            throw const MusicPlaylistAccessChanged();
+          }
+        }
+
+        await check();
+        final mix = await api.getMix(id,
+            continuation: tailVideoId,
+            serverOverride: server,
+            enrichResults: false,
+            beforeRequest: check);
+        await check();
+        final covers = _savedCovers(server);
+        return [
+          for (final video in mix.videos)
+            _track(video, covers, server, playlistEntry: true).toVideo()
+        ];
+      });
+    };
+  }
+
   Future<({MusicCollection collection, bool cacheable})> _fetchPlaylist(
       String playlistId,
       Service api,
@@ -2998,6 +3046,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           updated: mix.updated,
           catalogAccount: WatchVideoAccount.fromServer(server),
           isListed: knownPublic ? true : null,
+          continueMix: _mixContinuation(playlistId, knownPublic, api, server),
         ),
         cacheable: false
       );

@@ -11,8 +11,6 @@ enum MusicMixFamiliarity { balanced, moreFamiliar, moreDiscovery }
 /// Candidate metadata belongs to the active queue. Steering never changes
 /// the listener's recommendation preferences.
 class MusicMix {
-  static const upcomingLimit = 4;
-
   MusicMix(Video seed, Iterable<MusicTrack> candidates)
       : _seedArtist = _artists(seed),
         artistSeedIds = const {},
@@ -23,6 +21,11 @@ class MusicMix {
       : _seedArtist = const [],
         artistSeedIds = Set.unmodifiable(verifiedChannelIds),
         candidates = List.unmodifiable(candidates);
+
+  MusicMix._(this._seedArtist, this.artistSeedIds, this.candidates);
+
+  MusicMix withCandidates(Iterable<MusicTrack> tracks) =>
+      MusicMix._(_seedArtist, artistSeedIds, List.unmodifiable(tracks));
 
   final List<MusicArtistCredit> _seedArtist;
   final Set<String> artistSeedIds;

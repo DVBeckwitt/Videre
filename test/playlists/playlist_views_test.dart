@@ -6,6 +6,7 @@ import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/download_source_plan.dart';
 import 'package:clipious/downloads/models/music_offline_policy.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_main;
@@ -97,6 +98,7 @@ class _SkippedSongPlayer extends TestPlayerCubit {
       required int startIndex,
       required int expectedGeneration,
       PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       bool? audio,
       Duration? startAt,
       bool Function()? isCurrent}) async {

@@ -1,6 +1,7 @@
 import '../test_player_cubit.dart' show TestMusicRowSelection;
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_globals;
@@ -53,6 +54,7 @@ class _Player extends Cubit<PlayerState>
       bool? playing,
       bool shuffleOnce = false,
       PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       bool fromMusic = false,
       bool songTap = false,
       bool skipUnavailableOnStart = true,

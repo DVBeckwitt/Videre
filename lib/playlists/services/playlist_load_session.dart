@@ -22,6 +22,10 @@ class PlaylistLoadSnapshot {
       {required this.loading, required this.complete, this.error});
 }
 
+typedef ProgressivePlaylistFetch = Future<void> Function(
+    void Function(Playlist, {required bool complete}) publish,
+    bool Function() isCurrent);
+
 /// Metadata paging belongs to the playlist playback session, not its screen.
 /// The screen and player retain it independently so navigating away cannot
 /// truncate the queue. Every page uses the account captured when it opened.
@@ -29,8 +33,15 @@ class PlaylistLoadSession {
   static const maximumPages = 1000;
   final IDbClient _database;
   final Service _service;
-  late final bool Function() _ownerIsActive;
+  late bool Function() _ownerIsActive;
   final bool _refreshOnOpen;
+
+  /// A generic restore cannot reconstruct the authorization of a live
+  /// catalog queue, so those queues persist the locally admitted rows.
+  final bool canReloadOnRestore;
+  ProgressivePlaylistFetch? _fetchProgressively;
+  bool Function()? _browserIsActive;
+  Future<void>? _progressiveRequest;
   final _changes = StreamController<PlaylistLoadSnapshot>.broadcast();
   final _ready = Completer<void>();
   final _pageSignatures = <String>{};
@@ -60,10 +71,31 @@ class PlaylistLoadSession {
         _reference = reference,
         _refreshOnOpen = reference != null,
         _service = playlistService ?? globals.service,
+        canReloadOnRestore = true,
         _playlist =
             playlist.copyWith(videos: assignPlaylistEntryIds(playlist.videos)) {
     final owner = _database.profileId;
     _ownerIsActive = ownerIsActive ?? (() => globals.db.profileId == owner);
+  }
+
+  /// Shares a catalog's validated cumulative snapshots with the player.
+  /// The catalog remains responsible for pacing, filtering and source binding.
+  PlaylistLoadSession.progressive({
+    required Playlist playlist,
+    required IDbClient database,
+    required PlaylistReference reference,
+    required ProgressivePlaylistFetch fetch,
+    required bool Function() browserIsActive,
+    required bool Function() ownerIsActive,
+  })  : _database = database.forProfile(database.profileId),
+        _reference = reference,
+        _refreshOnOpen = false,
+        _service = globals.service,
+        canReloadOnRestore = false,
+        _fetchProgressively = fetch,
+        _browserIsActive = browserIsActive,
+        _playlist = playlist {
+    _ownerIsActive = ownerIsActive;
   }
 
   Future<void> get ready => _ready.future;
@@ -81,15 +113,18 @@ class PlaylistLoadSession {
   void retain() {
     if (_disposed) throw StateError('Playlist loading session is closed');
     _retainers++;
-    if (!_started) {
-      _started = true;
-      unawaited(_load());
+    if (!_started ||
+        (_fetchProgressively != null &&
+            !_loading &&
+            !_complete &&
+            _error == null)) {
+      unawaited(_startLoad());
     }
   }
 
   void release() {
     if (_disposed || _retainers == 0) return;
-    if (--_retainers == 0) {
+    if (--_retainers == 0 && canReloadOnRestore) {
       _disposed = true;
       _generation++;
       if (!_ready.isCompleted) _ready.complete();
@@ -97,8 +132,12 @@ class PlaylistLoadSession {
     }
   }
 
-  bool _current(int generation) =>
-      !_disposed && generation == _generation && _ownerIsActive();
+  bool _hasOwner(int generation) =>
+      !_disposed &&
+      generation == _generation &&
+      (_retainers > 0 || _browserIsActive?.call() != false);
+
+  bool _current(int generation) => _hasOwner(generation) && _ownerIsActive();
 
   void _publish() {
     if (!_disposed) {
@@ -135,6 +174,7 @@ class PlaylistLoadSession {
   }
 
   Video watchEntry(Video video) {
+    if (!canReloadOnRestore) return video;
     if (_sourceRestricted) return _bindWatchEntry(_playlist, video);
     if (video.queueEntryId != null) {
       final existing = _playlist.videos
@@ -217,12 +257,18 @@ class PlaylistLoadSession {
   }
 
   Future<void> retry() async {
-    if (_disposed || _loading || _complete) return;
-    await _load();
+    if (_disposed || _complete) return;
+    await _startLoad();
+  }
+
+  Future<void> _startLoad() {
+    if (canReloadOnRestore) return _load();
+    return _progressiveRequest ??=
+        _load().whenComplete(() => _progressiveRequest = null);
   }
 
   Future<void> refresh() async {
-    if (_disposed) return;
+    if (_disposed || !canReloadOnRestore) return;
     _generation++;
     _loading = false;
     _complete = false;
@@ -235,6 +281,7 @@ class PlaylistLoadSession {
   Future<void> _load({bool forceRefresh = false}) async {
     if (_disposed || _loading) return;
     final generation = _generation;
+    _started = true;
     _loading = true;
     _error = null;
     _publish();
@@ -243,6 +290,36 @@ class PlaylistLoadSession {
           (!_reference!.matchesOwner(_database) ||
               _reference!.playlistId != _playlist.playlistId)) {
         throw StateError('The playlist source no longer matches this screen');
+      }
+      if (_fetchProgressively case final fetch?) {
+        if (!_ready.isCompleted) _ready.complete();
+        void requireCurrentOwner() {
+          if (_hasOwner(generation) && !_ownerIsActive()) {
+            throw StateError('The playlist connection changed.');
+          }
+        }
+
+        requireCurrentOwner();
+        if (!_current(generation)) return;
+        await fetch((playlist, {required complete}) {
+          if (!_current(generation)) return;
+          if (playlist.playlistId != _reference!.playlistId) {
+            throw StateError('The catalog returned another playlist');
+          }
+          _playlist = playlist;
+          _hasFreshPage = true;
+          _sourceRestricted |= playlist.isListed == false;
+          _complete = complete;
+          _publish();
+        }, () => _current(generation));
+        requireCurrentOwner();
+        if (_complete) {
+          // A completed queue needs only its snapshots, not the browse route.
+          _fetchProgressively = null;
+          _browserIsActive = null;
+          _ownerIsActive = () => true;
+        }
+        return;
       }
       if (!_capturedSource) {
         await _captureSource(generation);
@@ -309,7 +386,11 @@ class PlaylistLoadSession {
         _publish();
       }
     } catch (error) {
-      if (_current(generation)) _error = error;
+      if (_fetchProgressively == null
+          ? _current(generation)
+          : _hasOwner(generation)) {
+        _error = error;
+      }
     } finally {
       if (!_ready.isCompleted && generation == _generation) _ready.complete();
       if (!_disposed && generation == _generation) {

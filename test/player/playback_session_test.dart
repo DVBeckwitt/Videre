@@ -130,14 +130,26 @@ class _MediaRadioCatalog extends MusicCatalogService {
         title: 'Third related song',
         artists: ['Artist']),
   ];
+  static final continuation = List.generate(
+      6,
+      (index) => MusicTrack(
+          videoId: 'radio-tail$index',
+          title: 'More related song $index',
+          artists: const ['Artist']));
+  static const last = MusicTrack(
+      videoId: 'radio-final', title: 'Tenth related song', artists: ['Artist']);
 
   @override
   Future<List<MusicTrack>> getRelatedSongs(Iterable<String> seedIds,
       {bool Function()? isCurrent}) async {
-    requests.add(seedIds.single);
+    final seed = seedIds.single;
+    requests.add(seed);
     if (!called.isCompleted) called.complete();
     final pending = held;
-    return pending == null ? related : await pending;
+    if (pending != null) return await pending;
+    if (seed == related.last.videoId) return continuation;
+    if (seed == continuation.last.videoId) return const [last];
+    return related;
   }
 }
 
@@ -2228,14 +2240,23 @@ void main() {
           [second.videoId]);
 
       catalog.held = null;
-      final relatedIds =
-          _MediaRadioCatalog.related.map((track) => track.videoId);
+      final relatedIds = [
+        ..._MediaRadioCatalog.related,
+        ..._MediaRadioCatalog.continuation,
+        _MediaRadioCatalog.last,
+      ].map((track) => track.videoId);
       final received = radioPlayer.stream
           .firstWhere((state) => state.playQueue.contains(relatedIds.last));
       await handler.customAction(secondRadio);
       await received.timeout(const Duration(seconds: 2));
-      expect(catalog.requests, [first.videoId, second.videoId]);
+      expect(catalog.requests, [
+        first.videoId,
+        second.videoId,
+        _MediaRadioCatalog.related.last.videoId,
+        _MediaRadioCatalog.continuation.last.videoId,
+      ]);
       expect(radioPlayer.state.currentlyPlaying?.videoId, second.videoId);
+      expect(radioPlayer.state.playQueue, relatedIds);
       expect(radioPlayer.state.videos.map((entry) => entry.videoId),
           [second.videoId, ...relatedIds]);
       expect(radioPlayer.musicQueueTitle, 'Radio · Second song');

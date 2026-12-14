@@ -377,6 +377,12 @@ class RecommendationService extends ChangeNotifier {
           RecommendationCandidate.music, (track) => track.toVideo(),
           includeCommunityHidden: includeCommunityHidden);
 
+  List<Video> eligibleMusicVideos(Iterable<Video> videos) => _eligible(
+      RecommendationDomain.music,
+      videos,
+      RecommendationCandidate.fromMusicVideo,
+      (video) => video);
+
   Future<T> _serialized<T>(Future<T> Function() action) {
     final completer = Completer<T>();
     final work = (_pending ?? Future<void>.value()).then((_) async {

@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:auto_route/auto_route.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
@@ -40,6 +41,7 @@ class _Player extends Cubit<PlayerState> implements PlayerCubit {
       bool? playing,
       bool shuffleOnce = false,
       PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       bool fromMusic = false,
       bool songTap = false,
       bool skipUnavailableOnStart = true,

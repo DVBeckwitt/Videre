@@ -255,6 +255,50 @@ void main() {
     }
   });
 
+  for (final (name, position, buffer, duration, processing, isPlaying) in [
+    ('thin buffer', 10250, 11000, 120000, ProcessingState.ready, true),
+    ('decoder waiting', 10250, 15000, 120000, ProcessingState.ready, false),
+    ('last seconds', 10250, 12200, 12250, ProcessingState.buffering, false),
+  ]) {
+    test('detects an established Music stall with $name', () {
+      final detector = AudioStallDetector();
+      _arm(detector);
+      for (var at = 4000; at <= 68000; at += 2000) {
+        expect(
+            detector.observe(
+                _sample(at,
+                    position: position,
+                    buffer: buffer,
+                    duration: duration,
+                    processing: processing,
+                    isPlaying: isPlaying),
+                eligible: true,
+                watchMusic: true),
+            at == 64000);
+      }
+    });
+  }
+
+  test('normal Music completion wins in the last seconds', () {
+    final detector = AudioStallDetector();
+    _arm(detector);
+    for (var at = 4000; at <= 84000; at += 2000) {
+      expect(
+          detector.observe(
+              _sample(at,
+                  position: at < 60000 ? 10250 : 12250,
+                  buffer: 12250,
+                  duration: 12250,
+                  processing: at < 60000
+                      ? ProcessingState.buffering
+                      : ProcessingState.completed,
+                  isPlaying: false),
+              eligible: true,
+              watchMusic: true),
+          isFalse);
+    }
+  });
+
   test('a missing sample gap never contributes to a stall', () {
     final detector = AudioStallDetector();
     _arm(detector);

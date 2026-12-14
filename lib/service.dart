@@ -7607,10 +7607,13 @@ class Service {
   /// finite public playlist.
   Future<Playlist> getMix(String mixId,
       {Server? serverOverride,
+      String? continuation,
       bool enrichResults = true,
       Future<void> Function()? beforeRequest}) async {
     final req = await buildRequest(urlGetMix,
-        pathParams: {':id': mixId}, serverOverride: serverOverride);
+        pathParams: {':id': mixId},
+        query: {'continuation': continuation},
+        serverOverride: serverOverride);
     final data = handleResponse(await _get(req, beforeRequest: beforeRequest));
     if (data is! Map<String, dynamic> ||
         data['mixId'] != mixId ||

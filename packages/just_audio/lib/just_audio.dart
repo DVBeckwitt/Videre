@@ -856,6 +856,32 @@ class AudioPlayer {
   /// the current request only when no payload has arrived in this native load.
   Future<({Duration idle, Duration? zeroByteFor})?> getNetworkOpeningProgress(
       ProgressiveAudioSource source) async {
+    final progress = await _networkOpeningProgress(source);
+    final idle = progress?['idleMillis'];
+    if (idle is! int || idle < 0) return null;
+    final zeroByte = progress?['zeroByteMillis'];
+    return (
+      idle: Duration(milliseconds: idle),
+      zeroByteFor: zeroByte is int && zeroByte >= idle
+          ? Duration(milliseconds: zeroByte)
+          : null,
+    );
+  }
+
+  /// Network bytes from the current, nonfailed transfer of a pending Android
+  /// open. The request revision changes across range reads and HTTP retries.
+  Future<({int revision, int bytes})?> getNetworkOpeningTransfer(
+      ProgressiveAudioSource source) async {
+    final progress = await _networkOpeningProgress(source);
+    final revision = progress?['requestRevision'];
+    final bytes = progress?['networkBytes'];
+    return revision is int && bytes is int && bytes >= 0
+        ? (revision: revision, bytes: bytes)
+        : null;
+  }
+
+  Future<Map<String, Object?>?> _networkOpeningProgress(
+      ProgressiveAudioSource source) async {
     final id = _id;
     final native = _nativePlatform;
     final revision = _sourceLoadRevision;
@@ -882,15 +908,7 @@ class AudioPlayer {
           await MethodChannel('com.ryanheise.just_audio.methods.$id')
               .invokeMapMethod<String, Object?>(
                   'getNetworkOpeningProgress', {'audioSourceId': source._id});
-      final idle = progress?['idleMillis'];
-      if (!current() || idle is! int || idle < 0) return null;
-      final zeroByte = progress?['zeroByteMillis'];
-      return (
-        idle: Duration(milliseconds: idle),
-        zeroByteFor: zeroByte is int && zeroByte >= idle
-            ? Duration(milliseconds: zeroByte)
-            : null,
-      );
+      return current() ? progress : null;
     } on MissingPluginException {
       return null;
     } on PlatformException {

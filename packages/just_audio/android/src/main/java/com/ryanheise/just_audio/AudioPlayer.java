@@ -962,6 +962,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         private long startedAt;
         private long lastActivity;
         private boolean receivedBytes;
+        private int requestRevision;
+        private long networkBytes;
         private boolean requestFailed;
 
         NetworkOpening(String id) {
@@ -972,6 +974,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             if (!network) return;
             activeTransfer = source;
             startedAt = lastActivity = SystemClock.uptimeMillis();
+            requestRevision++;
+            networkBytes = 0;
             requestFailed = false;
         }
 
@@ -982,7 +986,10 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         @Override public synchronized void onBytesTransferred(DataSource source, DataSpec spec, boolean network, int bytes) {
             if (bytes <= 0) return;
             receivedBytes = true;
-            if (network && activeTransfer == source) lastActivity = SystemClock.uptimeMillis();
+            if (network && activeTransfer == source) {
+                networkBytes += bytes;
+                lastActivity = SystemClock.uptimeMillis();
+            }
         }
 
         @Override public synchronized void onTransferEnd(DataSource source, DataSpec spec, boolean network) {
@@ -999,6 +1006,10 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             final long now = SystemClock.uptimeMillis();
             final Map<String, Object> result = new HashMap<>();
             result.put("idleMillis", now - lastActivity);
+            if (!requestFailed) {
+                result.put("requestRevision", requestRevision);
+                result.put("networkBytes", networkBytes);
+            }
             if (!receivedBytes && !requestFailed) result.put("zeroByteMillis", now - startedAt);
             return result;
         }

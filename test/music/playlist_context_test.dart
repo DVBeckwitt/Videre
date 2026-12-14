@@ -72,6 +72,7 @@ class _Player extends TestPlayerCubit {
       bool? playing,
       bool shuffleOnce = false,
       PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       bool fromMusic = false,
       bool songTap = false,
       bool skipUnavailableOnStart = true,

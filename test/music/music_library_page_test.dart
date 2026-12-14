@@ -11,6 +11,7 @@ import 'package:clipious/downloads/services/explicit_music_download.dart';
 import 'package:clipious/downloads/models/music_playlist_offline.dart';
 import 'package:clipious/downloads/states/download_manager.dart';
 import 'package:clipious/globals.dart';
+import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' as app_globals;
@@ -387,6 +388,7 @@ class _Player extends Cubit<PlayerState>
       bool shuffleOnce = false,
       bool skipUnavailableOnStart = true,
       PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       bool fromMusic = false,
       bool songTap = false,
       bool collectionDetail = false}) async {

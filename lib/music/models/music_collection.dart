@@ -1,7 +1,11 @@
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/utils/models/image_object.dart';
+import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+
+typedef MusicMixContinuation = Future<List<Video>> Function(String tailVideoId,
+    {required bool Function() isCurrent});
 
 class MusicCollection {
   final String id;
@@ -18,6 +22,9 @@ class MusicCollection {
   final WatchVideoAccount? catalogAccount;
   final bool? isListed;
 
+  /// Present only on a live catalog response for an Invidious mix.
+  final MusicMixContinuation? continueMix;
+
   const MusicCollection({
     required this.id,
     required this.title,
@@ -32,5 +39,6 @@ class MusicCollection {
     this.loadingComplete = true,
     this.catalogAccount,
     this.isListed,
+    this.continueMix,
   });
 }

@@ -17,6 +17,7 @@ import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
@@ -30,6 +31,7 @@ import 'package:clipious/player/views/components/player_controls.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
+import 'package:clipious/settings/models/errors/invidious_service_error.dart';
 import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
@@ -70,7 +72,12 @@ class _SessionPlayer extends PlayerCubit {
 }
 
 class _RadioCatalog extends MusicCatalogService {
-  final requests = <({String seed, Completer<List<MusicTrack>> result})>[];
+  final requests = <({
+    String seed,
+    Completer<List<MusicTrack>> result,
+    bool Function() isCurrent,
+    HttpRequestCancellation? cancellation,
+  })>[];
   void Function()? refuse;
 
   @override
@@ -80,7 +87,12 @@ class _RadioCatalog extends MusicCatalogService {
       void Function()? onInstanceFailure}) {
     final result = Completer<List<MusicTrack>>();
     refuse = onInstanceFailure;
-    requests.add((seed: seed.videoId, result: result));
+    requests.add((
+      seed: seed.videoId,
+      result: result,
+      isCurrent: isCurrent,
+      cancellation: HttpRequestCancellation.current,
+    ));
     return result.future;
   }
 }
@@ -1841,6 +1853,8 @@ void main() {
       await _waitForRadio(
           () => player.state.currentQueueId == replacement.videoId,
           'The replacement queue owns the player.');
+      expect(catalog.requests.single.isCurrent(), isFalse);
+      expect(catalog.requests.single.cancellation?.isCancelled, isTrue);
       catalog.requests.single.result.complete([
         _PlayableRadioTrack(_playableVideo('radioNext01', server, music: true)),
       ]);
@@ -1886,17 +1900,17 @@ void main() {
       await _waitForRadio(
           () =>
               player.state.currentQueueId == initial.first &&
-              player.state.isPlaying,
+              player.state.isPlaying &&
+              catalog.requests.length == 2,
           'Arrival of the batch advances exactly once after EOF.');
       expect(player.state.playQueue, initial.skip(1));
-      expect(catalog.requests, hasLength(1));
       player.removeVideoFromQueue(initial.last);
       player.playNext();
       await _waitForRadio(
           () =>
               player.state.currentQueueId == initial[1] &&
               catalog.requests.length == 2,
-          'A nearly exhausted queue starts a second batch.');
+          'The queue advances while a second batch is pending.');
       expect(player.state.playQueue, [initial[2], initial[3]]);
       final manual = song('radioManual');
       player.enqueueQueueCopies([manual], next: true);
@@ -1917,11 +1931,108 @@ void main() {
       await _waitForRadio(() => player.state.playQueue.contains(fresh.last),
           'Radio appends unheard recommendations after the user-edited tail.');
       expect(player.state.playQueue, [manual.videoId, initial[2], ...fresh]);
+      await _waitForRadio(() => catalog.requests.length == 3,
+          'Radio requests more suggestions while the lookahead is below ten.');
+      final extra = List.generate(6, (index) => 'radioExtra$index');
+      catalog.requests[2].result.complete([
+        _PlayableRadioTrack(song('radioSilent').copyWith(lengthSeconds: 0)),
+        _PlayableRadioTrack(song('radioFuture').copyWith(isUpcoming: true)),
+        for (final id in [...extra, extra.first]) _PlayableRadioTrack(song(id)),
+      ]);
+      await _waitForRadio(() => player.state.playQueue.length == 10,
+          'The rolling queue reaches ten playable upcoming recordings.');
+      expect(player.state.playQueue,
+          [manual.videoId, initial[2], ...fresh, ...extra.take(5)]);
+      player.playNext();
+      await _waitForRadio(
+          () =>
+              player.state.currentQueueId == manual.videoId &&
+              player.state.playQueue.contains(extra.last),
+          'One advance uses the verified overflow to restore the lookahead.');
       expect(player.state.videos.map((v) => v.videoId).toSet().length,
           player.state.videos.length);
-      expect(catalog.requests, hasLength(2));
+      expect(player.state.playQueue, [initial[2], ...fresh, ...extra]);
+      expect(catalog.requests, hasLength(3));
     });
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio searches past three unproductive anchors',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      Video song(String id) => _playableVideo(id, server, music: true);
+      final seed = song('radioSeed01');
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(
+          () => catalog.requests.isNotEmpty, 'Radio starts from its seed.');
+      final first = List.generate(6, (index) => 'radioFirst$index');
+      catalog.requests[0].result.complete([
+        for (final id in first) _PlayableRadioTrack(song(id)),
+      ]);
+      for (var page = 1; page <= 4; page++) {
+        await _waitForRadio(() => catalog.requests.length > page,
+            'Radio checks another unqueried anchor.');
+        catalog.requests[page].result.complete([_PlayableRadioTrack(seed)]);
+      }
+      await _waitForRadio(() => catalog.requests.length == 6,
+          'Remaining unqueried anchors can still complete the lookahead.');
+      final tail = List.generate(4, (index) => 'radioExtra$index');
+      catalog.requests[5].result.complete([
+        for (final id in tail) _PlayableRadioTrack(song(id)),
+      ]);
+      await _waitForRadio(() => player.state.playQueue.length == 10,
+          'The later productive anchor brings the lookahead to ten.');
+      expect(player.state.playQueue, [...first, ...tail]);
+      expect(catalog.requests.map((request) => request.seed).toSet(),
+          hasLength(6));
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  for (final stalled in [false, true]) {
+    final boundary = stalled ? 'at a stalled last song' : 'at EOF';
+    testWidgets('Music radio recovers a transient catalog failure $boundary',
+        (tester) async {
+      await _withRadioPlayer(tester, (player, platform, handler, server) async {
+        final seed = _playableVideo('radioSeed01', server, music: true);
+        final next = _playableVideo('radioNext01', server, music: true);
+        final catalog = _RadioCatalog();
+        await player.playMusicSongRadio(seed,
+            queueTitle: 'Related radio', catalog: catalog);
+        await _waitForRadio(
+            () => player.state.isPlaying && catalog.requests.isNotEmpty,
+            'The seed has started with a pending request.');
+        if (stalled) {
+          expect(
+              player.trySkipStalledMusicOccurrence(
+                  generation: player.backendPlaybackGeneration,
+                  occurrenceId: seed.videoId),
+              isTrue);
+          expect(
+              player.isMusicQueueOccurrenceUnavailable(seed.videoId), isTrue);
+        } else {
+          platform.loaded(seed.videoId).single.report(
+              ProcessingStateMessage.completed, const Duration(seconds: 30));
+          await _waitForRadio(
+              () => player.playbackStatus == MediaState.completed,
+              'The seed is waiting at the end of the available queue.');
+        }
+        catalog.requests.single.result
+            .completeError(TimeoutException('Catalog'));
+        await _waitForRadio(() => catalog.requests.length == 2,
+            'The rolling queue retries the temporary connection failure.');
+        expect(player.playlistLoadingError, isNull);
+        expect(catalog.requests.last.seed, seed.videoId);
+        catalog.requests.last.result.complete([_PlayableRadioTrack(next)]);
+        await _waitForRadio(
+            () =>
+                player.state.currentQueueId == next.videoId &&
+                player.state.isPlaying,
+            'The first verified result unblocks the pending advance.');
+        expect(player.playlistLoadingError, isNull);
+      });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
 
   testWidgets('Music radio respects a pause while waiting at EOF',
       (tester) async {
@@ -2032,33 +2143,118 @@ void main() {
     });
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 
-  testWidgets('Music radio plays a manual successor while EOF awaits a page',
+  for (final stalled in [false, true]) {
+    final boundary = stalled ? 'a stalled song' : 'EOF';
+    testWidgets(
+        'Music radio plays a manual successor while $boundary awaits a page',
+        (tester) async {
+      await _withRadioPlayer(tester, (player, platform, handler, server) async {
+        final seed = _playableVideo('radioSeed01', server, music: true);
+        final manual = _playableVideo('radioManual', server, music: true);
+        final catalog = _RadioCatalog();
+        await player.playMusicSongRadio(seed,
+            queueTitle: 'Related radio', catalog: catalog);
+        await _waitForRadio(
+            () => player.state.isPlaying && catalog.requests.isNotEmpty,
+            'The seed plays with a pending radio request.');
+        if (stalled) {
+          expect(
+              player.trySkipStalledMusicOccurrence(
+                  generation: player.backendPlaybackGeneration,
+                  occurrenceId: seed.videoId),
+              isTrue);
+        } else {
+          platform.loaded(seed.videoId).single.report(
+              ProcessingStateMessage.completed, const Duration(seconds: 30));
+          await _waitForRadio(
+              () => player.playbackStatus == MediaState.completed,
+              'The seed ends before the page arrives.');
+        }
+        player.enqueueQueueCopies([manual], next: true);
+        await _waitForRadio(
+            () =>
+                player.state.currentQueueId == manual.videoId &&
+                player.state.isPlaying,
+            'The manually queued song satisfies the pending handoff.');
+        final related = _playableVideo('radioNext01', server, music: true);
+        catalog.requests.single.result.complete([_PlayableRadioTrack(related)]);
+        await _waitForRadio(
+            () => player.state.playQueue.contains(related.videoId),
+            'Radio still appends to the current queue.');
+        expect(player.state.currentQueueId, manual.videoId);
+      });
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
+
+  testWidgets('Music radio drains verified overflow after a partial refusal',
       (tester) async {
     await _withRadioPlayer(tester, (player, platform, handler, server) async {
-      final seed = _playableVideo('radioSeed01', server, music: true);
-      final manual = _playableVideo('radioManual', server, music: true);
+      Video song(String id) => _playableVideo(id, server, music: true);
+      final seed = song('radioSeed01');
       final catalog = _RadioCatalog();
       await player.playMusicSongRadio(seed,
           queueTitle: 'Related radio', catalog: catalog);
       await _waitForRadio(
           () => player.state.isPlaying && catalog.requests.isNotEmpty,
-          'The seed plays with a pending radio request.');
-      platform.loaded(seed.videoId).single.report(
-          ProcessingStateMessage.completed, const Duration(seconds: 30));
-      await _waitForRadio(() => player.playbackStatus == MediaState.completed,
-          'The seed ends before the page arrives.');
-      player.enqueueQueueCopies([manual], next: true);
+          'The seed is playing.');
+      catalog.requests[0].result.complete([
+        for (var index = 0; index < 6; index++)
+          _PlayableRadioTrack(song('radioFirst$index')),
+      ]);
+      await _waitForRadio(() => catalog.requests.length == 2,
+          'The second catalog lookup is pending.');
+      final manual = song('radioManual');
+      final manualB = song('radioManuB1');
+      final manualC = song('radioManuC1');
+      player.enqueueQueueCopies([manual, manual, manualB, manualC], next: true);
+      expect(player.state.playQueue, hasLength(10));
+      catalog.refuse!();
+      final more = ['radioExtra1', 'radioExtra2', 'radioExtra3'];
+      catalog.requests[1].result.complete([
+        for (final id in more) _PlayableRadioTrack(song(id)),
+      ]);
       await _waitForRadio(
           () =>
-              player.state.currentQueueId == manual.videoId &&
-              player.state.isPlaying,
-          'The manually queued song satisfies the pending handoff.');
-      final related = _playableVideo('radioNext01', server, music: true);
-      catalog.requests.single.result.complete([_PlayableRadioTrack(related)]);
-      await _waitForRadio(
-          () => player.state.playQueue.contains(related.videoId),
-          'Radio still appends to the current queue.');
-      expect(player.state.currentQueueId, manual.videoId);
+              player.playlistLoadingError != null &&
+              player.state.playQueue.contains(more.first),
+          'Two manual copies count as one recording in the lookahead.');
+      expect(player.state.playQueue, hasLength(11));
+      expect(player.state.playQueue, isNot(contains(more[1])));
+      player.removeVideoFromQueue(manualB.videoId);
+      await _waitForRadio(() => player.state.playQueue.contains(more[1]),
+          'The next verified song fills the vacancy during refusal.');
+      player.removeVideoFromQueue(manualC.videoId);
+      await _waitForRadio(() => player.state.playQueue.contains(more[2]),
+          'The final verified song also remains available.');
+      expect(player.playlistLoadingError, isNotNull);
+      expect(catalog.requests, hasLength(2));
+    });
+  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+
+  testWidgets('Music radio respects Retry-After before explicit retry',
+      (tester) async {
+    await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      final seed = _playableVideo('radioSeed01', server, music: true);
+      final catalog = _RadioCatalog();
+      await player.playMusicSongRadio(seed,
+          queueTitle: 'Related radio', catalog: catalog);
+      await _waitForRadio(() => catalog.requests.isNotEmpty,
+          'The radio catalog has a pending request.');
+      const cooldown = Duration(milliseconds: 300);
+      catalog.requests.single.result.completeError(InvidiousServiceError(
+          'Too many requests',
+          statusCode: 429,
+          retryAfter: cooldown));
+      await _waitForRadio(() => player.playlistLoadingError != null,
+          'The rate limit is visible in the active queue.');
+      player.retryPlaylistLoading();
+      expect(player.playlistLoadingError, isNotNull);
+      expect(catalog.requests, hasLength(1));
+      await Future<void>.delayed(cooldown);
+      expect(catalog.requests, hasLength(1));
+      player.retryPlaylistLoading();
+      await _waitForRadio(() => catalog.requests.length == 2,
+          'Explicit retry is accepted after the cooldown.');
     });
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 

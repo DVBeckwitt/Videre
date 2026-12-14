@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 import 'dart:convert';
 import 'dart:io';
 
@@ -169,6 +170,12 @@ class _RecordingPlayer extends TestPlayerCubit {
   }
 
   @override
+  bool trySkipStalledMusicOccurrence(
+          {required int generation, required String occurrenceId}) =>
+      trySkipUnavailableMusicOccurrence(
+          generation: generation, occurrenceId: occurrenceId);
+
+  @override
   Future<Video?> refreshCurrentPlayback(Video video,
       {required bool Function() isCurrent}) async {
     refreshCalls++;
@@ -267,6 +274,7 @@ class _NativeAudio implements AudioPlayer {
   Completer<void>? progressGate;
   Object? progressError;
   int progressCalls = 0;
+  final openingTransfers = <({int revision, int bytes})?>[];
   final progressSamples = <NativePlaybackProgress?>[];
   Future<({Duration idle, Duration? zeroByteFor})?> Function(
       ProgressiveAudioSource)? readOpening;
@@ -296,6 +304,11 @@ class _NativeAudio implements AudioPlayer {
   Future<({Duration idle, Duration? zeroByteFor})?> getNetworkOpeningProgress(
           ProgressiveAudioSource source) async =>
       readOpening?.call(source);
+
+  @override
+  Future<({int revision, int bytes})?> getNetworkOpeningTransfer(
+          ProgressiveAudioSource source) async =>
+      openingTransfers.isEmpty ? null : openingTransfers.removeAt(0);
 
   @override
   Future<int?> getCurrentFileAdvisory(AudioSource source) async {
@@ -376,6 +389,10 @@ class _Audio extends AudioPlayerCubit {
   _Audio(super.initialState, super.player, super.settings, this.native);
 
   Duration? openLimit;
+  Duration? stalledReopenLimit;
+  @override
+  Duration get musicStalledReopenLimit =>
+      stalledReopenLimit ?? super.musicStalledReopenLimit;
   Duration? idleLimit;
   Duration? zeroByteLimit;
   Duration? alternateProbeLimit;
@@ -1026,6 +1043,85 @@ void main() {
     expect(player.refreshCalls, 0);
     expect(player.musicAudioQuality, isNull);
   });
+
+  for (final (scenario, repeat, hasNext, sleepAtEnd, autoplay) in [
+    ('automatic advance', PlayerRepeat.noRepeat, true, false, true),
+    ('repeat one', PlayerRepeat.repeatOne, true, false, true),
+    ('single song', PlayerRepeat.repeatAll, false, false, true),
+    ('sleep at end', PlayerRepeat.noRepeat, true, true, true),
+    ('autoplay disabled', PlayerRepeat.noRepeat, true, false, false),
+  ]) {
+    test('stalled offline Music with $scenario', () async {
+      final advances = hasNext &&
+          autoplay &&
+          !sleepAtEnd &&
+          repeat != PlayerRepeat.repeatOne;
+      player.audioSession = await AudioSession.instance;
+      app_main.mediaHandler = MediaHandler(player);
+      await settings.setAutoplayQueue(autoplay);
+      await settings.setRepeatMode(repeat);
+      final first = explicitFile.copyWith(
+          profileId: db.profileId, queueEntryId: '${explicitFile.videoId}#2');
+      final second = first.copyWith(
+          videoId: 'next-local-song',
+          queueEntryId: 'next-local-song#3',
+          storageUri: 'content://documents/music/next.webm');
+      await db.upsertDownload(first);
+      await db.upsertDownload(second);
+      final native = _NativeAudio();
+      player.emit(player.state.copyWith(
+          isHidden: false,
+          offlineCurrentlyPlaying: first,
+          offlineVideos: [first, if (hasNext) second],
+          playQueue: ListQueue.of([if (hasNext) playbackQueueId(second)])));
+      final audio = _Audio(
+          AudioPlayerState(offlineVideo: first), player, settings, native);
+      players.add(audio);
+      await audio.playVideo(true);
+      expect(native.nativePlaying, isTrue);
+      if (sleepAtEnd) {
+        player.sleepAtEndOfTrack();
+        expect(player.state.hasTimer, isTrue);
+      }
+
+      for (final sample in [
+        _progress(0, 10),
+        _progress(2, 12),
+        for (var time = 4; time <= 24; time += 2) _progress(time, 12),
+      ]) {
+        native.progressSamples.add(sample);
+        await audio.checkForStalledPlayback();
+      }
+      expect(native.nativePlaying, !advances);
+      if (advances && player.state.currentQueueId != playbackQueueId(second)) {
+        await player.stream
+            .firstWhere(
+                (state) => state.currentQueueId == playbackQueueId(second))
+            .timeout(const Duration(seconds: 5));
+      }
+      expect(player.state.currentQueueId,
+          playbackQueueId(advances ? second : first));
+      expect(native.sources, hasLength(1));
+      if (advances) {
+        final command = player.state.mediaCommand!;
+        expect(command.type, MediaCommandType.switchToOfflineVideo);
+        final ready = audio.stream.firstWhere((state) =>
+            state.offlineVideo?.videoId == second.videoId &&
+            !state.loading &&
+            native.nativePlaying);
+        audio.handleCommand(command);
+        await ready.timeout(const Duration(seconds: 5));
+        expect(native.sources, hasLength(2));
+        expect((native.sources.last as UriAudioSource).uri.toString(),
+            second.storageUri);
+      }
+      expect(player.state.hasTimer, sleepAtEnd);
+      expect(audio.state.error, isNull);
+      expect(player.refreshCalls, 0);
+      expect(retryService.metadataCalls, 0);
+      expect(retryService.retryCalls, 0);
+    });
+  }
 
   for (final offline in [false, true]) {
     test(
@@ -2789,6 +2885,141 @@ void main() {
         player.recoveryProgress, isNot(contains(const Duration(seconds: 80))));
   });
 
+  Video musicStallSource() => _video('song', preferred).copyWith(
+      queueEntryId: 'stalled-occurrence',
+      backendPlayback: null,
+      playbackConnection: BackendPlayback(preferred),
+      musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+
+  Future<void> observeStalledSong(_Audio audio, _NativeAudio native) async {
+    for (final sample in [
+      _progress(0, 10),
+      _progress(2, 12),
+      for (var time = 4; time <= 24; time += 2) _progress(time, 12),
+    ]) {
+      native.progressSamples.add(sample);
+      await audio.checkForStalledPlayback();
+    }
+  }
+
+  for (final (label, outage, interrupted, seeked) in [
+    (
+      'a repeated measured Music stall skips after a successful remount',
+      false,
+      false,
+      false
+    ),
+    (
+      'a backend outage preserves the stalled song after a successful remount',
+      true,
+      false,
+      false
+    ),
+    (
+      'an interruption blocks a repeat stall from advancing the queue',
+      false,
+      true,
+      false
+    ),
+    ('seeking clears the repeated Music stall evidence', false, false, true),
+  ]) {
+    test(label, () async {
+      final source = musicStallSource();
+      final native = _NativeAudio();
+      final audio = create(native, video: source);
+      await audio.playVideo(false);
+      player.refreshedVideo = source.copyWith(playbackSourceId: Object());
+      await observeStalledSong(audio, native);
+      await _flush();
+      expect(native.sources, hasLength(2));
+      expect(native.sourcePositions.last, const Duration(seconds: 12));
+      expect(player.unavailableOccurrences, isEmpty);
+
+      // The replacement reached Ready, but still cannot play this passage.
+      player.refreshedVideo = null;
+      if (outage) {
+        player.refreshError =
+            InvidiousServiceError('Bad gateway', statusCode: 502);
+      }
+      if (seeked) audio.seek(const Duration(seconds: 63));
+      final refreshGate = player.refreshGate = Completer<void>();
+      for (var time = 28; time <= 52; time += 2) {
+        native.progressSamples
+            .add(_progress(time, seeked ? 63 : 12, revision: 2));
+        await audio.checkForStalledPlayback();
+      }
+      expect(player.refreshCalls, 2);
+      player.interrupted = interrupted;
+      refreshGate.complete();
+      await _flush();
+      expect(native.sources, hasLength(2));
+      expect(
+          player.unavailableOccurrences.map((failure) => failure.occurrenceId),
+          [if (!outage && !interrupted && !seeked) 'stalled-occurrence']);
+      expect(native.nativePlaying, isFalse);
+    });
+  }
+
+  for (final (label, first, latest, skips) in [
+    (
+      'trickling',
+      (revision: 1, bytes: 110000),
+      (revision: 1, bytes: 110001),
+      true
+    ),
+    (
+      'slow but progressing',
+      (revision: 1, bytes: 110000),
+      (revision: 1, bytes: 110500),
+      false
+    ),
+    ('zero-byte', (revision: 1, bytes: 0), (revision: 1, bytes: 0), false),
+    (
+      'changed request',
+      (revision: 1, bytes: 110000),
+      (revision: 2, bytes: 110001),
+      false
+    ),
+  ]) {
+    test('bounded Music reopen distinguishes a $label transfer', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final source = musicStallSource();
+      final native = _NativeAudio();
+      final audio = create(native, video: source)
+        ..stalledReopenLimit = const Duration(milliseconds: 45)
+        ..openLimit = const Duration(milliseconds: 250);
+      await audio.playVideo(false);
+      player.refreshedVideo = source.copyWith(playbackSourceId: Object());
+      final pendingLoad = native.loadGate = Completer<void>();
+      native.onLoad = () => player.refreshedVideo = null;
+      native.openingTransfers.addAll([first, latest]);
+      try {
+        await observeStalledSong(audio, native);
+        if (audio.state.loading) {
+          await audio.stream
+              .firstWhere((state) => !state.loading)
+              .timeout(const Duration(seconds: 1));
+        }
+        expect(native.sources, hasLength(2));
+        expect(native.sourcePositions.last, const Duration(seconds: 12));
+        expect(
+            player.unavailableOccurrences
+                .map((failure) => failure.occurrenceId),
+            [if (skips) 'stalled-occurrence']);
+        expect(native.stopCalls, 1);
+        expect(native.nativePlaying, isFalse);
+        if (skips) {
+          expect(native.openingTransfers, isEmpty);
+        } else {
+          expect(player.state.mediaEvent.state, MediaState.error);
+        }
+      } finally {
+        pendingLoad.complete();
+      }
+    });
+  }
+
   test('stall recovery preserves audio played while refreshing the stream',
       () async {
     final native = _NativeAudio();
@@ -2913,6 +3144,30 @@ void main() {
     expect(native.progressCalls, 1);
     expect(player.refreshCalls, 0);
     expect(player.recoveryProgress, isEmpty);
+  });
+
+  test('a timed out native snapshot does not wedge future watchdog probes',
+      () async {
+    final native = _NativeAudio();
+    final audio = create(native);
+    await audio.playVideo(false);
+    final lostReply = native.progressGate = Completer<void>();
+    native.progressSamples.add(_progress(0, 99));
+    final timedOut = audio.checkForStalledPlayback();
+    await audio.checkForStalledPlayback();
+    expect(native.progressCalls, 1);
+    try {
+      await timedOut;
+      native.progressGate = null;
+      native.progressSamples.add(_progress(2, 10));
+      await audio.checkForStalledPlayback();
+      expect(native.progressCalls, 2);
+      expect(player.recoveryProgress, [const Duration(seconds: 10)]);
+    } finally {
+      lostReply.complete();
+      await _flush();
+    }
+    expect(player.recoveryProgress, [const Duration(seconds: 10)]);
   });
 
   test('recovery after a seek cannot reuse a pre-seek watchdog sample',

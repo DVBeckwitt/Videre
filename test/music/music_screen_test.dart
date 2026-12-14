@@ -44,6 +44,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/models/music_song_selection.dart';
 import 'package:clipious/music/views/components/music_library_search_results.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/services/music_listening_history.dart';
 import 'package:clipious/music/services/music_offline_lyrics.dart';
 import 'package:clipious/music/services/music_online_recents.dart';
@@ -528,6 +529,8 @@ class _Player extends TestPlayerCubit {
     bool? currentWhenCalled,
   })>[];
   _Player(super.initialState, super.settings);
+
+  PlaylistLoadSession? lastPlaylistLoader;
   bool retainedOwner = false;
   final playbackGuards = <bool Function()?>[];
   @override
@@ -538,6 +541,7 @@ class _Player extends TestPlayerCubit {
   final backupActions = <MusicSelectionStatus>[];
   List<Server> instanceChoices = const [];
   final instancePlaylists = <(List<Video>, Server, PlaylistReference, int)>[];
+  MusicMixContinuation? instanceMixContinuation;
 
   @override
   bool canPlayVideoOnInstance(Video video) =>
@@ -553,6 +557,7 @@ class _Player extends TestPlayerCubit {
       required int startIndex,
       required int expectedGeneration,
       PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       bool? audio,
       Duration? startAt,
       bool Function()? isCurrent}) async {
@@ -560,6 +565,7 @@ class _Player extends TestPlayerCubit {
     expect(expectedGeneration, playbackInstanceChoiceGeneration);
     expect(audio, isTrue);
     instancePlaylists.add((entries, choice, reference, startIndex));
+    instanceMixContinuation = continueMix;
   }
 
   @override
@@ -750,9 +756,11 @@ class _Player extends TestPlayerCubit {
       bool shuffleOnce = false,
       bool skipUnavailableOnStart = true,
       PlaylistLoadSession? playlistLoader,
+      MusicMixContinuation? continueMix,
       bool fromMusic = false,
       bool songTap = false,
       bool collectionDetail = false}) async {
+    lastPlaylistLoader = playlistLoader;
     shuffledPlaylist = shuffleOnce;
     calls.add((
       videos: entries,
@@ -5704,6 +5712,74 @@ void main() {
     expect(catalog.publicPlaylistRequests, catalog.playlistRequests);
   });
 
+  testWidgets(
+      'partial playlist playback shares browser retry and keeps loading after exit',
+      (tester) async {
+    final request = catalog.pendingPlaylist = Completer<MusicCollection>();
+    final reference = PlaylistReference(
+        kind: PlaylistSourceKind.public,
+        playlistId: 'PLpublic',
+        profileId: db.profileId);
+    await tester.runAsync(() => MusicVisibility.forProfile(db, db.profileId)
+        .setHiddenInPlaylist(reference, second.videoId, true));
+    final navigator = GlobalKey<NavigatorState>();
+    await show(tester,
+        appShell: MaterialApp(
+            navigatorKey: navigator,
+            localizationsDelegates: AppLocalizations.localizationsDelegates,
+            supportedLocales: AppLocalizations.supportedLocales,
+            home: const Scaffold(body: Text('Origin'))));
+    unawaited(navigator.currentState!.push<void>(MaterialPageRoute(
+        builder: (_) =>
+            const MusicScreen(playlistId: 'PLpublic', publicPlaylist: true))));
+    await tester.pump();
+    const prefix = MusicCollection(
+        id: 'PLpublic',
+        title: 'Public playlist',
+        tracks: [first],
+        loadingComplete: false);
+    catalog.playlistProgress!(prefix);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text(first.title).hitTestable().last);
+    await tester.pumpAndSettle();
+
+    final loader = player.lastPlaylistLoader!;
+    loader.retain();
+    addTearDown(loader.release);
+    expect(player.calls.single.videos.map((video) => video.videoId),
+        [first.videoId]);
+    expect(loader.complete, isFalse);
+    expect(catalog.playlistRequests, ['PLpublic']);
+
+    request.completeError(StateError('Page failed'));
+    await tester.pumpAndSettle();
+    expect(loader.error, isA<StateError>());
+    final retry = catalog.pendingPlaylist = Completer<MusicCollection>();
+    final retryButton = find.text('Retry');
+    await tester.ensureVisible(retryButton);
+    await tester.pumpAndSettle();
+    await tester.tap(retryButton);
+    await tester.pumpAndSettle();
+    expect(loader.loading, isTrue);
+
+    navigator.currentState!.pop();
+    await tester.pumpAndSettle();
+    expect(find.text('Origin'), findsOneWidget);
+    retry.complete(const MusicCollection(
+        id: 'PLpublic',
+        title: 'Public playlist',
+        tracks: [first, second, first]));
+    await tester.pumpAndSettle();
+    expect(catalog.playlistRequests, ['PLpublic', 'PLpublic']);
+    expect(loader.complete, isTrue);
+    expect(loader.videos.map((video) => video.videoId),
+        [first.videoId, first.videoId]);
+    expect(
+        loader.videos.map((video) => video.queueEntryId).toSet(), hasLength(2));
+    expect(loader.videos.first.queueEntryId,
+        player.calls.single.videos.single.queueEntryId);
+  });
+
   for (final (kind, error) in [
     ('gateway authentication', const GatewayAuthenticationRequired()),
     ('NerdVPN access', const NerdVpnAccessRequired('signInRequired')),
@@ -6388,7 +6464,9 @@ void main() {
       (tester) async {
     const album =
         MusicCollection(id: 'OLAK5uy_release', title: 'First release');
-    const single = MusicCollection(id: 'OLAK5uy_single', title: 'Next release');
+    const single = MusicCollection(
+        id: 'OLAK5uy_single', title: 'Next release', tracks: [first]);
+    catalog.collection = single;
     catalog.releasePages[null] =
         const MusicArtistReleases(releases: [album], continuation: 'next');
     catalog.releasePages['next'] =
@@ -6699,64 +6777,89 @@ void main() {
     expect(player.calls.single.audio, isTrue);
   });
 
-  testWidgets(
-      'a Music playlist instance choice verifies only the selected occurrence',
-      (tester) async {
-    tester.view.devicePixelRatio = 1;
-    tester.view.physicalSize = const Size(800, 1100);
-    addTearDown(tester.view.resetDevicePixelRatio);
-    addTearDown(tester.view.resetPhysicalSize);
-    const original = Server(url: 'https://playlist.example');
-    const alternate =
-        Server(url: 'https://alternate.example', name: 'Alternate instance');
-    final provisional = WatchVideoSelection.bindProvisionalPlaylistMember(
-        first.toVideo(), original);
-    final source = provisional.watchSource!;
-    const duplicateTitle = 'Repeated song';
-    catalog.collection =
-        MusicCollection(id: 'PLpublic', title: 'Public playlist', tracks: [
-      MusicTrack(
-          videoId: first.videoId, title: first.title, watchSource: source),
-      MusicTrack(
-          videoId: first.videoId, title: duplicateTitle, watchSource: source),
-    ]);
-    final api = _PlaylistTrackVisibility();
-    service = api;
-    app.setServer(original);
-    player.instanceChoices = [alternate];
+  for (final dynamicMix in [false, true]) {
+    testWidgets(
+        'a Music playlist instance choice verifies only the selected occurrence '
+        '(dynamic mix=$dynamicMix)', (tester) async {
+      tester.view.devicePixelRatio = 1;
+      tester.view.physicalSize = const Size(800, 1100);
+      addTearDown(tester.view.resetDevicePixelRatio);
+      addTearDown(tester.view.resetPhysicalSize);
+      const original = Server(url: 'https://playlist.example');
+      const alternate =
+          Server(url: 'https://alternate.example', name: 'Alternate instance');
+      final provisional = WatchVideoSelection.bindProvisionalPlaylistMember(
+          first.toVideo(), original);
+      final source = provisional.watchSource!;
+      const duplicateTitle = 'Repeated song';
+      final playlistId = dynamicMix ? 'RD${first.videoId}' : 'PLpublic';
+      Future<List<Video>> continueMix(String tail,
+              {required bool Function() isCurrent}) async =>
+          [];
+      if (dynamicMix) {
+        await tester.runAsync(() =>
+            MusicLibraryService.forProfile(db, db.profileId).save(
+                MusicLibraryEntry(
+                    kind: MusicLibraryKind.playlist,
+                    id: playlistId,
+                    title: 'Saved mix',
+                    isListed: true)));
+      }
+      catalog.collection = MusicCollection(
+          id: playlistId,
+          title: 'Public playlist',
+          continueMix: dynamicMix ? continueMix : null,
+          tracks: [
+            MusicTrack(
+                videoId: first.videoId,
+                title: first.title,
+                watchSource: source),
+            MusicTrack(
+                videoId: first.videoId,
+                title: duplicateTitle,
+                watchSource: source),
+          ]);
+      final api = _PlaylistTrackVisibility();
+      service = api;
+      app.setServer(original);
+      player.instanceChoices = [alternate];
 
-    await show(tester, screen: const MusicScreen(playlistId: 'PLpublic'));
-    await tester.pumpAndSettle();
-    expect(api.verified, isEmpty);
-    final row = find
-        .ancestor(
-            of: find.text(duplicateTitle), matching: find.byType(ListTile))
-        .first;
-    await tester.ensureVisible(row);
-    await tester.tap(
-        find.descendant(of: row, matching: find.byTooltip('Music actions')));
-    await tester.pumpAndSettle();
-    expect(api.verified, isEmpty);
-    await tester
-        .tap(find.byKey(const ValueKey('music-song-playback-instance')));
-    await tester.pumpAndSettle();
-    expect(api.verified.single.title, duplicateTitle);
-    expect(player.instancePlaylists, isEmpty);
-    await tester
-        .tap(find.byKey(const ValueKey(('playback-instance-choice', 0))));
-    await tester.pumpAndSettle();
+      await show(tester, screen: MusicScreen(playlistId: playlistId));
+      await tester.pumpAndSettle();
+      expect(api.verified, isEmpty);
+      final row = find
+          .ancestor(
+              of: find.text(duplicateTitle), matching: find.byType(ListTile))
+          .first;
+      await tester.ensureVisible(row);
+      await tester.tap(
+          find.descendant(of: row, matching: find.byTooltip('Music actions')));
+      await tester.pumpAndSettle();
+      expect(api.verified, isEmpty);
+      await tester
+          .tap(find.byKey(const ValueKey('music-song-playback-instance')));
+      await tester.pumpAndSettle();
+      expect(api.verified.single.title, duplicateTitle);
+      expect(player.instancePlaylists, isEmpty);
+      await tester
+          .tap(find.byKey(const ValueKey(('playback-instance-choice', 0))));
+      await tester.pumpAndSettle();
 
-    final (entries, choice, playlist, index) = player.instancePlaylists.single;
-    expect(
-        entries.map((entry) => entry.videoId), [first.videoId, first.videoId]);
-    expect(entries.map((entry) => entry.queueEntryId).toSet(), hasLength(2));
-    expect(entries.first.watchSource, source);
-    expect(entries[index].queueEntryId, api.verified.single.queueEntryId);
-    expect(entries[index].canRoutePublicly, isTrue);
-    expect(choice, alternate);
-    expect(playlist.playlistId, 'PLpublic');
-    expect(index, 1);
-  });
+      final (entries, choice, playlist, index) =
+          player.instancePlaylists.single;
+      expect(entries.map((entry) => entry.videoId),
+          [first.videoId, first.videoId]);
+      expect(entries.map((entry) => entry.queueEntryId).toSet(), hasLength(2));
+      expect(entries.first.watchSource, source);
+      expect(entries[index].queueEntryId, api.verified.single.queueEntryId);
+      expect(entries[index].canRoutePublicly, isTrue);
+      expect(choice, alternate);
+      expect(playlist.playlistId, playlistId);
+      expect(index, 1);
+      expect(player.instanceMixContinuation,
+          dynamicMix ? same(continueMix) : isNull);
+    });
+  }
 
   testWidgets('public playlist display sort preserves duplicate queue entries',
       (tester) async {
