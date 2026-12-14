@@ -120,6 +120,12 @@ Search-based recommendations depend on the shared Search History setting.
 Turning off Search History or clearing it also removes its recommendation
 influence.
 
+When Videre finds several uploads of the same release for Discover, Music
+recommendations, radio, mixes, or an Android Auto voice request, it can favor one
+that recently played through the current Music instance and account at your
+streaming quality. It can also use a verified audio opening or briefly check
+other matching uploads. To choose a specific upload, select it in Search.
+
 Explore can move Pop, Jazz, Classical, or Electronic higher based on the genre
 tags of songs you listen to on your device. It uses this listening only while
 Music history and recommendation learning are on. Device titles and file paths
@@ -171,8 +177,11 @@ in the overall chart. Videre can use Apple Music's genre tags for matching
 songs in supported markets when the chart source supplies none.
 
 When you select a song from Spotify, Apple Music, or Amazon Music, Videre looks
-for a matching playable recording through your Music instance. A match uses the
-regular Music player. If Videre cannot verify a match, choose **Search Music
+for a matching playable recording through your Music instance. If several
+uploads match the same release, it favors a copy that recently played through
+the same Music instance and account at your current streaming quality. It can
+also use a verified audio opening or check up to four copies. If the release is
+ambiguous or Videre cannot verify a playable match, choose **Search Music
 catalog** to review results for that title and artist yourself. The chart entry
 keeps its rank. In the full chart, use **View chart source** when available to
 view or copy the source address.
@@ -488,9 +497,12 @@ waits with it.
 If playback of a device file or download stays stalled, Music can skip to the
 next song during autoplay without searching for another version.
 
-After a confident replacement plays, Videre remembers that version for the
-saved song or playlist in your profile. Read-only playlists keep their
-server-provided order and use the saved version locally.
+If a verified song's stream returns a web page or invalid audio, Videre can try
+a limited set of verified uploads of the same recording on the same instance.
+It uses the replacement for that play. If an upload is unavailable and a
+confident replacement plays, Videre remembers that version for the saved song
+or playlist in your profile. Read-only playlists keep their server-provided
+order and use the saved version locally.
 
 In **Queue**, choose **Prepare upcoming songs** to check the upcoming window.
 If a song fails, open its row menu and choose **Retry preparation**.
