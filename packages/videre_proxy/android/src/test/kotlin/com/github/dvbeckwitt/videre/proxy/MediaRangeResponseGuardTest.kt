@@ -70,6 +70,27 @@ class MediaRangeResponseGuardTest {
         assertEquals(MediaRangeRetry, fixture.requests.last().tag(MediaRangeRetry::class.java))
     }
 
+    @Test fun wifiOpeningDoesNotRevalidateAnInvalidRangeOrReadALargeUnprovenSlice() {
+        val opening = request.newBuilder()
+            .tag(MusicOpeningRequest::class.java, MusicOpeningRequest(1) { true }).build()
+        val partial = Fixture(206 to "bytes 0-3/8")
+        val partialFailure = assertThrows(InvalidMediaRangeResponse::class.java) {
+            partial.client.newCall(opening).execute().close()
+        }
+        assertFalse(partialFailure.allowsBackendRetry)
+        assertEquals(1, partial.requests.size)
+
+        val slice = opening.newBuilder().url("https://media.example/videoplayback?range=100000-200000").build()
+        val headerless = Fixture(200 to null).apply {
+            bodyFor = { unknownLengthBody("audio") { error("The speculative response was read") } }
+        }
+        val sliceFailure = assertThrows(InvalidMediaRangeResponse::class.java) {
+            headerless.client.newCall(slice).execute().close()
+        }
+        assertFalse(sliceFailure.allowsBackendRetry)
+        assertEquals(1, headerless.requests.size)
+    }
+
     @Test fun repeatedInvalidPartialsFailBeforeTheConsumerGetsAResponse() {
         for (header in listOf("bytes 0-3/8", "bytes 5-7/8", "bytes 4-3/8", "bytes 4-7/7", "invalid", null)) {
             val fixture = Fixture(206 to header, 206 to header)

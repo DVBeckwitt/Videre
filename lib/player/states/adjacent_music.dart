@@ -29,7 +29,6 @@ class _AdjacentMusicPreparation {
       prepareCached: _prepareCached);
   List<IdedVideo> _neighbors = const [];
   bool _playbackReady = false;
-  static int _openingRequest = 0;
   bool _scheduled = false;
   InstanceActivityPreference? _musicInstancePreference;
   Video? recentlyPlayed;

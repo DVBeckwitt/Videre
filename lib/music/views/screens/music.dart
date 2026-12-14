@@ -3331,6 +3331,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
   Widget _song(List<MusicTrack> queue, int index, MusicLayout layout,
       {required Object selectionId,
       int? preloadIndex,
+      bool likelySearchResult = false,
       bool numbered = true,
       bool resultSong = false,
       String? section,
@@ -3485,6 +3486,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           : MusicBrowsePreload(
               song: video,
               index: preloadIndex,
+              likelySearchResult: likelySearchResult,
               occurrence: occurrence,
               isCurrent: () =>
                   generation == _generation &&
@@ -3794,6 +3796,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
             return _song(queue, songIndex, layout,
                 selectionId: songId(sourceIndex, track),
                 preloadIndex: listing.backup == null ? songIndex : null,
+                likelySearchResult: row == 0,
                 numbered: false,
                 queueTitle: locals.search,
                 resultSong: true,

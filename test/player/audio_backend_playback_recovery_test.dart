@@ -22,6 +22,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/models/music_content_advisory.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/music/views/components/music_audio_quality_button.dart';
@@ -377,12 +378,16 @@ class _Audio extends AudioPlayerCubit {
   Duration? openLimit;
   Duration? idleLimit;
   Duration? zeroByteLimit;
+  Duration? alternateProbeLimit;
   @override
   Duration get musicOpeningIdleLimit =>
       idleLimit ?? super.musicOpeningIdleLimit;
   @override
   Duration get musicZeroByteOpeningLimit =>
       zeroByteLimit ?? super.musicZeroByteOpeningLimit;
+  @override
+  Duration get musicAlternateOpeningProbeLimit =>
+      alternateProbeLimit ?? super.musicAlternateOpeningProbeLimit;
   @override
   Duration get musicNativeOpenLimit => openLimit ?? super.musicNativeOpenLimit;
 
@@ -2485,6 +2490,107 @@ void main() {
       expect(budget.retriedStalledOpening, isTrue);
       expect(native.playCalls, 1);
       expect(audio.state.error, isNull);
+    });
+  }
+
+  for (final (name, consent, cached, firstStarts) in [
+    (
+      'a verified cached alternative without network consent',
+      false,
+      true,
+      false
+    ),
+    ('an opted-in Wi-Fi alternative that buffers first', true, false, false),
+    (
+      'an opted-in Wi-Fi alternative when the first source sends bytes',
+      true,
+      false,
+      true
+    ),
+    ('a cache miss without network consent', false, false, false),
+  ]) {
+    test('early opening race with $name', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final network = MusicPrefetchNetworkPolicy.instance;
+      const cacheChannel = MethodChannel('videre/proxy');
+      final primary = Completer<void>();
+      final warmed = Completer<String>();
+      addTearDown(() {
+        if (!primary.isCompleted) primary.complete();
+        if (!warmed.isCompleted) warmed.complete('missing');
+        messenger.setMockMethodCallHandler(cacheChannel, null);
+        network.suspend();
+        debugDefaultTargetPlatformOverride = null;
+      });
+      if (consent) {
+        await settings.setPreloadMusicWhileBrowsing(true);
+        await settings.setPreloadMusicOpeningsWhileBrowsing(true);
+        await settings.setMusicQueuePrefetchCount(1);
+      }
+      network.update((wifi: true, online: true), wifiOnly: false);
+      final source = _video('chosen', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist'),
+          adaptiveFormats: [
+            _adaptive('${preferred.url}/first'),
+            _adaptive('${preferred.url}/alternate', bitrate: '96000'),
+          ]);
+      player.startupBudget = MusicStartupBudget();
+      final native = _NativeAudio()..loadGate = primary;
+      native.onLoad = () {
+        if (native.sources.length > 1) native.loadGate = null;
+      };
+      var reads = 0;
+      native.readOpening = (_) async {
+        final firstRead = ++reads == 1;
+        return (
+          idle: const Duration(milliseconds: 1),
+          zeroByteFor: firstRead
+              ? const Duration(milliseconds: 20)
+              : firstStarts
+                  ? null
+                  : cached || consent
+                      ? const Duration(milliseconds: 30)
+                      : const Duration(milliseconds: 110),
+        );
+      };
+      final requests = <MethodCall>[];
+      messenger.setMockMethodCallHandler(cacheChannel, (call) async {
+        requests.add(call);
+        switch (call.method) {
+          case 'warmMusicOpening':
+            expect(call.arguments['uri'], '${preferred.url}/alternate');
+            expect(native.stopCalls, 0);
+            if (call.arguments['cacheOnly'] == true) {
+              expect(call.arguments['wifiOnlyIfIdle'], isNull);
+              return cached ? 'buffered' : 'missing';
+            }
+            expect(call.arguments['wifiOnlyIfIdle'], isTrue);
+            return firstStarts ? warmed.future : 'buffered';
+          case 'cancelMusicOpening':
+            expect(call.arguments['requestId'],
+                requests.first.arguments['requestId']);
+            warmed.complete('missing');
+            primary.complete();
+            return null;
+          default:
+            return null;
+        }
+      });
+      final audio = create(native, video: source)
+        ..idleLimit = const Duration(milliseconds: 160)
+        ..zeroByteLimit = const Duration(milliseconds: 100)
+        ..alternateProbeLimit = const Duration(milliseconds: 15);
+      await audio.playVideo(false).timeout(const Duration(seconds: 3));
+      expect(reads, 2);
+      expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path),
+          ['/first', if (!firstStarts) '/alternate']);
+      expect(requests.map((call) => call.method), [
+        'warmMusicOpening',
+        if (consent) 'warmMusicOpening',
+        if (firstStarts) 'cancelMusicOpening',
+      ]);
+      expect(native.stopCalls, firstStarts ? 0 : 1);
+      expect(native.playCalls, 1);
     });
   }
 

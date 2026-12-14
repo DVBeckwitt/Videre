@@ -2,6 +2,7 @@ package com.github.dvbeckwitt.videre.proxy
 
 import android.content.Context
 import android.content.SharedPreferences
+import android.net.ConnectivityManager
 import android.os.Handler
 import android.os.Looper
 import androidx.media3.datasource.HttpDataSource
@@ -148,12 +149,14 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private val pendingLock = Any()
     private val pending = mutableSetOf<Call>()
     private val musicOpenings = MusicOpeningWorker()
+    @Volatile private var connectivity: ConnectivityManager? = null
     private var engineEpoch = 0L
     private var attached = false
 
     override fun onAttachedToEngine(binding: FlutterPlugin.FlutterPluginBinding) {
         ProxyDataSource.initialize(binding.applicationContext)
         PlaybackMediaCache.initialize(binding.applicationContext)
+        connectivity = binding.applicationContext.getSystemService(ConnectivityManager::class.java)
         synchronized(pendingLock) {
             attached = true
             engineEpoch++
@@ -263,6 +266,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
             pending.toList().also { pending.clear() }
         }
         staleCalls.forEach(Call::cancel)
+        connectivity = null
         musicOpenings.cancel()
         channel?.setMethodCallHandler(null)
         gatewayChannel?.setMethodCallHandler(null)
@@ -294,7 +298,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                         musicOpeningError(error, values, result)
                     }
                 }
-                "warmMusicOpening" -> musicOpenings.start(call, result)
+                "warmMusicOpening" -> musicOpenings.start(call, result, connectivity)
                 "cancelMusicOpening" -> {
                     musicOpenings.cancel(call.argument<Number>("requestId")!!.toLong())
                     result.success(null)

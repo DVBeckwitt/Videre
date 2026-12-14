@@ -30,9 +30,11 @@ internal class MediaRangeResponseGuard(
         if (request.method != "GET" || request.tag(MediaCallScope::class.java) == null) {
             return chain.proceed(request)
         }
+        val opening = request.tag(MusicOpeningRequest::class.java) != null
         val response = chain.proceed(request)
-        validated(request, response)?.let { return it }
+        validated(request, response, allowSpool = !opening)?.let { return it }
         closeInvalidResponse(chain, response)
+        if (opening) throw InvalidMediaRangeResponse(false)
         // Keep the original destination, credentials and Range. Revalidate an intermediary's cached response.
         val retry = chain.proceed(request.newBuilder()
             .tag(MediaRangeRetry::class.java, MediaRangeRetry)
@@ -48,7 +50,8 @@ internal class MediaRangeResponseGuard(
         if (response.header("Retry-After") != null) throw InvalidMediaRangeResponse(false)
     }
 
-    private fun validated(request: Request, response: Response, revalidating: Boolean = false): Response? {
+    private fun validated(request: Request, response: Response, revalidating: Boolean = false,
+                          allowSpool: Boolean = true): Response? {
         // Media3 handles 416 and other errors itself. With a full 200 it skips to the requested offset.
         if (response.code !in 200..299) return response
         val original = standalonePlaybackSlice(request.url)
@@ -140,7 +143,7 @@ internal class MediaRangeResponseGuard(
                 }
             }
             if (response.code != 200 || playbackSlice == null) return response
-            return validateHeaderlessSlice(response, playbackSlice)
+            return validateHeaderlessSlice(response, playbackSlice, allowSpool)
         }
         val range = headers.singleOrNull()?.let(responseRange::matchEntire) ?: return null
         val first = range.groupValues[1].toLongOrNull() ?: return null
@@ -279,7 +282,7 @@ internal class MediaRangeResponseGuard(
         return (start..end).takeUnless { it.isEmpty() }
     }
 
-    private fun validateHeaderlessSlice(response: Response, slice: LongRange): Response? {
+    private fun validateHeaderlessSlice(response: Response, slice: LongRange, allowSpool: Boolean): Response? {
         val body = response.body ?: return response
         val distance = slice.last - slice.first
         if (distance == Long.MAX_VALUE) return response
@@ -292,7 +295,8 @@ internal class MediaRangeResponseGuard(
             return response.newBuilder().body(boundedBody(body, maximum, allowShort = true)).build()
         }
         // A later slice must be checked before any bytes reach the decoder or cache.
-        // Even a very large requested slice may return a small final tail.
+        // Speculative openings cannot validate an unbounded body using scratch storage.
+        if (!allowSpool && maximum > MAX_SLICE_LOOKAHEAD) return null
         return try {
             val lookahead = minOf(maximum, MAX_SLICE_LOOKAHEAD)
             when {

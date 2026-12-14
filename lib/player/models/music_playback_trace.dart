@@ -42,6 +42,7 @@ enum MusicPlaybackCache {
   network,
   browseCache,
   preparedMusic,
+  recentMusic,
   sharedRequest,
   downloaded,
   cachedMusic,

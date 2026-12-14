@@ -36,6 +36,9 @@ enum MusicOpeningState { unavailable, missing, buffered, complete }
 
 abstract final class PlaybackCache {
   static const _channel = MethodChannel('videre/proxy');
+  static int _lastOpeningRequestId = 0;
+
+  static int nextMusicOpeningRequestId() => ++_lastOpeningRequestId;
   static bool get supported =>
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
 
@@ -87,12 +90,16 @@ abstract final class PlaybackCache {
       });
 
   /// Uses the same progressive representation and byte cache as playback.
+  ///
+  /// [wifiOnlyIfIdle] skips the request while the worker is busy or the
+  /// active route is not unmetered Wi-Fi.
   static Future<MusicOpeningState> warmMusicOpening({
     required String uri,
     required Map<String, dynamic> playbackCache,
     Map<String, String>? headers,
     required int requestId,
     bool cacheOnly = false,
+    bool wifiOnlyIfIdle = false,
   }) =>
       _opening('warmMusicOpening', {
         'uri': uri,
@@ -100,6 +107,7 @@ abstract final class PlaybackCache {
         'headers': headers,
         'requestId': requestId,
         'cacheOnly': cacheOnly,
+        if (wifiOnlyIfIdle) 'wifiOnlyIfIdle': true,
       });
 
   static Future<void> cancelMusicOpening(int requestId) async {

@@ -37,13 +37,14 @@ internal fun prepareGatewayRequest(request: Request, sourceContext: GatewayConte
 internal class GatewayTransportInterceptor : Interceptor {
     override fun intercept(chain: Interceptor.Chain): Response {
         val request = prepareGatewayRequest(chain.request())
+        val readOnly = request.tag(MusicOpeningRequest::class.java) != null
         val context = request.tag(GatewayRequestScope::class.java)?.context
         if (context == null || !context.allows(request.url)) return chain.proceed(request)
         val sessions = GatewayCookieAccessRegistry.provider ?: throw GatewaySessionUnavailable()
         val session = sessions.resolve(context, request.url)
         if (session.needsSignIn) throw GatewayAuthenticationRequired()
         val explicitKey = request.header(NERDVPN_KEY_HEADER)
-        val access = NerdVpnAccess.resolve(context, request.url, explicitKey)
+        val access = NerdVpnAccess.resolve(context, request.url, explicitKey, readOnly = readOnly)
         val expectedIntent = request.tag(NerdVpnExpectedIntent::class.java)?.intent
         if (expectedIntent != null && expectedIntent != access.intent) throw NerdVpnAccessRequired("superseded")
         if (access.error != null && !(access.revision == 0L && access.error in setOf("missing", "signInRequired") &&
@@ -90,7 +91,9 @@ internal class NerdVpnRecoveryInterceptor : Interceptor {
         val request = chain.request()
         val context = request.tag(GatewayRequestScope::class.java)?.context
         if (context == null || !isNerdVpnOrigin(context.origin) || !context.allows(request.url) ||
-            isNerdVpnBootstrap(request.url)) return chain.proceed(request)
+            isNerdVpnBootstrap(request.url) || request.tag(MusicOpeningRequest::class.java) != null) {
+            return chain.proceed(request)
+        }
         var response = chain.proceed(request)
         val error = errorCode(response) ?: return response
         val recovered = recover(context, response, error)

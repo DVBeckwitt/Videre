@@ -3,6 +3,12 @@ part of '../../service.dart';
 // Keep playback URLs out of catalog rows, persisted history and the browse
 // cache. A raw detail can instead be handed to one new, admitted primary
 // request. No transport, credentials, route budget or approval is transferred.
+typedef _MusicMetadataHandoff = ({
+  Future<Video?> ready,
+  bool Function() isPending,
+  void Function() used,
+});
+
 typedef _MusicDetailScope = (IDbClient, int, int, int, Server);
 
 class _MusicDetail {
@@ -17,6 +23,8 @@ class _MusicDetail {
   Timer? expiry;
   _MusicBrowseLookup? browse;
   MusicPreloadMeasurement? measurement;
+  PreparedMusicSource? handoffSource;
+  bool claimed = false;
 
   _MusicDetail(this.scope, this.started);
 
@@ -35,7 +43,6 @@ class _MusicBrowseLookup {
   final _MusicDetail detail;
   final done = Completer<void>();
   bool sent = false;
-  bool claimed = false;
 
   _MusicBrowseLookup(
       this.isCurrent, this.canHandoff, this.onDispatch, this.detail);
@@ -104,42 +111,77 @@ extension _PreparedMusicMetadata on Service {
     return detail;
   }
 
-  Future<Video?> _takeMusicDetail(
-      String id, Server server, Future<void> Function() recheck) async {
+  Future<_VideoMetadata> _withMusicDetail(
+      String id,
+      Server server,
+      Future<void> Function() recheck,
+      Future<_VideoMetadata> Function(_MusicMetadataHandoff?) fresh) async {
     final detail = _preparedMusic[id];
-    if (detail == null) return null;
-    bool stillMapped() => identical(_preparedMusic[id], detail);
-    bool fresh() => detail.isFresh(_now(), _musicDetailScope(server));
+    if (detail == null) return fresh(null);
+    if (detail.claimed) {
+      _removeMusicDetail(id);
+      return fresh(null);
+    }
     final lookup = detail.browse;
+    bool stillMapped() => identical(_preparedMusic[id], detail);
+    bool current() =>
+        stillMapped() &&
+        detail.isFresh(_now(), _musicDetailScope(server)) &&
+        lookup?.canHandoff() != false;
+    Video? candidate() {
+      final prepared = detail.video;
+      return prepared != null && current() && musicVideoAllowed(prepared)
+          ? prepared.copyWith(
+              playbackSourceId: detail.handoffSource ?? PreparedMusicSource())
+          : null;
+    }
+
+    void used() => detail.measurement?.usedReady();
+
     try {
-      if (lookup != null &&
-          !lookup.claimed &&
-          lookup.canAcceptResponse &&
-          fresh()) {
-        lookup.claimed = true;
+      if (lookup != null && current() && lookup.canAcceptResponse) {
+        detail.claimed = true;
         detail.measurement?.joined();
-        final completed = await lookup.done.future
+        final done = lookup.done.future;
+        final completed = await done
             .then((_) => true)
             .timeout(_MusicDetail.joinWindow, onTimeout: () => false);
-        if (!completed && stillMapped()) _removeMusicDetail(id);
         await recheck();
+        if (!completed && stillMapped()) {
+          final ready = done.then((_) async {
+            try {
+              if (!current()) return null;
+              await recheck();
+              return candidate();
+            } on Object {
+              // The foreground read handles a retired route or current cooldown.
+              return null;
+            }
+          });
+          bool isPending() {
+            try {
+              return lookup.canAcceptResponse;
+            } on Object {
+              return false;
+            }
+          }
+
+          return await fresh((ready: ready, isPending: isPending, used: used));
+        }
       }
-      final prepared = detail.video;
-      if (prepared == null ||
-          !stillMapped() ||
-          !fresh() ||
-          lookup?.canHandoff() == false ||
-          !musicVideoAllowed(prepared)) {
-        return null;
+      final prepared = candidate();
+      if (prepared != null) {
+        used();
+        return _musicMetadataFromPrepared(prepared);
       }
-      detail.measurement?.usedReady();
-      return prepared.copyWith(playbackSourceId: PreparedMusicSource());
     } finally {
       if (stillMapped()) _removeMusicDetail(id);
     }
+    return fresh(null);
   }
 
-  DateTime? _musicResponseExpiry(Response response) {
+  DateTime? _musicResponseExpiry(Response response,
+      {Duration maximum = _MusicDetail.lifetime}) {
     if (response.statusCode != 200 ||
         response.bodyBytes.length > 512 * 1024 ||
         response.headers['pragma']?.toLowerCase().contains('no-cache') ==
@@ -148,10 +190,8 @@ extension _PreparedMusicMetadata on Service {
     }
     final policy = _responseCachePolicy(response);
     if (!policy.allowed) return null;
-    final age = policy.maxAge;
-    return _now().add(age != null && age < _MusicDetail.lifetime
-        ? age
-        : _MusicDetail.lifetime);
+    final age = policy.maxAge ?? _MusicDetail.lifetime;
+    return _now().add(age < maximum ? age : maximum);
   }
 
   static final _expiry =
@@ -165,6 +205,7 @@ extension _PreparedMusicMetadata on Service {
         !identical(_preparedMusic[id], detail) ||
         !isKnownPublicRecording(video) ||
         video.title?.trim().isNotEmpty != true ||
+        video.title == privateVideoString ||
         !automaticMusicCandidate(video) ||
         !musicVideoAllowed(video)) {
       return;
@@ -192,8 +233,12 @@ extension _PreparedMusicMetadata on Service {
     _expireMusicDetail(id, detail, until.difference(_now()));
   }
 
-  Future<void> _preloadMusicDetail(Video entry, bool Function() isCurrent,
-      bool Function()? onDispatch, bool Function()? canHandoff) async {
+  Future<void> _preloadMusicDetail(
+      Video entry,
+      bool Function() isCurrent,
+      bool Function()? onDispatch,
+      bool Function()? canHandoff,
+      void Function(Video, Server)? onPrepared) async {
     if (_preloadingMusic) return;
     _preloadingMusic = true;
     try {
@@ -224,19 +269,22 @@ extension _PreparedMusicMetadata on Service {
       bool needed() =>
           current() &&
           _preparedMusic[id]?.isFresh(_now(), scope) != true &&
+          !_hasRecentMusicDetail(id, scope) &&
           musicSpeculationCooldown(primary) == null &&
           !_backendHealth.hasRecentInstanceStartupFailure(primary) &&
           !MusicAvailabilityHistory.forConnection(db, primary)
               .recentlyMissing(id);
       if (!needed()) return;
       final owner = musicCacheOwnerDescriptor(primary);
-      if (owner == null ||
-          await PlaybackCache.musicOpening(owner, id,
+      if (owner == null) return;
+      final cached = onPrepared == null
+          ? await PlaybackCache.musicOpening(owner, id,
                   currentRangesOnly: true) ==
-              MusicOpeningState.complete ||
-          !needed()) {
-        return;
-      }
+              MusicOpeningState.complete
+          : await reuseCachedMusicAudio(entry, primary,
+                  MusicStreamingQuality.forDatabase(database)) !=
+              null;
+      if (cached || !needed()) return;
       // Bind this read to just the admitted account. Use the same metadata
       // policy, timeout and redirect guards as playback, with retries off.
       final route = await ActivityInstanceRoute.resolve(
@@ -256,12 +304,26 @@ extension _PreparedMusicMetadata on Service {
           onDispatch,
           detail);
       try {
+        final connection = BackendPlayback(primary, activityRoute: route);
         final video = await _getVideoMetadata(id, primary,
-            backendRequest: BackendPlayback(primary, activityRoute: route),
+            backendRequest: connection,
             loadObserver: VideoLoadObserver(isCurrent: active, onRetry: () {}),
             preparingMusic: detail,
             metadataRetry: _MetadataRetry.none);
         if (lookup.canAcceptResponse) _offerMusicDetail(detail, video);
+        if (detail.video != null &&
+            !detail.claimed &&
+            active() &&
+            connection.isAdmitted(database) &&
+            musicSpeculationCooldown(primary) == null &&
+            onPrepared != null) {
+          onPrepared(
+              video.preservingMusicMetadataFrom(entry).copyWith(
+                  playbackConnection: connection,
+                  playbackSourceId: detail.handoffSource ??=
+                      PreparedMusicSource()),
+              primary);
+        }
       } finally {
         if (!lookup.sent && identical(_preparedMusic[id], detail)) {
           _removeMusicDetail(id);

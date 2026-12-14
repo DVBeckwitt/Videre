@@ -1,14 +1,19 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
@@ -212,6 +217,112 @@ void main() {
     BackendPlayback(selector.withSelection(preferred, null), health: health)
         .recordFailure(outage);
     expect(fresh().next()!.label, 'B');
+  });
+
+  test('fresh Music metadata timings break equal fallback ties only', () async {
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    await db.upsertServer(preferred);
+    final saved = await db.getCurrentlySelectedServer();
+    final requested = <String>[];
+    const timings = {'b': 1200, 'c': 300};
+    var failB = false;
+    final client = MockClient((request) async {
+      final route = requestCookieValue(request.headers, 'ROUTE')!;
+      requested.add(route);
+      const headers = {'content-type': 'application/json'};
+      if (route == 'a') {
+        return http.Response(jsonEncode({'error': outage.errorCode}), 500,
+            headers: headers);
+      }
+      if (route == 'b' && failB) throw TimeoutException('Simulated loss');
+      now = now.add(Duration(milliseconds: timings[route]!));
+      return http.Response(
+          jsonEncode({
+            'videoId': request.url.pathSegments.last,
+            'title': 'Recording',
+            'hlsUrl': 'https://example.test/playlist/index.m3u8',
+          }),
+          200,
+          headers: headers);
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client, now: () => now);
+    var recording = 0;
+    Future<({Duration elapsed, List<String> routes})> load(
+        {bool watch = false, bool failSlowRoute = false}) async {
+      final id = 'recording-${recording++}';
+      final started = now;
+      requested.clear();
+      failB = failSlowRoute;
+      final observer = VideoLoadObserver(
+          isCurrent: () => true, onRetry: () {}, playbackOnly: watch);
+      final video = watch
+          ? await api.getVideo(id, loadObserver: observer)
+          : await api.getMusicVideo(id, loadObserver: observer);
+      expect(video.backendPlayback?.label, requested.last.toUpperCase());
+      return (elapsed: now.difference(started), routes: List.of(requested));
+    }
+
+    for (var i = 0; i < 2; i++) {
+      expect((await load()).routes, ['a', 'b']);
+      expect((await load(failSlowRoute: true)).routes, ['a', 'b', 'c']);
+    }
+    await db.setMusicHistoryRecordingPaused(true);
+    expect((await load(failSlowRoute: true)).routes, ['a', 'b', 'c']);
+    await db.setMusicHistoryRecordingPaused(false);
+    expect((await load()).routes, ['a', 'b']);
+    expect((await load(failSlowRoute: true)).routes, ['a', 'b', 'c']);
+
+    final ranked = await load();
+    final originalOrder = await load(watch: true);
+    expect(ranked.routes, ['a', 'c']);
+    expect(originalOrder.routes, ['a', 'b']);
+    expect(originalOrder.elapsed - ranked.elapsed,
+        const Duration(milliseconds: 900));
+
+    await db.setMusicHistoryRecordingPaused(true);
+    expect((await load()).routes, ['a', 'b']);
+    await db.setMusicHistoryRecordingPaused(false);
+
+    BackendPlayback other(String option) =>
+        BackendPlayback.manual(saved, option, health: api.backendHealth);
+    other('c').recordFailure(outage);
+    expect((await load()).routes, ['a', 'b']);
+    now = now.add(const Duration(minutes: 5));
+    other('b').recordSuccess();
+    other('c').recordSuccess();
+    expect((await load()).routes, ['a', 'b']);
+  });
+
+  test('noisy or insufficient timing samples keep advertised order', () async {
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    await db.upsertServer(preferred);
+    final saved = await db.getCurrentlySelectedServer();
+    BackendPlayback start({bool measure = true}) => BackendPlayback(saved,
+        health: health, reliabilityOwner: db, musicMetadataFallback: measure);
+    void record(String label, int ms, {bool measure = true}) {
+      final first = start(measure: measure);
+      final attempt = first.next()!;
+      final backend = attempt.label == label ? attempt : attempt.next()!;
+      expect(backend.label, label);
+      backend.recordSuccess(musicMetadataLatency: Duration(milliseconds: ms));
+    }
+
+    for (var i = 0; i < 3; i++) {
+      record('B', 1200);
+      record('C', 300, measure: false);
+    }
+    final older = start().next()!.next()!;
+    expect(older.label, 'C');
+    for (final sample in [300, 300, 1190]) {
+      record('C', sample);
+      expect(start().next()!.label, 'B');
+    }
+    older.recordSuccess(
+        musicMetadataLatency: const Duration(milliseconds: 300));
+    expect(start().next()!.label, 'B');
   });
 
   test(

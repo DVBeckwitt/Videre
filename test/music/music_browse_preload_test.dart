@@ -5,6 +5,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
+import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/music/views/components/music_browse_preload.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/states/player.dart';
@@ -14,6 +15,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
+import 'package:flutter/gestures.dart' show PointerDeviceKind;
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -27,6 +29,7 @@ class _Service extends Service {
   final skipped = <String>{};
   final requested = <String>[];
   final completed = <String>[];
+  final openingsAdmitted = <String>[];
   Completer<void>? hold;
   bool Function()? handoff;
 
@@ -34,10 +37,12 @@ class _Service extends Service {
   Future<void> preloadMusicMetadata(Video entry,
       {required bool Function() isCurrent,
       bool Function()? onDispatch,
-      bool Function()? canHandoff}) async {
+      bool Function()? canHandoff,
+      void Function(Video, Server)? onPrepared}) async {
     assert(isCurrent());
     if (skipped.contains(entry.videoId) || onDispatch?.call() == false) return;
     requested.add(entry.videoId);
+    if (onPrepared != null) openingsAdmitted.add(entry.videoId);
     handoff = canHandoff;
     await hold?.future;
     if (isCurrent()) completed.add(entry.videoId);
@@ -57,6 +62,20 @@ class _Player extends Cubit<PlayerState>
       MusicPrefetchNetworkPolicy.instance;
 
   @override
+  bool get isMusicPlaybackLoading => false;
+
+  @override
+  final ValueNotifier<Map<String, MusicPreparationStatus>>
+      musicQueuePreparationStatuses =
+      ValueNotifier<Map<String, MusicPreparationStatus>>({});
+
+  @override
+  Future<void> close() {
+    musicQueuePreparationStatuses.dispose();
+    return super.close();
+  }
+
+  @override
   dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
 }
 
@@ -69,11 +88,13 @@ Video _song(int id) => Video(
 Widget _row(Video song,
         {int index = 0,
         FocusNode? focus,
+        bool likelySearchResult = false,
         MusicSelectionOccurrence? occurrence,
         bool Function()? isCurrent}) =>
     MusicBrowsePreload(
         song: song,
         index: index,
+        likelySearchResult: likelySearchResult,
         occurrence: occurrence,
         isCurrent: isCurrent,
         child:
@@ -146,6 +167,100 @@ void main() {
     await show(tester, list);
     await tester.pump(dwell);
     expect(api.requested, hasLength(2));
+  });
+
+  testWidgets('only a fully visible leading search song uses the early dwell',
+      (tester) async {
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(
+        tester,
+        Column(children: [
+          _row(_song(1), likelySearchResult: true),
+          _row(_song(2), index: 1),
+        ]));
+    await tester.pump(const Duration(milliseconds: 299));
+    expect(api.requested, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(api.requested, [_song(1).videoId]);
+    await tester.pump(const Duration(milliseconds: 449));
+    expect(api.requested, [_song(1).videoId]);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(api.requested, [_song(1).videoId, _song(2).videoId]);
+  });
+
+  testWidgets('desktop focus gives one candidate the shorter dwell',
+      (tester) async {
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(
+        tester,
+        Column(children: [
+          _row(_song(1)),
+          _row(_song(2), index: 1, focus: focus),
+        ]));
+    focus.requestFocus();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 299));
+    expect(api.requested, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(api.requested, [_song(2).videoId]);
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  testWidgets('a desktop hover must remain on the same row', (tester) async {
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(
+        tester,
+        Column(children: [
+          _row(_song(1)),
+          _row(_song(2), index: 1),
+        ]));
+    final mouse = await tester.createGesture(kind: PointerDeviceKind.mouse);
+    await mouse.addPointer(location: tester.getCenter(find.text('Song 1')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await mouse.moveTo(tester.getCenter(find.text('Song 2')));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 299));
+    expect(api.requested, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
+    expect(api.requested, [_song(2).videoId]);
+    await mouse.removePointer();
+  }, variant: const TargetPlatformVariant({TargetPlatform.windows}));
+
+  testWidgets(
+      'opening via browse requires Wi-Fi, separate consent, and idle work',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    network.update((online: true, wifi: true), wifiOnly: false);
+    await show(tester, _row(_song(1)), player: player);
+    await tester.pump(dwell);
+    expect(api.requested, [_song(1).videoId]);
+    expect(api.openingsAdmitted, isEmpty);
+
+    await tester
+        .runAsync(() => settings.setPreloadMusicOpeningsWhileBrowsing(true));
+    network.update((online: true, wifi: false), wifiOnly: false);
+    await show(tester, _row(_song(2)), player: player);
+    await tester.pump(dwell);
+    expect(api.requested.last, _song(2).videoId);
+    expect(api.openingsAdmitted, isEmpty);
+
+    network.update((online: true, wifi: true), wifiOnly: false);
+    player.musicQueuePreparationStatuses.value = {
+      'queue': MusicPreparationStatus.preparing
+    };
+    await show(tester, _row(_song(3)), player: player);
+    await tester.pump(dwell);
+    expect(api.requested.last, _song(3).videoId);
+    expect(api.openingsAdmitted, isEmpty);
+
+    player.musicQueuePreparationStatuses.value = {};
+    await show(tester, _row(_song(4)), player: player);
+    await tester.pump(dwell);
+    expect(api.openingsAdmitted, [_song(4).videoId]);
   });
 
   testWidgets('a settled viewport can prepare deeper visible rows',
@@ -363,9 +478,9 @@ void main() {
     api.hold!.complete();
     await tester.pump();
     expect(api.completed, isEmpty);
-    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(api.requested, [_song(1).videoId]);
-    await tester.pump(const Duration(milliseconds: 100));
+    await tester.pump(const Duration(milliseconds: 400));
     expect(api.completed, [_song(2).videoId]);
   });
 
@@ -405,11 +520,13 @@ void main() {
         tester,
         SingleChildScrollView(
           controller: scroll,
-          child:
-              Column(children: [_row(_song(1)), const SizedBox(height: 1200)]),
+          child: Column(children: [
+            _row(_song(1), likelySearchResult: true),
+            const SizedBox(height: 1200),
+          ]),
         ));
     visibility.notifyNow();
-    await tester.pump(const Duration(milliseconds: 700));
+    await tester.pump(const Duration(milliseconds: 250));
     scroll.jumpTo(400);
     await tester.pump();
     await tester.pump(dwell);
@@ -439,10 +556,12 @@ void main() {
     expect(api.requested, isEmpty);
     first.requestFocus();
     await tester.pump();
-    await tester.pump(const Duration(milliseconds: 350));
+    await tester.pump(const Duration(milliseconds: 250));
     last.requestFocus();
     await tester.pump();
-    await tester.pump(dwell);
+    await tester.pump(const Duration(milliseconds: 299));
+    expect(api.requested, isEmpty);
+    await tester.pump(const Duration(milliseconds: 1));
     expect(api.completed, [_song(12).videoId]);
     expect(last.hasPrimaryFocus, isTrue);
   });

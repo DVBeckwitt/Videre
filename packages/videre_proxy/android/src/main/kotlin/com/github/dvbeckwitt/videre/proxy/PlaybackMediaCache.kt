@@ -214,7 +214,8 @@ object PlaybackMediaCache {
     /** Read one bounded progressive audio range through the exact playback key
      * and LRU cache. No decoder is allocated or offline proof issued here. */
     internal fun warmMusicOpening(uri: String, values: Map<*, *>, upstream: DataSource.Factory,
-                                  cacheOnly: Boolean = false, checkCurrent: () -> Unit = {}): String {
+                                  cacheOnly: Boolean = false, allowKeyRefresh: Boolean = true,
+                                  checkCurrent: () -> Unit = {}): String {
         checkCurrent()
         if (values["networkOnly"] == true) return "unavailable"
         val identity = PlaybackCacheIdentity.parse(values, uri)
@@ -255,7 +256,7 @@ object PlaybackMediaCache {
         // Playback may already be writing this range. It always has priority.
         if (synchronized(lock) { readers.any { it.cacheKeyInUse == key } }) return "missing"
         val source = GuardedSource(upstream, identity, admission, uri, PlaybackCacheRequest.PROGRESSIVE,
-            null, null, openingOnly = true)
+            null, null, openingOnly = true, allowKeyRefresh = allowKeyRefresh)
         val buffer = ByteArray(16 * 1024)
         var expected = length
         try {
@@ -527,6 +528,7 @@ object PlaybackMediaCache {
         private val musicProof: MusicProof? = null,
         private val cachedMusic: CachedMusicSelection? = null,
         private val openingOnly: Boolean = false,
+        private val allowKeyRefresh: Boolean = true,
     ) : DataSource {
         val profileKey: String? get() = admission.profileKey
         val accountKey: String? get() = admission.accountKey
@@ -547,7 +549,7 @@ object PlaybackMediaCache {
         @Synchronized override fun open(dataSpec: DataSpec): Long {
             admit()
             val gateway = admission.gateway
-            if (upstream != null && downloaded == null && gateway != null && isNerdVpnOrigin(gateway.origin)) {
+            if (allowKeyRefresh && upstream != null && downloaded == null && gateway != null && isNerdVpnOrigin(gateway.origin)) {
                 // Opening a network-capable source can refresh a pending key,
                 // even when every requested byte subsequently comes from cache.
                 NerdVpnAccess.resolve(gateway, gateway.origin).error?.let { throw NerdVpnAccessRequired(it) }

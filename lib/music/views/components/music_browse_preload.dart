@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:flutter/foundation.dart' show listEquals;
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, defaultTargetPlatform, listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -14,7 +15,9 @@ import '../../../player/states/player.dart';
 import '../../../service.dart';
 import '../../../settings/states/settings.dart';
 import '../../../videos/models/video.dart';
+import '../../services/browse_music_opening.dart';
 import '../../services/music_prefetch_network_policy.dart';
+import '../../services/music_queue_preparation.dart';
 import '../../services/music_video_match.dart';
 
 /// Registers a visible public row for the current route's metadata preload.
@@ -24,6 +27,7 @@ class MusicBrowsePreload extends StatelessWidget {
     required this.song,
     required this.index,
     required this.child,
+    this.likelySearchResult = false,
     this.occurrence,
     this.isCurrent,
   });
@@ -31,6 +35,7 @@ class MusicBrowsePreload extends StatelessWidget {
   final Video song;
   final int index;
   final Widget child;
+  final bool likelySearchResult;
   final MusicSelectionOccurrence? occurrence;
   final bool Function()? isCurrent;
 
@@ -127,10 +132,34 @@ class MusicBrowsePreload extends StatelessWidget {
               selection.occurrence == occurrence);
     }
 
+    _OpeningAdmission? opening;
+    if (player != null &&
+        context.select((SettingsCubit settings) =>
+            settings.state.canPreloadMusicOpeningsWhileBrowsing)) {
+      final wifi = network.wifiAvailable;
+      final rolling = player.musicQueuePreparationStatuses;
+      opening = (
+        allowed: () =>
+            consent() &&
+            wifi.value &&
+            settings.state.canPreloadMusicOpeningsWhileBrowsing &&
+            !player.isClosed &&
+            !player.isMusicPlaybackLoading &&
+            !player.state.recoveringPlayback &&
+            !player.state.isClosing &&
+            !rolling.value.values.any((status) =>
+                status == MusicPreparationStatus.queued ||
+                status == MusicPreparationStatus.preparing),
+        gates: [wifi, rolling],
+        changes: [settings.stream, app.stream, player.stream],
+      );
+    }
+
     return _BrowseRow(
       view: _views[route] ??= _BrowseView(),
       song: song,
       index: index,
+      likelySearchResult: likelySearchResult,
       api: api,
       session: (owner, api, revision, profile, sessionRevision, server),
       budget: () => _budget(settings),
@@ -143,6 +172,7 @@ class MusicBrowsePreload extends StatelessWidget {
           routes.every((route) => route.isCurrent),
       sourceCurrent: isCurrent,
       canHandoff: canHandoff,
+      opening: opening,
       positions: positions,
       gates: [network, if (feedback != null) feedback],
       child: child,
@@ -153,11 +183,18 @@ class MusicBrowsePreload extends StatelessWidget {
 final _views = Expando<_BrowseView>();
 final _windows = Expando<_PreloadWindow>();
 
+typedef _OpeningAdmission = ({
+  bool Function() allowed,
+  List<Listenable> gates,
+  List<Stream<Object?>> changes,
+});
+
 class _BrowseRow extends StatefulWidget {
   const _BrowseRow({
     required this.view,
     required this.song,
     required this.index,
+    required this.likelySearchResult,
     required this.api,
     required this.session,
     required this.budget,
@@ -165,6 +202,7 @@ class _BrowseRow extends StatefulWidget {
     required this.allowed,
     required this.sourceCurrent,
     required this.canHandoff,
+    required this.opening,
     required this.positions,
     required this.gates,
     required this.child,
@@ -173,6 +211,7 @@ class _BrowseRow extends StatefulWidget {
   final _BrowseView view;
   final Video song;
   final int index;
+  final bool likelySearchResult;
   final Service api;
   final Object session;
   final int Function() budget;
@@ -180,6 +219,7 @@ class _BrowseRow extends StatefulWidget {
   final bool Function() allowed;
   final bool Function()? sourceCurrent;
   final bool Function() canHandoff;
+  final _OpeningAdmission? opening;
   final List<ScrollPosition> positions;
   final List<Listenable> gates;
   final Widget child;
@@ -197,7 +237,25 @@ class _BrowseRowState extends State<_BrowseRow> {
   bool get _visible => _fraction >= 2 / 3;
   bool get _admitted =>
       mounted && _visible && (!isTv || _focused) && widget.allowed();
-  int get _priority => _focused ? 0 : (_hovered ? 1 : 2);
+  bool get _leadingSearchResult => widget.likelySearchResult && _fraction == 1;
+  bool get _fastIntent => isTv
+      ? _focused
+      : _leadingSearchResult ||
+          ((_focused || _hovered) &&
+              switch (defaultTargetPlatform) {
+                TargetPlatform.linux ||
+                TargetPlatform.macOS ||
+                TargetPlatform.windows =>
+                  true,
+                _ => false,
+              });
+  int get _priority => _focused
+      ? 0
+      : _hovered
+          ? 1
+          : _leadingSearchResult
+              ? 2
+              : 3;
 
   @override
   void didUpdateWidget(_BrowseRow oldWidget) {
@@ -213,6 +271,8 @@ class _BrowseRowState extends State<_BrowseRow> {
       widget.view.viewportChanged();
     } else if (oldWidget.screenAvailable != widget.screenAvailable) {
       widget.view._gateChanged();
+    } else if (oldWidget.likelySearchResult != widget.likelySearchResult) {
+      widget.view.priorityChanged();
     } else {
       widget.view.schedule();
     }
@@ -246,8 +306,12 @@ class _BrowseRowState extends State<_BrowseRow> {
       key: _visibility,
       onVisibilityChanged: (info) {
         final wasVisible = _visible;
+        final wasFast = _fastIntent;
         _fraction = info.visibleFraction;
-        if (wasVisible == _visible) return;
+        if (wasVisible == _visible) {
+          if (_visible && wasFast != _fastIntent) widget.view.priorityChanged();
+          return;
+        }
         if (_visible) {
           widget.view.add(this);
         } else {
@@ -279,7 +343,14 @@ class _BrowseView with WidgetsBindingObserver {
   final _gates = <Listenable, int>{};
   final _tried = <String>{};
   final _vetoed = <_BrowseRowState>{};
-  Timer? _timer;
+  Timer? _fastDwell;
+  Timer? _normalDwell;
+  bool _fastReady = false;
+  bool _normalReady = false;
+  bool _earlyDispatch = false;
+  bool _openingUsed = false;
+  VoidCallback? _cancelOpening;
+  bool _queued = false;
   bool _running = false;
   int _generation = 0;
   int _priorityRevision = 0;
@@ -336,6 +407,8 @@ class _BrowseView with WidgetsBindingObserver {
 
   void viewportChanged() {
     _spent = 0;
+    _earlyDispatch = false;
+    _openingUsed = false;
     _tried.clear();
     _gateChanged();
   }
@@ -352,13 +425,18 @@ class _BrowseView with WidgetsBindingObserver {
   }
 
   void _restartDwell() {
-    _cancelTimer();
+    _cancelOpening?.call();
+    _cancelDwell();
     schedule();
   }
 
-  void _cancelTimer() {
-    _timer?.cancel();
-    _timer = null;
+  void _cancelDwell() {
+    _fastDwell?.cancel();
+    _fastDwell = null;
+    _normalDwell?.cancel();
+    _normalDwell = null;
+    _fastReady = false;
+    _normalReady = false;
   }
 
   bool _eligible(_BrowseRowState row) =>
@@ -367,19 +445,80 @@ class _BrowseView with WidgetsBindingObserver {
       !_vetoed.contains(row) &&
       row._admitted;
 
+  bool _hasDispatchRoom(_BrowseRowState row) =>
+      (_windows[row.widget.api]?.hasRoom ?? true) && _eligible(row);
+
+  bool _dwelled(_BrowseRowState row) =>
+      _normalReady || (_fastReady && !_earlyDispatch && row._fastIntent);
+
+  void _startOpening(
+      Video metadata, _OpeningAdmission opening, bool Function() isCurrent) {
+    bool admitted() => isCurrent() && opening.allowed();
+    if (_openingUsed || !admitted()) return;
+    final request =
+        BrowseMusicOpening.instance.start(metadata, isCurrent: admitted);
+    if (request == null) return;
+    _openingUsed = true;
+    final cancel = request.cancel;
+    _cancelOpening = cancel;
+
+    void checkAdmission() {
+      if (!admitted()) request.cancel();
+    }
+
+    for (final gate in opening.gates) {
+      gate.addListener(checkAdmission);
+    }
+    final subscriptions = [
+      for (final change in opening.changes)
+        change.listen((_) => checkAdmission()),
+    ];
+    unawaited(request.done.whenComplete(() {
+      if (identical(_cancelOpening, cancel)) _cancelOpening = null;
+      for (final gate in opening.gates) {
+        gate.removeListener(checkAdmission);
+      }
+      for (final subscription in subscriptions) {
+        unawaited(subscription.cancel());
+      }
+    }));
+  }
+
   void schedule() {
-    if (_running) return;
-    if (_spent >= _allowance ||
-        _scrolling ||
-        !_rows.any((row) =>
-            (_windows[row.widget.api]?.hasRoom ?? true) && _eligible(row))) {
-      _cancelTimer();
-    } else {
-      _timer ??= Timer(const Duration(milliseconds: 750), () {
-        _timer = null;
-        unawaited(_prepare());
+    if (_spent >= _allowance || _scrolling || !_rows.any(_hasDispatchRoom)) {
+      _cancelDwell();
+      return;
+    }
+    if (!_normalReady) {
+      _normalDwell ??= Timer(const Duration(milliseconds: 750), () {
+        _normalDwell = null;
+        _normalReady = true;
+        schedule();
       });
     }
+    if (!_normalReady &&
+        !_fastReady &&
+        !_earlyDispatch &&
+        _rows.any((row) => row._fastIntent && _hasDispatchRoom(row))) {
+      _fastDwell ??= Timer(const Duration(milliseconds: 300), () {
+        _fastDwell = null;
+        _fastReady = true;
+        schedule();
+      });
+    }
+    if (_running ||
+        _queued ||
+        !_rows.any((row) => _dwelled(row) && _eligible(row))) {
+      return;
+    }
+    _queued = true;
+    // Visibility and route notifications can also arrive during a build.
+    scheduleMicrotask(() {
+      _queued = false;
+      if (!_scrolling && _rows.any((row) => _dwelled(row) && _eligible(row))) {
+        unawaited(_prepare());
+      }
+    });
   }
 
   Future<void> _prepare() async {
@@ -394,7 +533,7 @@ class _BrowseView with WidgetsBindingObserver {
       if (!rankingCurrent() || _scrolling) return;
       final candidates = [
         for (final row in _rows)
-          if (_eligible(row))
+          if (_dwelled(row) && _eligible(row))
             if (row.context.findRenderObject() case final RenderBox box)
               (row: row, top: box.localToGlobal(Offset.zero).dy),
       ]..sort((a, b) {
@@ -407,9 +546,13 @@ class _BrowseView with WidgetsBindingObserver {
               ? a.row.widget.index.compareTo(b.row.widget.index)
               : top;
         });
+      if (candidates.isEmpty) {
+        _cancelDwell();
+        return;
+      }
       for (final (:row, top: _) in candidates) {
         if (!rankingCurrent() || _spent >= _allowance) break;
-        if (!_eligible(row)) continue;
+        if (!_dwelled(row) || !_eligible(row)) continue;
         final widget = row.widget;
         final window = _windows[widget.api] ??= _PreloadWindow();
         bool stillVisible() =>
@@ -426,7 +569,7 @@ class _BrowseView with WidgetsBindingObserver {
           if (!rankingCurrent() || !stillVisible()) break;
         }
         if (!rankingCurrent()) break;
-        if (!stillVisible() || !_eligible(row)) continue;
+        if (!stillVisible() || !_dwelled(row) || !_eligible(row)) continue;
         if (!window.hasRoom) break;
         // A caller may validate an entire source playlist. Check only when the
         // ranked candidate is ready to run, and retire a vetoed occurrence until
@@ -443,18 +586,28 @@ class _BrowseView with WidgetsBindingObserver {
         // visible candidate without spending this viewport's allowance.
         final active = Completer<void>();
         window.active = active.future;
+        final opening = widget.opening;
         try {
           await widget.api.preloadMusicMetadata(widget.song,
               isCurrent: current,
+              onPrepared: opening != null && !_openingUsed && opening.allowed()
+                  ? (metadata, _) {
+                      if (!rankingCurrent() || !current()) return;
+                      _startOpening(metadata, opening,
+                          () => rankingCurrent() && stillVisible());
+                    }
+                  : null,
               canHandoff: widget.canHandoff, onDispatch: () {
             VisibilityDetectorController.instance.notifyNow();
             if (!rankingCurrent() ||
                 !current() ||
+                !_dwelled(row) ||
                 row.widget.budget() <= _spent ||
                 !window.reserve()) {
               return false;
             }
             _spent++;
+            if (!_normalReady) _earlyDispatch = true;
             _tried.add(widget.song.videoId);
             return true;
           });

@@ -343,23 +343,43 @@ Lookups follow **Download on Wi-Fi only** and pause when Music history
 recording is paused, **Buffer upcoming songs** is off, or the instance asks
 Videre to wait.
 
-On phones and tablets, preloading can check up to two visible songs across
-the current search, shelves, or collection after scrolling stops. With
-**Buffer upcoming songs** set to **1**, it can check one song. A focused row
-gets priority, followed by a row under the pointer and then the most visible
-rows in screen order. On TV, only the focused song can qualify. The browsing
-screen must be active and a row must be at least two-thirds visible. Videre
-waits 750 milliseconds for scrolling, focus, or hover to settle. It starts at
-most six lookups per minute, one at a time, with a 15-second timeout per
-metadata request.
+On phones, tablets, and desktop, preloading can check up to two visible songs
+across the current search, shelves, or collection after scrolling stops. With
+**Buffer upcoming songs** set to **1**, it can check one song. On TV, only the
+focused song can qualify. A row must be at least two-thirds visible on the
+active browsing screen. Videre usually waits 750 milliseconds after scrolling
+or focus settles. One lookup can start after 300 milliseconds for a focused
+song on TV, a focused or hovered song on desktop, or a fully visible song at
+the top of the current online Music results. The limit is six lookups per
+minute, one at a time, with a 15-second timeout per metadata request.
 
 Videre holds up to 16 sets of prepared details in memory for up to 30 seconds.
 It can reuse a response of 512 KiB or less when the instance's cache rules
 allow it and the stream links have time left. An ordinary tap can use ready
 details once on the same profile, instance account, and connection. If a
 lookup for the selected song has already been sent, playback can wait up to
-200 milliseconds for a usable reply. If the reply takes longer or cannot be
-reused, playback can make its own request.
+200 milliseconds before starting its own request. A valid reply from the
+earlier lookup can still start playback while the new request is in progress.
+Access restrictions and instance cooldowns apply during the handoff.
+
+Selecting the same public song again can reuse details fetched when you last
+played it, once Videre has confirmed that playback advanced. It holds details
+for up to six recent songs in memory, usually for 30 seconds from the response.
+The instance's cache rules can allow up to two minutes. The details expire
+sooner when required by the server or the stream links. Reuse requires the same
+profile, instance account, and connection. Pausing Music history clears these
+details. An explicit retry requests fresh details.
+
+On Android, **Preload song openings while browsing** is a separate option under
+**Settings → YT Music → Queue & controls**. It starts off and requires both
+**Preload song details while browsing** and **Buffer upcoming songs**. On
+Wi-Fi that Android classifies as unmetered, Videre can cache up to 256 KiB from
+the start of the preferred audio-only format for one eligible visible song.
+It requests that audio from your Music instance through your configured route,
+up to twice per minute and one opening at a time. Queue preparation takes
+priority. Selecting a song or leaving the screen stops any browsing request for
+audio still in progress. A buffered opening can help playback start sooner, and
+playback may need the network to continue.
 
 Under **Settings → YT Music → Queue & controls → When a song can’t play**,
 the default is **Find and play another version**. Videre looks for a matching
@@ -844,20 +864,31 @@ current account selected.
 Music backups also apply to eligible public playback failures. In
 **Settings → Instances → Playback recovery**, use **Alternate backend
 attempts** to set how many alternative backends Videre can try on the same
-instance during playback.
+instance during playback. When **Automatically try another backend** is on,
+Videre can favor a faster one among equally reliable, eligible backends on the
+same instance. It needs at least three recent responses with playable formats
+per backend within five minutes. The recent timing ranges must differ by at
+least 250 milliseconds and 20 percent. The initial attempt uses the saved
+backend preference. Timing-based ordering pauses with Music history.
 
 On Android, **Settings → YT Music → Playback & sound → After a stream
 disconnects → Retry automatically** allows Music to recover when Android
 reports that an online stream has stopped making progress. An eligible stream
-opening can switch to another allowed audio-only format after at least eight
-seconds if the first stream has delivered no data. The usual retry threshold
+opening that has delivered no data for four seconds can check the cache for
+the next allowed audio-only format. With **Preload song openings while
+browsing** enabled on unmetered Wi-Fi, it can also request up to 256 KiB of that
+format from the Music instance while the first stream keeps opening. Music
+can switch early if the alternative is ready and the first stream has still
+delivered no data. Otherwise the zero-data retry threshold is eight seconds
+when an alternative audio-only format is available. The usual retry threshold
 is 12 seconds without transfer progress, using another audio format or a
-permitted stream refresh. Music can make one such retry per selection. Once
-the player reports playback state, recovery can begin after at least 20 seconds
-with a ready, buffered stream at a fixed position, or after at least 60 seconds
-without progress while waiting for more data. Pauses, seeks, audio-focus
-interruptions, and missing observations break the check. Recovery follows the
-current retry limits and connection permissions.
+permitted stream refresh. Music can make one such retry per selection.
+
+Once the player reports playback state, recovery can begin after at least 20
+seconds with a ready, buffered stream at a fixed position, or after at least
+60 seconds without progress while waiting for more data. Pauses, seeks,
+audio-focus interruptions, and missing observations break the check. Recovery
+follows the current retry limits and connection permissions.
 
 YouTube Music artwork uses the Invidious image proxy. Music discovery, playback,
 downloads, and notifications can use the selected instance for these images.

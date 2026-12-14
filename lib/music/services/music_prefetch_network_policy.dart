@@ -11,7 +11,14 @@ class MusicPrefetchNetworkPolicy extends ValueNotifier<MusicPrefetchAdmission> {
 
   MusicPrefetchNetworkPolicy() : super(MusicPrefetchAdmission.unavailable);
 
+  final _wifiAvailable = ValueNotifier(false);
+
+  /// Audio preloading needs Wi-Fi independently of the download policy.
+  /// The native reader also requires an unmetered connection.
+  ValueListenable<bool> get wifiAvailable => _wifiAvailable;
+
   void update(DownloadConnectivity network, {required bool wifiOnly}) {
+    _wifiAvailable.value = network.online && network.wifi;
     if (wifiOnly && !network.wifi) {
       value = MusicPrefetchAdmission.waitingForWifi;
     } else {
@@ -21,5 +28,24 @@ class MusicPrefetchNetworkPolicy extends ValueNotifier<MusicPrefetchAdmission> {
     }
   }
 
-  void suspend() => value = MusicPrefetchAdmission.unavailable;
+  void suspend() {
+    _wifiAvailable.value = false;
+    value = MusicPrefetchAdmission.unavailable;
+  }
+
+  @override
+  void dispose() {
+    _wifiAvailable.dispose();
+    super.dispose();
+  }
+}
+
+extension MusicPrefetchWifiAvailability
+    on ValueListenable<MusicPrefetchAdmission> {
+  static final _unknownWifi = ValueNotifier(false);
+
+  ValueListenable<bool> get wifiAvailable => switch (this) {
+        MusicPrefetchNetworkPolicy(:final wifiAvailable) => wifiAvailable,
+        _ => _unknownWifi,
+      };
 }

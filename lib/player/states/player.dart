@@ -820,14 +820,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         (owner.state.hasVideo || owner._backendSwitchPending));
   }
 
-  Timer? _scheduleColdMusicDecoder(bool Function() active) {
+  Timer? _scheduleColdMusicDecoder(bool Function() active,
+      {required bool racingBrowse}) {
     final tap = _originatingMusicTap;
     if (tap == null || !active() || !_canInitializeColdMusicDecoder(tap)) {
       return null;
     }
-    // Give the details request time to dispatch. A fast cache hit cancels
-    // this timer before it allocates a native player.
-    return Timer(const Duration(milliseconds: 60), () {
+    // A fast response cancels the timer. With two requests already sent,
+    // allow either to finish before allocating a native player.
+    final grace = Duration(milliseconds: racingBrowse ? 200 : 60);
+    return Timer(grace, () {
       if (active() && _canInitializeColdMusicDecoder(tap)) {
         _runtimeAudio?.initializeColdMusicDecoder(tap.trace);
       }
@@ -1019,10 +1021,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           ? _decoderMusicTrace?.trace
           : null;
 
-  void confirmMusicStartup(IdedVideo entry, {required int generation}) {
+  void confirmMusicStartup(IdedVideo entry,
+      {required int generation, bool remote = false}) {
     if (generation != backendPlaybackGeneration ||
         playbackQueueId(entry) != state.currentQueueId) {
       return;
+    }
+    if (remote && entry is Video && _currentPlaybackSource(entry)) {
+      service.confirmRecentMusicMetadata(entry);
     }
     musicTraceForCurrentSource?.finish(MusicPlaybackOutcome.played,
         candidate: musicCandidateOrdinal(entry));
@@ -7759,6 +7765,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             CachedMusicPlayback.of(failed) != null) {
           return;
         }
+        service.discardPreparedMusic(failed);
         final route = failed.playbackConnection ?? failed.backendPlayback;
         final nadekoRefused =
             isNadekoAudioRefusal(failure.cause, route?.server);
@@ -7794,6 +7801,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
               skipDownload: skipDownload, onSourceFailure: reportAudioFailure);
           if (!current()) break;
           if (!ready) {
+            if (entry is Video) service.discardPreparedMusic(entry);
             if (entry is Video && entry.playbackSourceId is ReusedMusicAudio) {
               throw ManualMusicSourceFailure(
                   StateError('Cached audio could not open'));
@@ -8728,21 +8736,26 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       onBackendRequest?.call(request);
     }
 
+    final usePreparedMusic = music &&
+        isKnownPublicRecording(video) &&
+        MusicPlaybackTrace.role == MusicRequestRole.selected &&
+        _originatingMusicTap?.retry != true &&
+        !retainOnFailure &&
+        backendRequest == null &&
+        !isPlaybackChoice &&
+        watchDetails == null;
     final observer = VideoLoadObserver(
         isCurrent: stillResolving,
         onRetry: onRetry ?? () {},
-        usePreparedMusic: music &&
-            isKnownPublicRecording(video) &&
-            MusicPlaybackTrace.role == MusicRequestRole.selected &&
-            _originatingMusicTap?.retry != true &&
-            !retainOnFailure &&
-            backendRequest == null &&
-            !isPlaybackChoice &&
-            watchDetails == null,
+        usePreparedMusic: usePreparedMusic,
+        useRecentMusic:
+            usePreparedMusic && audio && video.musicMetadata != null,
         playbackOnly: watchDetails != null,
         onFreshRequest:
             audio && music && video.musicMetadata != null && !retainOnFailure
-                ? () => _scheduleColdMusicDecoder(stillResolving)?.cancel
+                ? (racingBrowse) => _scheduleColdMusicDecoder(stillResolving,
+                        racingBrowse: racingBrowse)
+                    ?.cancel
                 : null);
     Video bindPlaybackOrigin(Video resolved, Server? server) =>
         resolved.canRoutePublicly || resolved.watchSource != null

@@ -988,6 +988,7 @@ class SembastSqfDb extends IDbClient {
     if (paused) {
       profile._cancelPendingHistory(origin: PlaybackHistoryOrigin.music);
     }
+    musicHistoryPrivacyRevision.value++;
     playbackHistoryRevision.value++;
   }
 

@@ -67,8 +67,11 @@ class MusicProviderSettings extends StatelessWidget {
         (SettingsCubit settings) => settings.state.musicStreamingQuality);
     final prefetchCount = context.select(
         (SettingsCubit settings) => settings.state.musicQueuePrefetchCount);
-    final preloadWhileBrowsing = context.select(
-        (SettingsCubit settings) => settings.state.preloadMusicWhileBrowsing);
+    final (preloadWhileBrowsing, preloadOpeningsWhileBrowsing) =
+        context.select((SettingsCubit settings) => (
+              settings.state.preloadMusicWhileBrowsing,
+              settings.state.preloadMusicOpeningsWhileBrowsing,
+            ));
     final (songTapScope, collectionDetailTapScope, retainShuffle) =
         context.select((SettingsCubit settings) => (
               settings.state.musicSongTapQueueScope,
@@ -536,6 +539,24 @@ class MusicProviderSettings extends StatelessWidget {
             value: preloadWhileBrowsing,
             onChanged:
                 onPreferenceChanged(settings.setPreloadMusicWhileBrowsing),
+          ),
+        ),
+        Shortcuts(
+          shortcuts: {
+            for (final key in selectKeys)
+              SingleActivator(key): const ActivateIntent()
+          },
+          child: SwitchListTile(
+            key: const ValueKey('music-browse-openings-preload-setting'),
+            focusNode: _focusFor('music-browse-openings-preload-setting'),
+            secondary: const Icon(Icons.wifi),
+            title: Text(locals.musicBrowseOpeningsPreloadSetting),
+            subtitle: Text(!preloadWhileBrowsing || prefetchCount == 0
+                ? '${locals.musicBrowseOpeningsPreloadPaused}\n${locals.musicBrowseOpeningsPreloadHelp}'
+                : locals.musicBrowseOpeningsPreloadHelp),
+            value: preloadOpeningsWhileBrowsing,
+            onChanged: onPreferenceChanged(
+                settings.setPreloadMusicOpeningsWhileBrowsing),
           ),
         ),
         Shortcuts(

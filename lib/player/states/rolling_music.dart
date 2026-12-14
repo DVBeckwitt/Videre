@@ -297,7 +297,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
             uri: first.sourceUrl,
             playbackCache: first.playbackCache!,
             headers: first.headers,
-            requestId: ++_AdjacentMusicPreparation._openingRequest,
+            requestId: PlaybackCache.nextMusicOpeningRequestId(),
             cacheOnly: true);
         if (!current()) return MusicPreparationStatus.deferred;
         final result = _openingStatus(exact);
@@ -544,7 +544,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
       }
       final identity = first.playbackCache;
       if (identity == null) return MusicPreparationStatus.deferred;
-      final id = ++_AdjacentMusicPreparation._openingRequest;
+      final id = PlaybackCache.nextMusicOpeningRequestId();
       token.onCancel(() => unawaited(PlaybackCache.cancelMusicOpening(id)));
       result = await PlaybackCache.warmMusicOpening(
           uri: first.sourceUrl,

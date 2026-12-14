@@ -4,6 +4,7 @@ import 'package:flutter/foundation.dart';
 part 'progress.g.dart';
 
 final playbackHistoryRevision = ValueNotifier(0);
+final musicHistoryPrivacyRevision = ValueNotifier(0);
 const watchedProgressThreshold = 0.9;
 // Duration stores microseconds in a signed 64-bit integer on native platforms.
 const maximumPlaybackSeconds =

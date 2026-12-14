@@ -102,11 +102,12 @@ class _PendingSongDetails extends Service {
   VoidCallback? onRequested;
   Video? immediate;
   bool joined = false;
+  bool racing = false;
 
   Future<Video> _load(VideoLoadObserver? observer) async {
     requested.complete();
     onRequested?.call();
-    final finish = joined ? null : observer?.onFreshRequest?.call();
+    final finish = joined ? null : observer?.onFreshRequest?.call(racing);
     try {
       return immediate ?? await response.future;
     } finally {
@@ -387,6 +388,8 @@ void main() {
     'cancelled during grace',
     'immediate details',
     'joined details',
+    'short browse race',
+    'long browse race',
   ]) {
     testWidgets('cold Music decoder while metadata is pending ($scenario)',
         (tester) async {
@@ -416,6 +419,9 @@ void main() {
           final admitted = _playableVideo('selected001', server, music: true);
           final immediate = scenario == 'immediate details';
           final joined = api.joined = scenario == 'joined details';
+          final shortRace = scenario == 'short browse race';
+          final racing =
+              api.racing = shortRace || scenario == 'long browse race';
           final earlyCancellation = scenario == 'cancelled during grace';
           final admittedAtInitialization = <bool>[];
           platform.onInitialize =
@@ -445,14 +451,16 @@ void main() {
           }
           expect(player.state.hasVideo, isFalse);
           expect(player.runtimeAudioDecoder, isNull);
-          if (joined) {
+          if (joined || racing) {
             await Future<void>.delayed(const Duration(milliseconds: 100));
             expect(platform.players, isEmpty);
-            api.response.complete(admitted);
-            await _waitForRadio(() => platform.player?.plays == 1,
-                'joined details reach ordinary playback');
-            expect(admittedAtInitialization, [true]);
-            return;
+            if (joined || shortRace) {
+              api.response.complete(admitted);
+              await _waitForRadio(() => platform.player?.plays == 1,
+                  'completed details reach ordinary playback');
+              expect(admittedAtInitialization, [true]);
+              return;
+            }
           }
           if (activeService || earlyCancellation) {
             await Future<void>.delayed(const Duration(milliseconds: 100));

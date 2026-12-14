@@ -4,6 +4,9 @@ import 'dart:async';
 /// replaces this marker, so a stale link can be refreshed once.
 final class PreparedMusicSource {}
 
+/// A repeat playback uses the same stale-link recovery as a prepared detail.
+final class RecentMusicSource extends PreparedMusicSource {}
+
 /// Terminal for this startup. It conveys no evidence about the recording.
 class MusicStartupBudgetExceeded implements Exception {
   const MusicStartupBudgetExceeded();
@@ -37,6 +40,7 @@ class MusicStartupBudget {
   int _sources = 0;
   bool _finished = false;
   bool _retriedStalledOpening = false;
+  bool _requestedOpeningProbe = false;
 
   MusicStartupBudget({
     this.requestLimit = 10,
@@ -60,6 +64,22 @@ class MusicStartupBudget {
   void finish() => _finished = true;
 
   bool get retriedStalledOpening => _retriedStalledOpening;
+
+  /// One optional range request, leaving room for the ordinary fallback open.
+  bool reserveOpeningProbe() {
+    if (_finished ||
+        _requestedOpeningProbe ||
+        _retriedStalledOpening ||
+        remaining <= Duration.zero ||
+        _requests >= requestLimit ||
+        _sources >= sourceLimit ||
+        _requests + _sources + 2 > operationLimit) {
+      return false;
+    }
+    _requestedOpeningProbe = true;
+    _requests++;
+    return true;
+  }
 
   /// Interrupt a measured stall only when the selection can still open
   /// another source. The request and open charge the budget when dispatched.

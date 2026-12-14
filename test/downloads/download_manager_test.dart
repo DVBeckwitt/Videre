@@ -474,6 +474,7 @@ void main() {
     addTearDown(changes.close);
     final initialRead = Completer<DownloadConnectivity>();
     final policy = MusicPrefetchNetworkPolicy();
+    addTearDown(policy.dispose);
     manager = DownloadManagerCubit(const DownloadManagerState(), _Player(),
         musicPrefetchPolicy: policy,
         readConnectivity: () => initialRead.future,
@@ -481,10 +482,13 @@ void main() {
     const wifi = (wifi: true, online: true);
     const mobile = (wifi: false, online: true);
     expect(policy.value, MusicPrefetchAdmission.unavailable);
+    expect(policy.wifiAvailable.value, isFalse);
     changes.add(wifi);
     expect(policy.value, MusicPrefetchAdmission.allowed);
+    expect(policy.wifiAvailable.value, isTrue);
     changes.add(mobile);
     expect(policy.value, MusicPrefetchAdmission.waitingForWifi);
+    expect(policy.wifiAvailable.value, isFalse);
     // A slow startup read cannot replace a newer native event.
     initialRead.complete(wifi);
     await Future<void>.delayed(Duration.zero);
@@ -495,17 +499,31 @@ void main() {
     changes.add(mobile);
     await manager.setWifiOnly(false);
     expect(policy.value, MusicPrefetchAdmission.allowed);
-    changes.add((wifi: false, online: false));
+    expect(policy.wifiAvailable.value, isFalse);
+    final wifiEvents = <bool>[];
+    policy.wifiAvailable
+        .addListener(() => wifiEvents.add(policy.wifiAvailable.value));
+    changes.add(wifi);
+    expect(policy.value, MusicPrefetchAdmission.allowed);
+    changes.add(mobile);
+    expect(policy.value, MusicPrefetchAdmission.allowed);
+    expect(wifiEvents, [true, false]);
+    changes.add((wifi: true, online: false));
     expect(policy.value, MusicPrefetchAdmission.unavailable);
+    expect(policy.wifiAvailable.value, isFalse);
     changes.add(mobile);
     await manager.setWifiOnly(true);
     expect(policy.value, MusicPrefetchAdmission.waitingForWifi);
 
+    changes.add(wifi);
+    expect(policy.wifiAvailable.value, isTrue);
     final firstProfile = db.profileId;
     final pausing = manager.pauseForProfileSwitch();
     expect(policy.value, MusicPrefetchAdmission.unavailable);
+    expect(policy.wifiAvailable.value, isFalse);
     changes.add(wifi);
     expect(policy.value, MusicPrefetchAdmission.unavailable);
+    expect(policy.wifiAvailable.value, isFalse);
     await pausing;
     final other = await db.createProfile('Another listener');
     await db.useProfile(other.id);

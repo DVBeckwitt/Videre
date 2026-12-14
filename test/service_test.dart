@@ -33,6 +33,8 @@ import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_transcript.dart';
 import 'package:clipious/videos/services/watch_history.dart';
+import 'package:flutter/foundation.dart'
+    show TargetPlatform, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -2165,12 +2167,14 @@ void main() {
         musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'));
     const address = '/videoplayback?sig=secret&part=2&part=1';
     late List<String> freshReads;
+    late List<bool> racingFreshReads;
     final tap = VideoLoadObserver(
         isCurrent: () => true,
         onRetry: () {},
         usePreparedMusic: true,
-        onFreshRequest: () {
+        onFreshRequest: (racingBrowse) {
           freshReads.add('dispatched');
+          racingFreshReads.add(racingBrowse);
           return () => freshReads.add('settled');
         });
     late Service api;
@@ -2242,6 +2246,7 @@ void main() {
       now = DateTime.utc(2026);
       requests = [];
       freshReads = [];
+      racingFreshReads = [];
       responder = (request) async => response(request);
       final client = MockClient((request) {
         requests.add(request.url);
@@ -2475,6 +2480,11 @@ void main() {
 
     test('stalled preparation spends only the bounded join window', () async {
       measurePreloads();
+      final logs = <String>[];
+      final subscription = Logger('MusicPlayback')
+          .onRecord
+          .listen((record) => logs.add(record.message));
+      addTearDown(subscription.cancel);
       final held = holdFirstResponse();
       final baseResponder = responder;
       final fallbackSent = Completer<http.Request>();
@@ -2500,11 +2510,289 @@ void main() {
       expect(preloadCounts(), unusedJoin);
       held.complete(response(first, stream: '/videoplayback?sig=stale'));
       await preparing;
+      expect(logs, contains(startsWith('role=prefetch stage=request')));
+      expect(
+          logs.where((line) =>
+              line.startsWith('role=prefetch stage=metadata') &&
+              line.contains('fault=')),
+          isEmpty);
       final fresh = await select();
       expect(fresh.adaptiveFormats!.single.url, address);
       expect(requests, hasLength(3));
       expect(freshReads, ['dispatched', 'settled', 'dispatched', 'settled']);
+      expect(racingFreshReads, [true, false]);
       expect(preloadCounts(), unusedJoin);
+    });
+
+    ({
+      Future<http.Request> first,
+      Future<http.Request> second,
+      void Function(http.Response) replyFirst,
+      void Function(http.Response) replySecond
+    }) holdRace() {
+      final held = holdFirstResponse();
+      final base = responder;
+      final foreground = Completer<http.Request>();
+      final finish = Completer<http.Response>();
+      responder = (request) {
+        if (requests.length != 2) return base(request);
+        foreground.complete(request);
+        return finish.future;
+      };
+      return (
+        first: held.started,
+        second: foreground.future,
+        replyFirst: held.complete,
+        replySecond: finish.complete,
+      );
+    }
+
+    for (final redirect in [true, false]) {
+      final late = redirect ? 'redirect' : 'retryable response';
+      test('browse can win after dispatch and ignore a late foreground $late',
+          () async {
+        measurePreloads();
+        final held = holdRace();
+        final preparing = prepare();
+        final first = await held.first;
+        final selection = pendingSelection();
+        await selection.scheduled;
+        selection.expire();
+        final second = await held.second;
+        expect(freshReads, ['dispatched']);
+        const browseUrl = '/videoplayback?sig=browse-winner';
+        held.replyFirst(response(first, stream: browseUrl));
+        final selected = await selection.result;
+        expect(selected.playbackSourceId, isA<PreparedMusicSource>());
+        expect(selected.adaptiveFormats?.single.url, browseUrl);
+        expect(freshReads, ['dispatched', 'settled']);
+        await preparing;
+        held.replySecond(redirect
+            ? http.Response('', 302,
+                request: second, headers: {'location': '/redirected/$id'})
+            : http.Response('', 503,
+                request: second, headers: {'retry-after': '1'}));
+        await Future<void>.delayed(Duration.zero);
+        expect(requests, hasLength(2));
+        expect(freshReads, ['dispatched', 'settled']);
+        expect(preloadCounts(), (
+          started: 1,
+          readyUsed: 0,
+          joined: 1,
+          joinedUsed: 1,
+          unused: 0,
+          pending: 0,
+        ));
+      });
+    }
+
+    for (final retire in [false, true]) {
+      test('losing Retry-After applies only to the same session ($retire)',
+          () async {
+        final held = holdRace();
+        final preparing = prepare();
+        final first = await held.first;
+        final selection = pendingSelection();
+        await selection.scheduled;
+        selection.expire();
+        final second = await held.second;
+        held.replyFirst(response(first));
+        expect((await selection.result).playbackSourceId,
+            isA<PreparedMusicSource>());
+        await preparing;
+        if (retire) api.clearSessionCaches();
+        held.replySecond(http.Response('', 429,
+            request: second, headers: {'retry-after': '6'}));
+        await Future<void>.delayed(Duration.zero);
+        expect(api.recordingRetryCooldown(primary),
+            retire ? null : const Duration(seconds: 6));
+        if (!retire) {
+          await expectLater(select(), throwsA(isA<RecordingRetryCooldown>()));
+          expect(requests, hasLength(2));
+        }
+      });
+    }
+
+    test('a foreground private placeholder cannot be masked by browse',
+        () async {
+      final held = holdRace();
+      final preparing = prepare();
+      final first = await held.first;
+      final selection = pendingSelection();
+      final failure = expectLater(
+          selection.result, throwsA(isA<PrivateRecordingPlaceholder>()));
+      await selection.scheduled;
+      selection.expire();
+      final second = await held.second;
+      held.replySecond(response(second, fields: {'title': privateVideoString}));
+      held.replyFirst(response(first));
+      await failure;
+      await preparing;
+      expect(requests, hasLength(2));
+    });
+
+    test('a late browse no-store response leaves the foreground read running',
+        () async {
+      measurePreloads();
+      final held = holdRace();
+      final preparing = prepare();
+      final first = await held.first;
+      final selection = pendingSelection();
+      await selection.scheduled;
+      selection.expire();
+      final second = await held.second;
+      held.replyFirst(response(first, headers: {'cache-control': 'no-store'}));
+      await preparing;
+      expect(freshReads, ['dispatched']);
+      held.replySecond(response(second));
+      expect((await selection.result).playbackSourceId,
+          isNot(isA<PreparedMusicSource>()));
+      expect(requests, hasLength(2));
+      expect(preloadCounts(), unusedJoin);
+    });
+
+    for (final fields in [
+      {'videoId': 'different01'},
+      {'adaptiveFormats': []},
+    ]) {
+      test('unusable foreground metadata can lose to valid browse ($fields)',
+          () async {
+        final held = holdRace();
+        final preparing = prepare();
+        final first = await held.first;
+        final selection = pendingSelection();
+        await selection.scheduled;
+        selection.expire();
+        final second = await held.second;
+        held.replySecond(response(second, fields: fields));
+        held.replyFirst(
+            response(first, stream: '/videoplayback?sig=browse-valid'));
+        expect((await selection.result).adaptiveFormats?.single.url,
+            '/videoplayback?sig=browse-valid');
+        expect(requests, hasLength(2));
+        await preparing;
+      });
+    }
+
+    test('a newer selection retires both responses from an earlier race',
+        () async {
+      const nextId = 'topicSong02';
+      final held = holdRace();
+      final preparing = prepare();
+      final first = await held.first;
+      var current = true;
+      final selection = pendingSelection(() => api.getMusicVideo(id,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => current,
+              onRetry: () {},
+              usePreparedMusic: true)));
+      final retired = expectLater(selection.result, throwsStateError);
+      await selection.scheduled;
+      selection.expire();
+      final second = await held.second;
+      current = false;
+      final next = await api.getMusicVideo(nextId, loadObserver: tap);
+      expect(next.videoId, nextId);
+
+      held.replyFirst(response(first, stream: '/videoplayback?sig=retired'));
+      held.replySecond(http.Response('', 302,
+          request: second, headers: {'location': '/redirected/$id'}));
+      await retired;
+      await preparing;
+      final selectedAgain = await select();
+      expect(selectedAgain.adaptiveFormats?.single.url, address);
+      expect(requests.map((url) => url.path), [
+        '/api/v1/videos/$id',
+        '/api/v1/videos/$id',
+        '/api/v1/videos/$nextId',
+        '/api/v1/videos/$id',
+      ]);
+    });
+
+    for (final status in [401, 403, 404, 429]) {
+      test('live foreground refusal $status takes priority over pending browse',
+          () async {
+        final held = holdRace();
+        final preparing = prepare();
+        final first = await held.first;
+        final selection = pendingSelection();
+        final failure = expectLater(
+            selection.result,
+            throwsA(isA<InvidiousServiceError>()
+                .having((error) => error.statusCode, 'status', status)));
+        await selection.scheduled;
+        selection.expire();
+        final second = await held.second;
+        held.replySecond(http.Response('', status,
+            request: second,
+            headers: status == 429 ? {'retry-after': '5'} : const {}));
+        await failure;
+        held.replyFirst(response(first));
+        await preparing;
+        expect(requests, hasLength(2));
+        if (status == 429) {
+          expect(
+              api.recordingRetryCooldown(primary), const Duration(seconds: 5));
+        }
+      });
+    }
+
+    test(
+        'browse audio callback and later tap share the validated source identity',
+        () async {
+      final warmed = <Video>[];
+      await api.preloadMusicMetadata(song,
+          isCurrent: () => true,
+          onPrepared: (video, server) {
+            expect(server, primary);
+            expect(video.playbackConnection?.isAdmitted(db), isTrue);
+            warmed.add(video);
+          });
+      final played = await select();
+      expect(warmed.single.playbackSourceId, same(played.playbackSourceId));
+      expect(warmed.single.musicMetadata, song.musicMetadata);
+      expect(warmed.single.adaptiveFormats?.single.url,
+          played.adaptiveFormats?.single.url);
+      expect(requests, hasLength(1));
+    });
+
+    test('browse audio skips only a complete cache usable for this quality',
+        () async {
+      TestWidgetsFlutterBinding.ensureInitialized();
+      final platform = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = platform);
+      const channel = MethodChannel('videre/proxy');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+      final inspected = <String>[];
+      var qualityMatches = true;
+      messenger.setMockMethodCallHandler(channel, (call) async {
+        expect(call.method, 'cachedMusicForPlayback');
+        inspected.add(call.arguments['preference'] as String);
+        return qualityMatches
+            ? {
+                'videoId': id,
+                'title': 'Song',
+                'artist': 'Artist',
+                'lengthSeconds': 60,
+                'rendition': 'a' * 64,
+              }
+            : null;
+      });
+      final offered = <Video>[];
+      Future<void> preload() => api.preloadMusicMetadata(song,
+          isCurrent: () => true, onPrepared: (video, _) => offered.add(video));
+      await preload();
+      expect(requests, isEmpty);
+      expect(offered, isEmpty);
+
+      qualityMatches = false;
+      await preload();
+      expect(inspected, hasLength(2));
+      expect(requests, hasLength(1));
+      expect(offered, hasLength(1));
     });
 
     for (final policy in ['private, no-store', 'max-age=0']) {

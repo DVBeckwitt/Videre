@@ -69,16 +69,24 @@ typedef _BackendObservation = ({
 /// about whether that backend can serve the next video.
 class BackendHealth {
   static const _maximumEntries = 256;
+  static const _musicLatencyLifetime = Duration(minutes: 5);
+  static const _musicLatencyMinimumSamples = 3;
+  static const _musicLatencyMaximumSamples = 7;
 
   final DateTime Function() _now;
   Expando<Map<(String, int), _BackendObservation>>? _byProxy = Expando();
+  final _musicLatencies = <(String, int), List<(DateTime, int)>>{};
+  int _musicLatencyProxyRevision = -1;
   int _attempt = 0;
 
   BackendHealth({DateTime Function()? now}) : _now = now ?? DateTime.now;
 
   /// Retained player snapshots may outlive the service session that admitted
   /// them. Those snapshots can no longer read or publish health observations.
-  void retire() => _byProxy = null;
+  void retire() {
+    _byProxy = null;
+    _musicLatencies.clear();
+  }
 
   // Store a fingerprint and an advertised option index. The table never
   // retains credentials, raw headers, URLs, content IDs or proxy settings.
@@ -126,7 +134,8 @@ class BackendHealth {
       _BackendResult.upstreamError;
 
   void _record(Object proxy, String scope, int option, int attempt,
-      _BackendResult result) {
+      _BackendResult result,
+      {Duration? musicMetadataLatency}) {
     final entries = _recent(proxy);
     if (entries == null) return;
     final key = (scope, option);
@@ -142,8 +151,54 @@ class BackendHealth {
       return;
     }
     entries.remove(key);
-    entries[key] = (result: result, time: _now(), attempt: attempt);
+    final now = _now();
+    entries[key] = (result: result, time: now, attempt: attempt);
     if (entries.length > _maximumEntries) entries.remove(entries.keys.first);
+    if (musicMetadataLatency != null &&
+        musicMetadataLatency.inMilliseconds > 0 &&
+        musicMetadataLatency <= const Duration(seconds: 15)) {
+      _checkMusicLatencyProxy();
+      final samples = _musicLatencies.remove(key) ?? [];
+      if (samples.length == _musicLatencyMaximumSamples) samples.removeAt(0);
+      samples.add((now, musicMetadataLatency.inMilliseconds));
+      _musicLatencies[key] = samples;
+      if (_musicLatencies.length > _maximumEntries) {
+        _musicLatencies.remove(_musicLatencies.keys.first);
+      }
+    }
+  }
+
+  void _checkMusicLatencyProxy() {
+    final revision = NetworkProxy.instance.revision;
+    if (_musicLatencyProxyRevision == revision) return;
+    _musicLatencyProxyRevision = revision;
+    _musicLatencies.clear();
+  }
+
+  ({int lower, int upper})? _musicLatencyBand(String scope, int option) {
+    _checkMusicLatencyProxy();
+    final now = _now();
+    final samples = _musicLatencies[(scope, option)];
+    if (samples == null) return null;
+    samples.removeWhere((sample) {
+      final age = now.difference(sample.$1);
+      return age.isNegative || age >= _musicLatencyLifetime;
+    });
+    if (samples.length < _musicLatencyMinimumSamples) return null;
+    final sorted = samples.map((sample) => sample.$2).toList()..sort();
+    final upper = sorted.length * 3 ~/ 4;
+    return (lower: sorted[sorted.length - 1 - upper], upper: sorted[upper]);
+  }
+
+  bool _musicBackendIsFaster(String scope, int option, int incumbent) {
+    final contender = _musicLatencyBand(scope, option);
+    final current = _musicLatencyBand(scope, incumbent);
+    // Require separation between the two recent timing bands by both a
+    // meaningful absolute margin and a relative margin.
+    return contender != null &&
+        current != null &&
+        contender.upper <= current.lower - 250 &&
+        contender.upper * 5 <= current.lower * 4;
   }
 }
 
@@ -152,6 +207,8 @@ class _BackendRetryBudget {
   final String? healthScope;
   final int limit;
   final IDbClient? reliabilityOwner;
+  final bool musicMetadataFallback;
+  final int proxyRevision = NetworkProxy.instance.revision;
   final attempted = <String>{};
   int retries = 0;
   bool busy = false;
@@ -160,7 +217,8 @@ class _BackendRetryBudget {
 
   _BackendRetryBudget(Server server, this.health,
       {int retries = PlaybackInstanceFallback.defaultBackendRetries,
-      this.reliabilityOwner})
+      this.reliabilityOwner,
+      this.musicMetadataFallback = false})
       : limit = retries.clamp(0, PlaybackInstanceFallback.maxBackendRetries),
         healthScope = server.backendSelector == null || health == null
             ? null
@@ -190,9 +248,12 @@ class BackendPlayback {
       {BackendHealth? health,
       int backendRetries = PlaybackInstanceFallback.defaultBackendRetries,
       IDbClient? reliabilityOwner,
-      ActivityInstanceRoute? activityRoute}) {
+      ActivityInstanceRoute? activityRoute,
+      bool musicMetadataFallback = false}) {
     final budget = _BackendRetryBudget(server, health,
-        retries: backendRetries, reliabilityOwner: reliabilityOwner);
+        retries: backendRetries,
+        reliabilityOwner: reliabilityOwner,
+        musicMetadataFallback: musicMetadataFallback);
     final selected = server.backendSelector?.selectedValue(server);
     if (selected != null) budget.attempted.add(selected);
     return BackendPlayback._(
@@ -279,6 +340,24 @@ class BackendPlayback {
     return permitted;
   }
 
+  bool get observesMusicMetadataLatency {
+    final activity = activityRoute;
+    final owner = _budget.reliabilityOwner;
+    return _budget.musicMetadataFallback &&
+        !manualSelection &&
+        !isInstanceFallback &&
+        (activity == null ||
+            activity.activity == InstanceActivity.music &&
+                !activity.isPlaybackChoice) &&
+        _budget.healthScope != null &&
+        server.backendSelector?.automaticFallback == true &&
+        !NetworkProxy.instance.isChanging &&
+        _budget.proxyRevision == NetworkProxy.instance.revision &&
+        owner != null &&
+        owner.profileId == preferredServer.profileId &&
+        !owner.musicHistoryRecordingPaused;
+  }
+
   String? get _nextValue {
     final selector = server.backendSelector;
     if (isInstanceFallback ||
@@ -292,7 +371,9 @@ class BackendPlayback {
     }
     final recent = _budget.health?._recent(_proxyConfiguration);
     final owner = _budget.reliabilityOwner;
+    final compareLatency = recent != null && observesMusicMetadataLatency;
     String? best;
+    var bestIndex = -1;
     var bestTier = -1;
     var bestScore = -1.0;
     var bestHasRecentSuccess = false;
@@ -307,10 +388,19 @@ class BackendPlayback {
           ? 0.5
           : PlaybackReliability.backend(owner, preferredServer, index).score;
       final hasRecentSuccess = result == _BackendResult.success;
+      final faster = compareLatency &&
+          hasRecentSuccess &&
+          bestHasRecentSuccess &&
+          tier == bestTier &&
+          score == bestScore &&
+          _budget.health!
+              ._musicBackendIsFaster(_budget.healthScope!, index, bestIndex);
       if (tier > bestTier ||
           score > bestScore ||
-          score == bestScore && hasRecentSuccess && !bestHasRecentSuccess) {
+          score == bestScore && hasRecentSuccess && !bestHasRecentSuccess ||
+          faster) {
         best = option.value;
+        bestIndex = index;
         bestTier = tier;
         bestScore = score;
         bestHasRecentSuccess = hasRecentSuccess;
@@ -332,7 +422,13 @@ class BackendPlayback {
     return attempt;
   }
 
-  void recordSuccess() => _record(_BackendResult.success);
+  void recordSuccess({Duration? musicMetadataLatency}) => _record(
+        _BackendResult.success,
+        musicMetadataLatency:
+            musicMetadataLatency != null && observesMusicMetadataLatency
+                ? musicMetadataLatency
+                : null,
+      );
 
   /// Decoder evidence is separate from metadata health, which remains advisory.
   void recordDecoderOutcome(IDbClient owner, {required bool success}) {
@@ -385,7 +481,7 @@ class BackendPlayback {
     }
   }
 
-  void _record(_BackendResult result) {
+  void _record(_BackendResult result, {Duration? musicMetadataLatency}) {
     final health = _budget.health;
     final scope = _budget.healthScope;
     if (health == null ||
@@ -400,7 +496,8 @@ class BackendPlayback {
         selector.options.indexWhere((option) => option.value == value);
     // The instance can automatically choose a backend without identifying it.
     if (index >= 0) {
-      health._record(_proxyConfiguration, scope, index, _healthAttempt, result);
+      health._record(_proxyConfiguration, scope, index, _healthAttempt, result,
+          musicMetadataLatency: musicMetadataLatency);
     }
   }
 

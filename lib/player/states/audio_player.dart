@@ -4,6 +4,7 @@ import 'package:easy_debounce/easy_throttle.dart';
 import 'package:audio_session/audio_session.dart';
 import 'package:freezed_annotation/freezed_annotation.dart';
 import 'package:flutter/foundation.dart';
+import 'package:flutter/services.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/download_storage.dart';
 import 'package:clipious/downloads/services/explicit_music_download.dart';
@@ -12,6 +13,7 @@ import 'package:clipious/player/states/interfaces/media_player.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:just_audio/just_audio.dart';
 import 'package:logging/logging.dart';
+import 'package:videre_proxy/videre_proxy.dart';
 
 import '../../settings/states/settings.dart';
 import '../../music/models/music_background_playback.dart';
@@ -23,10 +25,13 @@ import '../../music/models/song_transition.dart';
 import '../../music/services/cached_music.dart';
 import '../../music/services/local_music_library.dart';
 import '../../music/services/music_waveform.dart';
+import '../../music/services/music_prefetch_network_policy.dart';
 import '../../music/services/music_queue_preparation.dart';
 import '../../videos/models/ided_video.dart';
+import '../../videos/models/db/progress.dart' show musicHistoryPrivacyRevision;
 import '../../network/network_proxy.dart';
 import '../audio_playback_sources.dart';
+import '../media_source.dart';
 import '../models/playback_queue.dart';
 import '../models/media_command.dart';
 import '../models/media_event.dart';
@@ -73,19 +78,130 @@ class _StalledOpening extends PlayerException {
             backendRetryable: true);
 }
 
-typedef _NextOpening = ({int index, bool audioOnly});
+typedef _NextOpening = ({int index, AudioSource? audioOnly});
 
 _NextOpening _nextOpening(List<AudioSource> sources, int index,
     [Set<AudioSource> audioOnlySources = const {}]) {
   final current = sources[index];
-  if (current is! ProgressiveAudioSource) return (index: -1, audioOnly: false);
+  if (current is! ProgressiveAudioSource) return (index: -1, audioOnly: null);
   final next = sources.indexWhere(
       (source) => source is UriAudioSource && source.uri != current.uri,
       index + 1);
   return (
     index: next,
-    audioOnly: next >= 0 && audioOnlySources.contains(sources[next]),
+    audioOnly: next >= 0 && audioOnlySources.contains(sources[next])
+        ? sources[next]
+        : null,
   );
+}
+
+class _OpeningProbe {
+  final ProgressiveAudioSource source;
+  final ValueListenable<bool> wifi;
+  final Stream<SettingsState> settingsChanges;
+  final Duration networkGrace;
+  final bool Function() canUse;
+  final bool Function() canWarm;
+  final void Function(Duration) onCooldown;
+  late final int id = PlaybackCache.nextMusicOpeningRequestId();
+  Future<void>? work;
+  bool buffered = false;
+  bool _warming = false;
+  bool _cancelled = false;
+  bool _complete = false;
+  bool _waitedForDrain = false;
+  bool get pending => !_cancelled && !_complete;
+
+  _OpeningProbe(this.source, this.wifi, this.settingsChanges, this.networkGrace,
+      this.canUse, this.canWarm, this.onCooldown);
+
+  Future<MusicOpeningState> _read({required bool cacheOnly}) =>
+      PlaybackCache.warmMusicOpening(
+          uri: source.sourceUrl,
+          playbackCache: source.playbackCache!,
+          headers: source.headers,
+          requestId: id,
+          cacheOnly: cacheOnly,
+          wifiOnlyIfIdle: !cacheOnly);
+
+  bool _hasOpening(MusicOpeningState state) =>
+      state == MusicOpeningState.buffered ||
+      state == MusicOpeningState.complete;
+
+  void start(MusicStartupBudget budget) {
+    work = _prepare(budget);
+  }
+
+  Future<void> _prepare(MusicStartupBudget budget) async {
+    Timer? expires;
+    StreamSubscription<SettingsState>? changes;
+    try {
+      final state = await _read(cacheOnly: true)
+          .timeout(const Duration(milliseconds: 500));
+      if (_cancelled || !canUse()) return;
+      if (_hasOpening(state)) {
+        buffered = true;
+        return;
+      }
+      if (state != MusicOpeningState.missing ||
+          !canWarm() ||
+          !budget.reserveOpeningProbe()) {
+        return;
+      }
+      _warming = true;
+      wifi.addListener(_networkChanged);
+      musicHistoryPrivacyRevision.addListener(_networkChanged);
+      changes = settingsChanges.listen((_) => _networkChanged());
+      expires = Timer(networkGrace, cancel);
+      final warmed = await _read(cacheOnly: false);
+      if (!_cancelled && canUse() && canWarm()) buffered = _hasOpening(warmed);
+    } on PlatformException catch (error) {
+      final millis = error.details;
+      if (_warming &&
+          !_cancelled &&
+          canUse() &&
+          error.code == 'MUSIC_PREFETCH_RETRY' &&
+          millis is int &&
+          millis >= 0) {
+        onCooldown(Duration(milliseconds: millis));
+      }
+    } catch (_) {
+      // Preparation is optional and cannot fail the active decoder.
+    } finally {
+      if (_warming) {
+        wifi.removeListener(_networkChanged);
+        musicHistoryPrivacyRevision.removeListener(_networkChanged);
+      }
+      expires?.cancel();
+      unawaited(changes?.cancel());
+      _warming = false;
+      _complete = true;
+    }
+  }
+
+  void _networkChanged() {
+    if (_warming && !canWarm()) cancel();
+  }
+
+  void cancel() {
+    if (_cancelled) return;
+    _cancelled = true;
+    buffered = false;
+    if (_warming) {
+      unawaited(PlaybackCache.cancelMusicOpening(id)
+          .onError((Object _, StackTrace __) {}));
+    }
+  }
+
+  Future<void>? cancelBeforeOpen() {
+    if (!_warming || _waitedForDrain) return null;
+    _waitedForDrain = true;
+    cancel();
+    // The worker releases the cache writer before returning. If OS or disk
+    // cancellation outlives this grace, Media3's cache lock excludes a
+    // second writer for those bytes while the ordinary fallback opens.
+    return work?.timeout(const Duration(milliseconds: 300), onTimeout: () {});
+  }
 }
 
 class _NoAdmittedAudioOrigin implements Exception {
@@ -628,6 +744,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   @protected
   Duration get musicZeroByteOpeningLimit => const Duration(seconds: 8);
 
+  @protected
+  Duration get musicAlternateOpeningProbeLimit => const Duration(seconds: 4);
+
   Future<void> _openAudioSource(AudioPlayer decoder, AudioSource source,
       {required IdedVideo? entry,
       required Duration? position,
@@ -654,6 +773,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         remaining != null && remaining <= musicNativeOpenLimit;
     final deadline = sharedDeadline ? remaining : musicNativeOpenLimit;
     Timer? watch;
+    _OpeningProbe? probe;
     var opening = true;
     try {
       var attempt = decoder.setAudioSource(source, initialPosition: position);
@@ -677,16 +797,45 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   route.activityRoute?.canRetrySameInstance != false)) {
         final stalled = Completer<Duration?>();
         final threshold = musicOpeningIdleLimit;
-        final zeroByteThreshold =
-            nextOpening.audioOnly && musicZeroByteOpeningLimit < threshold
-                ? musicZeroByteOpeningLimit
-                : null;
+        final zeroByteThreshold = nextOpening.audioOnly != null &&
+                musicZeroByteOpeningLimit < threshold
+            ? musicZeroByteOpeningLimit
+            : null;
+        final alternative = nextOpening.audioOnly;
+        final identity = alternative is ProgressiveAudioSource
+            ? alternative.playbackCache
+            : null;
+        final mayCheckOpening = zeroByteThreshold != null &&
+            musicAlternateOpeningProbeLimit < zeroByteThreshold &&
+            (position == null || position == Duration.zero) &&
+            alternative is ProgressiveAudioSource &&
+            alternative.mediaCompanions == null &&
+            identity?['networkOnly'] != true &&
+            (identity?['musicOpening'] != null ||
+                identity?['musicSong'] != null) &&
+            validatedMediaUrl(alternative.sourceUrl, route.server) != null &&
+            !route.isInstanceFallback &&
+            !route.manualSelection &&
+            route.activityRoute?.canRetrySameInstance != false &&
+            route.activityRoute?.isPlaybackChoice != true;
+        final checkThreshold =
+            mayCheckOpening ? musicAlternateOpeningProbeLimit : null;
         final watchClock = Stopwatch()..start();
+        final database = db;
+        final api = service;
+        bool canRecover() =>
+            settings.state.musicAutoReconnect &&
+            audioPlaybackRouteIsCurrent(route) &&
+            service.recordingRetryCooldown(route.server) == null;
         Future<void> observe() async {
-          if (!opening || !isCurrent()) return;
+          if (!opening || !isCurrent()) {
+            probe?.cancel();
+            return;
+          }
           final claim = standby?.claim;
           final startup = budget ?? claim?.budget;
           if (startup == null || claim?.active() == false) {
+            probe?.cancel();
             // A preload can outlive its first idle interval. Wait for a
             // foreground owner before sampling or spending a retry.
             standby?.onClaim = () {
@@ -699,13 +848,22 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               await Future.sync(() => decoder.getNetworkOpeningProgress(source))
                   .timeout(const Duration(seconds: 1))
                   .onError((Object _, StackTrace __) => null);
-          if (!opening || !isCurrent()) return;
+          if (!opening || !isCurrent()) {
+            probe?.cancel();
+            return;
+          }
           if (standby?.claim != claim || claim?.active() == false) {
+            probe?.cancel();
             watch = Timer(Duration.zero, observe);
             return;
           }
           if (progress == null) {
-            final untilRegularCheck = threshold - watchClock.elapsed;
+            probe?.cancel();
+            final fallbackThreshold = checkThreshold != null &&
+                    watchClock.elapsed < zeroByteThreshold!
+                ? zeroByteThreshold
+                : threshold;
+            final untilRegularCheck = fallbackThreshold - watchClock.elapsed;
             watch = Timer(
                 untilRegularCheck > Duration.zero
                     ? untilRegularCheck
@@ -715,20 +873,77 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           }
           var wait = threshold - progress.idle;
           final zeroByteFor = progress.zeroByteFor;
+          if (zeroByteFor == null || probe?.canUse() == false) {
+            probe?.cancel();
+          }
           if (zeroByteThreshold != null && zeroByteFor != null) {
             final zeroByteWait = zeroByteThreshold - zeroByteFor;
             if (zeroByteWait < wait) wait = zeroByteWait;
           }
+          if (wait > Duration.zero &&
+              zeroByteFor != null &&
+              checkThreshold != null) {
+            final checkWait = checkThreshold - zeroByteFor;
+            if (checkWait > Duration.zero) {
+              if (probe == null && checkWait < wait) wait = checkWait;
+            } else {
+              bool canUse() =>
+                  opening &&
+                  isCurrent() &&
+                  standby?.claim == claim &&
+                  claim?.active() != false &&
+                  identical(db, database) &&
+                  identical(service, api) &&
+                  player.shouldStartPlayback &&
+                  !startup.finished &&
+                  !startup.retriedStalledOpening &&
+                  canRecover();
+              if (probe == null && canUse()) {
+                // Keep this decoder and any outgoing audio in place while
+                // testing the exact alternative's cached opening.
+                final wifi = player.musicPrefetchNetworkPolicy.wifiAvailable;
+                probe = _OpeningProbe(
+                    alternative as ProgressiveAudioSource,
+                    wifi,
+                    settings.stream,
+                    zeroByteThreshold! - checkThreshold,
+                    canUse,
+                    () =>
+                        canUse() &&
+                        wifi.value &&
+                        settings.state.canPreloadMusicOpeningsWhileBrowsing &&
+                        !database.musicHistoryRecordingPaused &&
+                        api.musicSpeculationCooldown(route.server) == null &&
+                        entry is Video &&
+                        entry.canRoutePublicly,
+                    (delay) =>
+                        api.rememberMusicMediaCooldown(route.server, delay))
+                  ..start(startup);
+              }
+              if (probe?.buffered == true) wait = Duration.zero;
+            }
+          }
           if (wait > Duration.zero) {
+            if (probe?.pending == true) {
+              // Recheck the active open while optional work is in flight.
+              probe?._networkChanged();
+              const poll = Duration(milliseconds: 250);
+              if (poll < wait) wait = poll;
+            }
             watch = Timer(wait, observe);
             return;
           }
-          if (!settings.state.musicAutoReconnect ||
-              !audioPlaybackRouteIsCurrent(route) ||
-              service.recordingRetryCooldown(route.server) != null ||
+          final draining = probe?.cancelBeforeOpen();
+          if (draining != null) {
+            await draining;
+            if (opening && isCurrent()) watch = Timer(Duration.zero, observe);
+            return;
+          }
+          if (!canRecover() ||
               !startup.retryStalledOpening(refresh: nextOpening.index < 0)) {
             return;
           }
+          probe?.cancel();
           MusicPlaybackTrace.event(MusicPlaybackStage.decoder,
               trace:
                   foreground ? player.musicTraceForCurrentSource : claim?.trace,
@@ -739,7 +954,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           unawaited(decoder.stop().onError((Object _, StackTrace __) {}));
         }
 
-        watch = Timer(zeroByteThreshold ?? threshold, observe);
+        watch =
+            Timer(checkThreshold ?? zeroByteThreshold ?? threshold, observe);
         attempt = Future.any([attempt, stalled.future]);
       }
       await attempt.timeout(deadline, onTimeout: () {
@@ -762,6 +978,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       rethrow;
     } finally {
       opening = false;
+      probe?.cancel();
       standby?.onClaim = null;
       watch?.cancel();
     }
@@ -1403,7 +1620,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       _reportedProgressRevision = _sourceLoadRevision;
       if ((offlineVideo ?? video) case final entry?) {
         player.confirmMusicStartup(entry,
-            generation: _parentPlaybackGeneration);
+            generation: _parentPlaybackGeneration,
+            remote: !_playbackOffline && !_usingDownloadedSource);
       }
       final pending = _pendingMusicReliability;
       if (pending != null && pending.revision == _sourceLoadRevision) {
@@ -1688,6 +1906,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   void _beginPlaybackRecovery(AudioPlayer current, Object error,
       {NativePlaybackProgress? stalledAt}) {
     if (_loadingGeneration != null || _terminalErrorSent || isClosed) return;
+    if (state.video case final video? when !_playbackOffline) {
+      service.discardPreparedMusic(video);
+    }
     final generation = _playbackGeneration;
     final parentGeneration = player.backendPlaybackGeneration;
     final sourceRevision = _sourceLoadRevision;
@@ -1779,6 +2000,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     // Native and metadata exceptions may contain signed URLs or request data.
     log.warning('Audio playback failed (${error.runtimeType})');
     final source = failedBackup ?? state.video;
+    if (!_playbackOffline && source != null) {
+      service.discardPreparedMusic(source);
+    }
     final route = source?.playbackConnection ?? source?.backendPlayback;
     var reason = musicUploadFailure;
     if (!_playbackOffline && isNadekoAudioRefusal(error, route?.server)) {
@@ -2821,7 +3045,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               current.processingState == ProcessingState.ready) {
             // The handoff has already observed this exact native source
             // advancing. A rapid next tap may precede the main watchdog tick.
-            player.confirmMusicStartup(entry, generation: parentGeneration);
+            player.confirmMusicStartup(entry,
+                generation: parentGeneration,
+                remote: _remoteAudioSource(mountedSource));
           }
           if (video != null &&
               video.playbackSourceId is MusicAlternateUpload &&

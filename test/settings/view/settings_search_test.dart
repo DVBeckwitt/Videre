@@ -865,28 +865,39 @@ void main() {
     expect(tester.widget<SwitchListTile>(restoreSwitch).value, isFalse);
   });
 
-  testWidgets('TV can find and toggle the browse preload preference',
-      (tester) async {
-    await mountSettings(tester, television: true);
-    await remote(tester, LogicalKeyboardKey.select);
-    await submitTvQuery(tester, 'preload song details');
-    const id = 'music-browse-preload-setting';
-    final hit = find.byKey(const ValueKey('settings-search-result-$id'));
-    final tile = find.byKey(const ValueKey(id));
-    await remote(tester, LogicalKeyboardKey.arrowDown);
-    expect(hasPrimaryFocus(tester, hit), isTrue);
-    await remote(tester, LogicalKeyboardKey.select);
-    expect(hasPrimaryFocus(tester, tile), isTrue);
-    expect(tester.widget<SwitchListTile>(tile).value, isFalse);
-    await tester.runAsync(() async {
-      final saved = settings.stream
-          .firstWhere((state) => state.preloadMusicWhileBrowsing);
-      await tester.sendKeyEvent(LogicalKeyboardKey.select);
-      await saved.timeout(const Duration(seconds: 5));
-    });
-    await tester.pumpAndSettle();
-    expect(tester.widget<SwitchListTile>(tile).value, isTrue);
-  }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  for (final (query, id, optedIn) in [
+    (
+      'preload song details',
+      'music-browse-preload-setting',
+      (SettingsState state) => state.preloadMusicWhileBrowsing,
+    ),
+    (
+      'preload song openings',
+      'music-browse-openings-preload-setting',
+      (SettingsState state) => state.preloadMusicOpeningsWhileBrowsing,
+    ),
+  ]) {
+    testWidgets('TV can find and toggle browse preload for $query',
+        (tester) async {
+      await mountSettings(tester, television: true);
+      await remote(tester, LogicalKeyboardKey.select);
+      await submitTvQuery(tester, query);
+      final hit = find.byKey(ValueKey('settings-search-result-$id'));
+      final tile = find.byKey(ValueKey(id));
+      await remote(tester, LogicalKeyboardKey.arrowDown);
+      expect(hasPrimaryFocus(tester, hit), isTrue);
+      await remote(tester, LogicalKeyboardKey.select);
+      expect(hasPrimaryFocus(tester, tile), isTrue);
+      expect(tester.widget<SwitchListTile>(tile).value, isFalse);
+      await tester.runAsync(() async {
+        final saved = settings.stream.firstWhere(optedIn);
+        await tester.sendKeyEvent(LogicalKeyboardKey.select);
+        await saved.timeout(const Duration(seconds: 5));
+      });
+      await tester.pumpAndSettle();
+      expect(tester.widget<SwitchListTile>(tile).value, isTrue);
+    }, variant: TargetPlatformVariant.only(TargetPlatform.android));
+  }
 
   testWidgets('TV selects ReplayGain and Back restores result focus',
       (tester) async {
