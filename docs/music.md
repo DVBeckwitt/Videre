@@ -163,16 +163,19 @@ and the market and genre choices for each source.
 - **Amazon Music** offers its weekly Global chart, published through
   [Soundcharts](https://soundcharts.com/en/charts/amazon/worldwide).
 
-Charts keep the publisher's order. Where **All genres** is available, choose
-a genre to see matching songs with their original ranks from the overall chart.
-Videre can use Apple Music's genre tags for matching songs in supported markets
-when the chart source supplies none.
+Charts keep the publisher's order. On **Apple Music**, choosing a supported
+genre opens Apple's published ranking for that genre. [Apple Music Top Pop Songs](https://music.apple.com/us/new/top-charts/songs/?genreId=14)
+
+On other sources, a genre filter shows matching songs at their original ranks
+in the overall chart. Videre can use Apple Music's genre tags for matching
+songs in supported markets when the chart source supplies none.
 
 When you select a song from Spotify, Apple Music, or Amazon Music, Videre looks
 for a matching playable recording through your Music instance. A match uses the
-regular Music player. If Videre cannot verify a match, the chart entry stays in
-the list with its original rank. In the full chart, use **View chart source**
-when available to view or copy the source address.
+regular Music player. If Videre cannot verify a match, choose **Search Music
+catalog** to review results for that title and artist yourself. The chart entry
+keeps its rank. In the full chart, use **View chart source** when available to
+view or copy the source address.
 
 Under **Explore by saved artist**, choosing an artist switches to songs already
 found for that artist. The artist search skips songs already saved to your
