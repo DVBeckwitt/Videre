@@ -953,6 +953,17 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   }
 
   @override
+  Future<List<MusicTrack>> getInterestSongs(String interest,
+          {Set<String> excludeVideoIds = const {},
+          bool Function()? isCurrent,
+          void Function(InvidiousServiceError)? onInstanceFailure}) =>
+      _verifiedSongSearch('$interest music',
+          candidateLimit: _discoveryCandidateLimit,
+          excludeVideoIds: excludeVideoIds,
+          onInstanceFailure: onInstanceFailure,
+          isCurrent: isCurrent);
+
+  @override
   Future<List<MusicTrack>> getGenreSongs(String genre,
       {bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure}) async {

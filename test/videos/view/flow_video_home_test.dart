@@ -272,7 +272,8 @@ void main() {
       return {
         'state': <String, Object?>{},
         'summary': {
-          'discoveryQueries': discoveryQueries,
+          'discoveryQueries':
+              arguments['explicitInterests'] ?? discoveryQueries,
           'interestChips': interestChips,
           // The viewport tests exercise admission to the bridge. The native
           // engine can reject duplicate sightings without writing a snapshot.
@@ -1909,6 +1910,26 @@ void main() {
     await tester.tap(find.text('Cancel'));
     await tester.pumpAndSettle();
     expect(tester.takeException(), isNull);
+    await tester.pumpWidget(const SizedBox.shrink());
+  });
+
+  testWidgets('changing saved interests refreshes an already open For You',
+      (tester) async {
+    _OfflinePlatform(online: true);
+    await tester.runAsync(connect);
+    await show(tester);
+    expect(find.byKey(const ValueKey('video-home-edit-interests')),
+        findsOneWidget);
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    for (final topic in ['film photography', 'backyard astronomy']) {
+      await tester.runAsync(() => engine.setInterests(
+            RecommendationDomain.video,
+            explicitInterests: [topic],
+          ));
+      await tester.pumpAndSettle();
+      expect(api.queries, isNotEmpty);
+      expect(api.queries.last, topic);
+    }
     await tester.pumpWidget(const SizedBox.shrink());
   });
 

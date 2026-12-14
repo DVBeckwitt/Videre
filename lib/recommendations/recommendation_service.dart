@@ -89,6 +89,7 @@ class RecommendationService extends ChangeNotifier {
   Object? _latestMusicDismissal;
   int _musicDismissalRevision = 0;
   int _videoFeedbackRevision = 0;
+  final _interestsRevisions = <RecommendationDomain, int>{};
 
   Listenable get changes => this;
 
@@ -97,6 +98,11 @@ class RecommendationService extends ChangeNotifier {
 
   /// Explicit video feedback can change which cards the native ranker admits.
   int get videoFeedbackRevision => _videoFeedbackRevision;
+  int get videoInterestsRevision =>
+      interestsRevision(RecommendationDomain.video);
+
+  int interestsRevision(RecommendationDomain domain) =>
+      _interestsRevisions[domain] ?? 0;
 
   /// Call after finalizing the outgoing playback session. Already-running
   /// native calls may finish, but their old result can no longer be committed.
@@ -151,6 +157,69 @@ class RecommendationService extends ChangeNotifier {
   }
 
   bool learningEnabled(RecommendationDomain domain) => _read(domain).enabled;
+
+  List<String> explicitInterests(RecommendationDomain domain) =>
+      _read(domain).explicitInterests;
+
+  List<String> subscriptionInterests(RecommendationDomain domain) =>
+      _read(domain).subscriptionInterests;
+
+  static List<String> _normalizeInterests(List<String> terms) {
+    final unique = <String, String>{};
+    for (final term in terms) {
+      final value = term.trim().replaceAll(RegExp(r'\s+'), ' ');
+      if (value.isEmpty) continue;
+      if (value.length > maximumRecommendationInterestLength) {
+        throw ArgumentError('An interest is too long.');
+      }
+      unique.putIfAbsent(value.toLowerCase(), () => value);
+      if (unique.length > maximumRecommendationInterests) {
+        throw ArgumentError('Too many interests.');
+      }
+    }
+    return unique.values.toList(growable: false);
+  }
+
+  Future<void> setInterests(
+    RecommendationDomain domain, {
+    List<String>? explicitInterests,
+    List<String>? subscriptionInterests,
+    int? expectedGeneration,
+    int? expectedInterestsRevision,
+  }) async {
+    final token = expectedGeneration ?? generation(domain);
+    final manual = explicitInterests == null
+        ? null
+        : _normalizeInterests(explicitInterests);
+    final imported = subscriptionInterests == null
+        ? null
+        : _normalizeInterests(subscriptionInterests);
+    await _serialized(() async {
+      if (!_valid(domain, token) ||
+          (expectedInterestsRevision != null &&
+              expectedInterestsRevision != interestsRevision(domain))) {
+        throw StateError('Recommendation interests have changed.');
+      }
+      final snapshot = _read(domain);
+      final next = snapshot.copyWith(
+        explicitInterests: manual,
+        subscriptionInterests: imported,
+        revision: snapshot.revision + 1,
+      );
+      if (listEquals(snapshot.explicitInterests, next.explicitInterests) &&
+          listEquals(
+              snapshot.subscriptionInterests, next.subscriptionInterests)) {
+        return;
+      }
+      await _write(domain, next, token);
+      if (!_valid(domain, token)) {
+        throw StateError('The recommendation profile has changed.');
+      }
+      _interestsRevisions[domain] = interestsRevision(domain) + 1;
+      if (domain == RecommendationDomain.video) _videoFeedbackRevision++;
+      notifyListeners();
+    });
+  }
 
   int blockedCount(RecommendationDomain domain) {
     final snapshot = _read(domain);
@@ -373,12 +442,23 @@ class RecommendationService extends ChangeNotifier {
           subscriptionChannels: subscriptionChannels,
           toVideo: (track) => track.toVideo());
 
+  Map<String, String> eligibleSubscriptionChannels(
+      RecommendationDomain domain, Map<String, String> channels) {
+    if (!_current || channels.isEmpty) return const {};
+    return _subscriptionInput(
+        domain, _read(domain), channels, _database.getAllFilters());
+  }
+
   Map<String, String> _subscriptionInput(
       RecommendationDomain domain,
       RecommendationSnapshot snapshot,
       Map<String, String> channels,
       List<VideoFilter> allFilters) {
     final music = domain == RecommendationDomain.music;
+    final blocked = {
+      ...snapshot.blockedCreators,
+      ..._nativeCreatorBlocks(domain, snapshot)
+    };
     final filters = allFilters.where(
         (filter) => filter.filterAll || filter.type == FilterType.channelName);
     final admitted = <String, String>{};
@@ -386,11 +466,10 @@ class RecommendationService extends ChangeNotifier {
       final id = entry.key.trim();
       final name = String.fromCharCodes(entry.value.trim().runes.take(150));
       if (!_channelId.hasMatch(id) ||
-          snapshot.blockedCreators.contains(id) ||
+          blocked.contains(id) ||
           (music &&
-              (snapshot.blockedCreators.contains('uploader:$id') ||
-                  snapshot.blockedCreators
-                      .contains('name:${name.toLowerCase()}'))) ||
+              (blocked.contains('uploader:$id') ||
+                  blocked.contains('name:${name.toLowerCase()}'))) ||
           filters.any((filter) => filter
               .filterVideo(Video(videoId: '', authorId: id, author: name))) ||
           communityFilters
@@ -455,6 +534,12 @@ class RecommendationService extends ChangeNotifier {
           'state': _nativeState(domain, snapshot),
           'candidates': candidates,
           'events': <Object?>[],
+          if (snapshot.enabled) ...{
+            if (snapshot.explicitInterests.isNotEmpty)
+              'explicitInterests': snapshot.explicitInterests,
+            if (snapshot.subscriptionInterests.isNotEmpty)
+              'subscriptionInterests': snapshot.subscriptionInterests,
+          },
           if (subscriptions.isNotEmpty)
             'subscriptionChannels': [
               for (final entry in subscriptions.entries)

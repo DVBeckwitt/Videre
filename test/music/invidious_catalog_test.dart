@@ -3467,8 +3467,12 @@ void main() {
 
       expect(await catalog.getDiscoverySongs(artist: 'Test artist'), isEmpty);
       expect(await catalog.getGenreSongs('jazz'), isEmpty);
-      expect(requests.map((request) => request.url.queryParameters['q']),
-          ['Test artist official music video', 'jazz music']);
+      expect(await catalog.getInterestSongs('prog metal'), isEmpty);
+      expect(requests.map((request) => request.url.queryParameters['q']), [
+        'Test artist official music video',
+        'jazz music',
+        'prog metal music'
+      ]);
     });
 
     for (final status in [401, 429]) {

@@ -123,6 +123,9 @@ class _Catalog extends MusicCatalogService {
   final discoveryGuards = <bool Function()?>[];
   final discoveryPartials = <void Function(List<MusicTrack>)?>[];
   final discoveryArtists = <String?>[];
+  final interestQueries = <String>[];
+  final interestGuards = <bool Function()?>[];
+  final interestResponses = <Completer<List<MusicTrack>>>[];
   final discoveryExclusions = <Set<String>>[];
   final relatedSeeds = <List<String>>[];
   final relatedGuards = <bool Function()?>[];
@@ -204,6 +207,18 @@ class _Catalog extends MusicCatalogService {
     if (!holdDiscovery) return Future.value([]);
     final response = Completer<List<MusicTrack>>();
     discoveries.add(response);
+    return response.future;
+  }
+
+  @override
+  Future<List<MusicTrack>> getInterestSongs(String interest,
+      {Set<String> excludeVideoIds = const {},
+      bool Function()? isCurrent,
+      void Function(InvidiousServiceError)? onInstanceFailure}) {
+    interestQueries.add(interest);
+    interestGuards.add(isCurrent);
+    final response = Completer<List<MusicTrack>>();
+    interestResponses.add(response);
     return response.future;
   }
 
@@ -587,6 +602,47 @@ void main() {
     await app.change(tester,
         app.state.copyWith(profileId: server.profileId, server: server));
   }
+
+  testWidgets(
+      'Music interests replace the visible discovery query and cancel stale results',
+      (tester) async {
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() async {
+      await engine.setInterests(RecommendationDomain.video,
+          explicitInterests: ['mountaineering']);
+      await engine.setInterests(RecommendationDomain.music,
+          explicitInterests: ['jazz piano'],
+          subscriptionInterests: ['synthwave']);
+    });
+    await show(tester, settle: false);
+    await tester.pump();
+    expect(find.byKey(const ValueKey('music-home-edit-interests')),
+        findsOneWidget);
+    expect(catalog.interestQueries, ['jazz piano']);
+    expect(catalog.discoveryCalls, 0);
+    await tester.runAsync(() =>
+        engine.setInterests(RecommendationDomain.music, explicitInterests: []));
+    expect(catalog.interestGuards.first!(), isFalse);
+    await tester.pump();
+    await tester.pump();
+    expect(catalog.interestQueries, ['jazz piano', 'synthwave']);
+    catalog.interestResponses.first.complete(const [_discovered]);
+    catalog.interestResponses.last.complete(const [
+      MusicTrack(
+          videoId: 'synthwave01',
+          title: 'Synthwave recording',
+          artists: ['Neon'])
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Synthwave recording'), findsOneWidget);
+    expect(find.text(_discovered.title), findsNothing);
+    await tester.runAsync(
+        () => engine.setLearningEnabled(RecommendationDomain.music, false));
+    await tester.pumpAndSettle();
+    expect(catalog.interestQueries, ['jazz piano', 'synthwave']);
+    expect(catalog.discoveryCalls, 1);
+    expect(find.text('Synthwave recording'), findsNothing);
+  });
 
   Finder starterControl(String name) => find.byKey(ValueKey(name));
 

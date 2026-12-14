@@ -158,6 +158,33 @@ void main() {
     }
   });
 
+  test('portable interests are bounded for video and music', () {
+    const valid = {
+      'explicitInterests': ['Solar astronomy'],
+      'subscriptionInterests': ['Stargazing'],
+    };
+    expect(
+        UserBackup.validSetting(
+            _setting(RecommendationDomain.video, {}, extraEnvelope: valid)),
+        isTrue);
+    expect(
+        UserBackup.validSetting(
+            _setting(RecommendationDomain.music, {}, extraEnvelope: valid)),
+        isTrue);
+    for (final invalid in [
+      ['space' * 17],
+      List.filled(maximumRecommendationInterests + 1, 'space'),
+      [3],
+      ['   '],
+      'space',
+    ]) {
+      expect(
+          UserBackup.validSetting(_setting(RecommendationDomain.video, {},
+              extraEnvelope: {'subscriptionInterests': invalid})),
+          isFalse);
+    }
+  });
+
   test('URL and credential structural fields are rejected', () {
     for (final name in [
       'authToken',

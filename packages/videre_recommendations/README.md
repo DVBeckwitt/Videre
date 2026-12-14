@@ -23,6 +23,12 @@ favorite-artist floor in its temporary ranking view. Returned durable learning,
 play counts and saved interest chips exclude these inferred priors. The host
 can change or remove a follow without replaying or reversing listening events.
 
+`explicitInterests` and `subscriptionInterests` are optional lists on ranking requests.
+Each holds up to 32 user-reviewed phrases of up to 80 UTF-16 code units for the
+active domain. The host stores these preferences per profile. It can edit or
+clear them independently of learned playback history. Subscription suggestions
+enter these lists only when the user saves them.
+
 Events use a unique occurrence `id`, `type`, `candidate`, `playedMs`, `durationMs`,
 and `timeMs`. Searches carry `query`. Both domains accept `listen`, `like`,
 `dislike`, `skip`, `save`, `search`, `notInterested`, `block`, `unblock`. Video also

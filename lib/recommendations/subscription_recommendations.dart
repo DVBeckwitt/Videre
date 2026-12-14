@@ -17,6 +17,9 @@ import '../subscription_management/services/subscription_roster_cache.dart';
 import '../utils/interfaces/db.dart';
 import '../utils/video_post_processing.dart';
 import '../videos/models/video.dart';
+import 'candidate_sources.dart';
+import 'recommendation_service.dart';
+import 'subscription_interest_suggestions.dart';
 import 'subscription_revision.dart';
 
 const _maximumChannels = 200;
@@ -58,12 +61,80 @@ class SubscriptionRecommendationSource {
           IDbClient database, Future<T> Function() change) =>
       duringSubscriptionCredentialChange(database, change);
 
+  /// Builds a preview without writing interests or playback history.
+  Future<List<String>> suggestVideoInterests({
+    required bool Function() isCurrent,
+  }) =>
+      _suggestInterests(isCurrent: isCurrent, music: false);
+
+  Future<List<String>> suggestMusicInterests({
+    required bool Function() isCurrent,
+  }) =>
+      _suggestInterests(isCurrent: isCurrent, music: true);
+
+  Future<List<String>> _suggestInterests({
+    required bool Function() isCurrent,
+    required bool music,
+  }) async {
+    final profile = _database.profileId;
+    final follows = recommendationSubscriptionRevision.value;
+    final accountRevision = SubscriptionAccount.revision.value;
+    final proxy = NetworkProxy.instance.revision;
+    bool current() =>
+        isCurrent() &&
+        _owner.profileId == profile &&
+        !subscriptionCredentialsChanging(profile) &&
+        recommendationSubscriptionRevision.value == follows &&
+        SubscriptionAccount.revision.value == accountRevision &&
+        !NetworkProxy.instance.isChanging &&
+        NetworkProxy.instance.revision == proxy;
+    if (!current()) throw const _SubscriptionReadCancelled();
+    Server? server;
+    try {
+      server = await _database.getCurrentlySelectedServer();
+    } on NoServerSelected {
+      // Local follows still provide editable names without a playback server.
+    }
+    SubscriptionRecommendationBatch? last;
+    Object? failure;
+    final engine = RecommendationService.forProfile(_owner, profile);
+    final localMusic = music
+        ? engine.eligibleMusic(
+            RecommendationCandidates(_owner, api: _api, isCurrent: current)
+                .localMusic()
+                .where((track) => track.watchSource == null))
+        : const <MusicTrack>[];
+    await for (final batch in warm(
+      server: server,
+      isCurrent: current,
+      music: music,
+      localMusic: localMusic,
+      onReadError: (error) => failure = error,
+    )) {
+      last = batch;
+    }
+    if (!current() || failure is _SubscriptionReadCancelled) {
+      throw const _SubscriptionReadCancelled();
+    }
+    final channels = engine.eligibleSubscriptionChannels(
+        music ? RecommendationDomain.music : RecommendationDomain.video,
+        last?.channels ?? {});
+    final suggestions = music
+        ? musicSubscriptionInterestSuggestions(
+            channels, engine.eligibleMusic([...?last?.music, ...localMusic]))
+        : videoSubscriptionInterestSuggestions(
+            channels, engine.eligibleVideos(last?.videos ?? []));
+    if (suggestions.isEmpty && failure != null) throw failure!;
+    return suggestions;
+  }
+
   Stream<SubscriptionRecommendationBatch> warm({
     required Server? server,
     required bool Function() isCurrent,
     bool music = false,
     bool includeUploads = true,
     bool forceRefresh = false,
+    void Function(Object error)? onReadError,
     List<MusicTrack> localMusic = const [],
   }) async* {
     final profileId = _database.profileId;
@@ -182,7 +253,8 @@ class SubscriptionRecommendationSource {
                       ?.value ==
                   saved;
         }
-      } on _SubscriptionReadCancelled {
+      } on _SubscriptionReadCancelled catch (error) {
+        onReadError?.call(error);
         return;
       } on NoServerSelected {
         // Local follows are still meaningful with no selected server.
@@ -256,12 +328,14 @@ class SubscriptionRecommendationSource {
                 ? uploads.where((video) => video.canRoutePublicly)
                 : uploads);
           }
-        } on _SubscriptionReadCancelled {
+        } on _SubscriptionReadCancelled catch (error) {
+          onReadError?.call(error);
           return;
         } catch (error) {
           if (error is! Exception && error is! InvidiousServiceError) {
             rethrow;
           }
+          onReadError?.call(error);
           if (!includeUploads) {
             complete = false;
             retainMembership = () => false;
@@ -353,17 +427,21 @@ class SubscriptionRecommendationSource {
       knownMusic.addAll(
           tracks.map((track) => track.uploaderChannelId).whereType<String>());
       if (tracks.isNotEmpty) yield batch(tracks: tracks);
-    } on _SubscriptionReadCancelled {
+    } on _SubscriptionReadCancelled catch (error) {
+      onReadError?.call(error);
       return;
     } on NoServerSelected {
       return;
-    } on InvidiousServiceError {
+    } on InvidiousServiceError catch (error) {
       // An unavailable account feed must leave local follows usable.
+      onReadError?.call(error);
       return;
-    } on Exception {
+    } on Exception catch (error) {
       // Optional catalog enrichment cannot hide already emitted local seeds.
+      onReadError?.call(error);
       return;
-    } on StateError {
+    } on StateError catch (error) {
+      onReadError?.call(error);
       return;
     }
   }

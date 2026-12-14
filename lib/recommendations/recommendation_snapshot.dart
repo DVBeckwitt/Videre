@@ -25,6 +25,8 @@ class RecommendationSnapshot {
   final Map<String, String> blockedCreatorLabels;
   final int learningEpoch;
   final List<PlaybackCheckpoint> pendingPlayback;
+  final List<String> explicitInterests;
+  final List<String> subscriptionInterests;
 
   const RecommendationSnapshot({
     this.enabled = true,
@@ -36,6 +38,8 @@ class RecommendationSnapshot {
     this.blockedCreatorLabels = const {},
     this.learningEpoch = 0,
     this.pendingPlayback = const [],
+    this.explicitInterests = const [],
+    this.subscriptionInterests = const [],
   });
 
   RecommendationSnapshot copyWith({
@@ -48,6 +52,8 @@ class RecommendationSnapshot {
     Map<String, String>? blockedCreatorLabels,
     int? learningEpoch,
     List<PlaybackCheckpoint>? pendingPlayback,
+    List<String>? explicitInterests,
+    List<String>? subscriptionInterests,
   }) =>
       RecommendationSnapshot(
         enabled: enabled ?? this.enabled,
@@ -59,6 +65,9 @@ class RecommendationSnapshot {
         blockedCreatorLabels: blockedCreatorLabels ?? this.blockedCreatorLabels,
         learningEpoch: learningEpoch ?? this.learningEpoch,
         pendingPlayback: pendingPlayback ?? this.pendingPlayback,
+        explicitInterests: explicitInterests ?? this.explicitInterests,
+        subscriptionInterests:
+            subscriptionInterests ?? this.subscriptionInterests,
       );
 
   Map<String, Object?> toJson() => {
@@ -69,6 +78,10 @@ class RecommendationSnapshot {
         'eventIds': eventIds,
         'blockedIds': blockedIds.toList(),
         'blockedCreators': blockedCreators.toList(),
+        if (explicitInterests.isNotEmpty)
+          'explicitInterests': explicitInterests,
+        if (subscriptionInterests.isNotEmpty)
+          'subscriptionInterests': subscriptionInterests,
         if (blockedCreatorLabels.isNotEmpty)
           'blockedCreatorLabels': blockedCreatorLabels,
         if (learningEpoch != 0) 'learningEpoch': learningEpoch,
@@ -97,6 +110,8 @@ class RecommendationSnapshot {
                 'blockedCreatorLabels',
                 'learningEpoch',
                 'pendingPlayback',
+                'explicitInterests',
+                'subscriptionInterests',
               }.contains(key)) ||
           data['version'] != 1 ||
           data['enabled'] is! bool ||
@@ -130,6 +145,21 @@ class RecommendationSnapshot {
       final creators =
           strings('blockedCreators', recommendationMaximumLocalExclusions, 400);
       if (events == null || ids == null || creators == null) return null;
+      List<String>? interests(String key) {
+        if (!data.containsKey(key)) return const [];
+        final terms = strings(key, maximumRecommendationInterests,
+            maximumRecommendationInterestLength);
+        if (terms == null || terms.any((term) => term.trim().isEmpty)) {
+          return null;
+        }
+        return List.unmodifiable(terms);
+      }
+
+      final explicitInterests = interests('explicitInterests');
+      final subscriptionInterests = interests('subscriptionInterests');
+      if (explicitInterests == null || subscriptionInterests == null) {
+        return null;
+      }
       final rawLabels = data['blockedCreatorLabels'] ?? const {};
       final creatorKeys = creators.toSet();
       if (rawLabels is! Map ||
@@ -170,6 +200,8 @@ class RecommendationSnapshot {
         blockedCreatorLabels: Map<String, String>.from(rawLabels),
         learningEpoch: epoch,
         pendingPlayback: pending,
+        explicitInterests: explicitInterests,
+        subscriptionInterests: subscriptionInterests,
       );
     } on FormatException {
       return null;

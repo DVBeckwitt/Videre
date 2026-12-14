@@ -1271,6 +1271,7 @@ internal object NeuroScoring {
         video: Video,
         videoVector: ContentVector,
         p: ScoringParams,
+        preferenceBoost: Double = 0.0,
     ): Double {
         val brain = p.brain
 
@@ -1354,6 +1355,7 @@ internal object NeuroScoring {
             }
         }
 
+        totalScore += preferenceBoost
         totalScore *= calculateWatchedPenalty(video, p.watchHistory[video.id])
 
         totalScore *= calculateAntiRecommendationPenalty(videoVector, video, brain)

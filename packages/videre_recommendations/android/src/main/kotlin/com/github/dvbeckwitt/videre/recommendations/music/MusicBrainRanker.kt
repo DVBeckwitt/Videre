@@ -14,6 +14,7 @@ data class MusicRankInput(
     val trackId: String,
     val artistKey: String,
     val genre: String? = null,
+    val interestBoost: Double = 0.0,
 )
 
 /** Per-surface term weights. Surfaces not listed fall through to the balanced default. */
@@ -118,7 +119,7 @@ internal object MusicBrainRanker {
         return nowMs - ts < MusicBrainParams.DISLIKE_COOLDOWN_MS
     }
 
-    // Videre adaptation: expose the unchanged upstream score for truthful diagnostics.
+    // Expose the same pre-diversity score for ranking and explanations.
     internal fun scoreCandidate(
         brain: MusicBrain,
         input: MusicRankInput,
@@ -139,7 +140,7 @@ internal object MusicBrainRanker {
 
         val base = w.fam * fam + w.act * act + w.rot * rot + w.prox * prox + w.cooc * cooc + w.ctx * ctx + discovery
         val cooldown = if (isInDislikeCooldown(brain, artist, nowMs)) MusicBrainParams.DISLIKE_COOLDOWN_MULTIPLIER else 1.0
-        return base * cooldown
+        return (base + input.interestBoost) * cooldown
     }
 
     fun surfaceTargetNovelty(
@@ -173,7 +174,7 @@ internal object MusicBrainRanker {
         input: MusicRankInput,
         anchors: List<String>,
     ): Boolean =
-        coocScore(brain, input.artistKey, anchors) > 0.0 ||
+        input.interestBoost > 0.0 || coocScore(brain, input.artistKey, anchors) > 0.0 ||
             (input.genre?.let { brain.genreAffinity[it] } ?: 0.0) > MusicBrainParams.ADJACENT_GENRE_THRESHOLD
 
     /**

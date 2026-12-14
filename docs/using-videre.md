@@ -31,6 +31,10 @@ Captured from Videre 1.22.46 on Android. *Spring* © Blender Foundation, [CC BY 
 2. Choose **Public instances** or enter your server address, then select **Test and add server**.
 3. Find videos, follow channels, and save to Watch Later.
 
+To shape your feed, open **For You → Recommendation interests**. Enter one keyword or phrase per line, such as “backyard astronomy.” Choose **Use my subscriptions** to preview topics from the channels you already follow. Edit or remove any suggestions, then choose **Save**. Saved suggestions stay in your list until you edit, clear, or reset them.
+
+Music has its own **Recommendation interests** under **Music → Discover → For you**. Try an artist or genre there. Each profile keeps its Video and Music interests separately. With learning enabled, saved interests influence local ranking and can be used as searches through your selected instance.
+
 Add or switch instances in **Settings → Instances → Manage saved accounts**. Saved logins stay with their original instance. Open **Profiles** from Home or Settings to manage people. Profiles organize a shared device without a PIN.
 
 When automatic backend fallback is enabled for an instance, Videre tries the selected backend first and can try eligible alternatives on the same account. **Instances** has first choices and ordered backups for Video playback, Music, and Downloads. **Instances → Playback recovery** holds the alternate backend limit and shows the starts and failures Videre uses to rank eligible retries. **Connection help** checks the video API and offers retry, instance switching, or a link to the instance’s video page. [Instance preferences](profiles-and-authentication.md#instances-and-subscription-accounts)

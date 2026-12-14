@@ -46,6 +46,7 @@ import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart' show PlayerCubit;
 import 'package:clipious/podcasts/views/routed_podcast_episodes.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
+import 'package:clipious/recommendations/views/recommendation_interests_editor.dart';
 import 'package:clipious/recommendations/views/recommendation_settings.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -207,6 +208,19 @@ class MusicHomePageState extends State<MusicHomePage> {
                                 selected: _filter == filter,
                                 onSelected: (_) =>
                                     setState(() => _filter = filter),
+                              ),
+                            if (_filter == _DiscoverFilter.forYou)
+                              ActionChip(
+                                key:
+                                    const ValueKey('music-home-edit-interests'),
+                                avatar: const Icon(Icons.tune, size: 18),
+                                label: Text(locals.recommendationInterests),
+                                onPressed: () =>
+                                    showRecommendationInterestsEditor(context,
+                                        service:
+                                            RecommendationService.forProfile(
+                                                db, session.profileId),
+                                        domain: RecommendationDomain.music),
                               ),
                           ],
                         ),
@@ -642,6 +656,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   bool _allowGenrePreload = false;
   late bool _foreground;
   bool _showCommunityHidden = false;
+  (int, int)? _interestScope;
+  List<String> _interestQueries = const [];
+  int _nextInterest = 0;
 
   @override
   void initState() {
@@ -699,6 +716,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _allowGenrePreload = false;
     _loading = false;
     _showCommunityHidden = false;
+    _interestScope = null;
+    _interestQueries = const [];
+    _nextInterest = 0;
   }
 
   void _cancelLoading() {
@@ -786,7 +806,17 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
 
   Future<void> _loadDiscovery(_DiscoverySession session, String? artist) async {
     final generation = _generation;
-    bool current() => generation == _generation && _current(session, artist);
+    final recommendations = RecommendationService.forProfile(
+        session.database, session.app.profileId);
+    final scope = _interestScope;
+    if (scope != _scopeFor(recommendations)) return;
+    bool current() =>
+        generation == _generation &&
+        _current(session, artist) &&
+        scope == _scopeFor(recommendations);
+    final interest = artist == null && _interestQueries.isNotEmpty
+        ? _interestQueries[_nextInterest % _interestQueries.length]
+        : null;
     final exclusions = widget.displayedIds;
     setState(() {
       _loadingArtist = artist;
@@ -795,48 +825,56 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       _requestedExclusions[artist] = exclusions;
       _refreshForLayout.remove(artist);
     });
-    final recommendations = RecommendationService.forProfile(
-        session.database, session.app.profileId);
     final cached = _batches[artist];
     final showPartialResults =
         cached == null || _playableSongs(session, artist, cached.songs).isEmpty;
     try {
-      final songs = await musicCatalogService.getDiscoverySongs(
-          artist: artist,
-          excludeVideoIds: exclusions,
-          isCurrent: current,
-          onPartialResults: showPartialResults
-              ? (verified) {
-                  if (!current()) return;
-                  final admitted = recommendations.eligibleMusic(verified,
-                      includeCommunityHidden: true);
-                  if (admitted.isNotEmpty) {
-                    setState(() {
-                      _batches[artist] = (songs: admitted, reasons: const {});
-                      // The visible batch is incomplete until the lookup
-                      // finishes, even if leaving Discover cancels it.
-                      _refreshExisting.add(artist);
-                    });
-                  }
-                  final cache = session.cache;
-                  if (cache != null && verified.isNotEmpty) {
-                    unawaited(cache.writePartialSongs(artist, verified,
-                        isCurrent: current));
-                  }
-                }
-              : null,
-          onInstanceFailure: (error) {
-            if (current()) _pause(error);
-          });
+      void onInstanceFailure(InvidiousServiceError error) {
+        if (current()) _pause(error);
+      }
+
+      final songs = interest == null
+          ? await musicCatalogService.getDiscoverySongs(
+              artist: artist,
+              excludeVideoIds: exclusions,
+              isCurrent: current,
+              onPartialResults: showPartialResults
+                  ? (verified) {
+                      if (!current()) return;
+                      final admitted = recommendations.eligibleMusic(verified,
+                          includeCommunityHidden: true);
+                      if (admitted.isNotEmpty) {
+                        setState(() {
+                          _batches[artist] =
+                              (songs: admitted, reasons: const {});
+                          // The visible batch is incomplete until the lookup
+                          // finishes, even if leaving Discover cancels it.
+                          _refreshExisting.add(artist);
+                        });
+                      }
+                      final cache = session.cache;
+                      if (cache != null && verified.isNotEmpty) {
+                        unawaited(cache.writePartialSongs(artist, verified,
+                            isCurrent: current));
+                      }
+                    }
+                  : null,
+              onInstanceFailure: onInstanceFailure)
+          : await musicCatalogService.getInterestSongs(interest,
+              excludeVideoIds: exclusions,
+              isCurrent: current,
+              onInstanceFailure: onInstanceFailure);
       if (!current()) return;
       final batch = await _rank(recommendations, songs);
       if (!current()) return;
-      if (batch.songs.isNotEmpty ||
+      if (interest != null ||
+          batch.songs.isNotEmpty ||
           _batches[artist]?.songs.isNotEmpty != true) {
         _batches[artist] = batch;
       }
       final cache = session.cache;
-      if (cache != null && songs.isNotEmpty) {
+      if (interest != null) _nextInterest++;
+      if (interest == null && cache != null && songs.isNotEmpty) {
         unawaited(cache.writeSongs(artist, batch.songs,
             publicCandidates: songs, isCurrent: current));
       }
@@ -1049,6 +1087,11 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     );
   }
 
+  (int, int) _scopeFor(RecommendationService recommendations) => (
+        recommendations.generation(RecommendationDomain.music),
+        recommendations.interestsRevision(RecommendationDomain.music),
+      );
+
   Widget _buildSelection(
       BuildContext context,
       _DiscoverySession session,
@@ -1056,6 +1099,34 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       RecommendationService recommendations,
       MusicVisibility visibility,
       List<MusicStarterArtistPick> starterArtists) {
+    final scope = _scopeFor(recommendations);
+    if (_interestScope != scope) {
+      final personal =
+          recommendations.explicitInterests(RecommendationDomain.music);
+      final imported =
+          recommendations.subscriptionInterests(RecommendationDomain.music);
+      final queries = <String>[
+        if (recommendations.learningEnabled(RecommendationDomain.music))
+          for (int i = 0; i < personal.length || i < imported.length; i++) ...[
+            if (i < personal.length) personal[i],
+            if (i < imported.length) imported[i],
+          ],
+      ];
+      if (_interestScope != null &&
+          (_interestQueries.isNotEmpty || queries.isNotEmpty)) {
+        _cancelLoading();
+        _artist = null;
+        _batches.remove(null);
+        _failures.remove(null);
+        _checkedCache.remove(null);
+        _refreshExisting.remove(null);
+      }
+      _interestScope = scope;
+      final seen = <String>{};
+      _interestQueries =
+          queries.where((q) => seen.add(q.toLowerCase())).toList();
+      _nextInterest = 0;
+    }
     final seeds = <String?>[null, ..._savedArtistNames(library)];
     Iterable<MusicTrack> ordered(String? seed, Iterable<MusicTrack> tracks) {
       if (seed != null || starterArtists.isEmpty) return tracks;
@@ -1084,6 +1155,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     if (_visible) {
       final cache = session.cache;
       for (final seed in seeds.where(_checkedCache.add)) {
+        if (seed == null && _interestQueries.isNotEmpty) continue;
         if (cache?.readSongs(seed) case final songs? when songs.isNotEmpty) {
           _batches.putIfAbsent(seed, () => (songs: songs, reasons: const {}));
           _refreshExisting.add(seed);

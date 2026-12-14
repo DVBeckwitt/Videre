@@ -23,6 +23,7 @@ import '../../../recommendations/recommendation_service.dart';
 import '../../../recommendations/subscription_recommendations.dart';
 import '../../../recommendations/subscription_revision.dart';
 import '../../../recommendations/views/recommendation_settings.dart';
+import '../../../recommendations/views/recommendation_interests_editor.dart';
 import '../../../router.dart';
 import '../../../settings/models/db/server.dart';
 import '../../../settings/models/errors/invidious_service_error.dart';
@@ -200,6 +201,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   List<RecommendationInterest> _interests = const [];
   List<String> _discoveryQueries = const [];
   late int _tasteGeneration;
+  late int _interestsRevision;
   late int _feedbackRevision;
   int _forYouFilterRevision = 0;
   int _forYouHistoryRevision = 0;
@@ -264,6 +266,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     _lifecycle = WidgetsBinding.instance.lifecycleState;
     _scroll.addListener(_scheduleVisibilityUpdate);
     _tasteGeneration = _engine.generation(RecommendationDomain.video);
+    _interestsRevision = _engine.videoInterestsRevision;
     _feedbackRevision = _engine.videoFeedbackRevision;
     _engine.changes.addListener(_changed);
     playbackHistoryRevision.addListener(_changed);
@@ -940,7 +943,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   void _changed({bool checkForYouFilters = false}) {
     if (!_sessionCurrent) return;
     final generation = _engine.generation(RecommendationDomain.video);
-    final tasteChanged = generation != _tasteGeneration;
+    final generationChanged = generation != _tasteGeneration;
+    final tasteChanged = generationChanged ||
+        _interestsRevision != _engine.videoInterestsRevision;
     final feedbackChanged = _feedbackRevision != _engine.videoFeedbackRevision;
     if (feedbackChanged) {
       _lastForYou = null;
@@ -950,8 +955,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     }
     if (tasteChanged) {
       _clearImpressions();
+      _revision++;
       _rebuildForYouOrder = true;
       _tasteGeneration = generation;
+      _interestsRevision = _engine.videoInterestsRevision;
       _discovering = false;
       _topicLoaded = false;
       _manualQuery = null;
@@ -969,7 +976,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _discovered.clear();
       _interestVideos.clear();
       _sources.clearVideoDiscovery();
-      _retireSubscriptions();
+      if (generationChanged) _retireSubscriptions();
     }
     if (!_current) {
       // Resume-only and configured feeds still reflect local progress; they
@@ -987,7 +994,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       return;
     }
     if (tasteChanged) {
-      unawaited(_warmSubscriptions());
+      if (!_subscriptionMembershipReady) unawaited(_warmSubscriptions());
     } else if (_discovering) {
       // Apply immediate exclusions while the requested source is loading.
       setState(() {});
@@ -1812,7 +1819,17 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
           ),
     };
     final enabledIds = _layout.orderedIds(tabChips.keys);
-    final chips = [for (final id in enabledIds) tabChips[id]!];
+    final chips = [
+      for (final id in enabledIds) tabChips[id]!,
+      if (_selectedTab == HomeTabsLayout.forYou)
+        ActionChip(
+          key: const ValueKey('video-home-edit-interests'),
+          avatar: const Icon(Icons.tune, size: 18),
+          label: Text(locals.recommendationInterests),
+          onPressed: () => showRecommendationInterestsEditor(context,
+              service: _engine, domain: RecommendationDomain.video),
+        ),
+    ];
     final editAction = widget.editAction ??
         IconButton(
           key: const ValueKey('home-tabs-edit'),

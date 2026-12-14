@@ -22,6 +22,8 @@ object MusicEvaluator {
         nowMs: Long,
         surface: String = MusicBrainRanker.SURFACE_QUICK_PICKS,
         subscriptionChannels: List<SubscriptionChannel> = emptyList(),
+        explicitInterests: List<String> = emptyList(),
+        subscriptionInterests: List<String> = emptyList(),
     ): Map<String, Any?> {
         require(candidates.size <= 1000 && events.size <= 1000) { "Music batch is oversized" }
         require(nowMs >= 0) { "Invalid evaluation time" }
@@ -128,7 +130,11 @@ object MusicEvaluator {
         // The upstream facade filters blocked singletons before calling rank(), which short-circuits.
         val tracks = candidates.map(::parseTrack).filter { it.id.isNotEmpty() }
             .distinctBy { it.id }.filterNot { brain.isArtistBlocked(it.artistKey) }
-        val inputs = tracks.map { MusicRankInput(it.id, it.artistKey, it.genre) }
+        val preferences = MusicInterestPreferences(explicitInterests, subscriptionInterests)
+        val matches = tracks.map { preferences.match(it.title, it.artist, it.genre) }
+        val inputs = tracks.mapIndexed { index, track ->
+            MusicRankInput(track.id, track.artistKey, track.genre, matches[index]?.boost ?: 0.0)
+        }
         val next = MusicStateCodec.encode(brain)
         val hidden = MusicBrainLearn.hiddenArtistKeys(brain, nowMs)
         // The caller sends only followed channels with verified Music metadata.
@@ -148,7 +154,7 @@ object MusicEvaluator {
                 "id" to track.id,
                 // This is the upstream score before novelty composition and artist spreading.
                 "score" to MusicBrainRanker.scoreCandidate(rankingBrain, inputs[index], weights, anchors, bucket, nowMs),
-                "reason" to reason(brain, inputs[index], anchors, nowMs, track.artistKey in followed),
+                "reason" to reason(brain, inputs[index], anchors, nowMs, track.artistKey in followed, matches[index]?.label),
             )
         }
         next["processedEventIds"] = processed.toList()
@@ -197,8 +203,9 @@ object MusicEvaluator {
         )
     }
 
-    private fun reason(brain: MusicBrain, input: MusicRankInput, anchors: List<String>, nowMs: Long, followed: Boolean): String = when {
+    private fun reason(brain: MusicBrain, input: MusicRankInput, anchors: List<String>, nowMs: Long, followed: Boolean, interest: String?): String = when {
         MusicBrainRanker.isInDislikeCooldown(brain, input.artistKey, nowMs) -> "Lower priority after your feedback"
+        interest != null -> "Related to $interest"
         // Flow records a counted occurrence for either a listen or an explicit like.
         MusicBrainRanker.baseLevelActivation(brain, input.trackId, nowMs) > 0.0 -> "A song you have listened to or liked"
         followed -> "From a music creator you follow"

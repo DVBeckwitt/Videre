@@ -16,6 +16,8 @@ object RecommendationEvaluator {
         val candidates = mapList(request["candidates"])
         val events = mapList(request["events"])
         val subscriptions = subscriptionChannels(request["subscriptionChannels"])
+        val explicitInterests = interestLabels(request["explicitInterests"])
+        val subscriptionInterests = interestLabels(request["subscriptionInterests"])
         require(candidates.size <= 1000 && events.size <= 1000) { "Recommendation batch exceeds limit." }
         require(candidates.all { validId(it["id"]) }) { "Candidate identity is required and must fit the limit." }
         require(events.all { validId(it["id"]) }) { "Event identity is required and must fit the limit." }
@@ -27,9 +29,11 @@ object RecommendationEvaluator {
         val seed = if (request.containsKey("seed")) integral(request["seed"], 0L, 9_000_000_000_000_000L) else 0L
         require(seed != null) { "Invalid recommendation seed." }
         val result = if (domain == "music") {
-            MusicEvaluator.evaluate(state, candidates, events, now, request["surface"] as? String ?: "quick_picks", subscriptions)
+            MusicEvaluator.evaluate(state, candidates, events, now, request["surface"] as? String ?: "quick_picks",
+                subscriptions, explicitInterests, subscriptionInterests)
         } else {
-            VideoEvaluator.evaluate(state, candidates, events, now, seed, subscriptions)
+            VideoEvaluator.evaluate(state, candidates, events, now, seed, subscriptions,
+                explicitInterests, subscriptionInterests)
         }
         return result + mapOf("schemaVersion" to 1, "domain" to domain)
     }
@@ -37,6 +41,16 @@ object RecommendationEvaluator {
     private val videoEvents = setOf("listen", "like", "dislike", "skip", "save", "search", "notInterested", "block", "unblock", "impression", "click", "favorite")
     private val musicEvents = setOf("listen", "like", "dislike", "skip", "save", "search", "notInterested", "block", "unblock")
     private val channelId = Regex("UC[A-Za-z0-9_-]{22}")
+    private val whitespace = Regex("\\s+")
+
+    private fun interestLabels(value: Any?): List<String> {
+        if (value == null) return emptyList()
+        require(value is List<*> && value.size <= 32) { "Invalid recommendation interest list." }
+        return value.map {
+            require(it is String && it.isNotBlank() && it.length <= 80) { "Invalid recommendation interest." }
+            it.trim().replace(whitespace, " ")
+        }.distinctBy { it.lowercase() }
+    }
 
     private fun subscriptionChannels(value: Any?): List<SubscriptionChannel> {
         if (value == null) return emptyList()

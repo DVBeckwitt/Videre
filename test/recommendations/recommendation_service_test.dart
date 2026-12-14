@@ -189,6 +189,119 @@ void main() {
         isTrue);
   });
 
+  test(
+      'video interests are editable, durable, and isolated from learning events and Music',
+      () async {
+    const video = RecommendationDomain.video;
+    await Future.wait([
+      service.setInterests(RecommendationDomain.video,
+          explicitInterests: [' Deep   sky ', 'deep sky', 'Astronomy']),
+      service.setInterests(RecommendationDomain.video,
+          subscriptionInterests: ['Planetary science']),
+    ]);
+    final saved = snapshot(video);
+    expect(saved.explicitInterests, ['Deep sky', 'Astronomy']);
+    expect(saved.subscriptionInterests, ['Planetary science']);
+    expect(saved.eventIds, isEmpty);
+    expect(saved.state, isEmpty);
+    expect(service.videoInterestsRevision, 2);
+    expect(service.videoFeedbackRevision, 2);
+
+    await service.rankVideos([sample]);
+    expect(calls.last['explicitInterests'], saved.explicitInterests);
+    expect(calls.last['subscriptionInterests'], saved.subscriptionInterests);
+    await service.rankMusic(const []);
+    expect(calls.last.containsKey('explicitInterests'), isFalse);
+    expect(calls.last.containsKey('subscriptionInterests'), isFalse);
+
+    await service.setInterests(RecommendationDomain.video,
+        explicitInterests: ['Galaxies']);
+    await service
+        .setInterests(RecommendationDomain.video, subscriptionInterests: []);
+    expect(service.explicitInterests(RecommendationDomain.video), ['Galaxies']);
+    expect(service.subscriptionInterests(RecommendationDomain.video), isEmpty);
+    await service.rankVideos([sample]);
+    expect(calls.last['explicitInterests'], ['Galaxies']);
+    expect(calls.last.containsKey('subscriptionInterests'), isFalse);
+  });
+
+  test('paused video interests resume on consent and clear on reset', () async {
+    const video = RecommendationDomain.video;
+    await service.setLearningEnabled(video, false);
+    await service.setInterests(RecommendationDomain.video,
+        explicitInterests: ['Gardening'], subscriptionInterests: ['Plants']);
+    await service.rankVideos([sample]);
+    expect(calls.last.containsKey('explicitInterests'), isFalse);
+    expect(calls.last.containsKey('subscriptionInterests'), isFalse);
+    await service.setLearningEnabled(video, true);
+    await service.rankVideos([sample]);
+    expect(calls.last['explicitInterests'], ['Gardening']);
+    expect(calls.last['subscriptionInterests'], ['Plants']);
+    final token = service.generation(video);
+    await service.reset(video);
+    await expectLater(
+        service.setInterests(RecommendationDomain.video,
+            explicitInterests: ['Old'], expectedGeneration: token),
+        throwsStateError);
+    expect(service.explicitInterests(RecommendationDomain.video), isEmpty);
+    expect(service.subscriptionInterests(RecommendationDomain.video), isEmpty);
+  });
+
+  test('music interests are applied independently and survive a video reset',
+      () async {
+    const music = RecommendationDomain.music;
+    const video = RecommendationDomain.video;
+    await service.setInterests(music,
+        explicitInterests: ['Salsa'], subscriptionInterests: ['Son cubano']);
+    await service.setInterests(video, explicitInterests: ['Ballroom dancing']);
+    await service.rankMusic(const []);
+    expect(calls.last['explicitInterests'], ['Salsa']);
+    expect(calls.last['subscriptionInterests'], ['Son cubano']);
+    await service.rankVideos([sample]);
+    expect(calls.last['explicitInterests'], ['Ballroom dancing']);
+    expect(calls.last.containsKey('subscriptionInterests'), isFalse);
+    await service.reset(video);
+    expect(snapshot(music).explicitInterests, ['Salsa']);
+    await service.setLearningEnabled(music, false);
+    await service.rankMusic(const []);
+    expect(calls.last.containsKey('explicitInterests'), isFalse);
+    await service.setLearningEnabled(music, true);
+    await service.rankMusic(const []);
+    expect(calls.last['subscriptionInterests'], ['Son cubano']);
+    await service.reset(music);
+    expect(service.explicitInterests(music), isEmpty);
+    expect(service.subscriptionInterests(music), isEmpty);
+  });
+
+  test(
+      'interest editing rejects stale profiles, competing saves, and oversized lists',
+      () async {
+    final revision = service.videoInterestsRevision;
+    await service.setInterests(RecommendationDomain.video,
+        explicitInterests: ['Crystals'], expectedInterestsRevision: revision);
+    await expectLater(
+        service.setInterests(RecommendationDomain.video,
+            explicitInterests: ['Stale'], expectedInterestsRevision: revision),
+        throwsStateError);
+    await expectLater(
+        service.setInterests(RecommendationDomain.video,
+            explicitInterests: List.generate(33, (n) => 'topic $n')),
+        throwsArgumentError);
+    await expectLater(
+        service.setInterests(RecommendationDomain.video,
+            subscriptionInterests: ['a' * 81]),
+        throwsArgumentError);
+    expect(service.explicitInterests(RecommendationDomain.video), ['Crystals']);
+    final person = await database.createProfile('Another viewer');
+    await database.useProfile(person.id);
+    await expectLater(
+        service.setInterests(RecommendationDomain.video,
+            explicitInterests: ['Old profile']),
+        throwsStateError);
+    expect(service.explicitInterests(RecommendationDomain.video), isEmpty);
+    expect(snapshot(RecommendationDomain.video).explicitInterests, isEmpty);
+  });
+
   test('ranking rechecks filters before returning and reads once per pass',
       () async {
     final observed = _RecommendationDatabase(database);

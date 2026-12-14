@@ -9,6 +9,7 @@
  */
 package com.github.dvbeckwitt.videre.recommendations.video
 
+import com.github.dvbeckwitt.videre.recommendations.InterestMatch
 import com.github.dvbeckwitt.videre.recommendations.SubscriptionChannel
 import java.util.Locale
 import java.util.Random
@@ -25,6 +26,8 @@ object VideoEvaluator {
         nowMs: Long,
         seed: Long,
         subscriptionChannels: List<SubscriptionChannel> = emptyList(),
+        explicitInterests: List<String> = emptyList(),
+        subscriptionInterests: List<String> = emptyList(),
     ): Map<String, Any?> {
         var brain = VideoStateCodec.decode(state)
         var coWatchSources = VideoStateCodec.coWatchSources(state)
@@ -135,6 +138,9 @@ object VideoEvaluator {
 
         val learned = brain
         val matchers = NeuroScoring.buildBlockedMatchers(brain.blockedTopics, NeuroTopicCatalog.TOPIC_CATEGORIES, tokenizer::keyOf)
+        val preferences = VideoInterestPreferences(explicitInterests, subscriptionInterests, tokenizer) { label ->
+            !NeuroScoring.isBlockedByText(label, "", matchers, tokenizer::keyOf)
+        }
         fun visibleChannel(id: String): Boolean = id !in learned.blockedChannels
         val followed = subscriptionChannels.filter {
             visibleChannel(it.id) && !NeuroScoring.isBlockedByText("", it.name, matchers, tokenizer::keyOf)
@@ -179,14 +185,20 @@ object VideoEvaluator {
         )
         val recentShown = brain.feedHistory.filterValues { nowMs - it.lastShown < 48 * 3_600_000L }.keys
         val overlap = if (videos.isEmpty()) 0.0 else videos.count { it.id in recentShown }.toDouble() / videos.size
-        val base = vectors.map { (video, vector) -> ScoredVideo(video, NeuroScoring.scoreCandidate(video, vector, params), vector) }
+        val preferenceMatches = mutableMapOf<String, InterestMatch>()
+        val base = vectors.map { (video, vector) ->
+            val match = preferences.match(video, vector)
+            if (match != null) preferenceMatches[video.id] = match
+            ScoredVideo(video, NeuroScoring.scoreCandidate(video, vector, params, match?.boost ?: 0.0), vector)
+        }
         val median = base.map { it.score }.sorted().let { if (it.isEmpty()) 0.0 else it[it.size / 2] }.coerceAtLeast(0.05)
         val jitterUnit = NeuroScoring.calculateAdaptiveJitter(brain.totalInteractions, overlap) * median
         val random = Random(seed)
         val scored = base.map { it.copy(score = it.score + random.nextDouble() * jitterUnit) }.toMutableList()
         val viewer = NeuroVectorMath.PreparedVector(brain.interests)
         val unrelated: (ScoredVideo) -> Boolean = {
-            !cold && it.video.channelId !in subscriptions && (brain.channelScores[it.video.channelId] ?: 0.0) < NeuroScoring.KNOWN_CHANNEL_SCORE &&
+            !cold && it.video.id !in preferenceMatches && it.video.channelId !in subscriptions &&
+                (brain.channelScores[it.video.channelId] ?: 0.0) < NeuroScoring.KNOWN_CHANNEL_SCORE &&
                 NeuroVectorMath.topicSimilarity(viewer, it.vector, tokenizer::specificity) < NeuroScoring.UNRELATED_SIMILARITY
         }
         val ordered = NeuroScoring.applySmartDiversity(scored, tokenizer, if (brain.consecutiveSkips >= NeuroScoring.BOREDOM_SKIPS) 1 else 0, unrelated)
@@ -194,8 +206,10 @@ object VideoEvaluator {
         val ranked = ordered.map { video ->
             val item = byId.getValue(video.id)
             val shared = item.vector.topics.keys.filter { it in brain.interests.topics }.maxByOrNull { brain.interests.topics[it] ?: 0.0 }
+            val preference = preferenceMatches[video.id]
             val reason = when {
                 video.channelId in subscriptions -> "From a creator you follow"
+                preference != null -> "Related to ${preference.label}"
                 shared != null -> "Related to ${brain.displayForms[shared]?.form ?: NeuroScoring.stripDomainTag(shared)}"
                 (brain.channelScores[video.channelId] ?: 0.0) > 0.6 -> "From a creator you have enjoyed"
                 else -> "Explore from available videos"
@@ -221,7 +235,7 @@ object VideoEvaluator {
             "topTopics" to brain.interests.topics.entries.sortedByDescending { it.value }.take(12).map { mapOf("topic" to it.key, "label" to (brain.displayForms[it.key]?.form ?: it.key), "weight" to it.value) },
             "blockedChannels" to brain.blockedChannels.toList(), "blockedTopics" to brain.blockedTopics.toList(),
             "interestChips" to chips,
-            "discoveryQueries" to queries.take(6).map { it.query }, "scoresArePreDiversity" to true,
+            "discoveryQueries" to preferences.discoveryQueries(queries.map { it.query }, nowMs), "scoresArePreDiversity" to true,
         ))
     }
 

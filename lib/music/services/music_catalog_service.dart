@@ -230,6 +230,13 @@ abstract class MusicCatalogService {
           void Function(List<MusicTrack>)? onPartialResults}) async =>
       throw const MusicCatalogUnsupported();
 
+  /// Finds verified recordings for one user-selected recommendation interest.
+  Future<List<MusicTrack>> getInterestSongs(String interest,
+          {Set<String> excludeVideoIds = const {},
+          bool Function()? isCurrent,
+          void Function(InvidiousServiceError)? onInstanceFailure}) async =>
+      throw const MusicCatalogUnsupported();
+
   /// Finds verified recordings for one of the Music Home Explore genres.
   Future<List<MusicTrack>> getGenreSongs(String genre,
           {bool Function()? isCurrent,

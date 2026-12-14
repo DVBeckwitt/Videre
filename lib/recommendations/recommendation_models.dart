@@ -3,6 +3,9 @@ import '../videos/models/video.dart';
 
 enum RecommendationDomain { video, music }
 
+const maximumRecommendationInterests = 32;
+const maximumRecommendationInterestLength = 80;
+
 enum RecommendationFeedback {
   like,
   save,

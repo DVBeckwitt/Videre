@@ -6,6 +6,8 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
+import 'package:clipious/recommendations/recommendation_models.dart';
+import 'package:clipious/recommendations/recommendation_snapshot.dart';
 import 'package:clipious/recommendations/subscription_recommendations.dart';
 import 'package:clipious/recommendations/subscription_revision.dart';
 import 'package:clipious/service.dart';
@@ -101,7 +103,10 @@ class _VerifiedCatalog extends MusicCatalogService {
     examined.addAll(uploads.map((video) => video.videoId));
     return [
       MusicTrack(
-          videoId: 'recording01', title: 'Music', uploaderChannelId: first),
+          videoId: 'recording01',
+          title: 'Music',
+          uploaderChannelId: first,
+          artists: const ['Crimson Trio']),
       MusicTrack(
           videoId: 'recording02',
           title: 'Wrong uploader',
@@ -125,6 +130,140 @@ void main() {
   });
 
   tearDown(() => db.close());
+
+  test(
+      'music previews include only verified subscribed music creators and credits',
+      () async {
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: first, channelName: 'Jazz Label'));
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: second, channelName: 'Coding Lessons'));
+    api.uploads[first] = [
+      Video(videoId: 'recording01', title: 'Live', authorId: first)
+    ];
+    api.uploads[second] = [
+      Video(
+          videoId: 'recording02',
+          title: 'Coding',
+          authorId: second,
+          keywords: ['Flutter'])
+    ];
+    final source = SubscriptionRecommendationSource(db,
+        api: api, catalog: _VerifiedCatalog());
+    expect(await source.suggestMusicInterests(isCurrent: () => true),
+        ['Crimson Trio', 'Jazz Label']);
+  });
+
+  test(
+      'suggests real topics from followed uploads, with local names as fallback',
+      () async {
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: first, channelName: 'Night Sky'));
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: second, channelName: '星空探索'));
+    server = server.copyWith(sidCookie: 'fixture-a');
+    await db.upsertServer(server);
+    api.follows = [Subscription('Night Sky', first)];
+    api.uploads[null] = [
+      Video(
+          videoId: 'recording01',
+          authorId: first,
+          title: 'The Saturn rings',
+          keywords: ['Deep Sky', 'deep sky']),
+      Video(
+          videoId: 'recording02',
+          authorId: first,
+          title: 'The Saturn moons',
+          genre: 'Science',
+          keywords: ['Deep Sky']),
+      Video(
+          videoId: 'recording03',
+          authorId: 'unknown',
+          title: 'Unrelated',
+          keywords: ['Unrelated']),
+      Video(
+          videoId: 'recording04',
+          authorId: first,
+          title: 'Hidden',
+          keywords: ['Private lesson'],
+          isListed: false),
+    ];
+    final source = SubscriptionRecommendationSource(db, api: api);
+    expect(await source.suggestVideoInterests(isCurrent: () => true),
+        ['Deep Sky', 'Saturn', 'Science', 'Night Sky', '星空探索']);
+    expect(api.subscriptions, [server.accountId]);
+    expect(api.fetched, [null, second]);
+  });
+
+  test(
+      'suggestion failures distinguish empty subscriptions from unavailable data',
+      () async {
+    final source = SubscriptionRecommendationSource(db, api: api);
+    expect(await source.suggestVideoInterests(isCurrent: () => true), isEmpty);
+
+    server = server.copyWith(sidCookie: 'fixture-a');
+    await db.upsertServer(server);
+    api.failure = InvidiousServiceError('Unavailable', statusCode: 401);
+    await expectLater(source.suggestVideoInterests(isCurrent: () => true),
+        throwsA(isA<InvidiousServiceError>()));
+
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: first, channelName: 'Woodworking'));
+    expect(await source.suggestVideoInterests(isCurrent: () => true),
+        ['Woodworking']);
+  });
+
+  test('a cancelled subscription preview discards already loaded local names',
+      () async {
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: first, channelName: 'Local channel'));
+    var current = true;
+    api.beforeUploadsReturn = (_) async => current = false;
+    await expectLater(
+        SubscriptionRecommendationSource(db, api: api)
+            .suggestVideoInterests(isCurrent: () => current),
+        throwsA(isA<Exception>()));
+  });
+
+  test('blocked creators and dismissed videos do not supply proposed interests',
+      () async {
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: first, channelName: 'First creator'));
+    await db.addOfflineSubscription(
+        OfflineSubscription(channelId: second, channelName: 'Second creator'));
+    api.uploads[first] = [
+      Video(
+          videoId: 'recording01',
+          title: 'Hidden',
+          authorId: first,
+          keywords: ['Hidden topic']),
+    ];
+    api.uploads[second] = [
+      Video(
+          videoId: 'recording02',
+          title: 'Dismissed',
+          authorId: second,
+          keywords: ['Dismissed topic']),
+      Video(
+          videoId: 'recording03',
+          title: 'Visible',
+          authorId: second,
+          keywords: ['Visible topic']),
+    ];
+    await db.saveSetting(SettingsValue(
+        recommendationSettingName(RecommendationDomain.video),
+        RecommendationSnapshot(
+            blockedCreators: {first},
+            blockedIds: const {'recording02'}).encode()));
+    await db.saveSetting(SettingsValue(
+        recommendationSettingName(RecommendationDomain.music),
+        RecommendationSnapshot(blockedCreators: {'uploader:$first'}).encode()));
+    final source = SubscriptionRecommendationSource(db,
+        api: api, catalog: _VerifiedCatalog());
+    expect(await source.suggestVideoInterests(isCurrent: () => true),
+        ['Visible topic', 'Second creator']);
+    expect(await source.suggestMusicInterests(isCurrent: () => true), isEmpty);
+  });
 
   test('follow invalidation drains a previously admitted cache write',
       () async {

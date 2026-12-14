@@ -4,6 +4,7 @@ import '../../globals.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../utils/motion.dart';
 import '../recommendation_service.dart';
+import 'recommendation_interests_editor.dart';
 
 String _blockedCreatorsTitle(
         AppLocalizations locals, RecommendationDomain domain) =>
@@ -133,6 +134,18 @@ class _RecommendationSettingsState extends State<_RecommendationSettings> {
                         ? null
                         : (value) => _run(() =>
                             widget.service.setLearningEnabled(domain, value)),
+                  ),
+                  ListTile(
+                    contentPadding: EdgeInsets.zero,
+                    leading: const Icon(Icons.tune),
+                    key: ValueKey('recommendation-interests-${domain.name}'),
+                    title: Text(locals.recommendationInterests),
+                    subtitle: Text(domain == RecommendationDomain.music
+                        ? locals.musicInterestsHint
+                        : locals.videoInterestsHint),
+                    enabled: !_busy && widget.service.isCurrent,
+                    onTap: () => showRecommendationInterestsEditor(context,
+                        service: widget.service, domain: domain),
                   ),
                   ListTile(
                     key: ValueKey('recommendation-reset-${domain.name}'),
