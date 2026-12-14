@@ -150,14 +150,29 @@ When your listening history suggests a **Daily mix**, Home looks up related
 songs. A mix appears once it has at least four eligible tracks. Tap its cover
 to see the track list, play an individual song, or choose **Play all**.
 
-**Top charts** opens public Top 100 Songs and Music Videos playlists from
-[YouTube Music Global Charts](https://www.youtube.com/channel/UCrKZcyOJVWnJ60zM1XWllNw)
-for Worldwide and supported countries. The picker puts your browsing country
-first when it has a chart. Selecting a chart loads the publisher's current
-playlist through your Invidious instance using the
-[standard playlist endpoint](https://docs.invidious.io/api/#get-apiv1playlistsplid).
-Track counts and playback availability depend on the returned playlist and
-instance.
+Open **Top charts** from Music Home or choose **Charts** in Discover. Select
+the chart source and an available market. Each profile remembers the source
+and the market and genre choices for each source.
+
+- **YouTube Music** offers public Top 100 Songs and Music Videos playlists for
+  Worldwide and supported countries. The picker puts your browsing country
+  first when it has a chart. Videre loads the playlist through your Invidious
+  instance. [YouTube Music Global Charts](https://www.youtube.com/channel/UCrKZcyOJVWnJ60zM1XWllNw)
+- **Spotify** offers its public Top 50 for Global and supported countries.
+- **Apple Music** offers Top Songs for supported countries and regions.
+- **Amazon Music** offers its weekly Global chart, published through
+  [Soundcharts](https://soundcharts.com/en/charts/amazon/worldwide).
+
+Charts keep the publisher's order. Where **All genres** is available, choose
+a genre to see matching songs with their original ranks from the overall chart.
+Videre can use Apple Music's genre tags for matching songs in supported markets
+when the chart source supplies none.
+
+When you select a song from Spotify, Apple Music, or Amazon Music, Videre looks
+for a matching playable recording through your Music instance. A match uses the
+regular Music player. If Videre cannot verify a match, the chart entry stays in
+the list with its original rank. In the full chart, use **View chart source**
+when available to open its source page outside Videre.
 
 Under **Explore by saved artist**, choosing an artist switches to songs already
 found for that artist. The artist search skips songs already saved to your
