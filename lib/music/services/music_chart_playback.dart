@@ -111,28 +111,61 @@ bool _matchesRecording(MusicTrack track, MusicChartEntry entry) {
       (audio || durationMatches && _uploadSuffix.hasMatch(track.title));
 }
 
-/// Resolve one compatible recording on the selected Music instance after
-/// the listener asks to play it. Ambiguity belongs in the catalog chooser.
+bool _sameChartRelease(MusicTrack first, MusicTrack second) {
+  if (first.videoId == second.videoId) return true;
+  final firstDuration = first.durationSeconds;
+  final secondDuration = second.durationSeconds;
+  if (firstDuration == null ||
+      secondDuration == null ||
+      (firstDuration - secondDuration).abs() > 3) {
+    return false;
+  }
+  final firstRelease = first.albumPlaylistId;
+  final secondRelease = second.albumPlaylistId;
+  if (firstRelease != null && secondRelease != null) {
+    return firstRelease == secondRelease;
+  }
+
+  // A distributor's Art Track tags can identify one release even when the
+  // instance has no album ID. An ordinary uploader/title cannot supply that
+  // proof on its own.
+  final firstAlbum = _label(first.albumTitle ?? '');
+  final secondAlbum = _label(second.albumTitle ?? '');
+  return first.isArtTrack &&
+      second.isArtTrack &&
+      firstAlbum.isNotEmpty &&
+      firstAlbum == secondAlbum;
+}
+
+/// Resolve a compatible and playable recording on the selected Music
+/// instance. If distinct copies cannot be tied to one release, leave that
+/// choice in the catalog rather than resolving it by reachability alone.
 Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
     {required IDbClient database,
     required String profileId,
     required MusicCatalogService catalog,
     required bool Function() isCurrent}) async {
-  if (!isCurrent() || database.profileId != profileId) return null;
+  bool current() => isCurrent() && database.profileId == profileId;
+  if (!current()) return null;
   final recommendations = RecommendationService.forProfile(database, profileId);
-  final queries = {
-    musicChartCatalogQuery(entry),
-    '${musicChartCatalogQuery(entry)} Topic',
-  };
-  for (final query in queries) {
+  final playability =
+      MusicRecommendationPlayability.forProfile(database, profileId);
+  final query = musicChartCatalogQuery(entry);
+  final attempted = <String>{};
+  MusicTrack? release;
+  // A failed copy can lead to the same release via a more specific search.
+  // Keep the audio work bounded across both existing queries.
+  const maximumCopies = 4;
+  for (final search in [query, '$query Topic']) {
+    if (!current() || attempted.length >= maximumCopies) return null;
     final List<MusicTrack> tracks;
     try {
-      tracks = await catalog.searchChartRecordingCandidates(query, isCurrent,
+      tracks = await catalog.searchChartRecordingCandidates(search, current,
           isPlausible: (track) => _plausibleRecording(track, entry));
     } on MusicChartRecordingAmbiguous {
       return null;
     }
-    if (!isCurrent()) return null;
+    if (!current()) return null;
     final matches = [
       for (final track in recommendations.eligibleMusic(tracks))
         if (_matchesRecording(track, entry) &&
@@ -140,6 +173,7 @@ Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
           track,
     ];
     if (matches.isEmpty) continue;
+
     final expectedAlbum = entry.album;
     final albumMatches = expectedAlbum == null
         ? const <MusicTrack>[]
@@ -147,13 +181,27 @@ Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
             .where((track) =>
                 _label(track.albumTitle ?? '') == _label(expectedAlbum))
             .toList();
-    final track = (albumMatches.isEmpty ? matches : albumMatches).singleOrNull;
-    if (track == null) return null;
-    final verified =
-        await MusicRecommendationPlayability.forProfile(database, profileId)
-            .filter([track.toVideo()],
-                toVideo: (video) => video, isCurrent: isCurrent);
-    return isCurrent() ? verified.singleOrNull : null;
+    final preferred = albumMatches.isEmpty ? matches : albumMatches;
+    final prior = release;
+    final copies = prior == null
+        ? preferred
+        : preferred.where((track) => _sameChartRelease(prior, track)).toList();
+    if (copies.isEmpty) continue;
+    final first = copies.firstWhere((track) => track.albumPlaylistId != null,
+        orElse: () => copies.first);
+    if (copies.any((track) => !_sameChartRelease(first, track))) return null;
+    if (release?.albumPlaylistId == null) release = first;
+
+    final candidates = [
+      for (final track in copies)
+        if (attempted.length < maximumCopies && attempted.add(track.videoId))
+          track,
+    ];
+    if (candidates.isEmpty) continue;
+    final verified = await playability.filter(candidates,
+        toVideo: (track) => track.toVideo(), isCurrent: current);
+    if (!current()) return null;
+    if (verified.firstOrNull case final track?) return track.toVideo();
   }
   return null;
 }

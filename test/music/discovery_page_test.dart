@@ -1595,14 +1595,17 @@ void main() {
     expect(find.byKey(const ValueKey('music-ranked-chart-20')), findsNothing);
   });
 
-  testWidgets('Chart play resolves one exact available catalog recording',
+  testWidgets('Chart tap tries a playable copy of the same release',
       (tester) async {
     final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
       'US'
     }, const [
       MusicChartEntry(
           title: 'Same title', artist: 'Exact artist', album: 'Debut', rank: 4),
+      MusicChartEntry(title: 'Topic search', artist: 'Exact artist', rank: 9),
       MusicChartEntry(title: 'Ambiguous song', artist: 'Exact artist', rank: 7),
+      MusicChartEntry(
+          title: 'Conflicting release', artist: 'Exact artist', rank: 8),
     ]);
     catalog.chartRecordingMatches['Same title Exact artist'] = const [
       MusicTrack(
@@ -1620,10 +1623,19 @@ void main() {
           isArtTrack: true,
           isListed: true),
       MusicTrack(
+          videoId: 'offlinebad1',
+          title: 'Same title',
+          artists: ['Exact artist'],
+          albumTitle: 'Debut',
+          durationSeconds: 212,
+          isArtTrack: true,
+          isListed: true),
+      MusicTrack(
           videoId: 'righttrack1',
           title: 'Same title',
           artists: ['Exact artist'],
           albumTitle: 'Debut',
+          durationSeconds: 213,
           isArtTrack: true,
           isListed: true),
     ];
@@ -1641,28 +1653,104 @@ void main() {
           isArtTrack: true,
           isListed: true),
     ];
+    catalog.chartRecordingMatches['Conflicting release Exact artist'] = const [
+      MusicTrack(
+          videoId: 'conflict001',
+          title: 'Conflicting release',
+          artists: ['Exact artist'],
+          albumTitle: 'Identical release title',
+          albumPlaylistId: 'OLAK5uy_original_release',
+          durationSeconds: 212,
+          isArtTrack: true,
+          isListed: true),
+      MusicTrack(
+          videoId: 'conflict002',
+          title: 'Conflicting release',
+          artists: ['Exact artist'],
+          albumTitle: 'Identical release title',
+          albumPlaylistId: 'OLAK5uy_conflicting_release',
+          durationSeconds: 212,
+          isArtTrack: true,
+          isListed: true),
+    ];
+    const deadTopic = MusicTrack(
+        videoId: 'topicdead01',
+        title: 'Topic search',
+        artists: ['Exact artist'],
+        albumTitle: 'Confirmed release',
+        durationSeconds: 191,
+        isArtTrack: true,
+        isListed: true);
+    catalog.chartRecordingMatches['Topic search Exact artist'] = [deadTopic];
+    catalog.chartRecordingMatches['Topic search Exact artist Topic'] = const [
+      deadTopic,
+      MusicTrack(
+          videoId: 'remixtrack1',
+          title: 'Topic search (Remix)',
+          artists: ['Exact artist'],
+          albumTitle: 'Confirmed release',
+          durationSeconds: 191,
+          isArtTrack: true,
+          isListed: true),
+      MusicTrack(
+          videoId: 'topicgood01',
+          title: 'Topic search',
+          artists: ['Exact artist'],
+          albumTitle: 'Confirmed release',
+          durationSeconds: 192,
+          isArtTrack: true,
+          isListed: true),
+    ];
+    final probes = <String>[];
+    usePlayableMusicFixtures(db, verify: (song) async {
+      probes.add(song.videoId);
+      return const {'righttrack1', 'topicgood01'}.contains(song.videoId);
+    });
     await show(tester,
         chartProviders: MusicChartProviders(providers: [spotify]));
     await selectFilter(tester, 'charts');
     await chooseChartSource(tester, MusicChartProvider.spotify);
     expect(catalog.chartRecordingQueries, isEmpty);
-    final wrong = find.byKey(const ValueKey('music-ranked-chart-7'));
-    await tester.ensureVisible(wrong);
-    await tester.tap(wrong);
-    await waitForMusicState(
-        tester, () => find.text('Search Music catalog').evaluate().isNotEmpty);
-    expect(router.pushed, isNull);
-    await tester.tap(find.text('Search Music catalog'));
-    await waitForMusicState(tester, () => router.pushed != null);
-    expect((router.pushed!.args as MusicRouteArgs).initialQuery,
-        'Ambiguous song Exact artist');
-    expect((router.pushed!.args as MusicRouteArgs).queue, isEmpty);
-    router.pushed = null;
+    for (final (rank, title) in [
+      (7, 'Ambiguous song'),
+      (8, 'Conflicting release')
+    ]) {
+      final unresolved = find.byKey(ValueKey('music-ranked-chart-$rank'));
+      await tester.ensureVisible(unresolved);
+      await tester.tap(unresolved);
+      await waitForMusicState(tester,
+          () => find.text('Search Music catalog').evaluate().isNotEmpty);
+      expect(router.pushed, isNull);
+      await tester.tap(find.text('Search Music catalog'));
+      await waitForMusicState(tester, () => router.pushed != null);
+      final arguments = router.pushed!.args as MusicRouteArgs;
+      expect(arguments.initialQuery, '$title Exact artist');
+      expect(arguments.queue, isEmpty);
+      expect(probes, isEmpty);
+      router.pushed = null;
+    }
     final correct = find.byKey(const ValueKey('music-ranked-chart-4'));
     await tester.ensureVisible(correct);
     await tester.tap(correct);
     await waitForMusicState(tester, () => router.pushed != null);
     expectSongQueue(['righttrack1'], 0);
+    expect(probes, ['offlinebad1', 'righttrack1']);
+
+    router.pushed = null;
+    final topic = find.byKey(const ValueKey('music-ranked-chart-9'));
+    await tester.ensureVisible(topic);
+    await tester.tap(topic);
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue(['topicgood01'], 0);
+    expect(
+        probes, ['offlinebad1', 'righttrack1', 'topicdead01', 'topicgood01']);
+    expect(catalog.chartRecordingQueries, [
+      'Ambiguous song Exact artist',
+      'Conflicting release Exact artist',
+      'Same title Exact artist',
+      'Topic search Exact artist',
+      'Topic search Exact artist Topic'
+    ]);
   });
 
   testWidgets('Late source and genre work never replaces the selected chart',
