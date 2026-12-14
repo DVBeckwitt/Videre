@@ -32,6 +32,7 @@ internal class MediaRangeResponseGuard(
         }
         val opening = request.tag(MusicOpeningRequest::class.java) != null
         val response = chain.proceed(request)
+        checkMediaDocument(chain, response)
         validated(request, response, allowSpool = !opening)?.let { return it }
         closeInvalidResponse(chain, response)
         if (opening) throw InvalidMediaRangeResponse(false)
@@ -39,9 +40,18 @@ internal class MediaRangeResponseGuard(
         val retry = chain.proceed(request.newBuilder()
             .tag(MediaRangeRetry::class.java, MediaRangeRetry)
             .addHeader("Cache-Control", "no-cache").build())
+        checkMediaDocument(chain, retry)
         validated(request, retry, revalidating = true)?.let { return it }
         closeInvalidResponse(chain, retry)
         throw InvalidMediaRangeResponse(true)
+    }
+
+    private fun checkMediaDocument(chain: Interceptor.Chain, response: Response) {
+        val mime = response.header("Content-Type")?.substringBefore(';')?.trim()?.lowercase()
+        if (response.isSuccessful && (mime == "text/html" || mime == "application/xhtml+xml")) {
+            closeInvalidResponse(chain, response)
+            throw UnexpectedMediaDocument()
+        }
     }
 
     private fun closeInvalidResponse(chain: Interceptor.Chain, response: Response) {

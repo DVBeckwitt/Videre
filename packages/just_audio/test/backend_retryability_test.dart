@@ -247,6 +247,36 @@ void main() {
     });
   }
 
+  for (final failure in AndroidMediaFailure.values) {
+    final platformError = PlatformException(
+        code: '0',
+        message: 'Source error',
+        details: {'index': 0, 'androidMediaFailure': failure.name});
+    test('load classifies ${failure.name} and keeps the legacy player code',
+        () async {
+      final source =
+          AudioSource.uri(Uri.parse('https://instance.example/videoplayback'));
+      platform.loadError = platformError;
+      await expectLater(
+          player.setAudioSource(source),
+          throwsA(isA<PlayerException>()
+              .having((error) => error.code, 'legacy code', 0)
+              .having((error) => error.androidMediaFailure, 'media failure',
+                  failure)));
+    });
+    test('runtime reports ${failure.name} for the matched native error',
+        () async {
+      final source =
+          AudioSource.uri(Uri.parse('https://instance.example/videoplayback'));
+      await player.setAudioSource(source);
+      final reported = player.errorStream.first;
+      platform.player!.events.addError(platformError);
+      platform.player!.events.add(
+          platform.player!.event(errorCode: 0, errorMessage: 'Source error'));
+      expect((await reported).androidMediaFailure, failure);
+    });
+  }
+
   for (final extension in ['webm', 'mpd', 'm3u8']) {
     test(
         'cache source metadata survives $extension serialization without headers',

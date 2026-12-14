@@ -2007,7 +2007,9 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final unplayableMusicRendition = error is PlayerException &&
         _selectedSourceIsMusic &&
         (error.renditionUnplayable ||
-            error.uploadUnavailable && !_usingDownloadedSource);
+            error.uploadUnavailable && !_usingDownloadedSource ||
+            isUnexpectedProgressiveMusicResponse(error) &&
+                _remoteAudioSource(current.audioSource));
     final hasRemainingFormat = error is PlayerException &&
         error.mediaOriginBlocked &&
         _remainingFormats.isNotEmpty;
@@ -2515,7 +2517,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             firstError is PlayerException &&
                 (firstError.mediaOriginBlocked ||
                     firstError.uploadUnavailable ||
-                    firstError.renditionUnplayable)
+                    firstError.renditionUnplayable ||
+                    isUnexpectedProgressiveMusicResponse(firstError))
         ? _remainingFormats
         : null;
     final queueId = player.state.currentQueueId;
@@ -3075,7 +3078,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   _selectedSourceIsMusic &&
                   error is PlayerException &&
                   (error.renditionUnplayable ||
-                      error.uploadUnavailable &&
+                      (error.uploadUnavailable ||
+                              isUnexpectedProgressiveMusicResponse(error)) &&
                           _remoteAudioSource(sources[index]));
               if ((unplayableMusicRendition || error is _StalledMusicReopen) &&
                   index == sources.length - 1 &&
@@ -3419,6 +3423,33 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     isMissingMusicPlaybackSource(error))) &&
             (!allowStreamRefresh ||
                 (player.intendsPlayback && !player.playbackInterrupted));
+        final terminal = remoteFailure;
+        void recordTerminalEvidence() {
+          if (measureOutcome() &&
+              _selectedSourceIsMusic &&
+              !_playbackOffline &&
+              !failureFromDownload &&
+              !_playabilitySeekPending &&
+              _qualityPreference == null &&
+              missingMusic?.hasUnconfirmedRoute != true &&
+              !missingRenditionRecoveryUnavailable &&
+              _wantsToPlay &&
+              !_focusInterrupted &&
+              transportIntent == player.transportIntentRevision &&
+              _pendingSeek == null &&
+              source != null &&
+              terminal != null &&
+              identical(terminal.error, error)) {
+            player.reportTerminalMusicAudioFailure(
+                source, terminal.route, error,
+                generation: parentGeneration,
+                quality: terminal.quality,
+                attempted: terminal.entry);
+          }
+        }
+
+        final unexpectedMedia = isUnexpectedProgressiveMusicResponse(error);
+        if (unexpectedMedia) recordTerminalEvidence();
         if (canFindAlternate && !player.skipAlternateMusicUpload) {
           if (await player.recoverMusicUpload(source, error,
                   isCurrent: active, position: _pendingSeek ?? startAt) ||
@@ -3450,28 +3481,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 stalledAfterRecovery && identical(error, firstError));
         final skipOccurrence =
             establishedMusicStall ? exhaustedStall : skipUnavailable;
-        final terminal = remoteFailure;
-        if (measureOutcome() &&
-            _selectedSourceIsMusic &&
-            !_playbackOffline &&
-            !failureFromDownload &&
-            !_playabilitySeekPending &&
-            _qualityPreference == null &&
-            missingMusic?.hasUnconfirmedRoute != true &&
-            !missingRenditionRecoveryUnavailable &&
-            _wantsToPlay &&
-            !_focusInterrupted &&
-            transportIntent == player.transportIntentRevision &&
-            _pendingSeek == null &&
+        if (!unexpectedMedia &&
             (!canFindAlternate ||
-                musicFailure == PlaybackFailureReason.uploadUnavailable) &&
-            source != null &&
-            terminal != null &&
-            identical(terminal.error, error)) {
-          player.reportTerminalMusicAudioFailure(source, terminal.route, error,
-              generation: parentGeneration,
-              quality: terminal.quality,
-              attempted: terminal.entry);
+                musicFailure == PlaybackFailureReason.uploadUnavailable)) {
+          recordTerminalEvidence();
         }
         _failPlayback(error,
             failedBackup: failedBackup,

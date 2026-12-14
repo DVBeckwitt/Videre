@@ -5,11 +5,13 @@ import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
 import com.github.dvbeckwitt.videre.proxy.InvalidMediaRangeResponse;
 import com.github.dvbeckwitt.videre.proxy.NerdVpnAccessRequired;
 import com.github.dvbeckwitt.videre.proxy.NativeHttpRetryPolicy;
 import com.github.dvbeckwitt.videre.proxy.LocalDownloadUnavailable;
 import com.github.dvbeckwitt.videre.proxy.SelectedOriginBlocked;
+import com.github.dvbeckwitt.videre.proxy.UnexpectedMediaDocument;
 import java.io.InterruptedIOException;
 import java.net.SocketException;
 import java.net.SocketTimeoutException;
@@ -25,6 +27,33 @@ import javax.net.ssl.SSLException;
 /** Classifies backend failures without treating every source error as a retry. */
 final class BackendRetryability {
     private BackendRetryability() {}
+
+    static String mediaFailure(PlaybackException error, MediaItem item) {
+        if (!(error instanceof ExoPlaybackException)) return null;
+        final int type = ((ExoPlaybackException) error).type;
+        if (isDecoderFailure(type, error.errorCode)) return "decoder";
+        final MediaItem.LocalConfiguration source = item == null ? null : item.localConfiguration;
+        if (source == null) return null;
+        return isUnexpectedProgressiveMedia(type, source.uri.getScheme(), source.mimeType,
+                error.getCause()) ? "invalidProgressiveMedia" : null;
+    }
+
+    static boolean isDecoderFailure(int type, int code) {
+        return type == ExoPlaybackException.TYPE_RENDERER &&
+                code >= PlaybackException.ERROR_CODE_DECODER_INIT_FAILED &&
+                code <= PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED;
+    }
+
+    static boolean isUnexpectedProgressiveMedia(int type, String scheme, String mimeType, Throwable cause) {
+        if (type != ExoPlaybackException.TYPE_SOURCE || mimeType != null ||
+                !("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))) return false;
+        if (cause instanceof UnrecognizedInputFormatException) return true;
+        if (cause instanceof HttpDataSource.InvalidContentTypeException) return true;
+        // Scoped OkHttp failures are wrapped only at the DataSource boundary.
+        return cause instanceof UnexpectedMediaDocument ||
+                cause instanceof HttpDataSource.HttpDataSourceException &&
+                        cause.getCause() instanceof UnexpectedMediaDocument;
+    }
 
     static boolean isRenditionUnplayable(PlaybackException error, MediaItem item) {
         if (!(error instanceof ExoPlaybackException) || item == null || item.localConfiguration == null) return false;

@@ -3,11 +3,33 @@ package com.ryanheise.just_audio;
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
 import androidx.media3.exoplayer.ExoPlaybackException;
+import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
+import com.github.dvbeckwitt.videre.proxy.GatewayAuthenticationRequired;
 import org.junit.Test;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
 
 public class RenditionUnplayableTest {
+    @Test public void genericDecoderFailuresAreClassifiedSeparatelyFromMissingRenditions() {
+        assertTrue(BackendRetryability.isDecoderFailure(ExoPlaybackException.TYPE_RENDERER,
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED));
+        assertTrue(BackendRetryability.isDecoderFailure(ExoPlaybackException.TYPE_RENDERER,
+                PlaybackException.ERROR_CODE_DECODING_FAILED));
+        assertFalse(BackendRetryability.isDecoderFailure(ExoPlaybackException.TYPE_SOURCE,
+                PlaybackException.ERROR_CODE_DECODER_INIT_FAILED));
+        assertFalse(BackendRetryability.isDecoderFailure(ExoPlaybackException.TYPE_RENDERER,
+                PlaybackException.ERROR_CODE_DECODING_RESOURCES_RECLAIMED));
+    }
+
+    @Test public void unrecognizedRemoteProgressiveBytesAreNeitherAuthenticationNorAnUnsupportedLocalFile() {
+        int source = ExoPlaybackException.TYPE_SOURCE;
+        var unrecognized = new UnrecognizedInputFormatException("Fixture", null, java.util.List.of());
+        assertTrue(BackendRetryability.isUnexpectedProgressiveMedia(source, "https", null, unrecognized));
+        assertFalse(BackendRetryability.isUnexpectedProgressiveMedia(source, "file", null, unrecognized));
+        assertFalse(BackendRetryability.isUnexpectedProgressiveMedia(source, "https", MimeTypes.APPLICATION_MPD, unrecognized));
+        assertFalse(BackendRetryability.isUnexpectedProgressiveMedia(source, "https", null, new GatewayAuthenticationRequired()));
+    }
+
     @Test public void onlyExplicitAudioFormatFailuresIdentifyTheRendition() {
         int renderer = ExoPlaybackException.TYPE_RENDERER;
         for (int code : new int[]{PlaybackException.ERROR_CODE_DECODING_FORMAT_EXCEEDS_CAPABILITIES,

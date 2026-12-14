@@ -383,6 +383,7 @@ class AudioPlayer {
               uploadUnavailable: event.uploadUnavailable,
               renditionUnplayable: event.renditionUnplayable,
               hasInstanceCooldown: event.hasInstanceCooldown,
+              androidMediaFailure: event.androidMediaFailure,
             ))
         .distinct()
         .where((error) => error.code != null)
@@ -396,6 +397,7 @@ class AudioPlayer {
               uploadUnavailable: error.uploadUnavailable,
               renditionUnplayable: error.renditionUnplayable,
               hasInstanceCooldown: error.hasInstanceCooldown,
+              androidMediaFailure: error.androidMediaFailure,
             )));
     _playerStateSubject.addStream(playerEventStream
         .map((event) =>
@@ -1980,6 +1982,7 @@ class AudioPlayer {
           uploadUnavailable: matchingError?.uploadUnavailable ?? false,
           renditionUnplayable: matchingError?.renditionUnplayable ?? false,
           hasInstanceCooldown: matchingError?.hasInstanceCooldown ?? false,
+          androidMediaFailure: matchingError?.androidMediaFailure,
         );
         _loadFuture = Future.value(newPlaybackEvent.duration);
         if (newPlaybackEvent == playbackEvent) {
@@ -2235,10 +2238,19 @@ class AudioPlayer {
           nadekoMediaRefused: details?['nadekoMediaRefused'] == true,
           uploadUnavailable: details?['uploadUnavailable'] == true,
           renditionUnplayable: details?['renditionUnplayable'] == true,
-          hasInstanceCooldown: details?['hasInstanceCooldown'] == true);
+          hasInstanceCooldown: details?['hasInstanceCooldown'] == true,
+          androidMediaFailure: switch (details?['androidMediaFailure']) {
+            'decoder' => AndroidMediaFailure.decoder,
+            'invalidProgressiveMedia' =>
+              AndroidMediaFailure.invalidProgressiveMedia,
+            _ => null,
+          });
     }
   }
 }
+
+/// Native Android classification independent of the legacy ExoPlayer type.
+enum AndroidMediaFailure { decoder, invalidProgressiveMedia }
 
 /// Captures the details of any error accessing, loading or playing an audio
 /// source, including an invalid or inaccessible URL, or an audio encoding that
@@ -2279,6 +2291,8 @@ class PlayerException implements Exception {
   /// The server rate-limited playback or supplied a Retry-After header.
   final bool hasInstanceCooldown;
 
+  final AndroidMediaFailure? androidMediaFailure;
+
   PlayerException(this.code, this.message, this.index,
       {this.backendRetryable = false,
       this.mediaOriginBlocked = false,
@@ -2286,6 +2300,7 @@ class PlayerException implements Exception {
       this.uploadUnavailable = false,
       this.renditionUnplayable = false,
       this.hasInstanceCooldown = false,
+      this.androidMediaFailure,
       this.retryAfter});
 
   @override
@@ -2467,6 +2482,7 @@ class PlaybackEvent {
   final bool uploadUnavailable;
   final bool renditionUnplayable;
   final bool hasInstanceCooldown;
+  final AndroidMediaFailure? androidMediaFailure;
 
   PlaybackEvent({
     this.processingState = ProcessingState.idle,
@@ -2485,6 +2501,7 @@ class PlaybackEvent {
     this.uploadUnavailable = false,
     this.renditionUnplayable = false,
     this.hasInstanceCooldown = false,
+    this.androidMediaFailure,
   }) : updateTime = updateTime ?? DateTime.now();
 
   /// Returns a copy of this event with given properties replaced.
@@ -2505,6 +2522,7 @@ class PlaybackEvent {
     bool? uploadUnavailable,
     bool? renditionUnplayable,
     bool? hasInstanceCooldown,
+    AndroidMediaFailure? androidMediaFailure,
   }) =>
       PlaybackEvent(
         processingState: processingState ?? this.processingState,
@@ -2524,6 +2542,7 @@ class PlaybackEvent {
         uploadUnavailable: uploadUnavailable ?? this.uploadUnavailable,
         renditionUnplayable: renditionUnplayable ?? this.renditionUnplayable,
         hasInstanceCooldown: hasInstanceCooldown ?? this.hasInstanceCooldown,
+        androidMediaFailure: androidMediaFailure ?? this.androidMediaFailure,
       );
 
   @override
@@ -2544,6 +2563,7 @@ class PlaybackEvent {
         uploadUnavailable,
         renditionUnplayable,
         hasInstanceCooldown,
+        androidMediaFailure,
       );
 
   @override
@@ -2565,7 +2585,8 @@ class PlaybackEvent {
       nadekoMediaRefused == other.nadekoMediaRefused &&
       uploadUnavailable == other.uploadUnavailable &&
       renditionUnplayable == other.renditionUnplayable &&
-      hasInstanceCooldown == other.hasInstanceCooldown;
+      hasInstanceCooldown == other.hasInstanceCooldown &&
+      androidMediaFailure == other.androidMediaFailure;
 
   @override
   String toString() =>

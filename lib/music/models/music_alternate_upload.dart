@@ -1,4 +1,5 @@
-import 'package:just_audio/just_audio.dart' show PlayerException;
+import 'package:just_audio/just_audio.dart'
+    show AndroidMediaFailure, PlayerException;
 
 import '../../network/nerdvpn_access.dart';
 import '../../network/origin_scoped_http_client.dart';
@@ -58,6 +59,17 @@ class NoPlayableMusicRendition implements Exception {
   const NoPlayableMusicRendition();
 }
 
+/// A scoped media response can fail decoding without identifying a missing upload.
+bool isUnexpectedProgressiveMusicResponse(Object failure) =>
+    failure is PlayerException &&
+    failure.androidMediaFailure ==
+        AndroidMediaFailure.invalidProgressiveMedia &&
+    !failure.backendRetryable &&
+    !failure.mediaOriginBlocked &&
+    !failure.nadekoMediaRefused &&
+    !failure.hasInstanceCooldown &&
+    failure.retryAfter == null;
+
 /// Classify evidence from the failed upload before searching for another.
 /// A bare 404 can be an unsupported endpoint, even on the selected instance.
 MusicAlternateUploadStatus classifyMusicAlternateFailure(Object failure) {
@@ -77,7 +89,9 @@ MusicAlternateUploadStatus classifyMusicAlternateFailure(Object failure) {
     if (failure.mediaOriginBlocked) {
       return MusicAlternateUploadStatus.blockedOrigin;
     }
-    if ((failure.uploadUnavailable || failure.renditionUnplayable) &&
+    if ((failure.uploadUnavailable ||
+            failure.renditionUnplayable ||
+            isUnexpectedProgressiveMusicResponse(failure)) &&
         !failure.backendRetryable) {
       return MusicAlternateUploadStatus.exhausted;
     }

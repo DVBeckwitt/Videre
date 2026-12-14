@@ -217,6 +217,21 @@ extension _MusicUploadRecovery on PlayerCubit {
     final matched = prior is MusicAlternateUpload ? prior : null;
     final requested = matched?.original ?? original;
     final route = requested.playbackConnection ?? requested.backendPlayback;
+    final unexpectedMedia = isUnexpectedProgressiveMusicResponse(error);
+    final failedRoute = original.playbackConnection ?? original.backendPlayback;
+    final intent = _transportIntentRevision;
+    if (unexpectedMedia &&
+        (failedRoute == null ||
+            !failedRoute.isAdmitted(db) ||
+            failedRoute.isInstanceFallback ||
+            failedRoute.manualSelection ||
+            failedRoute.activityRoute?.isPlaybackChoice == true ||
+            failedRoute.server.gatewayEnabled ||
+            !isKnownPublicRecording(original) ||
+            !intendsPlayback ||
+            playbackInterrupted)) {
+      throw error;
+    }
     bool inScope() =>
         active() && !_playlistKeepsPlaybackOnOrigin(playbackQueueId(original));
     if (!inScope() ||
@@ -228,7 +243,14 @@ extension _MusicUploadRecovery on PlayerCubit {
             MusicAlternateUploadStatus.exhausted) {
       throw error;
     }
-    bool current() => inScope() && !skipAlternateMusicUpload;
+    bool current() =>
+        inScope() &&
+        !skipAlternateMusicUpload &&
+        (!unexpectedMedia ||
+            (intent == _transportIntentRevision &&
+                intendsPlayback &&
+                !playbackInterrupted &&
+                failedRoute!.isAdmitted(db)));
     final MusicAlternateUploadResult result;
     if (matched != null) {
       // A user-chosen version and an exhausted ranked page never search again.
@@ -243,11 +265,31 @@ extension _MusicUploadRecovery on PlayerCubit {
           original, error, expectedServer ?? route?.preferredServer, current);
       if (restored != null || !current()) return restored;
       result = await musicCatalogService.prepareAlternateUpload(requested,
-          expectedServer: expectedServer ?? route?.preferredServer,
+          expectedServer: unexpectedMedia
+              ? failedRoute!.server
+              : expectedServer ?? route?.preferredServer,
           isCurrent: current);
     }
     if (!inScope()) return null;
     if (skipAlternateMusicUpload) throw error;
+    if (unexpectedMedia) {
+      if (!current()) return null;
+      // A malformed response is not evidence of a missing recording. Try
+      // only the first high-confidence alternative on this same connection.
+      final alternate = result.automatic;
+      final connection =
+          alternate?.playbackConnection ?? alternate?.backendPlayback;
+      if (result.status != MusicAlternateUploadStatus.ready ||
+          alternate == null ||
+          !isKnownPublicRecording(alternate) ||
+          connection == null ||
+          !connection.isAdmitted(db) ||
+          !connection.matchesConnection(failedRoute!.server)) {
+        throw error;
+      }
+      return MusicAlternateUpload(alternate, confident: true)
+          .playbackFor(requested);
+    }
     if (result.status == MusicAlternateUploadStatus.ready &&
         result.automatic != null) {
       return MusicAlternateUpload(result.automatic!,

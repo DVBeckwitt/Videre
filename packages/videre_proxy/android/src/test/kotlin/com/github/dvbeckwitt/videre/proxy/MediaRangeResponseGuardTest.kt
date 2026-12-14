@@ -40,6 +40,7 @@ class MediaRangeResponseGuardTest {
         var finalUrl: (Int) -> String? = { null }
         var cancelAt: Int? = null
         var retryAfterAt: Int? = null
+        var contentType: String? = null
         val client = OkHttpClient.Builder().addInterceptor(guard).addInterceptor { chain ->
             val request = chain.request()
             val index = requests.size
@@ -54,10 +55,31 @@ class MediaRangeResponseGuardTest {
             Response.Builder().request(effective).protocol(Protocol.HTTP_1_1).code(code).message("fixture")
                 .apply { if (header != null) header("Content-Range", header) }
                 .apply { if (index == retryAfterAt) header("Retry-After", "60") }
+                .apply { contentType?.let { header("Content-Type", it) } }
                 .body(bodyFor?.invoke(index) ?: body.toResponseBody()).build().also {
                     if (index == cancelAt) chain.call().cancel()
                 }
         }.build()
+    }
+
+    @Test fun successfulHtmlMediaIsRejectedBeforeDecodingWithoutRequestingTheSameBodyAgain() {
+        val full = request.newBuilder().removeHeader("Range").build()
+        for (mime in listOf("text/html; charset=utf-8", "APPLICATION/XHTML+XML")) {
+            val fixture = Fixture(200 to null).apply { contentType = mime }
+            assertThrows(UnexpectedMediaDocument::class.java) {
+                fixture.client.newCall(full).execute().close()
+            }
+            assertEquals(1, fixture.requests.size)
+        }
+        val held = Fixture(200 to null).apply {
+            contentType = "text/html"
+            retryAfterAt = 0
+        }
+        val error = assertThrows(InvalidMediaRangeResponse::class.java) {
+            held.client.newCall(full).execute().close()
+        }
+        assertFalse(error.allowsBackendRetry)
+        assertEquals(1, held.requests.size)
     }
 
     @Test fun stalePartialIsRetriedAtTheSamePositionBeforeAnyBytesAreReturned() {

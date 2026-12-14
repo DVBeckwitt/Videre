@@ -47,7 +47,7 @@ import 'package:logging/logging.dart';
 import 'package:simple_pip_mode/simple_pip.dart';
 import 'package:uuid/uuid.dart';
 import 'package:just_audio/just_audio.dart'
-    show PlayerException, ProgressiveAudioSource;
+    show AndroidMediaFailure, PlayerException, ProgressiveAudioSource;
 import 'package:videre_proxy/videre_proxy.dart'
     show MusicOpeningState, PlaybackCache;
 
@@ -1103,7 +1103,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         error.retryAfter == null) {
       if (error.uploadUnavailable || error.renditionUnplayable) {
         outcome = MusicPlayabilityOutcome.unavailable;
-      } else if (error.code >= 4001 && error.code <= 4005) {
+      } else if (error.androidMediaFailure == AndroidMediaFailure.decoder ||
+          isUnexpectedProgressiveMusicResponse(error)) {
         // Media3 decoder init/query, decode and format failures can invalidate
         // a previous result on this device. They can succeed on a later retry.
         outcome = MusicPlayabilityOutcome.decoderFailure;
@@ -8196,6 +8197,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           final refreshPrepared = settings.state.musicAutoReconnect &&
               shouldRefreshPreparedMusic(failed, cause);
           if (failed.playbackSourceId is MusicAlternateUpload) {
+            if (isUnexpectedProgressiveMusicResponse(cause)) {
+              recordTerminalAudio();
+              terminalAudio = null;
+            }
             final next = await _alternateAfterFailure(failed, cause,
                 active: mayRecover, stagedChoice: onUnavailable == null);
             if (next == null || !current()) break;
@@ -8280,6 +8285,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                   isMissingMusicPlaybackSource(cause)
               ? primaryWithoutRendition ?? failed
               : failed;
+          if (isUnexpectedProgressiveMusicResponse(cause)) {
+            recordTerminalAudio();
+            terminalAudio = null;
+          }
           final alternate = await _alternateAfterFailure(original, cause,
               active: mayRecover, stagedChoice: onUnavailable == null);
           if (alternate == null || !current()) break;

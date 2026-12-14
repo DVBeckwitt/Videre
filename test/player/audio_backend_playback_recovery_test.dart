@@ -108,16 +108,22 @@ class _HeldServerDb extends IDbClient {
 
 class _MissingMusicCatalog extends MusicCatalogService {
   final MusicAlternateUploadStatus status;
+  final Video? alternative;
 
-  _MissingMusicCatalog([this.status = MusicAlternateUploadStatus.exhausted]);
+  _MissingMusicCatalog(
+      [this.status = MusicAlternateUploadStatus.exhausted, this.alternative]);
 
   final originals = <Video>[];
+  final routes = <Server?>[];
 
   @override
   Future<MusicAlternateUploadResult> prepareAlternateUpload(Video original,
       {required bool Function() isCurrent, Server? expectedServer}) async {
-    if (isCurrent()) originals.add(original);
-    return MusicAlternateUploadResult(status);
+    if (isCurrent()) {
+      originals.add(original);
+      routes.add(expectedServer);
+    }
+    return MusicAlternateUploadResult(status, automatic: alternative);
   }
 }
 
@@ -4668,7 +4674,8 @@ void main() {
 
   test('terminal Music decoder failure lowers confidence until real playback',
       () async {
-    final error = PlayerException(4001, 'Decoder failed to open', 0);
+    final error = PlayerException(1, 'Decoder failed to open', 0,
+        androidMediaFailure: AndroidMediaFailure.decoder);
     final native = _NativeAudio()..errors.add(error);
     final source = _video('recording01', preferred).copyWith(
         musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
@@ -4692,16 +4699,54 @@ void main() {
     expect(evidence.exactEvidenceForTesting(source.videoId, preferred), isTrue);
   });
 
+  for (final manuallySelected in [false, true]) {
+    test(
+        'invalid remote Music opens at most one same-route alternate, manual=$manuallySelected',
+        () async {
+      final error = PlayerException(0, 'Source error', 0,
+          androidMediaFailure: AndroidMediaFailure.invalidProgressiveMedia);
+      final route = manuallySelected
+          ? BackendPlayback.manual(preferred, '0')
+          : BackendPlayback(preferred, backendRetries: 0);
+      const music = MusicMetadata(title: 'Song', artist: 'Artist');
+      final source = _video('recording01', preferred)
+          .copyWith(backendPlayback: route, musicMetadata: music);
+      final alternate = _video('alternate01', preferred).copyWith(
+          playbackConnection: route,
+          musicMetadata: music,
+          adaptiveFormats: [_adaptive('${preferred.url}/alternate')]);
+      final previousCatalog = musicCatalogService;
+      final catalog =
+          _MissingMusicCatalog(MusicAlternateUploadStatus.ready, alternate);
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previousCatalog);
+      final evidence =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      evidence.recordPlayback(source, route, MusicPlayabilityOutcome.played);
+      player.emit(player.state.copyWith(isHidden: false));
+      final audio = create(_NativeAudio()..errors.add(error), video: source);
+      await audio.playVideo(false);
+      expect(
+          evidence.exactEvidenceForTesting(source.videoId, preferred), isFalse);
+      expect(evidence.exactEvidenceForTesting(alternate.videoId, preferred),
+          isNull);
+      expect(catalog.originals, [if (!manuallySelected) source]);
+      expect(catalog.routes, [if (!manuallySelected) preferred]);
+    });
+  }
+
   for (final (label, playback, error) in [
     (
       'pause',
       (_Audio audio) => audio.pause(),
-      PlayerException(4001, 'Decoder failed', 0)
+      PlayerException(1, 'Decoder failed', 0,
+          androidMediaFailure: AndroidMediaFailure.decoder)
     ),
     (
       'seek',
       (_Audio audio) => audio.seek(const Duration(seconds: 42)),
-      PlayerException(4001, 'Decoder failed', 0)
+      PlayerException(1, 'Decoder failed', 0,
+          androidMediaFailure: AndroidMediaFailure.decoder)
     ),
     (
       'unclassified HTTP failure',

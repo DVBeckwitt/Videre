@@ -475,6 +475,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 "nadekoMediaRefused", NadekoMediaRefusal.isPresent(error),
                 "retryAfterMillis", retryAfterMillis,
                 "hasInstanceCooldown", retryAfterMillis != null,
+                "androidMediaFailure", BackendRetryability.mediaFailure(error, player.getCurrentMediaItem()),
                 "renditionUnplayable", BackendRetryability.isRenditionUnplayable(error, player.getCurrentMediaItem()),
                 "uploadUnavailable", BackendRetryability.isMissingUpload(error, player.getCurrentMediaItem()),
                 "backendRetryable", BackendRetryability.isRetryable(error));

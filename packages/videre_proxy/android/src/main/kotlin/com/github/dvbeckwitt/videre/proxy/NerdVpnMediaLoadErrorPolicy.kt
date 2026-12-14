@@ -4,6 +4,7 @@ import androidx.media3.common.C
 import androidx.media3.common.PlaybackException
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.HttpDataSource.HttpDataSourceException
+import androidx.media3.datasource.HttpDataSource.InvalidContentTypeException
 import androidx.media3.datasource.HttpDataSource.InvalidResponseCodeException
 import androidx.media3.exoplayer.upstream.DefaultLoadErrorHandlingPolicy
 import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.FallbackOptions
@@ -18,7 +19,8 @@ open class NerdVpnMediaLoadErrorPolicy : DefaultLoadErrorHandlingPolicy() {
             NadekoMediaRefusal.isPresent(loadErrorInfo.exception)) return C.TIME_UNSET
         // The guard already revalidated the bytes, or the response requested a cooldown.
         if (generateSequence<Throwable>(loadErrorInfo.exception) { it.cause }.take(16)
-                .any { it is InvalidMediaRangeResponse }) return C.TIME_UNSET
+                .any { it is InvalidMediaRangeResponse || it is UnexpectedMediaDocument ||
+                    it is InvalidContentTypeException }) return C.TIME_UNSET
         if (isShortMediaRange(loadErrorInfo)) return if (loadErrorInfo.errorCount == 1) 0L else C.TIME_UNSET
         return super.getRetryDelayMsFor(loadErrorInfo)
     }
