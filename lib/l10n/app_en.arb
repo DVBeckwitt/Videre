@@ -1862,7 +1862,7 @@
   "musicHistoryPauseRecording": "Pause Music history",
   "musicHistoryPauseRecordingHelp": "Control whether this profile stores new Music plays on this device.",
   "musicHistoryRecommendationLearning": "Learn from Music activity",
-  "musicHistoryRecommendationLearningHelp": "Use Music activity to personalize recommendations on this device.",
+  "musicHistoryRecommendationLearningHelp": "Use your Music listens, saves, playlist adds, and repeated early skips to personalize recommendations on this device. Repeated searches can also help when Search history is on.",
   "combinedDeviceHistory": "All history on this device",
   "combinedServerHistory": "All history on your server",
   "clearVideoPlaybackHistory": "Remove all entries from this profile’s Video history on this device?",

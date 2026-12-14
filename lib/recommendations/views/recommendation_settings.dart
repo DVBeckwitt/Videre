@@ -126,9 +126,11 @@ class _RecommendationSettingsState extends State<_RecommendationSettings> {
                     key: ValueKey('recommendation-learning-${domain.name}'),
                     contentPadding: EdgeInsets.zero,
                     title: Text(locals.recommendationLearning),
-                    subtitle: widget.service.learningEnabled(domain)
-                        ? null
-                        : Text(locals.recommendationLearningPaused),
+                    subtitle: !widget.service.learningEnabled(domain)
+                        ? Text(locals.recommendationLearningPaused)
+                        : domain == RecommendationDomain.music
+                            ? Text(locals.musicHistoryRecommendationLearningHelp)
+                            : null,
                     value: widget.service.learningEnabled(domain),
                     onChanged: _busy || !widget.service.isCurrent
                         ? null

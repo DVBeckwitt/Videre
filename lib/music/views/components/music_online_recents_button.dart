@@ -2,6 +2,7 @@ import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/services/music_online_recents.dart';
+import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -55,7 +56,12 @@ class MusicOnlineRecentsButton extends StatelessWidget {
                   }
                 },
                 child: _MusicOnlineRecentsDialog(
-                    recents: recents, isCurrent: current),
+                  recents: recents,
+                  isCurrent: current,
+                  clearLearnedSearches: RecommendationService.forProfile(
+                          database, session.profileId)
+                      .clearMusicSearchEvidence,
+                ),
               ),
             );
             if (query != null && current() && recents.enabled) onUse(query);
@@ -68,10 +74,13 @@ class MusicOnlineRecentsButton extends StatelessWidget {
 
 class _MusicOnlineRecentsDialog extends StatefulWidget {
   const _MusicOnlineRecentsDialog(
-      {required this.recents, required this.isCurrent});
+      {required this.recents,
+      required this.isCurrent,
+      required this.clearLearnedSearches});
 
   final MusicOnlineRecents recents;
   final bool Function() isCurrent;
+  final Future<void> Function() clearLearnedSearches;
 
   @override
   State<_MusicOnlineRecentsDialog> createState() =>
@@ -199,8 +208,10 @@ class _MusicOnlineRecentsDialogState extends State<_MusicOnlineRecentsDialog> {
             if (queries.isNotEmpty)
               TextButton(
                 onPressed: () async {
-                  final saved = await _update(
-                      () => recents.clear(isCurrent: widget.isCurrent));
+                  final saved = await _update(() async {
+                    await recents.clear(isCurrent: widget.isCurrent);
+                    await widget.clearLearnedSearches();
+                  });
                   if (mounted && saved && _saveFailed) {
                     setState(() => _saveFailed = false);
                   }

@@ -115,9 +115,13 @@ class SettingsCubit extends Cubit<SettingsState> {
       setUseReturnYoutubeDislike(value);
 
   Future<void> toggleSearchHistory(bool value) async {
-    final owner = db.forProfile(db.profileId);
+    final database = db;
+    final profile = database.profileId;
+    final owner = database.forProfile(profile);
+    final recommendations = RecommendationService.forProfile(database, profile);
     await setUseSearchHistory(value);
     if (!value) {
+      await recommendations.clearMusicSearchEvidence();
       await owner.clearSearchHistory();
     }
   }

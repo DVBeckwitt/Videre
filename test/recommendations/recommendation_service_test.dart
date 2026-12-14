@@ -962,6 +962,52 @@ void main() {
   });
 
   test(
+      'Music search consent excludes learned searches and clear preserves other signals',
+      () async {
+    const domain = RecommendationDomain.music;
+    const song = MusicTrack(videoId: 'abcdefghijk', title: 'Song');
+    final name = recommendationSettingName(domain);
+    const saves = {
+      'abcdefghijk': {'artistKey': 'artist', 'at': 200},
+    };
+    final searches = {
+      'a' * 64: [100, 200]
+    };
+    await database.saveSetting(SettingsValue(
+        name,
+        RecommendationSnapshot(state: {
+          'domain': 'music',
+          'schemaVersion': 1,
+          'savedTracks': saves,
+          musicSearchEvidenceField: searches,
+        }).encode()));
+
+    // The separate visible Music Recents feature is off in this profile.
+    await service.recordSearch('another artist', domain);
+    expect((calls.single['events'] as List).single,
+        containsPair('type', 'search'));
+    await service.rankMusic([song]);
+    expect(
+        calls.last['state'], containsPair(musicSearchEvidenceField, searches));
+
+    await database
+        .saveSetting(SettingsValue(useSearchHistorySettingName, 'false'));
+    await service.recordSearch('private Music query', domain);
+    expect(calls, hasLength(2));
+    await service.rankMusic([song]);
+    expect(calls.last['state'], isNot(contains(musicSearchEvidenceField)));
+    expect(calls.last['state'], containsPair('savedTracks', saves));
+
+    await service.clearMusicSearchEvidence();
+    await database
+        .saveSetting(SettingsValue(useSearchHistorySettingName, 'true'));
+    expect(snapshot(domain).state, isNot(contains(musicSearchEvidenceField)));
+    expect(snapshot(domain).state, containsPair('savedTracks', saves));
+    await service.reset(domain);
+    expect(snapshot(domain).state, isEmpty);
+  });
+
+  test(
       'music session anchor stays live but is not persisted or reused on switch',
       () async {
     service.dispose();

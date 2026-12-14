@@ -129,12 +129,45 @@ class RecommendationService extends ChangeNotifier {
 
   bool get isCurrent => _current;
 
+  bool get _searchHistoryAllowed =>
+      _database.getSettings(useSearchHistorySettingName)?.value != 'false';
+
   Map<String, dynamic> _nativeState(
-          RecommendationDomain domain, RecommendationSnapshot snapshot) =>
-      {
-        ...snapshot.state,
-        ...?_sessionContexts[domain],
-      };
+      RecommendationDomain domain, RecommendationSnapshot snapshot) {
+    final state = {...snapshot.state, ...?_sessionContexts[domain]};
+    if (domain == RecommendationDomain.music && !_searchHistoryAllowed) {
+      state.remove(musicSearchEvidenceField);
+    }
+    return state;
+  }
+
+  Future<void> clearMusicSearchEvidence() => _serialized(() async {
+        const domain = RecommendationDomain.music;
+        final name = recommendationSettingName(domain);
+        if (_disposed) return;
+        try {
+          final snapshot = RecommendationSnapshot.tryParse(
+              _database.getSettings(name)?.value,
+              domain: domain);
+          if (snapshot == null ||
+              !snapshot.state.containsKey(musicSearchEvidenceField)) {
+            return;
+          }
+          final state = {...snapshot.state}..remove(musicSearchEvidenceField);
+          await _database.saveSetting(SettingsValue(
+              name,
+              snapshot
+                  .copyWith(state: state, revision: snapshot.revision + 1)
+                  .encode()));
+          if (_current) {
+            _interestsRevisions[domain] = interestsRevision(domain) + 1;
+            notifyListeners();
+          }
+        } on StateError {
+          // The fixed profile can disappear while this clear waits to run.
+          if (!_disposed) rethrow;
+        }
+      });
 
   bool get _current {
     if (_disposed || _restoring || _extraCurrent?.call() == false) return false;
@@ -570,9 +603,10 @@ class RecommendationService extends ChangeNotifier {
         if (items.length == recommendationMaximumCandidates) break;
       }
       try {
+        final state = _nativeState(domain, snapshot);
         final response = await _bridge({
           'domain': domain.name,
-          'state': _nativeState(domain, snapshot),
+          'state': state,
           'candidates': candidates,
           'events': <Object?>[],
           if (snapshot.enabled) ...{
@@ -590,7 +624,9 @@ class RecommendationService extends ChangeNotifier {
           'nowMs': _clock().millisecondsSinceEpoch,
           'seed': 0,
         });
-        if (!_valid(domain, token)) {
+        if (!_valid(domain, token) ||
+            (state.containsKey(musicSearchEvidenceField) &&
+                !_searchHistoryAllowed)) {
           return RecommendationResult<T>.cancelled();
         }
         final rows = response['ranked'];

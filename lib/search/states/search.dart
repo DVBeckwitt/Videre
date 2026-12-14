@@ -211,7 +211,9 @@ class SearchCubit<T extends SearchState> extends Cubit<SearchState> {
   }
 
   Future<void> clearHistory() async {
+    final recommendations = RecommendationService.forCurrentProfile();
     await db.clearSearchHistory();
+    await recommendations.clearMusicSearchEvidence();
     getHistory();
   }
 }
