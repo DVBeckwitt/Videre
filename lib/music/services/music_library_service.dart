@@ -408,10 +408,15 @@ class MusicLibraryService {
       final restricted = clean.kind == MusicLibraryKind.playlist
           ? restrictedPlaylistSource(clean.id)
           : null;
-      final savedTitle = index < 0 ? null : entries.removeAt(index).savedTitle;
-      final updated = savedTitle == clean.savedTitle
+      final previous = index < 0 ? null : entries.removeAt(index);
+      final savedTitle = previous?.savedTitle;
+      var updated = savedTitle == clean.savedTitle
           ? clean
           : clean.withSavedTitle(savedTitle);
+      final uploader = previous?.uploaderChannelId;
+      if (updated.uploaderChannelId == null && uploader != null) {
+        updated = updated.withUploaderChannelId(uploader);
+      }
       entries.insert(
           0, restricted == null ? updated : updated.restrictedTo(restricted));
       changed = true;
@@ -589,6 +594,7 @@ class MusicLibraryService {
       subtitle: useFreshArtist ? details.subtitle : entry.subtitle,
       artistCredits:
           useFreshArtist ? details.artistCredits : entry.artistCredits,
+      uploaderChannelId: details.uploaderChannelId ?? entry.uploaderChannelId,
       album: entry.albumPlaylistId == null
           ? details.album ?? entry.album
           : entry.album ?? details.album,
@@ -631,6 +637,7 @@ class MusicLibraryService {
         final useDetailCredits = entry.artistCredits.isEmpty &&
             detail.artistCredits.isNotEmpty &&
             artist == detail.subtitle;
+        final uploader = entry.uploaderChannelId ?? detail.uploaderChannelId;
         final album = entry.album ?? detail.album;
         final duration = entry.durationSeconds ?? detail.durationSeconds;
         final isArtTrack = entry.isArtTrack || detail.isArtTrack;
@@ -650,6 +657,7 @@ class MusicLibraryService {
         if (title == entry.title &&
             artist == entry.subtitle &&
             !useDetailCredits &&
+            uploader == entry.uploaderChannelId &&
             album == entry.album &&
             duration == entry.durationSeconds &&
             isArtTrack == entry.isArtTrack &&
@@ -665,6 +673,7 @@ class MusicLibraryService {
           subtitle: artist,
           artistCredits:
               useDetailCredits ? detail.artistCredits : entry.artistCredits,
+          uploaderChannelId: uploader,
           album: album,
           albumPlaylistId: entry.albumPlaylistId,
           durationSeconds: duration,

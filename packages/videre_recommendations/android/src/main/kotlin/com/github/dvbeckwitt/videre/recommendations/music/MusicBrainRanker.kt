@@ -116,7 +116,7 @@ internal object MusicBrainRanker {
         nowMs: Long,
     ): Boolean {
         val ts = brain.dislikedArtists[artistKey] ?: return false
-        return nowMs - ts < MusicBrainParams.DISLIKE_COOLDOWN_MS
+        return nowMs - ts in 0 until MusicBrainParams.DISLIKE_COOLDOWN_MS
     }
 
     // Expose the same pre-diversity score for ranking and explanations.

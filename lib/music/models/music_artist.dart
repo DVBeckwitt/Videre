@@ -1,6 +1,11 @@
 import 'package:clipious/content_filter/community_models.dart';
 import 'package:clipious/utils/models/image_object.dart';
 
+String? musicUploaderChannelId(String? authorId, String? authorUrl) =>
+    normalizeChannelId(authorId) ??
+    normalizeChannelId(authorUrl) ??
+    channelIdFromAuthorUrl(authorUrl);
+
 class MusicArtist {
   final String id;
   final String name;
@@ -45,9 +50,7 @@ class MusicArtistCredit {
 
   static MusicArtistCredit? forAuthor(
       String? author, String? authorId, String? authorUrl) {
-    final id = normalizeChannelId(authorId) ??
-        normalizeChannelId(authorUrl) ??
-        channelIdFromAuthorUrl(authorUrl);
+    final id = musicUploaderChannelId(authorId, authorUrl);
     if (author == null || author.trim().isEmpty || id == null) return null;
     return MusicArtistCredit(name: author, id: id);
   }

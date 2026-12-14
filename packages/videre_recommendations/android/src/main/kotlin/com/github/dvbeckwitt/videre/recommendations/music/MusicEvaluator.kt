@@ -48,7 +48,7 @@ object MusicEvaluator {
             val type = MusicStateCodec.string(event["type"], 40)
             val candidate = MusicStateCodec.entries(event["candidate"], 40)
             val at = MusicStateCodec.timestamp(event["timeMs"], nowMs).coerceAtMost(nowMs)
-            val track = parseTrack(candidate)
+            val track = parseTrack(candidate, brain)
             if (track.artistKey.isEmpty() || (track.id.isEmpty() && type in setOf("listen", "like"))) {
                 ignored++
                 return@forEach
@@ -75,7 +75,9 @@ object MusicEvaluator {
                     // Imported counters must not overflow the upstream Int counters.
                     // A name-key entry may be folded into the explicit id during learning.
                     val nameKey = track.artist.trim().lowercase()
-                    val oldNamePlays = if (isIdKeyedArtist(track.artistKey) && nameKey != track.artistKey) {
+                    val oldNamePlays = if (isIdKeyedArtist(track.artistKey) &&
+                        !track.artistKey.startsWith("uploader:") && nameKey != track.artistKey
+                    ) {
                         brain.artistAffinity[nameKey]?.plays ?: 0
                     } else 0
                     val combinedPlays = (brain.artistAffinity[track.artistKey]?.plays ?: 0).toLong() + oldNamePlays
@@ -128,7 +130,7 @@ object MusicEvaluator {
         }
 
         // The upstream facade filters blocked singletons before calling rank(), which short-circuits.
-        val tracks = candidates.map(::parseTrack).filter { it.id.isNotEmpty() }
+        val tracks = candidates.map { parseTrack(it, brain) }.filter { it.id.isNotEmpty() }
             .distinctBy { it.id }.filterNot { brain.isArtistBlocked(it.artistKey) }
         val preferences = MusicInterestPreferences(explicitInterests, subscriptionInterests)
         val matches = tracks.map { preferences.match(it.title, it.artist, it.genre) }
@@ -140,7 +142,7 @@ object MusicEvaluator {
         // The caller sends only followed channels with verified Music metadata.
         // Use Flow's favourite-artist affinity floor in a temporary ranking model.
         val followed = subscriptionChannels.associate { "uploader:${it.id}" to it.name }
-            .filter { (key, name) -> key !in hidden && name.lowercase() !in hidden }
+            .filterKeys { it !in hidden }
         val rankingBrain = if (followed.isEmpty()) brain else MusicStateCodec.decode(next).also { copy ->
             followed.forEach { (key, name) -> MusicBrainLearn.setFavouriteArtist(copy, key, name, favourite = true) }
         }
@@ -190,12 +192,17 @@ object MusicEvaluator {
 
     private data class Track(val id: String, val title: String, val artist: String, val artistKey: String, val genre: String?)
 
-    private fun parseTrack(candidate: Map<String, Any?>): Track {
+    private val uploaderKey = Regex("^uploader:UC[A-Za-z0-9_-]{22}$")
+
+    private fun parseTrack(candidate: Map<String, Any?>, brain: MusicBrain): Track {
+        val id = MusicStateCodec.string(candidate["id"], 512).trim()
         val artist = MusicStateCodec.string(candidate["artist"]).trim()
-        // author/authorId are uploader fields. They are not automatically a musical artist.
-        val key = musicArtistKey(MusicStateCodec.string(candidate["artistKey"], 512), artist)
+        // Recover an uploader only from the same track; display names can collide.
+        val provided = MusicStateCodec.string(candidate["artistKey"], 512)
+        val known = brain.trackMeta[id]?.artistKey?.takeIf(uploaderKey::matches)
+        val key = musicArtistKey(provided.takeIf(uploaderKey::matches) ?: known ?: provided, artist)
         return Track(
-            id = MusicStateCodec.string(candidate["id"], 512).trim(),
+            id = id,
             title = MusicStateCodec.string(candidate["title"]),
             artist = artist,
             artistKey = key,

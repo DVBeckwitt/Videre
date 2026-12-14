@@ -5,6 +5,7 @@ import 'dart:math';
 import 'package:clipious/downloads/models/download_formats.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
+import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_listening_event.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
 import 'package:clipious/search/models/db/search_history_item.dart';
@@ -880,13 +881,16 @@ class SembastSqfDb extends IDbClient {
     if (origin != PlaybackHistoryOrigin.music) {
       return _historyByDate([playbackHistoryStore(origin)]);
     }
-    final ids = <String>{};
-    return [
-      for (final event in getMusicListeningEvents())
-        if (event.source != MusicListeningSource.device &&
-            ids.add(event.trackId))
-          event.entry,
-    ];
+    final recent = <String, HistoryVideoCache>{};
+    for (final event in getMusicListeningEvents()) {
+      if (event.source == MusicListeningSource.device) continue;
+      final newest = recent.putIfAbsent(event.trackId, () => event.entry);
+      if (musicUploaderChannelId(newest.authorId, null) == null) {
+        final uploader = musicUploaderChannelId(event.entry.authorId, null);
+        if (uploader != null) newest.authorId = uploader;
+      }
+    }
+    return recent.values.toList();
   }
 
   List<HistoryVideoCache> _historyByDate(

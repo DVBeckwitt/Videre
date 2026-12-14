@@ -48,9 +48,9 @@ internal object MusicBrainLearn {
         val artist = sig.artistKey
         if (artist.isEmpty()) return false
 
-        // Fold an older name-keyed entry into this id-keyed one before learning, so
-        // backfilled "drake" and live "UC…" never accumulate as two artists.
-        reconcileNameKey(brain, sig)
+        // The legacy Flow artist model can reconcile a catalog artist ID with
+        // a name. Videre uploader keys carry a different kind of identity.
+        if (!sig.artistKey.startsWith("uploader:")) reconcileNameKey(brain, sig)
 
         // Novelty must be read BEFORE the milestone loop marks the artist seen.
         val wasNovel = artist !in brain.seenArtists
@@ -143,7 +143,7 @@ internal object MusicBrainLearn {
     ) {
         if (artistKey.isEmpty()) return
         if (artistKey in brain.blockedArtists) return
-        if (artistKey in brain.dislikedArtists) {
+        if (MusicBrainRanker.isInDislikeCooldown(brain, artistKey, nowMs)) {
             blockArtist(brain, artistKey)
             return
         }
@@ -205,37 +205,12 @@ internal object MusicBrainLearn {
         if (display.isNotBlank()) affinity.display = display
     }
 
-    /**
-     * Every artist the shelves must hide right now: blocked, plus disliked ones
-     * still inside the cooldown. Each artist contributes BOTH key forms — the
-     * brain key and the lowercased display name — because the same artist is
-     * id-keyed on tracks that carry a browseId and name-keyed on tracks that
-     * don't, and feedback must remove them everywhere regardless.
-     */
+    /** Blocked artists and artists still inside their cooldown, by identity. */
     fun hiddenArtistKeys(
         brain: MusicBrain,
         nowMs: Long,
-    ): Set<String> {
-        val keys = HashSet<String>(brain.blockedArtists)
-        brain.dislikedArtists.forEach { (key, ts) ->
-            if (nowMs - ts < MusicBrainParams.DISLIKE_COOLDOWN_MS) keys.add(key)
-        }
-        if (keys.isEmpty()) return emptySet()
-        val expanded = HashSet<String>(keys.size * 2)
-        for (key in keys) {
-            expanded.add(key)
-            val display =
-                brain.artistAffinity[key]?.display?.takeIf { it.isNotBlank() }
-                    ?: brain.trackMeta.values
-                        .firstOrNull { it.artistKey == key }
-                        ?.artist
-            display
-                ?.trim()
-                ?.lowercase()
-                ?.takeIf { it.isNotEmpty() }
-                ?.let { expanded.add(it) }
-        }
-        return expanded
+    ): Set<String> = brain.blockedArtists + brain.dislikedArtists.keys.filter {
+        MusicBrainRanker.isInDislikeCooldown(brain, it, nowMs)
     }
 
     /** Replace the "fans also like" edges for one artist — platform knowledge, newest fetch wins. */

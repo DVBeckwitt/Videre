@@ -10,6 +10,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/recommendations/candidate_sources.dart';
+import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -21,6 +22,7 @@ import 'package:clipious/videos/models/db/history_video_cache.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -84,6 +86,103 @@ void main() {
     client.close();
     await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
     await db.close();
+  });
+
+  test('saved songs round-trip the uploader through metadata updates',
+      () async {
+    const uploader = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+    const track = MusicTrack(
+        videoId: 'bbbbbbbbbbb',
+        title: 'New Song',
+        artists: ['Neon Paper'],
+        uploaderChannelId: uploader,
+        durationSeconds: 150,
+        isListed: true);
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    final saved = MusicLibraryEntry.song(track.toVideo());
+    await library.save(saved);
+    await library.setSavedSongTitle(saved.id, 'My title',
+        isCurrent: () => true);
+    await library.save(MusicLibraryEntry(
+        kind: MusicLibraryKind.song, id: saved.id, title: saved.title));
+    final restored =
+        MusicLibraryEntry.tryParse(library.savedSong(saved.id)!.toJson())!;
+    expect(restored.displayTitle, 'My title');
+    expect(restored.toVideo().authorId, uploader);
+    expect(
+        MusicLibraryEntry.tryParse({
+          ...restored.toJson(),
+          'uploaderChannelId': 'https://example.com/artist'
+        })!
+            .toVideo()
+            .authorId,
+        isNull);
+
+    final engine = RecommendationService.forTesting(db,
+        bridge: (_) async => throw MissingPluginException());
+    addTearDown(engine.dispose);
+    await engine.dismissMusicRecommendation(
+        track, RecommendationFeedback.block);
+    expect(
+        engine
+            .eligibleMusic(RecommendationCandidates(db, api: api).localMusic()),
+        isEmpty);
+    expect(requests, isEmpty);
+  });
+
+  test('legacy bookmarks use richer exact history without matching names',
+      () async {
+    const uploader = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+    const sameNameUploader = 'UCbbbbbbbbbbbbbbbbbbbbbb';
+    const track = MusicTrack(
+        videoId: 'bbbbbbbbbbb',
+        title: 'New Song',
+        artists: ['Neon Paper'],
+        uploaderChannelId: uploader,
+        durationSeconds: 150);
+    final library = MusicLibraryService.forProfile(db, db.profileId);
+    await library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: 'bbbbbbbbbbb',
+        title: 'Saved song',
+        subtitle: 'Neon Paper'));
+    await db.recordPlaybackHistory(
+        PlaybackHistoryOrigin.music,
+        HistoryVideoCache(track.videoId, track.title, 'Neon Paper', '',
+            authorId: uploader, musicMetadata: track.musicMetadata)
+          ..created = DateTime.utc(2026, 1, 1));
+    final newer = db.beginMusicListening(track.videoId)!;
+    await newer.record(HistoryVideoCache(
+        track.videoId, 'Recent name', 'Neon Paper', '',
+        musicMetadata: track.musicMetadata)
+      ..created = DateTime.utc(2026, 2, 1));
+    await library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: 'ccccccccccc',
+        title: 'Unidentified song',
+        subtitle: 'Neon Paper'));
+    await library.save(const MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: 'ddddddddddd',
+        title: 'Same name',
+        subtitle: 'Neon Paper',
+        uploaderChannelId: sameNameUploader));
+    final candidates = RecommendationCandidates(db, api: api);
+    expect(candidates.localMusic(ids: {track.videoId}).single.uploaderChannelId,
+        uploader);
+    expect(candidates.listeningHistory().single.uploaderChannelId, uploader);
+
+    final engine = RecommendationService.forTesting(db,
+        bridge: (_) async => throw MissingPluginException());
+    addTearDown(engine.dispose);
+    await engine.dismissMusicRecommendation(
+        track, RecommendationFeedback.block);
+    expect(
+        engine
+            .eligibleMusic(candidates.localMusic())
+            .map((song) => song.videoId),
+        ['ddddddddddd', 'ccccccccccc']);
+    expect(requests, isEmpty);
   });
 
   test('local pools keep music separate and never fetch playback metadata',

@@ -1,3 +1,4 @@
+import '../music/models/music_artist.dart';
 import '../music/models/music_track.dart';
 import '../videos/models/video.dart';
 
@@ -55,7 +56,8 @@ class RecommendationCandidate {
     final artist = _text(metadata?.artist ?? video.author, 300).trim();
     // An Invidious uploader is not a verified YouTube Music artist entity.
     // Keep the identity's provenance visible and never merge unknown artists.
-    final uploader = _text(video.authorId, 128);
+    final uploader =
+        musicUploaderChannelId(video.authorId, video.authorUrl) ?? '';
     final artistKey = uploader.isNotEmpty
         ? 'uploader:$uploader'
         : artist.isNotEmpty

@@ -119,6 +119,68 @@ void main() {
     await database.close();
   });
 
+  test('a creator block covers an incomplete copy of its exact recording',
+      () async {
+    const uploader = 'UCaaaaaaaaaaaaaaaaaaaaaa';
+    const track = MusicTrack(
+        videoId: 'bbbbbbbbbbb',
+        title: 'New Song',
+        artists: ['Neon Paper'],
+        uploaderChannelId: uploader);
+    const incomplete = MusicTrack(
+        videoId: 'bbbbbbbbbbb', title: 'New Song', artists: ['Neon Paper']);
+    const other = MusicTrack(
+        videoId: 'ccccccccccc', title: 'Other Song', artists: ['Neon Paper']);
+    const conflict = MusicTrack(
+        videoId: 'bbbbbbbbbbb',
+        title: 'New Song',
+        artists: ['Neon Paper'],
+        uploaderChannelId: 'UCbbbbbbbbbbbbbbbbbbbbbb');
+    final fallback = RecommendationService.forTesting(database,
+        bridge: (_) async => throw MissingPluginException());
+    addTearDown(fallback.dispose);
+    final undo = await fallback.dismissMusicRecommendation(
+        track, RecommendationFeedback.block);
+    expect(fallback.eligibleMusic([incomplete, other, conflict]),
+        [other, conflict]);
+    expect(await undo!(), isTrue);
+    expect(fallback.eligibleMusic([incomplete]), [incomplete]);
+
+    await fallback.dismissMusicRecommendation(
+        track, RecommendationFeedback.block);
+    await fallback.unblockCreator(
+        RecommendationDomain.music, 'uploader:$uploader');
+    expect(fallback.eligibleMusic([incomplete]), [incomplete]);
+  });
+
+  test(
+      'a blocked uploader is recovered from native history for the same recording',
+      () async {
+    const uploader = 'uploader:UCaaaaaaaaaaaaaaaaaaaaaa';
+    const song = MusicTrack(
+        videoId: 'bbbbbbbbbbb', title: 'New Song', artists: ['Neon Paper']);
+    const other = MusicTrack(
+        videoId: 'ccccccccccc', title: 'Other Song', artists: ['Neon Paper']);
+    await database.saveSetting(SettingsValue(
+      recommendationSettingName(RecommendationDomain.music),
+      const RecommendationSnapshot(state: {
+        'schemaVersion': 1,
+        'domain': 'music',
+        'blockedArtists': [uploader],
+        'trackMeta': {
+          'bbbbbbbbbbb': {
+            'artistKey': uploader,
+            'artist': 'Neon Paper',
+            'title': 'New Song',
+          },
+        },
+      }).encode(),
+    ));
+    expect(service.eligibleMusic([song, other]), [other]);
+    final ranked = await service.rankMusic([song, other]);
+    expect(ranked.items.map((item) => item.item), [other]);
+  });
+
   test('serial writes preserve concurrent events and deduplicate a session',
       () async {
     await Future.wait([play('one'), play('two'), play('one')]);

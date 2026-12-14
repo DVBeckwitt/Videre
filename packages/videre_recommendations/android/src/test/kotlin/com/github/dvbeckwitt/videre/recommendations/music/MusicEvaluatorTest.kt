@@ -138,6 +138,46 @@ class MusicEvaluatorTest {
     }
 
     @Test
+    fun onlySecondDismissalInsideTheFourteenDayWindowEscalates() {
+        val key = "uploader:UCaaaaaaaaaaaaaaaaaaaaaa"
+        val song = track("bbbbbbbbbbb", "Neon Paper", key)
+        val first = MusicEvaluator.evaluate(
+            emptyMap(), listOf(song), listOf(event(track = song, type = "notInterested")), now,
+        )
+        for (day in listOf(1L, 14L, 100L)) {
+            val again = now + day * 86_400_000L
+            val result = MusicEvaluator.evaluate(
+                state(first), listOf(song),
+                listOf(event(id = "second", type = "notInterested", track = song, at = again)), again,
+            )
+            val brain = MusicStateCodec.decode(state(result))
+            assertEquals("day " + day, day < 14L, key in brain.blockedArtists)
+            assertEquals(if (day < 14L) null else again, brain.dislikedArtists[key])
+        }
+    }
+
+    @Test
+    fun blockedUploaderAppliesToTheExactKnownSongWithoutMatchingNames() {
+        val key = "uploader:UCaaaaaaaaaaaaaaaaaaaaaa"
+        val nameKey = "name:neon paper"
+        val song = track("bbbbbbbbbbb", "Neon Paper", key)
+        val missingUploader = track("bbbbbbbbbbb", "Neon Paper", nameKey)
+        val unknown = track("ccccccccccc", "Neon Paper", nameKey)
+        val unrelated = track("ddddddddddd", "Neon Paper", "uploader:UCbbbbbbbbbbbbbbbbbbbbbb")
+        val result = MusicEvaluator.evaluate(
+            emptyMap(), listOf(missingUploader, unknown, unrelated),
+            listOf(event(track = song), event(id = "block", track = song, type = "block")),
+            now,
+        )
+        assertEquals(setOf("ccccccccccc", "ddddddddddd"), ids(result).toSet())
+        val brain = MusicStateCodec.decode(state(result))
+        assertEquals(setOf(key), MusicBrainLearn.hiddenArtistKeys(brain, now))
+        val sameSongWithVerifiedUploader = track("bbbbbbbbbbb", "Neon Paper", "uploader:UCbbbbbbbbbbbbbbbbbbbbbb")
+        val knownUploader = MusicEvaluator.evaluate(state(result), listOf(sameSongWithVerifiedUploader), emptyList(), now)
+        assertEquals(listOf("bbbbbbbbbbb"), ids(knownUploader))
+    }
+
+    @Test
     fun adjacentSessionsCreateMixSeedsWithoutRemoteRequests() {
         val events = listOf(event(track = track("one", "One", "UCone")), event(id = "two", track = track("two", "Two", "UCtwo"), at = now + 10_000))
         val result = MusicEvaluator.evaluate(emptyMap(), emptyList(), events, now + 10_000)

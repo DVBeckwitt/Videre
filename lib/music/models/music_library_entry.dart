@@ -1,3 +1,4 @@
+import 'package:clipious/content_filter/community_models.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_artist.dart';
@@ -51,6 +52,7 @@ class MusicLibraryEntry {
   final String? savedTitle;
   final String subtitle;
   final List<MusicArtistCredit> artistCredits;
+  final String? uploaderChannelId;
   final String? album;
   final String? albumPlaylistId;
   final int? durationSeconds;
@@ -81,6 +83,7 @@ class MusicLibraryEntry {
     this.savedTitle,
     this.subtitle = '',
     this.artistCredits = const [],
+    this.uploaderChannelId,
     this.album,
     this.albumPlaylistId,
     this.durationSeconds,
@@ -126,6 +129,8 @@ class MusicLibraryEntry {
         title: metadata.title,
         subtitle: metadata.artist,
         artistCredits: metadata.artistCredits,
+        uploaderChannelId:
+            musicUploaderChannelId(video.authorId, video.authorUrl),
         album: metadata.album,
         albumPlaylistId: metadata.albumPlaylistId,
         durationSeconds: video.lengthSeconds,
@@ -169,8 +174,11 @@ class MusicLibraryEntry {
   MusicLibraryEntry restrictedTo(WatchVideoAccount source) =>
       _copy(savedTitle, restrictedSource: source);
 
+  MusicLibraryEntry withUploaderChannelId(String uploader) =>
+      _copy(savedTitle, uploader: uploader);
+
   MusicLibraryEntry _copy(String? savedTitle,
-          {WatchVideoAccount? restrictedSource}) =>
+          {WatchVideoAccount? restrictedSource, String? uploader}) =>
       MusicLibraryEntry(
         kind: kind,
         id: id,
@@ -179,6 +187,7 @@ class MusicLibraryEntry {
         versionOrigin: versionOrigin,
         subtitle: subtitle,
         artistCredits: artistCredits,
+        uploaderChannelId: uploader ?? uploaderChannelId,
         album: album,
         albumPlaylistId: albumPlaylistId,
         durationSeconds: durationSeconds,
@@ -201,6 +210,7 @@ class MusicLibraryEntry {
         videoId: id,
         title: title,
         author: subtitle,
+        authorId: uploaderChannelId,
         lengthSeconds: durationSeconds,
         isListed: isListed,
         watchSource: watchSource,
@@ -228,6 +238,9 @@ class MusicLibraryEntry {
         if (artistCredits.isNotEmpty && kind == MusicLibraryKind.song)
           'artistCredits':
               artistCredits.map((credit) => credit.toJson()).toList(),
+        if (kind == MusicLibraryKind.song)
+          if (normalizeChannelId(uploaderChannelId) case final uploader?)
+            'uploaderChannelId': uploader,
         if (album != null) 'album': album,
         if (kind == MusicLibraryKind.song &&
             validMusicAlbumPlaylistId(albumPlaylistId) != null)
@@ -299,6 +312,7 @@ class MusicLibraryEntry {
         hasSource ? WatchVideoAccount.tryParse(value['watchSource']) : null;
     if (hasSource && source == null) return null;
     final listed = value['isListed'];
+    final uploader = value['uploaderChannelId'];
     final images = value['thumbnails'];
     final thumbnails = [
       if (images is List)
@@ -324,6 +338,9 @@ class MusicLibraryEntry {
         artistCredits: kind == MusicLibraryKind.song
             ? MusicArtistCredit.parseList(value['artistCredits'])
             : const [],
+        uploaderChannelId: kind == MusicLibraryKind.song && uploader is String
+            ? normalizeChannelId(uploader)
+            : null,
         album: _text(value['album']),
         albumPlaylistId: kind == MusicLibraryKind.song
             ? validMusicAlbumPlaylistId(value['albumPlaylistId'])

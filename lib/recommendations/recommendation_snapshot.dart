@@ -23,6 +23,7 @@ class RecommendationSnapshot {
   final Set<String> blockedIds;
   final Set<String> blockedCreators;
   final Map<String, String> blockedCreatorLabels;
+  final Map<String, String> blockedMusicRecordings;
   final int learningEpoch;
   final List<PlaybackCheckpoint> pendingPlayback;
   final List<String> explicitInterests;
@@ -36,6 +37,7 @@ class RecommendationSnapshot {
     this.blockedIds = const {},
     this.blockedCreators = const {},
     this.blockedCreatorLabels = const {},
+    this.blockedMusicRecordings = const {},
     this.learningEpoch = 0,
     this.pendingPlayback = const [],
     this.explicitInterests = const [],
@@ -50,6 +52,7 @@ class RecommendationSnapshot {
     Set<String>? blockedIds,
     Set<String>? blockedCreators,
     Map<String, String>? blockedCreatorLabels,
+    Map<String, String>? blockedMusicRecordings,
     int? learningEpoch,
     List<PlaybackCheckpoint>? pendingPlayback,
     List<String>? explicitInterests,
@@ -63,6 +66,8 @@ class RecommendationSnapshot {
         blockedIds: blockedIds ?? this.blockedIds,
         blockedCreators: blockedCreators ?? this.blockedCreators,
         blockedCreatorLabels: blockedCreatorLabels ?? this.blockedCreatorLabels,
+        blockedMusicRecordings:
+            blockedMusicRecordings ?? this.blockedMusicRecordings,
         learningEpoch: learningEpoch ?? this.learningEpoch,
         pendingPlayback: pendingPlayback ?? this.pendingPlayback,
         explicitInterests: explicitInterests ?? this.explicitInterests,
@@ -84,6 +89,8 @@ class RecommendationSnapshot {
           'subscriptionInterests': subscriptionInterests,
         if (blockedCreatorLabels.isNotEmpty)
           'blockedCreatorLabels': blockedCreatorLabels,
+        if (blockedMusicRecordings.isNotEmpty)
+          'blockedMusicRecordings': blockedMusicRecordings,
         if (learningEpoch != 0) 'learningEpoch': learningEpoch,
         if (pendingPlayback.isNotEmpty)
           'pendingPlayback':
@@ -91,6 +98,9 @@ class RecommendationSnapshot {
       };
 
   String encode() => jsonEncode(toJson());
+
+  static final _recordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
+  static final _uploaderKey = RegExp(r'^uploader:UC[A-Za-z0-9_-]{22}$');
 
   static RecommendationSnapshot? tryParse(String? value,
       {RecommendationDomain? domain}) {
@@ -108,6 +118,7 @@ class RecommendationSnapshot {
                 'blockedIds',
                 'blockedCreators',
                 'blockedCreatorLabels',
+                'blockedMusicRecordings',
                 'learningEpoch',
                 'pendingPlayback',
                 'explicitInterests',
@@ -170,6 +181,18 @@ class RecommendationSnapshot {
               (row.value as String).length > 320)) {
         return null;
       }
+      final recordings = data['blockedMusicRecordings'] ?? const {};
+      if (recordings is! Map ||
+          recordings.length > recommendationMaximumLocalExclusions ||
+          (domain == RecommendationDomain.video && recordings.isNotEmpty) ||
+          recordings.entries.any((row) =>
+              row.key is! String ||
+              !_recordingId.hasMatch(row.key as String) ||
+              row.value is! String ||
+              !_uploaderKey.hasMatch(row.value as String) ||
+              !creatorKeys.contains(row.value))) {
+        return null;
+      }
       final epoch = data['learningEpoch'] ?? 0;
       final journal = data['pendingPlayback'] ?? const [];
       if (epoch is! int ||
@@ -198,6 +221,7 @@ class RecommendationSnapshot {
         blockedIds: ids.toSet(),
         blockedCreators: creatorKeys,
         blockedCreatorLabels: Map<String, String>.from(rawLabels),
+        blockedMusicRecordings: Map<String, String>.from(recordings),
         learningEpoch: epoch,
         pendingPlayback: pending,
         explicitInterests: explicitInterests,

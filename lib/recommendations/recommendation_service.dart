@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 
 import '../content_filter/community_filter.dart';
+import '../content_filter/community_models.dart' show normalizeChannelId;
 import '../globals.dart' as globals;
 import '../music/models/music_track.dart';
 import '../music/services/music_video_match.dart';
@@ -258,6 +259,31 @@ class RecommendationService extends ChangeNotifier {
     return keys is List ? keys.whereType<String>().toSet() : const {};
   }
 
+  static bool _verifiedMusicUploader(Object? key) =>
+      key is String &&
+      key.startsWith('uploader:') &&
+      normalizeChannelId(key.substring('uploader:'.length)) != null;
+
+  bool _isBlockedCreator(
+      RecommendationDomain domain,
+      RecommendationSnapshot snapshot,
+      Set<String> blocked,
+      String id,
+      Object? creator) {
+    if (blocked.contains(creator)) return true;
+    if (domain != RecommendationDomain.music ||
+        _verifiedMusicUploader(creator)) {
+      return false;
+    }
+    // A missing uploader may be recovered for this recording only.
+    if (blocked.contains(snapshot.blockedMusicRecordings[id])) return true;
+    final nativeTracks = snapshot.state['trackMeta'];
+    final track = nativeTracks is Map ? nativeTracks[id] : null;
+    final knownUploader = track is Map ? track['artistKey'] : null;
+    return _verifiedMusicUploader(knownUploader) &&
+        blocked.contains(knownUploader);
+  }
+
   List<({String key, String label})> blockedCreators(
       RecommendationDomain domain) {
     final snapshot = _read(domain);
@@ -299,6 +325,8 @@ class RecommendationService extends ChangeNotifier {
           blockedCreators: local,
           blockedCreatorLabels: {...snapshot.blockedCreatorLabels}
             ..remove(creatorKey),
+          blockedMusicRecordings: {...snapshot.blockedMusicRecordings}
+            ..removeWhere((_, owner) => owner == creatorKey),
           revision: snapshot.revision + 1);
       await _write(domain, next, token);
       if (_valid(domain, token)) {
@@ -349,7 +377,8 @@ class RecommendationService extends ChangeNotifier {
       final candidate = metadata(value);
       if (!candidate.valid ||
           _isBlockedId(domain, snapshot, candidate.id) ||
-          blockedCreators.contains(candidate.creatorKey) ||
+          _isBlockedCreator(domain, snapshot, blockedCreators, candidate.id,
+              candidate.creatorKey) ||
           !_allowed(toVideo(value),
               music: domain == RecommendationDomain.music,
               filters: filters,
@@ -524,7 +553,8 @@ class RecommendationService extends ChangeNotifier {
         if (!candidate.valid ||
             items.containsKey(id(item)) ||
             _isBlockedId(domain, snapshot, candidate.id) ||
-            blockedCreators.contains(candidate.creatorKey) ||
+            _isBlockedCreator(domain, snapshot, blockedCreators, candidate.id,
+                candidate.creatorKey) ||
             !_allowed(toVideo(item),
                 music: domain == RecommendationDomain.music,
                 filters: filters)) {
@@ -716,8 +746,15 @@ class RecommendationService extends ChangeNotifier {
     final candidate = event['candidate'] as Map<String, Object?>;
     final creator = candidate['artistKey'] ?? candidate['authorId'];
     return !_isBlockedId(domain, snapshot, video.videoId) &&
-        !snapshot.blockedCreators.contains(creator) &&
-        !_nativeCreatorBlocks(domain, snapshot).contains(creator) &&
+        !_isBlockedCreator(
+            domain,
+            snapshot,
+            {
+              ...snapshot.blockedCreators,
+              ..._nativeCreatorBlocks(domain, snapshot)
+            },
+            video.videoId,
+            creator) &&
         _allowed(video,
             music: domain == RecommendationDomain.music, playbackEvent: true);
   }
@@ -975,9 +1012,15 @@ class RecommendationService extends ChangeNotifier {
       if (onDismissed != null &&
           (!candidate!.valid ||
               snapshot.blockedIds.contains(candidate.id) ||
-              snapshot.blockedCreators.contains(candidate.creatorKey) ||
-              _nativeCreatorBlocks(domain, snapshot)
-                  .contains(candidate.creatorKey))) {
+              _isBlockedCreator(
+                  domain,
+                  snapshot,
+                  {
+                    ...snapshot.blockedCreators,
+                    ..._nativeCreatorBlocks(domain, snapshot)
+                  },
+                  candidate.id,
+                  candidate.creatorKey))) {
         return;
       }
       if (!explicit && !snapshot.enabled) return;
@@ -1023,6 +1066,7 @@ class RecommendationService extends ChangeNotifier {
       final ids = {...snapshot.blockedIds};
       final creators = {...snapshot.blockedCreators};
       final creatorLabels = {...snapshot.blockedCreatorLabels};
+      final musicRecordings = {...snapshot.blockedMusicRecordings};
       if (candidate != null && candidate.valid) {
         switch (feedback) {
           case RecommendationFeedback.notInterested:
@@ -1031,7 +1075,12 @@ class RecommendationService extends ChangeNotifier {
           case RecommendationFeedback.block:
             if (candidate.creatorKey.isNotEmpty &&
                 candidate.creatorKey.length <= 400) {
-              creators.add(candidate.creatorKey);
+              final added = creators.add(candidate.creatorKey);
+              if (added &&
+                  domain == RecommendationDomain.music &&
+                  _verifiedMusicUploader(candidate.creatorKey)) {
+                musicRecordings[candidate.id] = candidate.creatorKey;
+              }
               final display =
                   candidate.data['artist'] ?? candidate.data['author'];
               if (display is String && display.isNotEmpty) {
@@ -1061,6 +1110,10 @@ class RecommendationService extends ChangeNotifier {
       var next = snapshot.copyWith(
           blockedIds: boundedIds,
           blockedCreators: boundedCreators,
+          blockedMusicRecordings: {
+            for (final entry in musicRecordings.entries)
+              if (boundedCreators.contains(entry.value)) entry.key: entry.value,
+          },
           blockedCreatorLabels: {
             for (final entry in creatorLabels.entries)
               if (boundedCreators.contains(entry.key)) entry.key: entry.value,

@@ -1923,6 +1923,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                   case final credit?)
                 credit,
             ],
+      uploaderChannelId:
+          musicUploaderChannelId(video.authorId, video.authorUrl),
       album: video.stockArtTrackAlbum,
       durationSeconds: video.lengthSeconds,
       thumbnails: [

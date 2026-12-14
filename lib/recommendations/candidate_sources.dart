@@ -174,20 +174,20 @@ class RecommendationCandidates {
   }) {
     if (!_current || limit <= 0) return const [];
     final maximum = limit.clamp(0, maximumLocalCandidates);
-    final videos = <Video>[];
     try {
       final library = MusicLibraryService.forProfile(_source, _profileId);
-      videos.addAll(library.entries
-          .where((entry) => entry.kind == MusicLibraryKind.song)
-          .map((entry) => entry.toVideo()));
-      try {
-        videos.addAll(_database
-            .getPlaybackHistory(PlaybackHistoryOrigin.music)
-            .map((entry) => entry.toVideo()));
-      } on UnsupportedError {
-        // A database without history can still supply saved songs.
-      }
-      videos.addAll(_playlistVideos(music: true));
+      final history = _musicHistory(library);
+      final heardById = {for (final video in history) video.videoId: video};
+      final videos = [
+        for (final entry in library.entries)
+          if (entry.kind == MusicLibraryKind.song)
+            _withUploader(entry.toVideo(), heardById[entry.id]?.authorId),
+        ...history,
+        ..._playlistVideos(music: true).map((video) => _withUploader(
+            video,
+            library.savedSong(video.videoId)?.uploaderChannelId ??
+                heardById[video.videoId]?.authorId)),
+      ];
       return _videos(
               ids == null
                   ? videos
@@ -232,16 +232,11 @@ class RecommendationCandidates {
     if (!_current || limit <= 0) return const [];
     final maximum = limit.clamp(0, maximumLocalCandidates);
     try {
-      final videos = _videos(
-        _database
-            .getPlaybackHistory(PlaybackHistoryOrigin.music)
-            .map((entry) => entry.toVideo()),
-        limit: maximum,
-        music: true,
-      );
+      final library = MusicLibraryService.forProfile(_source, _profileId);
+      final videos =
+          _videos(_musicHistory(library), limit: maximum, music: true);
       if (videos.isEmpty) return const [];
-      final savedCovers =
-          MusicLibraryService.forProfile(_source, _profileId).coversBySongId;
+      final savedCovers = library.coversBySongId;
       return videos
           .map((video) =>
               _musicTrack(video, savedCovers: savedCovers[video.videoId]))
@@ -251,6 +246,28 @@ class RecommendationCandidates {
     } on StateError {
       return const [];
     }
+  }
+
+  List<Video> _musicHistory(MusicLibraryService library) {
+    try {
+      return [
+        for (final entry
+            in _database.getPlaybackHistory(PlaybackHistoryOrigin.music))
+          _withUploader(entry.toVideo(),
+              library.savedSong(entry.videoId)?.uploaderChannelId),
+      ];
+    } on UnsupportedError {
+      // A database without history can still supply saved songs.
+      return const [];
+    }
+  }
+
+  static Video _withUploader(Video video, String? exactRecordingUploader) {
+    final uploader = musicUploaderChannelId(video.authorId, video.authorUrl) ??
+        musicUploaderChannelId(exactRecordingUploader, null);
+    return uploader == null || uploader == video.authorId
+        ? video
+        : video.copyWith(authorId: uploader);
   }
 
   /// Up to three explicit Flow-selected searches or one related-video lookup.

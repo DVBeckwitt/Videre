@@ -29,6 +29,8 @@ class _MusicDismissal {
         ..removeAll([if (addedArtist) artist]),
       blockedCreatorLabels: {...current.blockedCreatorLabels}
         ..removeWhere((key, _) => addedArtist && key == artist),
+      blockedMusicRecordings: {...current.blockedMusicRecordings}
+        ..removeWhere((_, owner) => addedArtist && owner == artist),
       revision: current.revision + 1,
     );
   }
