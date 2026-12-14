@@ -1,15 +1,17 @@
 # README star history
 
-The README chart combines Videre's logo and colors with GitHub's real daily star
-counts. [View the full chart](../assets/star-history.svg) or inspect its
-[source snapshot](../assets/star-history.json).
+The [README banner](../assets/readme-banner.svg) plots GitHub stars by date.
+The gold number on the vertical axis shows the latest count. The full chart
+below uses the same [daily counts](../assets/star-history.json).
+
+[![Videre's cumulative GitHub stars by date](../assets/star-history.svg)](../assets/star-history.svg)
 
 The [Star history workflow](../.github/workflows/star-history.yml) refreshes the
-chart daily at 11:37 UTC, and can also be run manually from
+banner and chart daily at 11:37 UTC, and can also be run manually from
 [GitHub Actions](https://github.com/DVBeckwitt/Videre/actions/workflows/star-history.yml).
 Scheduled runs can be delayed by GitHub. The source snapshot and SVG description
 record the last refresh date. If a fetch or validation fails, the previous
-committed chart remains available.
+committed figures remain available.
 
 ## Data and interpretation
 
@@ -31,22 +33,24 @@ Use Python 3.13; no extra packages are required. From the repository root:
 
 ```sh
 python -m unittest discover -s tools -p test_star_history.py -v
-python tools/star_history.py --input assets/star-history.json --output assets/star-history.svg
+python tools/star_history.py --input assets/star-history.json --banner assets/readme-banner.svg
 ```
 
-The offline command reproduces the chart from the committed snapshot. To fetch
-fresh data and update both generated files:
+The offline command regenerates both figures from the committed snapshot.
+To fetch fresh data and update all three files, run
 
 ```sh
-python tools/star_history.py
+python tools/star_history.py --banner assets/readme-banner.svg
 ```
 
 The API supports public reads. Set `GH_TOKEN` in the environment if authentication
 is needed for rate limits; never put a token in a command argument or tracked file.
 The workflow uses GitHub's built-in token. Pull requests run validation with read
 access; only the update job on this repository's `master` branch can commit the
-two generated assets. Its bot commits do not trigger another Actions run.
+three assets. Its bot commits do not trigger another Actions run.
 
-Edit `tools/star_history.py` for chart design changes. The logo comes from
-`assets/icon.svg`. Regenerate the SVG afterward; CI checks that the committed SVG
-matches its data and renderer on Linux and Windows.
+Edit the banner artwork outside the `BEGIN STAR HISTORY` and `END STAR HISTORY`
+markers in `assets/readme-banner.svg`. The generator replaces only the content
+between those markers. Edit `tools/star_history.py` to change the count or chart
+layout. The full chart uses the logo from `assets/icon.svg`. Regenerate both
+figures after edits. CI checks them against the snapshot on Linux and Windows.

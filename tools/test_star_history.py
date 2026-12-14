@@ -123,6 +123,60 @@ class StarHistoryTests(unittest.TestCase):
         self.assertEqual(history.cumulative_series(snapshot([]))[-1][1], 0)
         ET.fromstring(history.render_svg(snapshot([])))
 
+    def test_banner_keeps_the_artwork_and_matches_the_chart_total(self):
+        template = (history.ROOT / "assets" / "readme-banner.svg").read_text(encoding="utf-8")
+        for count in (0, 1, 50, 51, 1234567):
+            with self.subTest(count=count):
+                data = snapshot([bucket(days=[0, count, 0, 0, 0, 0, 0])])
+                banner = history.render_banner(data, template)
+                self.assertEqual(history.render_banner(data, banner), banner)
+                self.assertEqual(banner.partition("<!-- BEGIN STAR HISTORY -->")[0],
+                                 template.partition("<!-- BEGIN STAR HISTORY -->")[0])
+                self.assertEqual(banner.partition("<!-- END STAR HISTORY -->")[2],
+                                 template.partition("<!-- END STAR HISTORY -->")[2])
+                root = ET.fromstring(banner)
+                label = root.find(".//*[@id='star-count']").text
+                self.assertIn(f'{count:,} GitHub {"star" if count == 1 else "stars"}', label)
+                self.assertIn(data["fetched_at"], label)
+                group = root.find(".//*[@id='github-stars']")
+                axis = group.find(".//*[@id='star-axis']")
+                ticks = axis.findall("{*}text")
+                self.assertEqual([tick.text for tick in ticks],
+                                 [f"{n:,}" for n in sorted({0, count // 2, max(1, count)})])
+                self.assertEqual([tick.text for tick in ticks if tick.get("fill") == "#FFCF65"],
+                                 [f"{count:,}"])
+                self.assertIsNone(group.find("{*}text"))  # No separate counter below the logo.
+                marker = group.find("{*}use")
+                self.assertEqual(int(marker.get("x")) + 26, 1100)
+                self.assertEqual(int(marker.get("y")) + 26, 51 if count else 235)
+
+    def test_banner_date_axis_tracks_snapshot_range(self):
+        template = (history.ROOT / "assets" / "readme-banner.svg").read_text(encoding="utf-8")
+        for fetched, expected in (("2026-07-05", ["Jul 5"]),
+                                  ("2026-10-16", ["Jul 5", "Aug 8", "Sep 12", "Oct 16"]),
+                                  ("2027-07-05", ["Jul ’26", "Nov ’26", "Mar ’27", "Jul ’27"])):
+            with self.subTest(fetched=fetched):
+                data = snapshot([bucket(days=[1, 0, 0, 0, 0, 0, 0])])
+                data["fetched_at"] = fetched
+                root = ET.fromstring(history.render_banner(data, template))
+                dates = root.find(".//*[@id='date-axis']")
+                self.assertEqual([t.text for t in dates.findall("{*}text")], expected)
+
+    def test_bad_banner_preserves_all_outputs(self):
+        with tempfile.TemporaryDirectory() as directory:
+            chart, data, banner = (Path(directory) / name for name in ("chart.svg", "data.json", "banner.svg"))
+            chart.write_text("old chart", encoding="utf-8")
+            data.write_text("old data", encoding="utf-8")
+            first, last = "<!-- BEGIN STAR HISTORY -->", "<!-- END STAR HISTORY -->"
+            for original in ("<svg/>", f"<svg>{last}{first}</svg>",
+                             f"<svg>{first}{first}{last}</svg>", f"<svg>{first}{last}"):
+                banner.write_text(original, encoding="utf-8")
+                with self.assertRaises((ValueError, ET.ParseError)):
+                    history.write_outputs(snapshot(), chart, data, banner)
+                self.assertEqual(banner.read_text(encoding="utf-8"), original)
+                self.assertEqual(chart.read_text(encoding="utf-8"), "old chart")
+                self.assertEqual(data.read_text(encoding="utf-8"), "old data")
+
     def test_chart_preserves_every_path_and_color_of_the_current_mark(self):
         source = ET.parse(history.ROOT / "assets" / "icon.svg").getroot()
         expected = [(path.attrib["d"], path.attrib["fill"])
@@ -179,6 +233,21 @@ class StarHistoryTests(unittest.TestCase):
                 self.assertEqual(history.main(["--input", str(data), "--output", str(svg)]), 0)
             self.assertEqual(svg.read_text(encoding="utf-8"), history.render_svg(snapshot()))
             self.assertEqual(data.read_text(encoding="utf-8"), original)
+
+    def test_offline_cli_updates_banner_and_rejects_path_collisions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            data, svg, banner = (Path(directory) / name for name in ("data.json", "chart.svg", "banner.svg"))
+            data.write_text(json.dumps(snapshot()), encoding="utf-8")
+            banner.write_text("<svg><!-- BEGIN STAR HISTORY --><!-- END STAR HISTORY --></svg>", encoding="utf-8")
+            args = ["--input", str(data), "--output", str(svg), "--banner"]
+            with redirect_stdout(io.StringIO()):
+                self.assertEqual(history.main(args + [str(banner)]), 0)
+            self.assertIn("3 GitHub stars", banner.read_text(encoding="utf-8"))
+            for path in (data, svg):
+                previous = path.read_bytes()
+                with redirect_stderr(io.StringIO()):
+                    self.assertEqual(history.main(args + [str(path)]), 1)
+                self.assertEqual(path.read_bytes(), previous)
 
 
 if __name__ == "__main__":

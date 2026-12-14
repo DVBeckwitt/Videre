@@ -252,7 +252,65 @@ def render_svg(snapshot):
     return "\n".join(parts) + "\n"
 
 
-def write_outputs(snapshot, output, data_output=None):
+def render_banner(snapshot, template):
+    """Refresh the banner's count and chart, keeping the artwork intact."""
+    begin, end = "<!-- BEGIN STAR HISTORY -->", "<!-- END STAR HISTORY -->"
+    if template.count(begin) != 1 or template.count(end) != 1 or template.index(begin) > template.index(end):
+        raise ValueError("expected one ordered pair of star history markers in the banner")
+    points = cumulative_series(snapshot)
+    first, last, total = points[0][0], points[-1][0], points[-1][1]
+    label = f"{total:,}"
+    left, right, top, bottom = 380, 1100, 51, 235
+    ceiling = max(total, 1)
+
+    def height(count):
+        return bottom - (bottom - top) * count / ceiling
+
+    unit = "star" if total == 1 else "stars"
+    block = [
+        f'<title id="star-count">{label} GitHub {unit} as of {snapshot["fetched_at"]} UTC</title>',
+        f'<path d="M{left} {top} V{bottom} H{right}" fill="none" stroke="#A79ACE" stroke-width="3"/>',
+        '<g id="star-axis" text-anchor="end">',
+    ]
+    # Put the exact total on the scale and keep even the midpoint an integer.
+    size = min(42, 135 // len(label))
+    for count in sorted({0, ceiling // 2, ceiling}):
+        y = height(count)
+        if count:
+            block.append(f'<path d="M{left} {y:.1f} H{right}" stroke="#C6ABFF" stroke-opacity=".22" stroke-width="2"/>')
+        color = "#FFCF65" if count == total else "#DFD6FA"
+        block.append(f'<text x="{left - 18}" y="{y + size * .35:.1f}" font-size="{size}" fill="{color}">{count:,}</text>')
+    block += ['</g>', '<g id="date-axis" text-anchor="middle">']
+    span = last - first
+    intervals = min(3, max(1, span // DAY))
+    # A repository first fetched on its opening day only needs one date.
+    ticks = [0.5] if first // DAY == last // DAY else [i / intervals for i in range(intervals + 1)]
+    for fraction in ticks:
+        stamp = first + span * fraction
+        tick = datetime.fromtimestamp(stamp, timezone.utc)
+        suffix = f"’{tick.year % 100:02}" if span > 180 * DAY else str(tick.day)
+        x = left + (right - left) * fraction
+        block += [
+            f'<path d="M{x:.1f} {bottom} v10" stroke="#A79ACE" stroke-width="3"/>',
+            f'<text x="{x:.1f}" y="291">{MONTHS[tick.month - 1]} {suffix}</text>',
+        ]
+    block.append('</g>')
+    line = f"M{left} {bottom}"
+    for stamp, count in points[1:]:
+        x = left + (stamp - first) / (last - first) * (right - left)
+        line += f" H{x:.1f} V{height(count):.1f}"
+    block += [
+        f'<path d="{line} V{bottom} H{left} Z" fill="url(#trend)"/>',
+        f'<path d="{line}" fill="none" stroke="#C6ABFF" stroke-width="7"/>',
+        f'<use href="#star-marker" x="{right - 26}" y="{height(total) - 26:.0f}"/>',
+    ]
+    banner = (template.partition(begin)[0] + begin + "\n    " + "\n    ".join(block)
+              + "\n  " + end + template.partition(end)[2])
+    ET.fromstring(banner)
+    return banner
+
+
+def write_outputs(snapshot, output, data_output=None, banner=None):
     """Finish validation/rendering and stage files before replacing artifacts."""
     contents = {Path(output): render_svg(snapshot)}
     if data_output is not None:
@@ -260,6 +318,11 @@ def write_outputs(snapshot, output, data_output=None):
         if data_path.resolve() == Path(output).resolve():
             raise ValueError("SVG and JSON output paths must be different")
         contents[data_path] = json.dumps(snapshot, indent=2, ensure_ascii=True) + "\n"
+    if banner is not None:
+        banner = Path(banner)
+        if any(banner.resolve() == path.resolve() for path in contents):
+            raise ValueError("banner must be separate from the full chart and snapshot")
+        contents[banner] = render_banner(snapshot, banner.read_text(encoding="utf-8"))
     staged = []
     try:
         for destination, content in contents.items():
@@ -281,17 +344,20 @@ def main(argv=None):
     parser.add_argument("--input", type=Path, help="render a saved JSON snapshot without networking")
     parser.add_argument("--output", type=Path, default=ROOT / "assets" / "star-history.svg")
     parser.add_argument("--data-output", type=Path, help="save fetched data (live mode only)")
+    parser.add_argument("--banner", type=Path, help="also refresh the star count in an existing README banner")
     args = parser.parse_args(argv)
     if args.input and args.data_output:
         parser.error("--data-output is only supported when fetching live data")
     try:
         if args.input:
+            if args.banner and args.banner.resolve() == args.input.resolve():
+                raise ValueError("banner must be separate from the input snapshot")
             snapshot = json.loads(args.input.read_text(encoding="utf-8"))
             data_output = None
         else:
             snapshot = fetch_history(args.repository)
             data_output = args.data_output or ROOT / "assets" / "star-history.json"
-        write_outputs(snapshot, args.output, data_output)
+        write_outputs(snapshot, args.output, data_output, args.banner)
     except HTTPError as error:
         print(f"Star history refresh failed: GitHub returned HTTP {error.code}.", file=sys.stderr)
         return 1
