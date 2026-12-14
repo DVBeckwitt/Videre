@@ -218,7 +218,7 @@ bool isVisualMusicUpload(Video video) {
 
 /// Search rows usually omit the genre. Prefer clearly labeled candidates,
 /// then verify their full metadata before admitting a video.
-bool hasMusicVideoLabel(Video video) {
+bool hasMusicVideoLabel(Video video, {bool allowPublisherName = true}) {
   final title = video.title ?? '';
   final author = (video.author ?? '').trim();
   return video.musicMetadata?.isArtTrack != true &&
@@ -227,7 +227,7 @@ bool hasMusicVideoLabel(Video video) {
       !_audioLabel.hasMatch(title) &&
       (_videoLabel.hasMatch(title) ||
           _videoDescription.hasMatch((video.description ?? '').trimLeft()) ||
-          author.toUpperCase().endsWith('VEVO'));
+          allowPublisherName && author.toUpperCase().endsWith('VEVO'));
 }
 
 /// Recording identity shared by visual accompaniment and audio recovery.

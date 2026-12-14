@@ -4037,6 +4037,94 @@ void main() {
     ]);
   });
 
+  for (final (origin, acceptsMissingCategory) in [
+    ('https://yt.chocolatemoo53.com', true),
+    ('https://eu.yt.chocolatemoo53.com', true),
+    ('https://yt.chocolatemoo53.com.example', false),
+  ]) {
+    test('queue catalog verifies missing Music categories on $origin',
+        () async {
+      const artistId = 'UC_kRDKYrUlrbtrSiyu5Tflg';
+      const publisherId = 'UCKHFvArwRwQU2VbRjMpaVGw';
+      const directId = 'FGBhQbmPwH8';
+      const relatedId = 'a5uQMwRMHcs';
+      final instance = Server(url: origin);
+      await db.upsertServer(instance);
+      await db.useServer(instance);
+      await db.saveFilter(
+          VideoFilter(value: 'Hidden recording')..hideFromFeed = true);
+
+      final rejected = [
+        {'genre': 'Entertainment'},
+        {'authorVerified': false},
+        {'title': 'A behind-the-scenes interview'},
+        {'isListed': false},
+        {'liveNow': true},
+        {'isUpcoming': true},
+        {'title': 'Daft Punk - Hidden recording (Official Video)'},
+      ];
+      Map<String, Object?> recording(String id,
+              {String title = 'Daft Punk - Instant Crush (Official Video)',
+              String authorId = publisherId}) =>
+          {
+            ..._song(id: id),
+            'title': title,
+            'author': authorId == artistId ? 'Daft Punk' : 'DaftPunkVEVO',
+            'authorId': authorId,
+            'authorVerified': true,
+            'genre': '',
+            'isListed': true,
+          };
+      final lane = [
+        _song(id: relatedId),
+        for (var i = 0; i < rejected.length; i++) _discoveryVideo(i),
+      ];
+      respond = (request) async {
+        expect(request.url.origin, origin);
+        final path = request.url.path;
+        if (path == '/api/v1/channels/$artistId') {
+          return _json({..._channel(), 'authorId': artistId}, request);
+        }
+        if (path == '/api/v1/channels/$artistId/videos') {
+          return _json({
+            'videos': [
+              recording(directId, authorId: artistId),
+              recording(_discoveryId(8), authorId: artistId),
+            ],
+          }, request);
+        }
+        expect(path, startsWith('/api/v1/videos/'));
+        final id = request.url.pathSegments.last;
+        return _json(
+            switch (id) {
+              _songId => {..._song(), 'recommendedVideos': lane},
+              directId => {
+                  ...recording(id,
+                      title: 'Daft Punk - One More Time (Official Video)',
+                      authorId: artistId),
+                  'recommendedVideos': lane,
+                },
+              relatedId => recording(id),
+              _ => {
+                  ...recording(id),
+                  if (id != _discoveryId(8))
+                    ...rejected[int.parse(id.substring(10))],
+                },
+            },
+            request);
+      };
+
+      final mix = await catalog.getArtistMixSongs([artistId]);
+      expect(mix.map((song) => song.videoId),
+          acceptsMissingCategory ? [directId, relatedId] : isEmpty);
+      final radio = await catalog.getRelatedToSong(
+          Video(videoId: _songId, isListed: true),
+          isCurrent: () => true);
+      expect(radio.map((song) => song.videoId),
+          acceptsMissingCategory ? [relatedId] : isEmpty);
+    });
+  }
+
   for (final byArtist in [false, true]) {
     test(
         'song radio excludes queued rows before catalog limits (artist=$byArtist)',

@@ -1229,7 +1229,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
       return _inspectDiscoverySongs(
           api, server, _interleaveDiscoveryLanes(lanes), check, isCurrent,
-          seedFailures: seedFailures, onAccessRejection: onAccessRejection);
+          seedFailures: seedFailures,
+          hasMusicEvidence: _queueMusicEvidence(server),
+          onAccessRejection: onAccessRejection);
     },
         speculative: true,
         speculationCurrent: isCurrent,
@@ -1309,10 +1311,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final anchors = <String, Video>{};
       var instanceRejected = false;
       final directIds = _interleaveDiscoveryLanes(lanes);
+      final hasMusicEvidence = _queueMusicEvidence(server);
       final direct = await _inspectDiscoverySongs(
           api, server, directIds, check, isCurrent,
           accept: (video) =>
               expectedAuthors[video.videoId]?.contains(video.authorId) == true,
+          hasMusicEvidence: hasMusicEvidence,
           onAccessRejection: () {
             instanceRejected = true;
             onAccessRejection?.call();
@@ -1342,6 +1346,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             accept: (video) =>
                 !seeds.contains(video.authorId) ||
                 anchors.containsKey(video.authorId),
+            hasMusicEvidence: hasMusicEvidence,
             onAccessRejection: onAccessRejection ?? () {});
         return [...direct, ...related];
       } catch (_) {
@@ -1469,6 +1474,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   static bool _hasMusicGenre(Video video) =>
       video.genre?.trim().toLowerCase() == 'music';
+
+  // ChocolateMoo may omit the category from full recording details. Require
+  // a verified publisher and a music-video label on the recording itself.
+  static bool Function(Video, bool)? _queueMusicEvidence(Server server) {
+    if (!isChocolateMooInstance(server)) return null;
+    return (video, authorVerified) =>
+        authorVerified &&
+        _channelId.hasMatch(video.authorId ?? '') &&
+        hasMusicVideoLabel(video, allowPublisherName: false);
+  }
 
   Future<List<MusicTrack>> _inspectDiscoverySongs(
       Service api,
