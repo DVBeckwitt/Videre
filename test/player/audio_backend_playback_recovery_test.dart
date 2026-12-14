@@ -110,9 +110,13 @@ class _HeldServerDb extends IDbClient {
 class _MissingMusicCatalog extends MusicCatalogService {
   final MusicAlternateUploadStatus status;
   final Video? alternative;
+  final MusicAlternateUploadCursor? remainingCandidates;
 
-  _MissingMusicCatalog(
-      [this.status = MusicAlternateUploadStatus.exhausted, this.alternative]);
+  _MissingMusicCatalog([
+    this.status = MusicAlternateUploadStatus.exhausted,
+    this.alternative,
+    this.remainingCandidates,
+  ]);
 
   final originals = <Video>[];
   final routes = <Server?>[];
@@ -124,19 +128,26 @@ class _MissingMusicCatalog extends MusicCatalogService {
       originals.add(original);
       routes.add(expectedServer);
     }
-    return MusicAlternateUploadResult(status, automatic: alternative);
+    return MusicAlternateUploadResult(status,
+        automatic: alternative, remainingCandidates: remainingCandidates);
   }
 }
 
 class _RecordMusicPreparation implements ManualMusicPreparer {
   final entries = <IdedVideo>[];
+  final Map<String, ManualMusicSourceFailure> failures;
+
+  _RecordMusicPreparation({this.failures = const {}});
 
   @override
   Future<bool> prepareMusicSelection(
       IdedVideo entry, Duration startAt, bool Function() isCurrent,
       {bool skipDownload = false,
       void Function(ManualMusicSourceFailure)? onSourceFailure}) async {
-    if (isCurrent()) entries.add(entry);
+    if (!isCurrent()) return false;
+    entries.add(entry);
+    final failure = entry is Video ? failures[musicTimelineId(entry)] : null;
+    if (failure != null) throw failure;
     return false;
   }
 
@@ -4718,7 +4729,7 @@ void main() {
 
   for (final manuallySelected in [false, true]) {
     test(
-        'invalid remote Music opens at most one same-route alternate, manual=$manuallySelected',
+        'invalid remote Music keeps manual and automatic routes separate, manual=$manuallySelected',
         () async {
       final error = PlayerException(0, 'Source error', 0,
           androidMediaFailure: AndroidMediaFailure.invalidProgressiveMedia);
@@ -4763,6 +4774,80 @@ void main() {
       } else {
         expect(preparation.entries, isEmpty);
       }
+    });
+  }
+
+  for (final (label, candidateError, shouldContinue) in [
+    (
+      'an invalid media document',
+      PlayerException(0, 'Source error', 0,
+          androidMediaFailure: AndroidMediaFailure.invalidProgressiveMedia),
+      true
+    ),
+    (
+      'an unavailable upload',
+      PlayerException(0, 'Source error', 0, uploadUnavailable: true),
+      true
+    ),
+    ('a transport error', _retryable(), false),
+    (
+      'an origin refusal',
+      PlayerException(0, 'Source error', 0, mediaOriginBlocked: true),
+      false
+    ),
+  ]) {
+    test('invalid remote Music continues within a verified page after $label',
+        () async {
+      final invalid = PlayerException(0, 'Source error', 0,
+          androidMediaFailure: AndroidMediaFailure.invalidProgressiveMedia);
+      final route = BackendPlayback(preferred, backendRetries: 0);
+      const music = MusicMetadata(title: 'Song', artist: 'Artist');
+      final source = _video('recording01', preferred)
+          .copyWith(backendPlayback: route, musicMetadata: music);
+      Video alternative(String id) => _video(id, preferred).copyWith(
+          playbackConnection: route,
+          musicMetadata: music,
+          adaptiveFormats: [_adaptive('${preferred.url}/$id')]);
+      final first = alternative('alternate01');
+      final second = alternative('alternate02');
+      var resumed = 0;
+      final cursor = MusicAlternateUploadCursor((active) async {
+        expect(active(), isTrue);
+        resumed++;
+        return MusicAlternateUploadResult(MusicAlternateUploadStatus.ready,
+            automatic: second);
+      });
+      final previousCatalog = musicCatalogService;
+      final catalog =
+          _MissingMusicCatalog(MusicAlternateUploadStatus.ready, first, cursor);
+      musicCatalogService = catalog;
+      addTearDown(() => musicCatalogService = previousCatalog);
+      final preparation =
+          player.manualMusicPreparer = _RecordMusicPreparation(failures: {
+        first.videoId: ManualMusicSourceFailure(candidateError,
+            failedRemoteSource: (
+              route: route,
+              quality: MusicStreamingQuality.auto
+            ))
+      });
+      player.emit(player.state.copyWith(isHidden: false));
+      final audio = create(_NativeAudio()..errors.add(invalid), video: source);
+      await audio.playVideo(false);
+      expect(catalog.originals, [source]);
+      expect(preparation.entries.cast<Video>().map(musicTimelineId),
+          [first.videoId, if (shouldContinue) second.videoId]);
+      expect(resumed, shouldContinue ? 1 : 0);
+      for (final upload in preparation.entries.cast<Video>()) {
+        expect(
+            (upload.playbackSourceId! as MusicAlternateUpload).allowSavingMatch,
+            isFalse);
+      }
+      final evidence =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      expect(evidence.exactEvidenceForTesting(first.videoId, preferred),
+          shouldContinue ? isFalse : isNull);
+      expect(
+          evidence.exactEvidenceForTesting(second.videoId, preferred), isNull);
     });
   }
 

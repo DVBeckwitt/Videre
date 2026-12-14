@@ -168,6 +168,7 @@ extension _MusicUploadRecovery on PlayerCubit {
     _PreparedMusicSelection? prepared;
     if (preparer != null) {
       final start = position();
+      final intent = _transportIntentRevision;
       bool inScope() =>
           active() ||
           (isCommittingMusicSelection &&
@@ -183,6 +184,15 @@ extension _MusicUploadRecovery on PlayerCubit {
               MusicAlternateUploadStatus.instanceUnavailable);
         }
       } on ManualMusicSourceFailure catch (failure) {
+        if (failure.failedRemoteSource case final attempted?
+            when active() &&
+                intent == _transportIntentRevision &&
+                intendsPlayback &&
+                !playbackInterrupted) {
+          _recordTerminalMusicPlayability(
+              alternate, attempted.route, failure.cause,
+              quality: attempted.quality);
+        }
         throw MusicAlternateUploadResult(
             classifyMusicAlternateFailure(failure.cause),
             failure: failure.cause);
@@ -217,10 +227,11 @@ extension _MusicUploadRecovery on PlayerCubit {
     final matched = prior is MusicAlternateUpload ? prior : null;
     final requested = matched?.original ?? original;
     final route = requested.playbackConnection ?? requested.backendPlayback;
-    final unexpectedMedia = isUnexpectedProgressiveMusicResponse(error);
+    final temporary = isUnexpectedProgressiveMusicResponse(error) ||
+        matched?.allowSavingMatch == false;
     final failedRoute = original.playbackConnection ?? original.backendPlayback;
     final intent = _transportIntentRevision;
-    if (unexpectedMedia &&
+    if (temporary &&
         (failedRoute == null ||
             !failedRoute.isAdmitted(db) ||
             failedRoute.isInstanceFallback ||
@@ -246,7 +257,7 @@ extension _MusicUploadRecovery on PlayerCubit {
     bool current() =>
         inScope() &&
         !skipAlternateMusicUpload &&
-        (!unexpectedMedia ||
+        (!temporary ||
             (intent == _transportIntentRevision &&
                 intendsPlayback &&
                 !playbackInterrupted &&
@@ -265,17 +276,17 @@ extension _MusicUploadRecovery on PlayerCubit {
           original, error, expectedServer ?? route?.preferredServer, current);
       if (restored != null || !current()) return restored;
       result = await musicCatalogService.prepareAlternateUpload(requested,
-          expectedServer: unexpectedMedia
+          expectedServer: temporary
               ? failedRoute!.server
               : expectedServer ?? route?.preferredServer,
           isCurrent: current);
     }
     if (!inScope()) return null;
     if (skipAlternateMusicUpload) throw error;
-    if (unexpectedMedia) {
+    if (temporary) {
       if (!current()) return null;
-      // A malformed response is not evidence of a missing recording. Try
-      // only the first high-confidence alternative on this same connection.
+      // Keep recovery on the same connection and continue its bounded page
+      // only through verified recordings. This failure cannot save a match.
       final alternate = result.automatic;
       final connection =
           alternate?.playbackConnection ?? alternate?.backendPlayback;
@@ -288,7 +299,9 @@ extension _MusicUploadRecovery on PlayerCubit {
         throw error;
       }
       return MusicAlternateUpload(alternate,
-              confident: true, allowSavingMatch: false)
+              confident: true,
+              allowSavingMatch: false,
+              remainingCandidates: result.remainingCandidates)
           .playbackFor(requested);
     }
     if (result.status == MusicAlternateUploadStatus.ready &&
