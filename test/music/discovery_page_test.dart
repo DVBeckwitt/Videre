@@ -128,6 +128,36 @@ class _RankedChartFixture implements RankedMusicChartProvider {
   }
 }
 
+class _PublishedAppleChart extends _RankedChartFixture
+    implements RankedMusicChartGenreProvider {
+  _PublishedAppleChart()
+      : super(MusicChartProvider.appleMusic, {
+          'US'
+        }, const [
+          MusicChartEntry(title: 'Overall only', artist: 'Artist', rank: 3),
+        ]);
+
+  final genres = <String>[];
+
+  @override
+  Set<String> genresForMarket(String countryCode) =>
+      supportsMarket(countryCode) ? {'pop'} : {};
+
+  @override
+  Uri? genreSourcePage(String countryCode, String genre) =>
+      Uri.https('chart.example', '/$countryCode/$genre');
+
+  @override
+  Future<List<MusicChartEntry>> fetchGenre(String countryCode, String genre,
+      {int limit = musicChartDefaultLimit,
+      required bool Function() isCurrent}) async {
+    genres.add('$countryCode/$genre');
+    return const [
+      MusicChartEntry(title: 'Published Pop row', artist: 'Artist', rank: 1),
+    ];
+  }
+}
+
 List<MusicTrack> _genreTracks(String genre) => [
       for (var i = 1; i <= 2; i++)
         MusicTrack(
@@ -1504,6 +1534,67 @@ void main() {
     expect(apple.requests, ['US']);
   });
 
+  testWidgets('Apple Pop displays its published genre list and ranks',
+      (tester) async {
+    final apple = _PublishedAppleChart();
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.appleMusic);
+    expect(find.text('Overall only'), findsOneWidget);
+    await chooseChartGenre(tester, 'pop');
+    expect(apple.requests, ['US']);
+    expect(apple.genres, ['US/pop']);
+    expect(find.text('Published genre chart'), findsOneWidget);
+    expect(find.text('Overall only'), findsNothing);
+    expect(find.text('Published Pop row'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-1')), findsOneWidget);
+    expect(
+        find.textContaining('Filtered from the overall chart'), findsNothing);
+  });
+
+  testWidgets('YouTube Pop confirms decorated titles without hiding versions',
+      (tester) async {
+    catalog.chartTracks = const [
+      MusicTrack(
+          videoId: 'chartmusic1',
+          title: 'Wham! - Last Christmas (Official Video)',
+          artists: ['WHAM!'],
+          playlistIndex: 1,
+          isListed: true),
+      MusicTrack(
+          videoId: 'chartmusic2',
+          title: 'The Ronettes - Sleigh Ride (Official Music Video)',
+          artists: ['The Ronettes - Topic'],
+          playlistIndex: 12,
+          isListed: true),
+      MusicTrack(
+          videoId: 'chartmusic3',
+          title: 'The Ronettes - Sleigh Ride (Live) (Official Music Video)',
+          artists: ['The Ronettes'],
+          playlistIndex: 19,
+          isListed: true),
+    ];
+    final apple = _RankedChartFixture(MusicChartProvider.appleMusic, {
+      'US'
+    }, const [
+      MusicChartEntry(
+          title: 'Last Christmas', artist: 'Wham!', rank: 3, genres: {'pop'}),
+      MusicChartEntry(
+          title: 'Sleigh Ride',
+          artist: 'The Ronettes',
+          rank: 8,
+          genres: {'pop'}),
+    ]);
+    await show(tester, chartProviders: MusicChartProviders(providers: [apple]));
+    await selectFilter(tester, 'charts');
+    await chooseChartGenre(tester, 'pop');
+    expect(apple.requests, ['US']);
+    expect(find.text('Pop in YouTube Music'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-2')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-13')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-20')), findsNothing);
+  });
+
   testWidgets('Chart play resolves one exact available catalog recording',
       (tester) async {
     final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
@@ -1559,12 +1650,14 @@ void main() {
     await tester.ensureVisible(wrong);
     await tester.tap(wrong);
     await waitForMusicState(
-        tester,
-        () => find
-            .text('No matching recording is available on your Music instance.')
-            .evaluate()
-            .isNotEmpty);
+        tester, () => find.text('Search Music catalog').evaluate().isNotEmpty);
     expect(router.pushed, isNull);
+    await tester.tap(find.text('Search Music catalog'));
+    await waitForMusicState(tester, () => router.pushed != null);
+    expect((router.pushed!.args as MusicRouteArgs).initialQuery,
+        'Ambiguous song Exact artist');
+    expect((router.pushed!.args as MusicRouteArgs).queue, isEmpty);
+    router.pushed = null;
     final correct = find.byKey(const ValueKey('music-ranked-chart-4'));
     await tester.ensureVisible(correct);
     await tester.tap(correct);

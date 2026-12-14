@@ -215,6 +215,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       {Video? playbackVideo,
       String? albumPlaylistId,
       String? albumTitle,
+      bool verifiedRecordingPublisher = false,
       bool playlistEntry = false,
       bool knownPublic = false,
       bool sourceBound = false,
@@ -269,6 +270,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       videoThumbnails: stockSongThumbnails(video.videoId, video.videoThumbnails,
           instanceUrl: server.url),
       isArtTrack: video.isStockArtTrack,
+      verifiedRecordingPublisher: verifiedRecordingPublisher,
       isListed: isListed,
       isUpcoming: video.isUpcoming,
       premiereTimestamp: video.premiereTimestamp,
@@ -524,6 +526,18 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           isCurrent: isCurrent, verifySongs: true);
 
   @override
+  Future<List<MusicTrack>> searchChartRecordingCandidates(
+      String query, bool Function() isCurrent,
+      {required bool Function(MusicTrack) isPlausible}) async {
+    final page = await _searchPage(query, MusicCatalogSearchType.songs, 1,
+        isCurrent: isCurrent, verifySongs: true, chartCandidate: isPlausible);
+    return page.hits
+        .whereType<MusicCatalogSongHit>()
+        .map((hit) => hit.track)
+        .toList();
+  }
+
+  @override
   Future<MusicCatalogSearchPage> searchPageProgressively(
     String query,
     MusicCatalogSearchType type,
@@ -553,6 +567,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     void Function(MusicCatalogSearchPage)? onProgress,
     void Function(MusicCatalogSearchPage, Duration validFor)? onCached,
     Server? publicSearchBackup,
+    bool Function(MusicTrack)? chartCandidate,
   }) async {
     if (page < 1) throw ArgumentError.value(page, 'page');
     _requireCurrentDiscovery(isCurrent);
@@ -576,7 +591,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       await check();
       final hits = <String, MusicCatalogSearchHit?>{};
       final rawKeys = <String>[];
-      final toVerify = <(String, String)>[];
+      final toVerify = <(String, String, String?)>[];
       final preview =
           type == MusicCatalogSearchType.artists ? onArtistPreview : null;
       var publishedArtists = 0;
@@ -609,23 +624,35 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               if (verifySongs) {
                 // Full details supply the display fields. A partial search
                 // snippet with a valid ID can still identify a song.
-                final snippet = Video.fromJson({
-                  for (final key in [
-                    'isUpcoming',
-                    'premiereTimestamp',
-                    'liveNow',
-                    'paid',
-                    'premium',
-                    'isListed',
-                    'lengthSeconds'
-                  ])
-                    key: row[key],
-                  if (row['title'] is String) 'title': row['title'],
-                  'videoId': id,
-                });
-                if (automaticMusicCandidate(snippet)) {
+                final snippet = chartCandidate != null
+                    ? Video.fromJson(row)
+                    : Video.fromJson({
+                        for (final key in [
+                          'isUpcoming',
+                          'premiereTimestamp',
+                          'liveNow',
+                          'paid',
+                          'premium',
+                          'isListed',
+                          'lengthSeconds'
+                        ])
+                          key: row[key],
+                        if (row['title'] is String) 'title': row['title'],
+                        'videoId': id,
+                      });
+                if (automaticMusicCandidate(snippet) &&
+                    (chartCandidate == null ||
+                        snippet.title?.trim().isNotEmpty == true &&
+                            chartCandidate(_track(snippet, covers, server,
+                                knownPublic: true)))) {
                   hits[key] = null;
-                  toVerify.add((key, id));
+                  toVerify.add((
+                    key,
+                    id,
+                    chartCandidate != null && row['authorVerified'] == true
+                        ? normalizeChannelId(snippet.authorId)
+                        : null
+                  ));
                 }
                 break;
               }
@@ -672,7 +699,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                     id, name, row['authorThumbnails'], server));
                 break;
               }
-              toVerify.add((key, id));
+              toVerify.add((key, id, null));
             case MusicCatalogSearchType.playlists:
               final playlist = Playlist.fromJson(row);
               if (playlist.title.trim().isNotEmpty) {
@@ -690,6 +717,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
       await publishArtistPreview();
+      if (chartCandidate != null && toVerify.length > 8) {
+        // Too many similarly named copies to resolve automatically.
+        throw const MusicChartRecordingAmbiguous();
+      }
       // Bound detail lookups for a server-controlled page. Advancing past a
       // partially verified page would silently skip possible matches.
       if (verifySongs && toVerify.length > 50) {
@@ -714,7 +745,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final sourceKeys = List<String>.unmodifiable(rawKeys);
       final pending = <String>{
         if (reportProgress != null && verifySongs)
-          for (final (key, _) in toVerify) key,
+          for (final (key, _, _) in toVerify) key,
       };
       var publishedHits = 0;
       void publishProgress() {
@@ -741,14 +772,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       final transport = HttpRequestCancellation();
       final detach =
           HttpRequestCancellation.current?.onCancel(transport.cancel);
-      Future<void> verify((String, String) candidate) async {
-        final (key, id) = candidate;
+      Future<void> verify((String, String, String?) candidate) async {
+        final (key, id, publisher) = candidate;
         final result = await transport.run(() =>
             MusicStartupPriority.runBackground(
                 checkCurrent: checkVerification,
                 read: () => verifySongs
                     ? _verifySearchSong(api, server, id, covers,
-                        verificationCurrent, checkVerification)
+                        verificationCurrent, checkVerification,
+                        chartRecording: chartCandidate != null,
+                        verifiedPublisher: publisher)
                     : _verifySearchArtist(api, server, id, checkVerification)));
         if (reportProgress != null) {
           await checkVerification();
@@ -835,19 +868,35 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       String id,
       Map<String, List<ImageObject>> covers,
       bool Function() isCurrent,
-      Future<void> Function() check) async {
+      Future<void> Function() check,
+      {bool chartRecording = false,
+      String? verifiedPublisher}) async {
     try {
-      final video = await _discoveryVideo(api, server, id, isCurrent, check);
+      var detailsVerifiedPublisher = false;
+      final video = await _discoveryVideo(api, server, id, isCurrent, check,
+          onAuthorVerified: chartRecording
+              ? (verified) => detailsVerifiedPublisher = verified
+              : null);
+      final author = normalizeChannelId(video.authorId);
+      final verifiedRecording = chartRecording &&
+          author != null &&
+          (detailsVerifiedPublisher || author == verifiedPublisher) &&
+          (hasMusicVideoLabel(video, allowPublisherName: false) ||
+              RegExp(r'\bofficial audio\b', caseSensitive: false)
+                  .hasMatch(video.title ?? '') ||
+              video.author?.trim().toLowerCase().endsWith(_topicSuffix) ==
+                  true);
       final title = video.title?.trim();
-      if (!_hasMusicGenre(video) ||
+      if ((!_hasMusicGenre(video) &&
+              (video.genre?.trim().isNotEmpty == true || !verifiedRecording)) ||
           title == null ||
           title.isEmpty ||
           !automaticMusicCandidate(video) ||
           db.getAllFilters().any((filter) => filter.filterVideo(video))) {
         return null;
       }
-      return MusicCatalogSongHit(
-          _track(video, covers, server, knownPublic: true));
+      return MusicCatalogSongHit(_track(video, covers, server,
+          knownPublic: true, verifiedRecordingPublisher: verifiedRecording));
     } on InvidiousServiceError catch (error) {
       final removed = const {404, 410}.contains(error.statusCode) &&
           error.errorCode == 'Video unavailable';

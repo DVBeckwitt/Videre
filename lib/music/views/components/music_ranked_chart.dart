@@ -1,10 +1,13 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
+import 'package:auto_route/auto_route.dart';
 
 import '../../../app/states/app.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../network/network_proxy.dart';
+import '../../../router.dart';
+import '../../../settings/models/errors/invidious_service_error.dart';
 import '../../../utils/interfaces/db.dart';
 import '../../../utils/views/components/external_link.dart';
 import '../../../videos/models/video.dart';
@@ -63,20 +66,51 @@ class _MusicRankedChartRowsState extends State<MusicRankedChartRows> {
     setState(() => _opening = entry);
     try {
       final direct = widget.catalogRecordings[entry.rank];
-      final song = direct == null
-          ? await resolveRankedMusicChartEntry(entry,
+      Video? song;
+      if (direct == null) {
+        try {
+          song = await resolveRankedMusicChartEntry(entry,
               database: widget.database,
               profileId: widget.profileId,
               catalog: catalog,
-              isCurrent: current)
-          : musicVideoAllowed(direct)
-              ? direct
-              : null;
+              isCurrent: current);
+        } on MusicCatalogException {
+          // The listener can still choose from their normal Music search.
+        } on InvidiousServiceError {
+          // Leave search on the selected instance as an explicit action.
+        }
+      } else if (musicVideoAllowed(direct)) {
+        song = direct;
+      }
       if (!mounted || !current()) return;
       if (song == null) {
-        ScaffoldMessenger.of(context).showSnackBar(SnackBar(
-            content: Text(
-                AppLocalizations.of(context)!.musicChartRecordingUnavailable)));
+        final locals = AppLocalizations.of(context)!;
+        final search = await showDialog<bool>(
+          context: context,
+          builder: (context) => Shortcuts(
+            shortcuts: const {
+              SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+            },
+            child: AlertDialog(
+              title: Text(entry.title),
+              content: Text(locals.musicChartRecordingUnavailable),
+              actions: [
+                TextButton(
+                  onPressed: () => Navigator.of(context).pop(false),
+                  child:
+                      Text(MaterialLocalizations.of(context).closeButtonLabel),
+                ),
+                FilledButton(
+                  onPressed: () => Navigator.of(context).pop(true),
+                  child: Text(locals.musicChartSearchCatalog),
+                )
+              ],
+            ),
+          ),
+        );
+        if (!mounted || !current() || search != true) return;
+        await context.router.push<void>(
+            MusicRoute(initialQuery: musicChartCatalogQuery(entry)));
         return;
       }
       await MusicScreen.openSongFromRow(context,
@@ -149,6 +183,7 @@ class MusicRankedChartPage extends StatelessWidget {
   final String attribution;
   final String market;
   final String? genre;
+  final bool publishedGenre;
   final String? appleGenreMarket;
   final Uri? sourcePage;
   final MusicRankedChartRows rows;
@@ -158,6 +193,7 @@ class MusicRankedChartPage extends StatelessWidget {
     required this.attribution,
     required this.market,
     this.genre,
+    this.publishedGenre = false,
     this.appleGenreMarket,
     this.sourcePage,
     required this.rows,
@@ -200,7 +236,9 @@ class MusicRankedChartPage extends StatelessWidget {
                         child: Column(
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
-                            Text(locals.musicChartGenreFilter),
+                            Text(publishedGenre
+                                ? locals.musicChartPublishedGenre
+                                : locals.musicChartGenreFilter),
                             if (appleGenreMarket case final storefront?)
                               Text(locals.musicChartAppleGenres(storefront)),
                           ],

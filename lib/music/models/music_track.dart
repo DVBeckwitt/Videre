@@ -33,6 +33,9 @@ class MusicTrack {
   final List<ImageObject> thumbnails;
   final List<ImageObject> videoThumbnails;
   final bool isArtTrack;
+
+  /// Chart-only evidence from a verified publisher and live details.
+  final bool verifiedRecordingPublisher;
   final bool? isListed;
   final bool? isUpcoming;
   final int? premiereTimestamp;
@@ -86,6 +89,7 @@ class MusicTrack {
     this.thumbnails = const [],
     this.videoThumbnails = const [],
     this.isArtTrack = false,
+    this.verifiedRecordingPublisher = false,
     this.isListed,
     this.isUpcoming,
     this.premiereTimestamp,

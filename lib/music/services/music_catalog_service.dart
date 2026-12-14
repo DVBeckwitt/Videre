@@ -87,6 +87,11 @@ class MusicChartIncomplete extends MusicCatalogException {
       : super('The chart could not finish loading. Retry the request.');
 }
 
+class MusicChartRecordingAmbiguous extends MusicCatalogException {
+  const MusicChartRecordingAmbiguous()
+      : super('Too many possible matches for this chart recording.');
+}
+
 enum MusicRecordingAvailability { available, missing }
 
 /// Standard Invidious Music catalog contract with no network implementation. An
@@ -210,6 +215,16 @@ abstract class MusicCatalogService {
   Future<MusicCatalogSearchPage> searchVerifiedSongsPage(String query, int page,
           {bool Function()? isCurrent}) async =>
       throw const MusicCatalogUnsupported();
+
+  Future<List<MusicTrack>> searchChartRecordingCandidates(
+      String query, bool Function() isCurrent,
+      {required bool Function(MusicTrack) isPlausible}) async {
+    final page = await searchVerifiedSongsPage(query, 1, isCurrent: isCurrent);
+    return page.hits
+        .whereType<MusicCatalogSongHit>()
+        .map((hit) => hit.track)
+        .toList();
+  }
 
   Future<List<MusicTrack>> getTrendingSongs() async =>
       throw const MusicCatalogUnsupported();

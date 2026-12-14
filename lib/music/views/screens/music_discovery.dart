@@ -16,6 +16,7 @@ import 'package:clipious/music/models/music_layout.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_chart_playback.dart';
 import 'package:clipious/music/services/music_chart_providers.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
@@ -2362,6 +2363,16 @@ class _FreshSelectionState extends State<_FreshSelection>
   Set<String> get _nativeGenres =>
       _rankedChart.expand((entry) => entry.genres).toSet();
 
+  Set<String> get _publishedGenres {
+    final source = _provider;
+    final market = _chartMarket;
+    return source is RankedMusicChartGenreProvider && market != null
+        ? source.genresForMarket(market)
+        : const {};
+  }
+
+  bool _isPublishedGenre(String? genre) => _publishedGenres.contains(genre);
+
   String? get _appleGenreMarket {
     final market = _chartMarket;
     if (_chartProvider == MusicChartProvider.appleMusic ||
@@ -2380,6 +2391,7 @@ class _FreshSelectionState extends State<_FreshSelection>
         _nativeGenres;
     return {
       if (_supportsAppleGenres) ...MusicChartProviders.appleGenreCategories,
+      ..._publishedGenres,
       ...genres,
     }.toList()
       ..sort((left, right) {
@@ -2458,11 +2470,13 @@ class _FreshSelectionState extends State<_FreshSelection>
 
   void _chooseGenre(String? genre) {
     if (genre != null && !_chartGenres.contains(genre)) return;
+    if (genre == _chartGenre) return;
+    final reload = _isPublishedGenre(_chartGenre) || _isPublishedGenre(genre);
     if (genre == null && _genreLoading) {
       _resetGenreClassification();
     }
-    _setChartPreferences(_chartPreferences.chooseGenre(genre), reload: false);
-    if (genre != null) unawaited(_loadAppleGenres());
+    _setChartPreferences(_chartPreferences.chooseGenre(genre), reload: reload);
+    if (!reload && genre != null) unawaited(_loadAppleGenres());
   }
 
   Future<void> _loadAppleGenres() async {
@@ -2492,7 +2506,10 @@ class _FreshSelectionState extends State<_FreshSelection>
     });
     try {
       final rows = await _chartProviders.withAppleGenres(market, entries,
-          isCurrent: current);
+          isCurrent: current,
+          matchingIdentity: _chartProvider == MusicChartProvider.youtubeMusic
+              ? stockChartRecordingIdentity
+              : null);
       if (current()) _classifiedChart = rows;
     } catch (_) {
       if (current()) _genreFailed = true;
@@ -2533,6 +2550,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     final session = widget.session;
     final provider = _chartProvider;
     final market = _chartMarket;
+    final genre = _chartGenre;
     final generation = _chartGeneration;
     final access = _chartAccess;
     final accessRevision = access?.value;
@@ -2546,6 +2564,12 @@ class _FreshSelectionState extends State<_FreshSelection>
         final entries = await Future.sync(() {
           if (source == null || market == null) {
             throw const MusicCatalogUnsupported();
+          }
+          if (genre != null &&
+              source is RankedMusicChartGenreProvider &&
+              source.genresForMarket(market).contains(genre)) {
+            return source.fetchGenre(market, genre,
+                limit: musicChartMaximumLimit, isCurrent: current);
           }
           return source.fetch(market,
               limit: musicChartMaximumLimit, isCurrent: current);
@@ -2858,6 +2882,7 @@ class _FreshSelectionState extends State<_FreshSelection>
     final stock = provider == MusicChartProvider.youtubeMusic;
     final edition = market == null ? null : _provider?.editionLabel(market);
     final ranked = !stock || genre != null;
+    final publishedGenre = _isPublishedGenre(genre);
     final appleGenreMarket = genre == null ? null : _appleGenreMarket;
     final locals = AppLocalizations.of(context)!;
     final recommendations = RecommendationService.forProfile(
@@ -2875,7 +2900,7 @@ class _FreshSelectionState extends State<_FreshSelection>
           ? _classifiedChart ?? const <MusicChartEntry>[]
           : _rankedChart)
         if ((!stock || admittedById.containsKey(entry.id)) &&
-            (genre == null || entry.genres.contains(genre)))
+            (genre == null || publishedGenre || entry.genres.contains(genre)))
           entry,
     ];
     final loading = _chartScheduled || _chartRequest != null;
@@ -2883,7 +2908,9 @@ class _FreshSelectionState extends State<_FreshSelection>
     final failure = _chartFailure;
     final sourceName = musicChartProviderLabel(provider);
     final marketName = musicChartCountryLabel(locals, market);
-    final chartId = stock ? chart.playlistId : '${provider.name}:$market';
+    final chartId = stock
+        ? chart.playlistId
+        : '${provider.name}:$market${publishedGenre ? ':$genre' : ''}';
     final chartTitle = switch ((stock, genre)) {
       (_, final String filter) => locals.musicChartFilteredTitle(
           musicChartGenreLabel(filter), sourceName),
@@ -2931,11 +2958,22 @@ class _FreshSelectionState extends State<_FreshSelection>
                     edition == null ? sourceName : '$sourceName · $edition',
                 market: marketName,
                 genre: genre,
+                publishedGenre: publishedGenre,
                 appleGenreMarket: appleGenreMarket == null
                     ? null
                     : musicChartCountryLabel(locals, appleGenreMarket),
-                sourcePage:
-                    market == null ? null : _provider?.sourcePage(market),
+                sourcePage: switch ((_provider, market, genre)) {
+                  (
+                    final RankedMusicChartGenreProvider source,
+                    final String market,
+                    final String genre
+                  )
+                      when publishedGenre =>
+                    source.genreSourcePage(market, genre),
+                  (final source?, final String market, _) =>
+                    source.sourcePage(market),
+                  _ => null,
+                },
                 rows: rows(full: true),
               )));
     }
@@ -2949,6 +2987,7 @@ class _FreshSelectionState extends State<_FreshSelection>
           market: marketName,
           edition: edition,
           genre: genre,
+          publishedGenre: publishedGenre,
           genres: _chartGenres,
           genreLoading: _genreLoading,
           appleGenreMarket: appleGenreMarket == null

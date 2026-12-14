@@ -11,9 +11,11 @@ import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_playlist.dart';
 import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/models/ranked_music_chart.dart';
 import 'package:clipious/music/models/song_artwork.dart';
 import 'package:clipious/music/services/invidious_music_catalog_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_chart_playback.dart';
 import 'package:clipious/music/services/music_availability_history.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
@@ -886,6 +888,53 @@ void main() {
     expect(pageTwo.hits.map((hit) => hit.id), [third]);
     expect(requests.where((request) => request.url.path.endsWith('/$third')),
         hasLength(1));
+  });
+
+  test('Chart resolution verifies an unambiguous publisher and edition',
+      () async {
+    await setMusicSource();
+    final exact = _discoveryId(1);
+    final impostor = _discoveryId(2);
+    final alternate = _discoveryId(3);
+    const official = 'Wham! - Last Christmas (Official Music Video)';
+    respond = (request) async {
+      expect(request.url.origin, musicPrimary.url);
+      final id = request.url.pathSegments.last;
+      if (id == 'search') {
+        return _json([
+          {
+            ..._musicVideo(exact, title: official, author: 'WHAM!'),
+            'authorVerified': true
+          },
+          {
+            ..._musicVideo(impostor, title: official, author: 'WHAM!'),
+            'authorId': 'UC0987654321098765432109'
+          },
+          _musicVideo(alternate,
+              author: 'WHAM!',
+              title: 'Wham! - Last Christmas (Live) (Official Music Video)'),
+        ], request);
+      }
+      return _json({
+        ..._musicVideo(id, title: official, author: 'WhamVEVO'),
+        if (id == impostor) 'authorId': 'UC0987654321098765432109',
+        'genre': '',
+      }, request);
+    };
+
+    final verified = await resolveRankedMusicChartEntry(
+        const MusicChartEntry(
+            title: 'Last Christmas',
+            artist: 'Wham!',
+            durationSeconds: 213,
+            rank: 1),
+        database: db,
+        profileId: db.profileId,
+        catalog: catalog,
+        isCurrent: () => true);
+    expect(verified?.videoId, exact);
+    expect(requests.map((request) => request.url.pathSegments.last),
+        ['search', exact, impostor]);
   });
 
   test('Music-only previews keep order and refill an idle verification slot',

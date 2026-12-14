@@ -2379,6 +2379,7 @@
   "musicChartMarket": "Chart market",
   "musicChartAllGenres": "All genres",
   "musicChartGenreFilter": "Filtered from the overall chart. Original ranks are shown.",
+  "musicChartPublishedGenre": "Published genre chart",
   "musicChartFilteredTitle": "{genre} in {provider}",
   "@musicChartFilteredTitle": {
     "placeholders": {
@@ -2396,7 +2397,8 @@
   "musicOpenChart": "Open chart",
   "musicChartViewSource": "View chart source",
   "musicChartResolvingRecording": "Finding the recording",
-  "musicChartRecordingUnavailable": "No matching recording is available on your Music instance.",
+  "musicChartRecordingUnavailable": "A single playable match could not be verified. You can search your Music instance and choose a recording.",
+  "musicChartSearchCatalog": "Search Music catalog",
   "musicChartWorldwide": "Worldwide",
   "musicChartTopSongs": "Top 100 songs",
   "musicChartTopVideos": "Top 100 music videos",

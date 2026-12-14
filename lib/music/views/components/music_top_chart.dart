@@ -33,6 +33,7 @@ class MusicTopChartHeader extends StatelessWidget {
   final String market;
   final String? edition;
   final String? genre;
+  final bool publishedGenre;
   final List<String> genres;
   final bool genreLoading;
   final String? appleGenreMarket;
@@ -49,6 +50,7 @@ class MusicTopChartHeader extends StatelessWidget {
     required this.market,
     this.edition,
     this.genre,
+    this.publishedGenre = false,
     this.genres = const [],
     this.genreLoading = false,
     this.appleGenreMarket,
@@ -193,7 +195,10 @@ class MusicTopChartHeader extends StatelessWidget {
                     locals.musicChartFilteredTitle(musicChartGenreLabel(genre!),
                         musicChartProviderLabel(provider)),
                     style: theme.textTheme.titleSmall),
-                Text(locals.musicChartGenreFilter,
+                Text(
+                    publishedGenre
+                        ? locals.musicChartPublishedGenre
+                        : locals.musicChartGenreFilter,
                     style: theme.textTheme.bodySmall),
                 if (appleGenreMarket case final storefront?)
                   Text(locals.musicChartAppleGenres(storefront),
