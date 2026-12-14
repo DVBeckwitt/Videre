@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
+import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/models/music_artist.dart';
@@ -10,7 +11,10 @@ import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/android_auto_music.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/playlists/models/playlist.dart';
+import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
@@ -378,6 +382,69 @@ void main() {
     expect(remotePlays.last.entries[remotePlays.last.index].videoId,
         ordinary.videoId);
     expect(catalog.queries, hasLength(3));
+  });
+
+  test('voice hands the decoder the known working copy before any cold probe',
+      () async {
+    const artistId = 'UC0123456789012345678901';
+    const artist = 'The Band';
+    const untested = MusicTrack(
+        videoId: 'untested001',
+        title: 'Lights',
+        artists: [artist],
+        uploaderChannelId: artistId,
+        durationSeconds: 180,
+        isArtTrack: true,
+        isListed: true);
+    const played = MusicTrack(
+        videoId: 'playedcopy1',
+        title: 'Lights (Official Audio)',
+        artists: [artist],
+        uploaderChannelId: artistId,
+        durationSeconds: 181,
+        isListed: true);
+    const live = MusicTrack(
+        videoId: 'concert0001',
+        title: 'Lights (Live)',
+        artists: [artist],
+        uploaderChannelId: artistId,
+        durationSeconds: 180,
+        isListed: true);
+    const other = MusicTrack(
+        videoId: 'unrelated01',
+        title: 'More Lights',
+        artists: [artist],
+        uploaderChannelId: artistId,
+        durationSeconds: 180,
+        isListed: true);
+    const primary = Server(url: 'https://music.example', inUse: true);
+    globals.db = database;
+    await database.upsertServer(primary);
+    await database.useServer(primary);
+    final probes = <String>[];
+    final playability = MusicRecommendationPlayability.installForTesting(
+        database,
+        primary: primary,
+        respectStartupPriority: false, preflight: (candidate, _, __) async {
+      probes.add(candidate.videoId);
+      return null;
+    });
+    playability.recordPlayback(played.toVideo(), BackendPlayback(primary),
+        MusicPlayabilityOutcome.played);
+    catalog.results = (_) async => [untested, live, played, other];
+
+    await browser.playFromSearch('Lights by The Band');
+    final automatic = remotePlays.single;
+    expect(automatic.index, 0);
+    expect(automatic.entries.map((song) => song.videoId),
+        [played.videoId, live.videoId, other.videoId]);
+    expect(probes, isEmpty);
+
+    final rows = await browser.search('Lights');
+    await browser.playFromMediaId(rows.first.id);
+    final tapped = remotePlays.last;
+    expect(tapped.entries[tapped.index].videoId, untested.videoId);
+    expect(probes, isEmpty);
   });
 
   test('discards catalog results across an account change in the same profile',

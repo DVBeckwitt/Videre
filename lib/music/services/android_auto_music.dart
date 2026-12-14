@@ -5,13 +5,16 @@ import 'package:crypto/crypto.dart';
 import 'package:uuid/uuid.dart';
 
 import '../../l10n/generated/app_localizations.dart';
+import '../../player/models/playback_recovery.dart';
 import '../../playlists/models/playlist.dart';
+import '../../settings/models/instance_activity_preferences.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/video.dart';
 import '../models/music_library_entry.dart';
 import '../models/on_device_music_entry.dart';
 import 'music_catalog_service.dart';
 import 'music_library_service.dart';
+import 'music_recommendation_playability.dart';
 import 'music_video_match.dart';
 
 typedef AndroidAutoPlayback<T> = Future<void> Function(
@@ -441,7 +444,15 @@ class AndroidAutoMusic {
     final current = _request();
     if (current == null) return;
     final request = ++_playRequest;
-    bool canCommit() => current() && request == _playRequest;
+    final owner = database();
+    final profile = owner.profileId;
+    final routeRevision = InstanceActivityPreferences.revision.value;
+    bool canCommit() =>
+        current() &&
+        request == _playRequest &&
+        identical(owner, database()) &&
+        owner.profileId == profile &&
+        InstanceActivityPreferences.revision.value == routeRevision;
     final text = _query(query, extras);
     final playlist = text.isEmpty
         ? null
@@ -454,16 +465,63 @@ class AndroidAutoMusic {
           final String value => _text(value),
           _ => '',
         };
-    final songs = playlist == null
+    var songs = playlist == null
         ? (await _searchSongs(text, canCommit,
                 automatic: true,
                 artist: field('artist'),
                 title: field('title')))
             .$1
         : _playlistSongs(playlist.playlistId);
+    if (canCommit() && playlist == null && songs.videos.length > 1) {
+      songs = (
+        videos: await _preferVoiceRecording(
+            songs.videos,
+            MusicRecommendationPlayability.forProfile(owner, profile),
+            canCommit),
+        device: songs.device,
+      );
+    }
     if (canCommit() && _length(songs) != 0) {
       await _play(songs, 0, playlist?.title, canCommit);
     }
+  }
+
+  Future<List<Video>> _preferVoiceRecording(
+      List<Video> videos,
+      MusicRecommendationPlayability playability,
+      bool Function() current) async {
+    final first = videos.first;
+    final recording = MusicVideoRecording.fromSong(first);
+    if (recording == null ||
+        !isKnownPublicRecording(first) ||
+        first.musicMetadata?.versionOrigin?.manual == true) {
+      return videos;
+    }
+    final copies = <String, Video>{
+      first.videoId: first,
+      for (final video in videos.skip(1).take(_pageSize - 1))
+        if (isKnownPublicRecording(video) &&
+            video.musicMetadata?.versionOrigin?.manual != true &&
+            recording.matchAudio(video, fullMetadata: true) ==
+                AudioUploadMatch.preferred &&
+            MusicVideoRecording.fromSong(video)
+                    ?.matchAudio(first, fullMetadata: true) ==
+                AudioUploadMatch.preferred)
+          video.videoId: video,
+    };
+    if (copies.length < 2 || !musicVideoAllowed(first)) return videos;
+    copies.removeWhere((_, copy) => !musicVideoAllowed(copy));
+    if (copies.length < 2) return videos;
+    final preferred = await playability.pickPreferred(copies.values,
+        toVideo: (copy) => copy, isCurrent: current);
+    if (preferred == null || !current() || !musicVideoAllowed(preferred)) {
+      return videos;
+    }
+    // Fill the requested recording's position, keeping other results ordered.
+    return [
+      preferred,
+      ...videos.skip(1).where((video) => !copies.containsKey(video.videoId)),
+    ];
   }
 
   Future<void> _play(
