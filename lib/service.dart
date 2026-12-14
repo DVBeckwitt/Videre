@@ -6994,22 +6994,29 @@ class Service {
 
   /// Apply only the requested memberships against the latest local playlists.
   /// An addition admits one copy if absent. A removal deletes every copy.
-  Future<({int changed, int skipped})> updateLocalPlaylistMemberships(
-      Video song, Map<String, bool> memberships,
-      {required IDbClient database, required bool Function() isCurrent}) async {
+  Future<({int changed, int skipped, Set<String> added})>
+      updateLocalPlaylistMemberships(Video song, Map<String, bool> memberships,
+          {required IDbClient database,
+          required bool Function() isCurrent}) async {
     final requested = Map<String, bool>.of(memberships);
-    if (requested.isEmpty) return (changed: 0, skipped: 0);
+    if (requested.isEmpty) {
+      return (changed: 0, skipped: 0, added: const <String>{});
+    }
 
     final profileId = database.profileId;
     bool current() => db.profileId == profileId && isCurrent();
-    if (!current()) return (changed: 0, skipped: requested.length);
+    if (!current()) {
+      return (changed: 0, skipped: requested.length, added: const <String>{});
+    }
     final owner = database.forProfile(profileId);
 
     var changed = 0;
     var skipped = 0;
+    final added = <String>{};
     await _updateLocalPlaylists((playlists) {
       changed = 0;
       skipped = 0;
+      added.clear();
       if (!current()) {
         skipped = requested.length;
         return false;
@@ -7031,11 +7038,12 @@ class Service {
             : playlist.videos.where((entry) => !matchesSong(entry)).toList();
         playlists[index] = playlist.copyWith(
             videos: videos, videoCount: videos.length, updated: updated);
+        if (request.value) added.add(request.key);
         changed++;
       }
       return changed > 0;
     }, database: owner);
-    return (changed: changed, skipped: skipped);
+    return (changed: changed, skipped: skipped, added: added);
   }
 
   // Persist display metadata only. Obtain transport URLs at playback.

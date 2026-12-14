@@ -105,9 +105,15 @@ class MusicLibrarySession {
   final MusicLibraryService library;
   final RecommendationService _recommendations;
   final int _recommendationGeneration;
+  final PlaylistReference? _recommendationSource;
+  final String? _recommendationSourceKey;
 
-  MusicLibrarySession(this.app)
+  MusicLibrarySession(this.app,
+      {PlaylistReference? recommendationSource,
+      String? recommendationSourceKey})
       : _initial = app.state,
+        _recommendationSource = recommendationSource,
+        _recommendationSourceKey = recommendationSourceKey,
         _profileId = db.profileId,
         _service = service,
         _playlistOwner = db.forProfile(db.profileId),
@@ -174,6 +180,12 @@ class MusicLibrarySession {
     bool Function()? canSave,
   }) async {
     _requireCurrent();
+    final alreadyInPlaylist = videos.length == 1 &&
+        !allowDuplicates &&
+        playlists.any((playlist) =>
+            playlist.playlistId == playlistId &&
+            playlist.videos
+                .any((song) => song.videoId == videos.single.videoId));
     final changed = await _service.appendLocalPlaylistEntries(
       playlistId,
       videos,
@@ -185,17 +197,23 @@ class MusicLibrarySession {
     _requireCurrent();
     if (changed == 0) return 0;
     library.notifyChanged();
-    _learnPlaylistSave(videos);
+    if (!alreadyInPlaylist) _learnPlaylistAdds(videos, [playlistId]);
     return changed;
   }
 
-  void _learnPlaylistSave(List<Video> videos) {
+  void _learnPlaylistAdds(List<Video> videos, Iterable<String> playlistIds) {
     // An explicit single-song save is useful feedback. A whole imported or
     // bulk-saved playlist must not look like listening to every recording.
     if (videos.length == 1 &&
         videos.single.musicMetadata != null &&
         !isLocalMusicPlaybackId(videos.single.videoId)) {
-      unawaited(_learnSaved(videos.single));
+      for (final id in playlistIds) {
+        unawaited(_learnSaved(videos.single,
+            destination: PlaylistReference(
+                kind: PlaylistSourceKind.local,
+                playlistId: id,
+                profileId: _profileId)));
+      }
     }
   }
 
@@ -213,8 +231,11 @@ class MusicLibrarySession {
     final result = await _service.updateLocalPlaylistMemberships(song, draft,
         database: db.forProfile(_profileId), isCurrent: canApply);
     if (deviceUnavailable) throw StateError('The device song is unavailable.');
-    if (result.changed > 0) library.notifyChanged();
-    return result;
+    if (result.changed > 0) {
+      library.notifyChanged();
+      _learnPlaylistAdds([song], result.added);
+    }
+    return (changed: result.changed, skipped: result.skipped);
   }
 
   Future<bool> createPlaylist(
@@ -234,7 +255,7 @@ class MusicLibrarySession {
     _requireCurrent();
     await library.markLocalPlaylist(id);
     _requireCurrent();
-    _learnPlaylistSave(videos);
+    _learnPlaylistAdds(videos, [id]);
     return true;
   }
 
@@ -268,9 +289,11 @@ class MusicLibrarySession {
   }
 
   Future<void> setBookmark(MusicLibraryEntry entry,
-      {required bool saved, bool onlyIfAbsent = false}) async {
+      {required bool saved,
+      bool onlyIfAbsent = false,
+      String? recommendationSourceKey}) async {
     _requireCurrent();
-    var didSave = saved;
+    var didSave = saved && library.savedSong(entry.id) == null;
     if (saved && onlyIfAbsent) {
       didSave = await library.saveIfAbsent(entry);
     } else if (saved) {
@@ -280,7 +303,8 @@ class MusicLibrarySession {
     }
     _requireCurrent();
     if (didSave && entry.kind == MusicLibraryKind.song) {
-      unawaited(_learnSaved(entry.toVideo()));
+      unawaited(
+          _learnSaved(entry.toVideo(), sourceKey: recommendationSourceKey));
     }
   }
 
@@ -289,16 +313,20 @@ class MusicLibrarySession {
     return library.setSongLiked(song, liked: liked);
   }
 
-  Future<void> _learnSaved(Video video) async {
+  Future<void> _learnSaved(Video video,
+      {PlaylistReference? destination, String? sourceKey}) async {
     if (!isCurrent ||
-        !_recommendations.learningEnabled(RecommendationDomain.music) ||
+        !_recommendations.canDiscoverInterests(RecommendationDomain.music) ||
         _recommendations.generation(RecommendationDomain.music) !=
             _recommendationGeneration) {
       return;
     }
     try {
-      await _recommendations.feedback(
-          video, RecommendationDomain.music, RecommendationFeedback.save);
+      await _recommendations.recordMusicCollectionAction(video,
+          destination: destination,
+          source: _recommendationSource,
+          sourceKey: sourceKey ?? _recommendationSourceKey,
+          expectedGeneration: _recommendationGeneration);
     } catch (_) {
       // Saving succeeded independently of the optional local learning update.
       // Do not log titles, query terms or recommendation state.
@@ -1773,6 +1801,8 @@ class MusicLibraryActions extends StatefulWidget {
       if (eligible.isEmpty) return;
       await _showSave(context, eligible,
           inPlayer: inPlayer,
+          recommendationSource: session._recommendationSource,
+          recommendationSourceKey: session._recommendationSourceKey,
           canSave: () =>
               isCurrent?.call() != false &&
               eligible
@@ -1897,10 +1927,13 @@ class MusicLibraryActions extends StatefulWidget {
       {required bool television}) async {
     final app = context.read<AppCubit>();
     final player = context.read<PlayerCubit>();
-    final session = MusicLibrarySession(app);
     final source = player.playlistReference;
     final recommendationSource =
         player.musicRecommendationSourceForCurrentEntry;
+    final session = MusicLibrarySession(app,
+        recommendationSource: recommendationSource,
+        recommendationSourceKey: player
+            .musicRecommendationSourceKeyForOccurrence(playbackQueueId(entry)));
     final current = _playingSongGuard(context, entry, session, player);
     if (!current()) return;
     final locals = AppLocalizations.of(context)!;
@@ -2325,7 +2358,8 @@ class MusicLibraryActions extends StatefulWidget {
       VoidCallback? onSelectSong,
       MusicSongRecommendation? recommendation,
       bool Function()? isCurrent}) async {
-    final session = MusicLibrarySession(context.read<AppCubit>());
+    final session = MusicLibrarySession(context.read<AppCubit>(),
+        recommendationSource: recommendationSource);
     if (!session.isCurrent ||
         video.musicMetadata == null ||
         isCurrent?.call() == false ||
@@ -2482,16 +2516,27 @@ class MusicLibraryActions extends StatefulWidget {
   }
 
   static Future<bool> save(BuildContext context, List<Video> videos,
-      {bool inPlayer = false, bool Function()? canSave}) async {
+      {bool inPlayer = false,
+      bool Function()? canSave,
+      String? recommendationSourceKey}) async {
     if (videos.isEmpty) return false;
-    return _showSave(context, videos, inPlayer: inPlayer, canSave: canSave);
+    return _showSave(context, videos,
+        inPlayer: inPlayer,
+        canSave: canSave,
+        recommendationSourceKey: recommendationSourceKey);
   }
 
   static Future<void> savePlayingSong(BuildContext context, IdedVideo entry,
       {required bool Function() isCurrent}) async {
     final song = catalogMusicVideoForPlayback(entry);
     if (song != null) {
-      await _showSave(context, [song], inPlayer: true, canSave: isCurrent);
+      await _showSave(context, [song],
+          inPlayer: true,
+          canSave: isCurrent,
+          recommendationSourceKey: context
+              .read<PlayerCubit?>()
+              ?.musicRecommendationSourceKeyForOccurrence(
+                  playbackQueueId(entry)));
     }
   }
 
@@ -2510,6 +2555,9 @@ class MusicLibraryActions extends StatefulWidget {
     await _showSave(context, [song],
         inPlayer: true,
         canSave: isCurrent,
+        recommendationSourceKey: context
+            .read<PlayerCubit?>()
+            ?.musicRecommendationSourceKeyForOccurrence(playbackQueueId(entry)),
         songTitle: song.musicMetadata?.title);
   }
 
@@ -2595,10 +2643,14 @@ class MusicLibraryActions extends StatefulWidget {
     bool creating = false,
     bool inPlayer = false,
     String? songTitle,
+    PlaylistReference? recommendationSource,
+    String? recommendationSourceKey,
     bool Function()? canSave,
   }) async {
     final app = context.read<AppCubit>();
-    final session = MusicLibrarySession(app);
+    final session = MusicLibrarySession(app,
+        recommendationSource: recommendationSource,
+        recommendationSourceKey: recommendationSourceKey);
     if (!session.isCurrent || canSave?.call() == false) return false;
     final locals = AppLocalizations.of(context)!;
     final navigator = Navigator.of(context, rootNavigator: false);

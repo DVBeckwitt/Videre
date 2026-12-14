@@ -3326,10 +3326,15 @@ class _MusicQueueState extends State<MusicQueue> {
             return;
           }
           await library.setBookmark(MusicLibraryEntry.song(song),
-              saved: action == _QueueRowAction.saveSong);
+              saved: action == _QueueRowAction.saveSong,
+              recommendationSourceKey:
+                  player.musicRecommendationSourceKeyForOccurrence(id));
         case _QueueRowAction.save:
           if (song != null) {
-            await MusicLibraryActions.save(context, [song], inPlayer: true);
+            await MusicLibraryActions.save(context, [song],
+                inPlayer: true,
+                recommendationSourceKey:
+                    player.musicRecommendationSourceKeyForOccurrence(id));
           }
         case _QueueRowAction.download:
           if (item is Video && song != null && _canDownload(player, song)) {

@@ -623,8 +623,10 @@ class _CompactQueueMenuState extends State<_CompactQueueMenu> {
   bool _saving = false;
 
   Future<void> _saveBookmark(
-      AppCubit app, MusicLibraryEntry bookmark, bool saved) async {
-    final session = MusicLibrarySession(app);
+      AppCubit app, MusicLibraryEntry bookmark, bool saved,
+      {String? recommendationSourceKey}) async {
+    final session = MusicLibrarySession(app,
+        recommendationSourceKey: recommendationSourceKey);
     if (_saving || !session.isCurrent) return;
     setState(() => _saving = true);
     try {
@@ -732,7 +734,10 @@ class _CompactQueueMenuState extends State<_CompactQueueMenu> {
                       ? null
                       : () {
                           if (stillCurrent()) {
-                            unawaited(_saveBookmark(app, bookmark, !saved));
+                            unawaited(_saveBookmark(app, bookmark, !saved,
+                                recommendationSourceKey: player
+                                    .musicRecommendationSourceKeyForOccurrence(
+                                        occurrence)));
                           }
                         },
                   leadingIcon:

@@ -1,5 +1,7 @@
 import '../videos/models/video.dart';
 
+enum MusicPlaybackSource { selected, autoplay }
+
 /// Private, profile-owned listening metadata. The journal never contains
 /// stream requests, artwork, credentials or source URLs.
 class PlaybackCheckpoint {
@@ -9,9 +11,10 @@ class PlaybackCheckpoint {
   final int durationMs;
   final int timeMs;
   final Map<String, Object?> candidate;
+  final MusicPlaybackSource? source;
 
   const PlaybackCheckpoint._(this.id, this.epoch, this.playedMs,
-      this.durationMs, this.timeMs, this.candidate);
+      this.durationMs, this.timeMs, this.candidate, this.source);
 
   static const maxPlayedMs = 604800000;
   static const maxEpoch = 9007199254740991;
@@ -37,15 +40,23 @@ class PlaybackCheckpoint {
     required int durationMs,
     required int timeMs,
     required Map<String, Object?> candidate,
+    MusicPlaybackSource? source,
   }) =>
-      PlaybackCheckpoint._(id, epoch, playedMs, durationMs, timeMs, {
-        'id': candidate['id'],
-        for (final key in _textFields.keys)
-          if (candidate[key] case final String text)
-            key: text.replaceAll(_address, '').trim(),
-        'durationSeconds': durationMs ~/ 1000,
-        if (candidate['isShort'] == true) 'isShort': true,
-      });
+      PlaybackCheckpoint._(
+          id,
+          epoch,
+          playedMs,
+          durationMs,
+          timeMs,
+          {
+            'id': candidate['id'],
+            for (final key in _textFields.keys)
+              if (candidate[key] case final String text)
+                key: text.replaceAll(_address, '').trim(),
+            'durationSeconds': durationMs ~/ 1000,
+            if (candidate['isShort'] == true) 'isShort': true,
+          },
+          source);
 
   static PlaybackCheckpoint? tryParse(Object? value) {
     if (value is! Map ||
@@ -56,6 +67,7 @@ class PlaybackCheckpoint {
               'durationMs',
               'timeMs',
               'candidate',
+              'source',
             }.contains(key))) {
       return null;
     }
@@ -65,6 +77,10 @@ class PlaybackCheckpoint {
     final durationMs = value['durationMs'];
     final timeMs = value['timeMs'];
     final candidate = value['candidate'];
+    final rawSource = value['source'];
+    final source = MusicPlaybackSource.values
+        .where((item) => item.name == rawSource)
+        .firstOrNull;
     if (id is! String ||
         !_occurrenceId.hasMatch(id) ||
         epoch is! int ||
@@ -79,6 +95,7 @@ class PlaybackCheckpoint {
         timeMs is! int ||
         timeMs < 0 ||
         timeMs > maxTimestamp ||
+        (rawSource != null && source == null) ||
         candidate is! Map ||
         candidate['id'] is! String ||
         !_videoId.hasMatch(candidate['id'] as String) ||
@@ -101,7 +118,7 @@ class PlaybackCheckpoint {
       }
     }
     return PlaybackCheckpoint._(id, epoch, playedMs, durationMs, timeMs,
-        Map.unmodifiable(Map<String, Object?>.from(candidate)));
+        Map.unmodifiable(Map<String, Object?>.from(candidate)), source);
   }
 
   Video get video => Video(
@@ -117,6 +134,7 @@ class PlaybackCheckpoint {
         'id': id,
         'type': 'listen',
         'candidate': candidate,
+        if (source != null) 'source': source!.name,
         'playedMs': playedMs,
         'durationMs': durationMs,
         'timeMs': timeMs,
@@ -131,5 +149,6 @@ class PlaybackCheckpoint {
         'durationMs': durationMs,
         'timeMs': timeMs,
         'candidate': candidate,
+        if (source != null) 'source': source!.name,
       };
 }

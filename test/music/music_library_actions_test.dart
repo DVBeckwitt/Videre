@@ -43,6 +43,7 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/player.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
+import 'package:clipious/recommendations/music_playlist_recommendation_exclusions.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -505,16 +506,36 @@ void main() {
         .setBookmark(MusicLibraryEntry.song(first), saved: true);
     await RecommendationService.flushPending();
     expect(events.map((event) => event['type']), ['save']);
+    final session = MusicLibrarySession(app);
+    await session.saveToPlaylist(localWatchLaterId, [first]);
+    await session.saveToPlaylist(localWatchLaterId, [first]);
+    await RecommendationService.flushPending();
+    expect(events.map((event) => event['type']), ['save', 'playlistAdd']);
+    final source = PlaylistReference(
+        kind: PlaylistSourceKind.local,
+        playlistId: localWatchLaterId,
+        profileId: db.profileId);
+    await MusicPlaylistRecommendationExclusions.forDatabase(db)
+        .setExcluded(source, excluded: true, isCurrent: () => true);
+    expect(await session.saveToPlaylist(localWatchLaterId, [second]), 1);
+    expect(
+        await MusicLibrarySession(app, recommendationSource: source)
+            .createPlaylist('Copy from excluded playlist', [first]),
+        isTrue);
+    await RecommendationService.flushPending();
+    expect(events, hasLength(2));
+    await MusicPlaylistRecommendationExclusions.forDatabase(db)
+        .setExcluded(source, excluded: false, isCurrent: () => true);
     await MusicLibrarySession(app)
         .saveToPlaylist(localWatchLaterId, [first, second]);
     await RecommendationService.flushPending();
-    expect(events, hasLength(1));
+    expect(events, hasLength(2));
     await RecommendationService.forProfile(db, db.profileId)
         .setLearningEnabled(RecommendationDomain.music, false);
     await MusicLibrarySession(app)
         .setBookmark(MusicLibraryEntry.song(second), saved: true);
     await RecommendationService.flushPending();
-    expect(events, hasLength(1));
+    expect(events, hasLength(2));
     expect(
         MusicLibraryService.forProfile(db, db.profileId).entries, hasLength(2));
   });

@@ -168,7 +168,8 @@ class _MusicRequests {
     if (!canPlay) return false;
     final checkpoint = player.captureMusicPlaybackCheckpoint();
     if (checkpoint == null) return false;
-    return _playPending(checkpoint, begin: true, playing: true);
+    return _playPending(checkpoint,
+        begin: true, playing: true, userInitiated: true);
   }
 
   Future<bool> advance({required bool userInitiated}) async {
@@ -183,11 +184,17 @@ class _MusicRequests {
             player._sleepAtEndQueueId == null);
     if (_pending.isNotEmpty &&
         await _playPending(checkpoint,
-            begin: false, playing: keepPlaying, canCommit: mayCommit)) {
+            begin: false,
+            playing: keepPlaying,
+            userInitiated: userInitiated,
+            canCommit: mayCommit)) {
       return true;
     }
     if (mayCommit() && identical(checkpoint, _collection) && _pending.isEmpty) {
-      return returnToCollection(playing: keepPlaying, canCommit: mayCommit);
+      return returnToCollection(
+          playing: keepPlaying,
+          skippedRequest: userInitiated,
+          canCommit: mayCommit);
     }
     return false;
   }
@@ -195,6 +202,7 @@ class _MusicRequests {
   Future<bool> _playPending(PlaybackSession collection,
       {required bool begin,
       required bool playing,
+      required bool userInitiated,
       bool Function()? canCommit}) async {
     final transition = _transition = Object();
     revision.value++;
@@ -230,7 +238,10 @@ class _MusicRequests {
           continue;
         }
         return await player.restoreMusicPlaybackCheckpoint(request.song,
-            playing: playing, canCommit: current, onCommit: () {
+            playing: playing,
+            canCommit: current,
+            requestedSongSelected: userInitiated,
+            requestedSongSkipped: !begin && userInitiated, onCommit: () {
           _pending.removeFirst();
           if (begin) _collection = collection;
           _activeId = request.song.currentId;
@@ -250,6 +261,7 @@ class _MusicRequests {
   Future<bool> returnToCollection(
       {bool? playing,
       bool Function()? canCommit,
+      bool skippedRequest = false,
       bool expandPlayer = false}) async {
     final checkpoint = _collection;
     if (checkpoint == null || (!expandPlayer && !_eligible) || _transitioning) {
@@ -260,6 +272,7 @@ class _MusicRequests {
     try {
       return await player.restoreMusicPlaybackCheckpoint(checkpoint,
           playing: playing ?? player.intendsPlayback,
+          requestedSongSkipped: skippedRequest,
           expandPlayer: expandPlayer,
           canCommit: () =>
               identical(_collection, checkpoint) &&

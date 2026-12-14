@@ -274,17 +274,24 @@ class _PlaybackRefreshRequest {
 }
 
 class _RecommendationPlayback {
-  final Video video;
+  final Video? video;
+  final String? deviceGenre;
+  final Duration duration;
+  final String? occurrence;
   final RecommendationDomain domain;
   final RecommendationService service;
   final int generation;
   final String id;
+  final MusicPlaybackSource? musicSource;
+  final historyPrivacyRevision = db_progress.musicHistoryPrivacyRevision.value;
   final clock = PlaybackLearningClock();
   Duration lastCheckpoint = Duration.zero;
   bool clickPending;
+  bool musicSkipEligible = true;
 
-  _RecommendationPlayback(
-      this.video, this.domain, this.service, this.id, this.clickPending)
+  _RecommendationPlayback(this.video, this.domain, this.service, this.id,
+      this.clickPending, this.duration, this.occurrence,
+      {this.deviceGenre, this.musicSource})
       : generation = service.generation(domain);
 }
 
@@ -708,6 +715,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   final playlistLoadingRevision = ValueNotifier(0);
 
   PlaylistReference? get playlistReference => _playlistReference;
+
+  String? musicRecommendationSourceKeyForOccurrence(String? queueId) =>
+      _musicRecommendationSources[queueId];
 
   PlaylistReference? get musicRecommendationSourceForCurrentEntry {
     final source = _playlistReference;
@@ -3512,12 +3522,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           {required bool playing,
           bool Function()? canCommit,
           VoidCallback? onCommit,
+          bool requestedSongSelected = false,
+          bool requestedSongSkipped = false,
           bool expandPlayer = false}) =>
       _restoreMusicPlaybackCheckpoint(checkpoint,
           playing: playing,
           namedId: checkpoint.namedQueueId,
           canCommit: canCommit,
           onCommit: onCommit,
+          requestedSongSelected: requestedSongSelected,
+          requestedSongSkipped: requestedSongSkipped,
           expandPlayer: expandPlayer);
 
   Future<bool> _restoreMusicPlaybackCheckpoint(PlaybackSession saved,
@@ -3525,6 +3539,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       String? namedId,
       bool Function()? canCommit,
       VoidCallback? onCommit,
+      bool requestedSongSelected = false,
+      bool requestedSongSkipped = false,
       bool expandPlayer = true,
       bool restorePreviousQueue = false,
       Future<({IdedVideo entry, Video? resolved})?> Function(
@@ -3642,6 +3658,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       var installed = false;
       await _switchToVideo(entry,
           startAt: position,
+          musicLearningSource: requestedSongSelected
+              ? MusicPlaybackSource.selected
+              : MusicPlaybackSource.autoplay,
+          intentionalMusicSkip: requestedSongSkipped,
           playing: restorePreviousQueue && intent != _transportIntentRevision
               ? _requestedPlaying
               : playing,
@@ -4392,17 +4412,38 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             musicMetadata: offline.musicMetadata);
   }
 
-  void _beginLearning(Video? video, {bool selectedByUser = false}) {
-    if (video == null ||
-        _learningOccurrenceExcluded ||
+  void _beginLearning(Video? video,
+      {bool selectedByUser = false, MusicPlaybackSource? musicSource}) {
+    if (_learningOccurrenceExcluded ||
         _switchingProfile ||
         _isDisposing ||
         NetworkProxy.instance.isChanging) {
       return;
     }
-    final domain = video.musicMetadata == null
-        ? RecommendationDomain.video
-        : RecommendationDomain.music;
+    final offline = state.offlineCurrentlyPlaying;
+    final id = offline?.videoId ?? state.currentlyPlaying?.videoId;
+    final device = state.isAudio && isLocalMusicPlaybackId(id)
+        ? _authorizedLocalTrack(id!)
+        : null;
+    final verifiedFile = offline != null
+        ? device?.uri == offline.storageUri
+        : id != null && devicePlaylistFileProof(localMusicTrackId(id)) != null;
+    final tags = device != null &&
+            verifiedFile &&
+            !_profileDatabase.musicHistoryRecordingPaused
+        ? device.genres
+        : const <String>[];
+    final genre = tags
+        .map((tag) => tag.trim().toLowerCase())
+        .where(musicExploreGenres.contains)
+        .firstOrNull;
+    if (video == null && genre == null) {
+      _learningPlayback = null;
+      return;
+    }
+    final domain = video == null || video.musicMetadata != null
+        ? RecommendationDomain.music
+        : RecommendationDomain.video;
     final recommendations =
         RecommendationService.forProfile(db, _profileDatabase.profileId);
     final previous = _learningPlayback;
@@ -4414,19 +4455,41 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           isMusicPlaylistRecommendationExcluded(_profileDatabase, source);
       if (_learningOccurrenceExcluded) return;
     }
-    if (previous != null &&
-        previous.video.videoId == video.videoId &&
-        previous.domain == domain &&
-        previous.generation == recommendations.generation(domain)) return;
+    final sameOccurrence = previous != null &&
+        previous.occurrence == state.currentQueueId &&
+        previous.video?.videoId == video?.videoId &&
+        previous.deviceGenre == genre &&
+        (genre == null ||
+            previous.historyPrivacyRevision ==
+                db_progress.musicHistoryPrivacyRevision.value) &&
+        previous.domain == domain;
+    if (sameOccurrence &&
+        previous.generation == recommendations.generation(domain)) {
+      return;
+    }
+    final duration = genre != null
+        ? localMusicCueDuration(device) ??
+            Duration(milliseconds: device!.durationMs)
+        : Duration(seconds: video?.lengthSeconds ?? 0);
     _learningPlayback = _RecommendationPlayback(
         video,
         domain,
         recommendations,
         '${DateTime.now().microsecondsSinceEpoch}-${identityHashCode(this)}-${++_learningSequence}',
-        selectedByUser && domain == RecommendationDomain.video);
+        selectedByUser && domain == RecommendationDomain.video,
+        duration,
+        state.currentQueueId,
+        deviceGenre: genre,
+        musicSource:
+            musicSource ?? (sameOccurrence ? previous.musicSource : null));
   }
 
   void _observePlaybackClocks(MediaEvent event) {
+    if (event.state == MediaState.error ||
+        event.type == MediaEventType.seek ||
+        event.type == MediaEventType.backendRetry) {
+      _learningPlayback?.musicSkipEligible = false;
+    }
     if (event.type == MediaEventType.playbackSample &&
         event.value is Duration) {
       if (_sessionTransitionPending) return;
@@ -4496,14 +4559,16 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   void _recordConfirmedWatchClick() {
     final occurrence = _learningPlayback;
+    final video = occurrence?.video;
     if (occurrence == null ||
+        video == null ||
         !occurrence.clickPending ||
         occurrence.clock.played <= Duration.zero) {
       return;
     }
     occurrence.clickPending = false;
     unawaited(occurrence.service
-        .recordVideoClick(occurrence.video,
+        .recordVideoClick(video,
             occurrenceId: occurrence.id,
             expectedGeneration: occurrence.generation)
         .catchError((Object error) {
@@ -4513,7 +4578,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   void _checkpointLearning({bool force = false}) {
     final session = _learningPlayback;
-    if (session == null) return;
+    final video = session?.video;
+    if (session == null || video == null) return;
     final played = session.clock.played;
     if (played <= session.lastCheckpoint ||
         (!force &&
@@ -4523,17 +4589,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final previous = session.lastCheckpoint;
     session.lastCheckpoint = played;
     unawaited(session.service
-        .checkpointPlayback(session.video,
+        .checkpointPlayback(video,
             domain: session.domain,
             played: played,
-            duration: Duration(seconds: session.video.lengthSeconds ?? 0),
+            duration: session.duration,
             sessionId: session.id,
+            musicSource: session.musicSource,
             expectedGeneration: session.generation)
         .catchError((Object error) {
       if (session.lastCheckpoint == played) {
         session.lastCheckpoint = previous;
       }
-      log.fine('Could not checkpoint local playback learning', error);
+      log.fine('Could not checkpoint local playback learning');
     }));
   }
 
@@ -4541,7 +4608,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     unawaited(RecommendationService.forProfile(db, _profileDatabase.profileId)
         .recoverPlayback()
         .catchError((Object error) {
-      log.fine('Could not recover local playback learning', error);
+      log.fine('Could not recover local playback learning');
     }));
   }
 
@@ -4551,19 +4618,33 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _learningOccurrenceExcluded = false;
     if (session == null) return _learningWrite ?? Future<void>.value();
     final played = session.clock.played;
+    final intentionalSkip = skipped &&
+        (session.domain == RecommendationDomain.video ||
+            session.musicSkipEligible);
     final write = (_learningWrite ?? Future<void>.value()).then((_) async {
       try {
-        await session.service.recordPlayback(session.video,
-            domain: session.domain,
-            played: played,
-            duration: Duration(seconds: session.video.lengthSeconds ?? 0),
-            sessionId: session.id,
-            expectedGeneration: session.generation,
-            skipped: skipped,
-            completed: completed);
-      } catch (error) {
+        if (session.video case final video?) {
+          await session.service.recordPlayback(video,
+              domain: session.domain,
+              played: played,
+              duration: session.duration,
+              sessionId: session.id,
+              musicSource: session.musicSource,
+              expectedGeneration: session.generation,
+              skipped: intentionalSkip,
+              completed: completed);
+        } else if (session.deviceGenre case final genre?) {
+          await session.service.recordDeviceMusicGenre(genre,
+              played: played,
+              duration: session.duration,
+              source: session.musicSource,
+              sessionId: session.id,
+              expectedGeneration: session.generation,
+              historyPrivacyRevision: session.historyPrivacyRevision);
+        }
+      } catch (_) {
         // Recommendation persistence is optional and cannot interrupt media.
-        log.fine('Could not save local listening preferences', error);
+        log.fine('Could not save local listening preferences');
       }
     });
     _learningWrite = write;
@@ -7231,7 +7312,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       seek(Duration.zero);
       if (!pauseAtRepeat && !keepPaused) play();
     } else if (state.videos.isNotEmpty || state.offlineVideos.isNotEmpty) {
-      unawaited(_finishLearning(skipped: skipped));
+      unawaited(_finishLearning(skipped: skipped && !skipUnavailable));
       final toPlay = next ??
           (repeat == PlayerRepeat.repeatAll
               ? _firstPlayableQueueId(state, automatic: skipKnownFailures)
@@ -7266,7 +7347,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             playQueue: remaining,
             playedVideos: [...state.playedVideos, ...passed]));
         await _switchQueueSuccessor(_queueEntry(next)!,
-            automatic: !skipped, playing: keepPaused ? false : null);
+            automatic: !skipped,
+            selectedByUser: skipped && !skipUnavailable,
+            playing: keepPaused ? false : null);
       } else if (repeat == PlayerRepeat.repeatAll) {
         // Publish the new cycle before metadata loads. If its first occurrence
         // fails synchronously, the terminal handler sees the new shuffle order.
@@ -7279,6 +7362,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
                 : ListQueue<String>()));
         final switching = _switchQueueSuccessor(_queueEntry(toPlay)!,
             automatic: !skipped && !pauseAtRepeat,
+            selectedByUser: skipped && !skipUnavailable,
             playing: pauseAtRepeat || keepPaused ? false : null);
         final generation = _videoSwitchGeneration;
         await switching;
@@ -7290,7 +7374,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   Future<void> _switchQueueSuccessor(IdedVideo target,
-      {required bool automatic, bool? playing}) {
+      {required bool automatic, bool selectedByUser = false, bool? playing}) {
     final handoff = _musicHandoff;
     if (automatic &&
         handoff != null &&
@@ -7308,6 +7392,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return _switchToVideo(target,
           playing: playing,
           automatic: automatic,
+          musicLearningSource: selectedByUser
+              ? MusicPlaybackSource.selected
+              : MusicPlaybackSource.autoplay,
           skipUnavailable: musicTraversal && playing != false);
     }
     return target is Video
@@ -7476,7 +7563,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         playedVideos.removeAt(playedVideos.lastIndexOf(toPlay));
         emit(state.copyWith(playQueue: playQueue, playedVideos: playedVideos));
         await _switchQueueSuccessor(_queueEntry(toPlay)!,
-            automatic: false, playing: keepPaused ? false : null);
+            automatic: false,
+            selectedByUser: true,
+            playing: keepPaused ? false : null);
       } else {
         seek(Duration.zero);
         if (!keepPaused) play();
@@ -8376,6 +8465,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             ? playing
             : _requestedPlaying,
         selectedByUser: selectedByUser,
+        musicLearningSource: traverse && !songTap
+            ? MusicPlaybackSource.autoplay
+            : MusicPlaybackSource.selected,
         skipUnavailable: traverse,
         openingFailure: openingFailure,
         preparedMusic: prepared,
@@ -8982,6 +9074,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       bool? playing,
       BackendPlayback? backendRequest,
       bool selectedByUser = false,
+      MusicPlaybackSource? musicLearningSource,
+      bool intentionalMusicSkip = false,
       bool automatic = false,
       bool skipUnavailable = false,
       Object? openingFailure,
@@ -9162,7 +9256,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           ? _beginHistoryWrite(video, fromMusic: historyFromMusic)
           : _preparingHistoryWrite;
       _preparingHistoryWrite = null;
-      unawaited(_finishLearning());
+      unawaited(_finishLearning(skipped: intentionalMusicSkip));
       unawaited(_finishMusicListening());
     } else {
       _interruptPlaybackClocks();
@@ -9605,7 +9699,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
       onPlaybackCommitted?.call();
       if (previousQueue != null) _offerPreviousMusicQueue(previousQueue);
-      _beginLearning(_learningVideo, selectedByUser: selectedByUser);
+      _beginLearning(_learningVideo,
+          selectedByUser: selectedByUser,
+          musicSource: musicLearningSource ??
+              (selectedByUser
+                  ? MusicPlaybackSource.selected
+                  : backendRequest == null && !retainOnFailure
+                      ? MusicPlaybackSource.autoplay
+                      : null));
       _savedSponsors = savedSponsorSegments.isEmpty
           ? null
           : (queueId: state.currentQueueId, segments: savedSponsorSegments);
@@ -13060,7 +13161,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         return false;
       }
     }
-    unawaited(_finishLearning(skipped: true));
+    unawaited(_finishLearning(skipped: startAt == null && alternate == null));
     _sessionTransitionPending = true;
     emit(
       state.copyWith(
@@ -14313,7 +14414,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   void _prepareSeek(Duration position, {required bool sponsorTransport}) {
     _latestDecoderPosition = null;
     _pendingDecoderSeek = null;
-    if (!sponsorTransport) invalidateSponsorReplay();
+    if (!sponsorTransport) {
+      _learningPlayback?.musicSkipEligible = false;
+      invalidateSponsorReplay();
+    }
     _clearVideoAutoplayCountdown();
     _clearMusicHandoff(endAudioWait: true);
     _interruptPlaybackClocks();

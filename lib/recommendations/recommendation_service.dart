@@ -6,18 +6,23 @@ import 'package:flutter/services.dart';
 import 'package:logging/logging.dart';
 
 import '../content_filter/community_filter.dart';
-import '../content_filter/community_models.dart' show normalizeChannelId;
 import '../globals.dart' as globals;
 import '../music/models/music_track.dart';
+import '../music/services/music_catalog_service.dart' show musicExploreGenres;
+import '../music/services/music_online_recents.dart';
 import '../music/services/music_video_match.dart';
+import '../playlists/models/playlist_reference.dart';
 import '../settings/models/db/settings.dart';
 import '../settings/models/db/video_filter.dart';
 import '../utils/interfaces/db.dart';
+import '../videos/models/db/progress.dart' show musicHistoryPrivacyRevision;
 import '../videos/models/video.dart';
+import 'music_playlist_recommendation_exclusions.dart';
 import 'playback_checkpoint.dart';
 import 'recommendation_models.dart';
 import 'recommendation_snapshot.dart';
 
+export 'playback_checkpoint.dart' show MusicPlaybackSource;
 export 'recommendation_models.dart';
 
 part 'music_dismissal.dart';
@@ -716,11 +721,31 @@ class RecommendationService extends ChangeNotifier {
       required String sessionId,
       bool skipped = false,
       bool completed = false,
+      MusicPlaybackSource? musicSource,
       int? expectedGeneration}) {
-    final event = _playbackEvent(video, domain, played, duration, sessionId);
+    final event =
+        _playbackEvent(video, domain, played, duration, sessionId, musicSource);
     if (event == null) return Future.value();
+    final intentionalMusicSkip = domain == RecommendationDomain.music &&
+        musicSource == MusicPlaybackSource.selected &&
+        skipped &&
+        !completed &&
+        played >= const Duration(seconds: 1) &&
+        played <= const Duration(seconds: 30) &&
+        played.inMilliseconds * 100 < duration.inMilliseconds * 15;
     return _learn(
-        domain, {...event, 'skipped': skipped, 'completed': completed},
+        domain,
+        {
+          ...event,
+          if (intentionalMusicSkip) ...{
+            'type': 'skip',
+            'intentional': true,
+          },
+          'skipped': domain == RecommendationDomain.video
+              ? skipped
+              : intentionalMusicSkip,
+          'completed': completed,
+        },
         playbackVideo: video,
         relatedVideos: domain == RecommendationDomain.video
             ? video.recommendedVideos
@@ -728,8 +753,13 @@ class RecommendationService extends ChangeNotifier {
         expectedGeneration: expectedGeneration);
   }
 
-  Map<String, Object?>? _playbackEvent(Video video, RecommendationDomain domain,
-      Duration played, Duration duration, String sessionId) {
+  Map<String, Object?>? _playbackEvent(
+      Video video,
+      RecommendationDomain domain,
+      Duration played,
+      Duration duration,
+      String sessionId,
+      MusicPlaybackSource? musicSource) {
     if (played.inMilliseconds <= 0 ||
         duration <= Duration.zero ||
         sessionId.isEmpty ||
@@ -743,6 +773,8 @@ class RecommendationService extends ChangeNotifier {
     return {
       'id': 'play:$sessionId',
       'type': 'listen',
+      if (domain == RecommendationDomain.music && musicSource != null)
+        'source': musicSource.name,
       'candidate': candidate.data,
       'playedMs':
           played.inMilliseconds.clamp(0, PlaybackCheckpoint.maxPlayedMs),
@@ -759,13 +791,17 @@ class RecommendationService extends ChangeNotifier {
       required Duration played,
       required Duration duration,
       required String sessionId,
+      MusicPlaybackSource? musicSource,
       required int expectedGeneration}) {
-    final event = _playbackEvent(video, domain, played, duration, sessionId);
+    final event =
+        _playbackEvent(video, domain, played, duration, sessionId, musicSource);
     if (event == null) return Future.value();
     return _serialized(() async {
       if (!_valid(domain, expectedGeneration)) return;
       final snapshot = _read(domain);
       if (!snapshot.enabled ||
+          (domain == RecommendationDomain.music &&
+              !canDiscoverInterests(domain)) ||
           snapshot.eventIds.contains(event['id']) ||
           !_admittedPlayback(domain, snapshot, video, event)) {
         return;
@@ -814,6 +850,9 @@ class RecommendationService extends ChangeNotifier {
         playedMs: event['playedMs'] as int,
         durationMs: event['durationMs'] as int,
         timeMs: event['timeMs'] as int,
+        source: MusicPlaybackSource.values
+            .where((item) => item.name == event['source'])
+            .firstOrNull,
         candidate: event['candidate'] as Map<String, Object?>);
     if (PlaybackCheckpoint.tryParse(checkpoint.toJson()) == null) {
       return snapshot;
@@ -848,8 +887,16 @@ class RecommendationService extends ChangeNotifier {
     ]..sort((a, b) => a.$2.timeMs.compareTo(b.$2.timeMs));
     await Future.wait([
       for (final (domain, checkpoint, token) in saved)
-        _learn(domain, checkpoint.event,
-            recovery: checkpoint, expectedGeneration: token),
+        _learn(
+            domain,
+            {
+              ...checkpoint.event,
+              if (domain == RecommendationDomain.music &&
+                  checkpoint.source == null)
+                'source': MusicPlaybackSource.autoplay.name,
+            },
+            recovery: checkpoint,
+            expectedGeneration: token),
     ]);
   }
 
@@ -873,7 +920,10 @@ class RecommendationService extends ChangeNotifier {
   Future<void> recordSearch(String query, RecommendationDomain domain,
       {int? expectedGeneration}) {
     if (!_current ||
-        _database.getSettings(useSearchHistorySettingName)?.value == 'false') {
+        _database.getSettings(useSearchHistorySettingName)?.value == 'false' ||
+        (domain == RecommendationDomain.music &&
+            (!canDiscoverInterests(domain) ||
+                !MusicOnlineRecents.canSaveQuery(query)))) {
       return Future.value();
     }
     final text = String.fromCharCodes(query.trim().runes.take(200));
@@ -888,6 +938,113 @@ class RecommendationService extends ChangeNotifier {
           'timeMs': _clock().millisecondsSinceEpoch,
         },
         expectedGeneration: expectedGeneration);
+  }
+
+  Future<List<String>> preferredMusicGenres() {
+    const domain = RecommendationDomain.music;
+    if (!canPrioritizeMusicGenres) return SynchronousFuture(const []);
+    final snapshot = _read(domain);
+    final tagged = snapshot.state['taggedGenres'];
+    final affinity = snapshot.state['genreAffinity'];
+    if ((tagged is! Map || tagged.isEmpty) &&
+        (affinity is! Map || affinity.isEmpty)) {
+      return SynchronousFuture(const []);
+    }
+    final now = _clock();
+    final key = (
+      jsonEncode([tagged, affinity]),
+      generation(domain),
+      musicHistoryPrivacyRevision.value,
+      now.millisecondsSinceEpoch ~/ Duration.millisecondsPerDay
+    );
+    final cached = _musicGenreRanking;
+    if (cached != null && cached.$1 == key) return cached.$2;
+    final ranking = rankMusic(const [], surface: 'genre').then((result) {
+      final genres = result.summary['genrePreferences'];
+      if (!canPrioritizeMusicGenres ||
+          generation(domain) != key.$2 ||
+          genres is! List) {
+        return const <String>[];
+      }
+      return List<String>.unmodifiable(genres
+          .whereType<String>()
+          .where(musicExploreGenres.contains)
+          .toSet());
+    });
+    _musicGenreRanking = (key, ranking);
+    return ranking;
+  }
+
+  ((String, int, int, int), Future<List<String>>)? _musicGenreRanking;
+
+  bool get canPrioritizeMusicGenres =>
+      canDiscoverInterests(RecommendationDomain.music) &&
+      !_database.musicHistoryRecordingPaused;
+
+  Future<void> recordDeviceMusicGenre(String genre,
+      {required Duration played,
+      required Duration duration,
+      required MusicPlaybackSource? source,
+      required String sessionId,
+      required int expectedGeneration,
+      required int historyPrivacyRevision}) {
+    const domain = RecommendationDomain.music;
+    if (!musicExploreGenres.contains(genre) ||
+        duration.inMilliseconds <= 0 ||
+        played.inMilliseconds < (duration.inMilliseconds / 2).ceil() ||
+        sessionId.isEmpty ||
+        sessionId.length > 180 ||
+        _database.musicHistoryRecordingPaused ||
+        !canDiscoverInterests(domain)) {
+      return Future.value();
+    }
+    return _learn(
+        domain,
+        {
+          'id': 'genre:$sessionId',
+          'type': 'genreListen',
+          'genre': genre,
+          if (source != null) 'source': source.name,
+          'playedMs': played.inMilliseconds,
+          'durationMs': duration.inMilliseconds,
+          'timeMs': _clock().millisecondsSinceEpoch,
+        },
+        expectedGeneration: expectedGeneration,
+        canLearn: () =>
+            historyPrivacyRevision == musicHistoryPrivacyRevision.value &&
+            !_database.musicHistoryRecordingPaused);
+  }
+
+  Future<void> recordMusicCollectionAction(Video video,
+      {PlaylistReference? source,
+      String? sourceKey,
+      PlaylistReference? destination,
+      required int expectedGeneration}) {
+    const domain = RecommendationDomain.music;
+    bool allowed() =>
+        canDiscoverInterests(domain) &&
+        (sourceKey == null ||
+            !isMusicPlaylistRecommendationExcluded(_database, sourceKey)) &&
+        [source, destination].nonNulls.every((reference) =>
+            reference.matchesOwner(_database) &&
+            !isMusicPlaylistRecommendationExcluded(
+                _database, musicPlaylistRecommendationKey(reference)));
+    final candidate = RecommendationCandidate.fromMusicVideo(video);
+    if (video.musicMetadata == null || !candidate.valid || !allowed()) {
+      return Future.value();
+    }
+    return _learn(
+        domain,
+        {
+          'id':
+              '${destination == null ? 'save' : 'playlistAdd'}:${_clock().microsecondsSinceEpoch}:${_feedbackSequence++}',
+          'type': destination == null ? 'save' : 'playlistAdd',
+          'candidate': candidate.data,
+          'timeMs': _clock().millisecondsSinceEpoch,
+        },
+        passiveVideo: video,
+        expectedGeneration: expectedGeneration,
+        canLearn: allowed);
   }
 
   /// Only the owning viewport supplies cards it has actually shown.
@@ -1029,13 +1186,20 @@ class RecommendationService extends ChangeNotifier {
       Video? playbackVideo,
       PlaybackCheckpoint? recovery,
       List<Video> relatedVideos = const [],
+      bool Function()? canLearn,
       ValueChanged<_MusicDismissal>? onDismissed}) {
     final token = expectedGeneration ?? generation(domain);
     bool searchAllowed() =>
         event['type'] != 'search' ||
         _database.getSettings(useSearchHistorySettingName)?.value != 'false';
+    bool learningAllowed() =>
+        searchAllowed() &&
+        canLearn?.call() != false &&
+        (domain != RecommendationDomain.music ||
+            explicit ||
+            canDiscoverInterests(domain));
     return _serialized(() async {
-      if (!_valid(domain, token) || !searchAllowed()) return;
+      if (!_valid(domain, token) || !learningAllowed()) return;
       var snapshot = _read(domain);
       final videoDismissal = domain == RecommendationDomain.video &&
           feedback == RecommendationFeedback.notInterested;
@@ -1208,7 +1372,7 @@ class RecommendationService extends ChangeNotifier {
             ..remove(restoredVideo),
         });
       }
-      if (!_valid(domain, token) || !searchAllowed()) return;
+      if (!_valid(domain, token) || !learningAllowed()) return;
       // An import/restore can replace settings without using this service.
       // Never overwrite that newer choice with a late native snapshot.
       if (_read(domain).encode() != snapshot.encode()) return;

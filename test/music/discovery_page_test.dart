@@ -45,6 +45,7 @@ import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
+import 'package:clipious/recommendations/recommendation_snapshot.dart';
 import 'package:clipious/router.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
@@ -4545,6 +4546,53 @@ void main() {
     expect(catalog.genres, _genres);
     expect(catalog.trendingCalls, 0);
     expect(catalog.searchCalls, 0);
+  });
+
+  testWidgets('Music genre affinity only reorders existing Explore tiles',
+      (tester) async {
+    catalog.useGenreTracks = true;
+    const domain = RecommendationDomain.music;
+    await tester.runAsync(() => db.saveSetting(SettingsValue(
+        recommendationSettingName(domain),
+        RecommendationSnapshot(state: {
+          'schemaVersion': 1,
+          'domain': domain.name,
+          'taggedGenres': {
+            'electronic': {
+              'affinity': 0.32,
+              'at': DateTime.now().millisecondsSinceEpoch
+            }
+          },
+        }).encode())));
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(const MethodChannel('videre/recommendations'),
+            (call) async {
+      expect((call.arguments as Map)['surface'], 'genre');
+      expect((call.arguments as Map)['candidates'], isEmpty);
+      return {
+        'ranked': <Object?>[],
+        'summary': {
+          'genrePreferences': ['electronic'],
+        },
+      };
+    });
+    await show(tester);
+    await selectFilter(tester, 'genres');
+    await tester.pumpAndSettle();
+    final pop = find.byKey(const ValueKey('music-explore-0'));
+    final electronic = find.byKey(const ValueKey('music-explore-3'));
+    bool precedes(Finder first, Finder second) {
+      final a = tester.getTopLeft(first);
+      final b = tester.getTopLeft(second);
+      return a.dy < b.dy || (a.dy == b.dy && a.dx < b.dx);
+    }
+
+    expect(precedes(electronic, pop), isTrue);
+    expect(catalog.genres, _genres);
+    await tester.runAsync(() => db.setMusicHistoryRecordingPaused(true));
+    await tester.pumpAndSettle();
+    expect(precedes(pop, electronic), isTrue);
+    expect(catalog.genres, _genres);
   });
 
   testWidgets('failed and empty genres do not advertise unavailable songs',

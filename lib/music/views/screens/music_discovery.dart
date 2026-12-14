@@ -57,6 +57,8 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/utils/motion.dart';
 import 'package:clipious/utils/views/components/placeholders.dart';
+import 'package:clipious/videos/models/db/progress.dart'
+    show musicHistoryPrivacyRevision;
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
@@ -1710,12 +1712,32 @@ class _MusicExploreState extends State<_MusicExplore>
         session.database, session.app.profileId);
     final visibility =
         MusicVisibility.forProfile(session.database, session.app.profileId);
-    final changes = Listenable.merge(
-        [communityFilters.changes, recommendations.changes, visibility]);
+    final changes = Listenable.merge([
+      communityFilters.changes,
+      recommendations.changes,
+      musicHistoryPrivacyRevision,
+      visibility,
+    ]);
     return ListenableBuilder(
         listenable: changes,
-        builder: (context, _) =>
-            _tiles(context, session, recommendations, visibility, changes));
+        builder: (context, _) {
+          if (!recommendations.canPrioritizeMusicGenres) {
+            return _tiles(context, session, recommendations, visibility,
+                changes, const []);
+          }
+          return FutureBuilder<List<String>>(
+              key: ValueKey(recommendations),
+              future: recommendations.preferredMusicGenres(),
+              builder: (context, result) => _tiles(
+                  context,
+                  session,
+                  recommendations,
+                  visibility,
+                  changes,
+                  result.connectionState == ConnectionState.done
+                      ? result.data ?? const []
+                      : const []));
+        });
   }
 
   Widget _tiles(
@@ -1723,7 +1745,8 @@ class _MusicExploreState extends State<_MusicExplore>
       _DiscoverySession session,
       RecommendationService recommendations,
       MusicVisibility visibility,
-      Listenable changes) {
+      Listenable changes,
+      List<String> preferredGenres) {
     List<MusicTrack> eligible(Iterable<MusicTrack> tracks) =>
         recommendations.eligibleMusic(
             tracks.where((track) => !visibility.isSnoozed(track.videoId)));
@@ -1735,11 +1758,12 @@ class _MusicExploreState extends State<_MusicExplore>
       locals.musicGenreClassical,
       locals.musicGenreElectronic,
     ];
+    final ordered = {...preferredGenres, ...musicExploreGenres};
     final ready = [
-      for (final (index, genre) in musicExploreGenres.indexed)
+      for (final genre in ordered)
         if (_recordings[genre] case final recordings?)
           if (eligible(recordings).isNotEmpty)
-            (index: index, tracks: recordings),
+            (index: musicExploreGenres.indexOf(genre), tracks: recordings),
     ];
     final loading = ready.isEmpty &&
         _active &&

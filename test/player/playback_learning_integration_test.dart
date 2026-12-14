@@ -6,6 +6,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/music/models/local_music_track.dart';
 import 'package:clipious/music/services/music_listening_history.dart';
+import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/playback_queue.dart';
@@ -152,6 +153,126 @@ void main() {
     expect(
         db.getSettings(recommendationSettingName(RecommendationDomain.music)),
         isNull);
+  });
+
+  test('authorized embedded tags contribute only canonical genre evidence',
+      () async {
+    const files = MethodChannel('com.github.dvbeckwitt.videre/local_music');
+    const tree =
+        'content://com.android.externalstorage.documents/tree/primary%3AMusic';
+    const uri = '$tree/document/primary%3AMusic%2FPrivate%20name.mp3';
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(
+        files,
+        (call) async => switch (call.method) {
+              'getFolder' || 'pickFolder' => {'uri': tree, 'name': 'Music'},
+              'checkFolderAccess' => true,
+              'listTracks' => [
+                  {
+                    'uri': uri,
+                    'title': 'Private recording title',
+                    'artist': 'Private recording artist',
+                    'durationMs': 60000,
+                    'genre': 'Electronic',
+                  },
+                ],
+              'listMovedFileRepairs' => <String, Object?>{},
+              'forgetFolder' => null,
+              _ => throw UnsupportedError(call.method),
+            });
+    final library = LocalMusicLibrary.instance;
+    addTearDown(() async {
+      await library.disable();
+      messenger.setMockMethodCallHandler(files, null);
+    });
+    await library.initialize();
+    await library.chooseFolder();
+    if (!library.loaded) await library.refresh();
+    final authorized = library.tracks.single;
+    player.seedDevice(authorized);
+    sample(0);
+    sample(29);
+    await RecommendationService.flushPending();
+    expect(events, isEmpty);
+    sample(31);
+    await player.close();
+    final event = events.single;
+    expect(event, containsPair('type', 'genreListen'));
+    expect(event, containsPair('genre', 'electronic'));
+    expect(event, containsPair('playedMs', 31000));
+    expect(event, containsPair('durationMs', 60000));
+    expect(event, isNot(contains('candidate')));
+    expect(event.toString(), isNot(contains('Private')));
+    expect(event.toString(), isNot(contains(authorized.playbackId)));
+    expect(event.toString(), isNot(contains(uri)));
+  });
+
+  test('only early unseeked skips of selected songs count as skip evidence',
+      () async {
+    const server = Server(url: 'https://instance.example');
+    await db.upsertServer(server);
+    await db.useServer(server);
+    for (final type in SponsorSegmentType.values) {
+      await db.saveSetting(SettingsValue(type.settingsName(), 'false'));
+    }
+    player.audioSession = await AudioSession.instance;
+    final songs = [
+      for (final id in [
+        'abcdefghijk',
+        'bbbbbbbbbbb',
+        'ccccccccccc',
+        'ddddddddddd',
+        'eeeeeeeeeee'
+      ])
+        video.copyWith(
+            videoId: id,
+            lengthSeconds: 200,
+            musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+            formatStreams: [],
+            adaptiveFormats: []),
+    ];
+    await player.playVideo(songs,
+        fromMusic: true, songTap: true, startIndex: 0);
+    final order = player.state.videos.map(playbackQueueId).toList();
+    expect(player.state.currentQueueId, order.first);
+    sample(0);
+    sample(5);
+    await player.selectQueueOccurrence(order[1]);
+    expect(player.state.currentQueueId, order[1]);
+    sample(6, position: 0);
+    sample(11, position: 5);
+    player.seek(const Duration(seconds: 40));
+    await player.selectQueueOccurrence(order[2]);
+    expect(player.state.currentQueueId, order[2]);
+    sample(12, position: 0);
+    sample(17, position: 5);
+    final advanced =
+        player.stream.firstWhere((state) => state.currentQueueId == order[3]);
+    player.playNext(userInitiated: false);
+    await advanced.timeout(const Duration(seconds: 5));
+    sample(18, position: 0);
+    sample(34, position: 16);
+    await RecommendationService.flushPending();
+    const domain = RecommendationDomain.music;
+    final snapshot = RecommendationSnapshot.tryParse(
+        db.getSettings(recommendationSettingName(domain))?.value,
+        domain: domain)!;
+    expect(
+        snapshot.pendingPlayback.single.source, MusicPlaybackSource.autoplay);
+    await player.selectQueueOccurrence(order.last);
+    expect(player.state.currentQueueId, order.last);
+    sample(35, position: 0);
+    sample(40, position: 5);
+    await player.close();
+    expect(events.map((event) => (event['type'], event['source'])), [
+      ('skip', 'selected'),
+      ('listen', 'selected'),
+      ('listen', 'selected'),
+      ('listen', 'autoplay'),
+      ('listen', 'selected'),
+    ]);
+    expect(events.first, containsPair('intentional', true));
   });
 
   test('excluded playlist playback keeps history but never checkpoints',
