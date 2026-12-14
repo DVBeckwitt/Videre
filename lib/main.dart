@@ -45,7 +45,6 @@ import 'package:logging/logging.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
 import 'settings/models/db/app_logs.dart';
-import 'settings/models/db/server.dart';
 import 'settings/models/db/settings.dart';
 import 'settings/models/theme_palette.dart';
 import 'feedback/views/feedback_screenshot.dart';
@@ -83,30 +82,37 @@ Future<void> main() async {
   VidereRecommendations.registerLicenses();
   registerUpstreamUiLicenses();
 
-  await openStartupStorage(() async {
-    packageInfo ??= await PackageInfo.fromPlatform();
-    if (!databaseReady) {
-      db = await SembastSqfDb.create();
-      databaseReady = true;
-    }
-    await fileDb.syncOnStartup();
-    await NetworkProxy.instance.initialize();
-  });
+  final startup = await prepareStartupSession(
+    prepareStorage: () async {
+      packageInfo ??= await PackageInfo.fromPlatform();
+      if (!databaseReady) {
+        db = await SembastSqfDb.create();
+        databaseReady = true;
+      }
+      await fileDb.syncOnStartup();
+      await NetworkProxy.instance.initialize();
+    },
+    selectServer: () => db.getCurrentlySelectedServer(),
+    detectTelevision: isDeviceTv,
+  );
   unawaited(communityFilters.reloadForProfile());
 
-  Server? selectedServer;
-  try {
-    selectedServer = await db.getCurrentlySelectedServer();
-  } catch (_) {
-    // The ordinary welcome flow also handles profiles with no server.
-  }
+  final selectedServer = startup.server;
   final hasServer = selectedServer != null;
-  // Resolve the interface before constructing its route table.
-  isTv = await isDeviceTv();
+  isTv = startup.television;
   appRouter = AppRouter(
       hasServer: hasServer,
       restoredLibrary:
           db.getSettings(restoredLibrarySettingName)?.value == 'true');
+
+  late final SettingsCubit settings;
+  AppLocalizations notificationLocale() =>
+      lookupAppLocalizations(parseSavedLocale(settings.state.locale) ??
+          basicLocaleListResolution(
+              WidgetsBinding.instance.platformDispatcher.locales,
+              AppLocalizations.supportedLocales));
+  void startNotifications() =>
+      unawaited(initializeNotifications(notificationLocale()));
 
   // Start the shared controller with the engine. Android can ask the media
   // session to play while there is no Activity to build the provider tree.
@@ -115,14 +121,9 @@ Future<void> main() async {
       onResume: () {
     unawaited(communityFilters.refreshIfStale());
     unawaited(reloadPodcastSubscriptions());
+    startNotifications();
   });
-  final settings = SettingsCubit(SettingsState.init(), app);
-  AppLocalizations notificationLocale() =>
-      lookupAppLocalizations(parseSavedLocale(settings.state.locale) ??
-          basicLocaleListResolution(
-              WidgetsBinding.instance.platformDispatcher.locales,
-              AppLocalizations.supportedLocales));
-  await initializeNotifications(notificationLocale());
+  settings = SettingsCubit(SettingsState.init(), app);
   final player = PlayerCubit(PlayerState.init(null), settings,
       ownAudioDecoder:
           !kIsWeb && defaultTargetPlatform == TargetPlatform.android);
@@ -146,7 +147,8 @@ Future<void> main() async {
           : null;
   if (downloadNotifications != null) {
     void syncDownloadNotifications(DownloadManagerState state) {
-      if (!app.isClosed &&
+      if (notificationChannelsReady.value &&
+          !app.isClosed &&
           !app.state.globalLoading &&
           !app.state.sessionRecoveryRequired &&
           app.state.profileId == db.profileId) {
@@ -154,7 +156,8 @@ Future<void> main() async {
       }
     }
 
-    syncDownloadNotifications(downloads.state);
+    notificationChannelsReady
+        .addListener(() => syncDownloadNotifications(downloads.state));
     downloads.stream.listen(syncDownloadNotifications);
     app.stream.listen((_) => syncDownloadNotifications(downloads.state));
     NotificationController.onDownloadRetry =
@@ -175,6 +178,8 @@ Future<void> main() async {
       BlocProvider.value(value: downloads),
     ], child: MyApp(downloadNotifications: downloadNotifications)),
   ));
+  // Notification services can wait on native replies while the app opens.
+  startNotifications();
 }
 
 Future<void> _setHighRefreshRate() async {

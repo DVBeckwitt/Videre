@@ -235,34 +235,41 @@ class _MainScreenState extends State<MainContentScreen> {
   void initState() {
     super.initState();
 
-    // Only after at least the action method is set, the notification events are delivered
-    AwesomeNotifications()
-        .setListeners(
-            onActionReceivedMethod:
-                NotificationController.onActionReceivedMethod,
-            onNotificationCreatedMethod:
-                NotificationController.onNotificationCreatedMethod,
-            onNotificationDisplayedMethod:
-                NotificationController.onNotificationDisplayedMethod,
-            onDismissActionReceivedMethod:
-                NotificationController.onDismissActionReceivedMethod)
-        .then(
-      (value) {
-        AwesomeNotifications()
-            .getInitialNotificationAction()
-            .then((initialNotification) {
-          log.fine('Initial notification ${initialNotification?.channelKey}');
+    notificationChannelsReady.addListener(_listenWhenNotificationsReady);
+    _listenWhenNotificationsReady();
+  }
 
-          if (initialNotification != null) {
-            NotificationController.onActionReceivedMethod(initialNotification);
-          }
-        });
-      },
-    );
+  void _listenWhenNotificationsReady() {
+    if (!notificationChannelsReady.value) return;
+    notificationChannelsReady.removeListener(_listenWhenNotificationsReady);
+    unawaited(_listenForNotificationActions());
+  }
+
+  Future<void> _listenForNotificationActions() async {
+    try {
+      final notifications = AwesomeNotifications();
+      await notifications.setListeners(
+          onActionReceivedMethod: NotificationController.onActionReceivedMethod,
+          onNotificationCreatedMethod:
+              NotificationController.onNotificationCreatedMethod,
+          onNotificationDisplayedMethod:
+              NotificationController.onNotificationDisplayedMethod,
+          onDismissActionReceivedMethod:
+              NotificationController.onDismissActionReceivedMethod);
+      if (!mounted) return;
+      final initial = await notifications.getInitialNotificationAction();
+      if (mounted && initial != null) {
+        await NotificationController.onActionReceivedMethod(initial);
+      }
+    } catch (error) {
+      log.warning(
+          'Could not handle notification actions (${error.runtimeType})');
+    }
   }
 
   @override
   void dispose() {
+    notificationChannelsReady.removeListener(_listenWhenNotificationsReady);
     if (_musicDock case final dock?) {
       WidgetsBinding.instance
           .addPostFrameCallback((_) => dock.setActive(this, false));

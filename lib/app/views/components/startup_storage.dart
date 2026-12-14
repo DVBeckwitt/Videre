@@ -1,24 +1,38 @@
 import 'dart:async';
 
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/errors/no_server_selected.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 
-/// The engine can start for audio without a window. Start work immediately,
-/// without waiting for a widget to mount or a frame to be drawn.
-Future<void> openStartupStorage(Future<void> Function() open,
-    {void Function(Widget) show = runApp}) async {
-  // Keep the native splash for quick opens. Only the real app can read
-  // accounts, dispatch intents or start requests with the saved proxy.
+/// Keep the first-frame fallback active until the initial route is known.
+/// The audio engine can start without an Activity, so use no frame barrier.
+Future<({Server? server, bool television})> prepareStartupSession({
+  required Future<void> Function() prepareStorage,
+  required Future<Server> Function() selectServer,
+  required Future<bool> Function() detectTelevision,
+  void Function(Widget) show = runApp,
+}) async {
   final loading = Timer(const Duration(milliseconds: 300),
       () => show(const _StartupStorageView()));
+  var storageReady = false;
   while (true) {
     try {
-      await open();
-      return;
+      if (!storageReady) {
+        await prepareStorage();
+        storageReady = true;
+      }
+      Server? server;
+      try {
+        server = await selectServer();
+      } on NoServerSelected {
+        // Only a profile with no saved server follows the welcome flow.
+      }
+      return (server: server, television: await detectTelevision());
     } catch (error, stack) {
       Logger('Startup').warning(
-          'Unable to open the library (${error.runtimeType})', null, stack);
+          'Unable to prepare the app (${error.runtimeType})', null, stack);
     } finally {
       loading.cancel();
     }
