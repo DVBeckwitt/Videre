@@ -406,16 +406,26 @@ class AudioPlayer {
     // Respond to changes to AndroidAudioAttributes configuration.
     if (androidApplyAudioAttributes && _isAndroid()) {
       AudioSession.instance.then((audioSession) {
+        if (_disposed) return;
         _androidAudioAttributesSubscription = audioSession.configurationStream
             .map((conf) => conf.androidAudioAttributes)
             .where((attributes) => attributes != null)
             .cast<AndroidAudioAttributes>()
             .distinct()
-            .listen(setAndroidAudioAttributes);
+            .listen((attributes) async {
+          try {
+            await setAndroidAudioAttributes(attributes);
+          } on PlayerInterruptedException {
+            // The next platform applies the latest attributes during setup.
+          } on PlatformException {
+            // Audio session reconfiguration can race with platform teardown.
+          }
+        });
       });
     }
     if (handleInterruptions) {
       AudioSession.instance.then((session) {
+        if (_disposed) return;
         _becomingNoisyEventSubscription =
             session.becomingNoisyEventStream.listen((_) {
           pause();
@@ -753,6 +763,21 @@ class AudioPlayer {
     }
   }
 
+  /// Starts this unused Android player without loading a source or playing.
+  /// The caller owns this player and should dispose it if setup fails.
+  Future<bool> initializeAndroidPlayer() async {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _disposed ||
+        _active ||
+        playing ||
+        _playlist.children.isNotEmpty) {
+      return false;
+    }
+    await _setPlatformActive(true, initializeOnly: true);
+    return !_disposed && _active;
+  }
+
   /// Prefers offload for the current Android Music source. A subsequent load
   /// starts with the decoder's original preferences. Keep this optional on
   /// platforms that do not provide Videre's Android extension.
@@ -823,7 +848,14 @@ class AudioPlayer {
 
   /// Time since the last network activity on this particular pending Android
   /// open. A missing observation or superseded load provides no stall evidence.
-  Future<Duration?> getNetworkOpeningIdle(ProgressiveAudioSource source) async {
+  Future<Duration?> getNetworkOpeningIdle(
+          ProgressiveAudioSource source) async =>
+      (await getNetworkOpeningProgress(source))?.idle;
+
+  /// Network activity for this pending Android open. `zeroByteFor` measures
+  /// the current request only when no payload has arrived in this native load.
+  Future<({Duration idle, Duration? zeroByteFor})?> getNetworkOpeningProgress(
+      ProgressiveAudioSource source) async {
     final id = _id;
     final native = _nativePlatform;
     final revision = _sourceLoadRevision;
@@ -846,12 +878,19 @@ class AudioPlayer {
     try {
       await native;
       if (!current()) return null;
-      final value = await MethodChannel('com.ryanheise.just_audio.methods.$id')
-          .invokeMethod<int>(
-              'getNetworkOpeningIdleMillis', {'audioSourceId': source._id});
-      return current() && value != null && value >= 0
-          ? Duration(milliseconds: value)
-          : null;
+      final progress =
+          await MethodChannel('com.ryanheise.just_audio.methods.$id')
+              .invokeMapMethod<String, Object?>(
+                  'getNetworkOpeningProgress', {'audioSourceId': source._id});
+      final idle = progress?['idleMillis'];
+      if (!current() || idle is! int || idle < 0) return null;
+      final zeroByte = progress?['zeroByteMillis'];
+      return (
+        idle: Duration(milliseconds: idle),
+        zeroByteFor: zeroByte is int && zeroByte >= idle
+            ? Duration(milliseconds: zeroByte)
+            : null,
+      );
     } on MissingPluginException {
       return null;
     } on PlatformException {
@@ -1732,7 +1771,12 @@ class AudioPlayer {
       await stop();
       _disposed = true;
       if (_nativePlatform != null) {
-        await _disposePlatform(await _nativePlatform!);
+        // An unsuccessful initialization has no platform to dispose. Still
+        // close the Dart streams and subscriptions owned by this player.
+        final native = await _nativePlatform!.then<AudioPlayerPlatform?>(
+            (platform) => platform,
+            onError: (Object _) => null);
+        if (native != null) await _disposePlatform(native);
         _nativePlatform = null;
       }
       if (_idlePlatform != null) {
@@ -1792,10 +1836,12 @@ class AudioPlayer {
   /// The platform will not switch if [active] == [_active] unless [force] is
   /// `true`.
   Future<Duration?>? _setPlatformActive(bool active,
-      {Completer<void>? playCompleter, bool force = false}) {
+      {Completer<void>? playCompleter,
+      bool force = false,
+      bool initializeOnly = false}) {
     if (_disposed) return null;
     if (!force && (active == _active)) return _loadFuture;
-    _platformLoading = active;
+    _platformLoading = active && !initializeOnly;
 
     // Warning! Tricky async code lies ahead.
     // (This should definitely be made less tricky)
@@ -2086,13 +2132,17 @@ class AudioPlayer {
           await audioEffect._activate(platform);
           if (checkInterruption()) return inactiveResult(platform);
         }
-        if (playing) {
+        if (playing && !initializeOnly) {
           _sendPlayRequest(platform, playCompleter);
         }
       }
 
       subscribeToEvents(platform);
 
+      if (initializeOnly) {
+        durationCompleter.complete(null);
+        return platform;
+      }
       try {
         final initialSeekValues = pluginLoadRequest?.initialSeekValues ??
             (index: currentIndex, position: position);

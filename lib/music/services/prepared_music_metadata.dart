@@ -7,6 +7,7 @@ typedef _MusicDetailScope = (IDbClient, int, int, int, Server);
 
 class _MusicDetail {
   static const lifetime = Duration(seconds: 30);
+  static const joinWindow = Duration(milliseconds: 200);
   static const limit = 16;
   final _MusicDetailScope scope;
   final DateTime started;
@@ -14,6 +15,8 @@ class _MusicDetail {
   Video? video;
   Object? source;
   Timer? expiry;
+  _MusicBrowseLookup? browse;
+  MusicPreloadMeasurement? measurement;
 
   _MusicDetail(this.scope, this.started);
 
@@ -21,6 +24,35 @@ class _MusicDetail {
       current == scope &&
       !now.isBefore(started) &&
       now.isBefore(until ?? started.add(lifetime));
+}
+
+// Only a sent browse request may finish under selection rather than row
+// liveness. Every dispatch, including a redirect, keeps the original guards.
+class _MusicBrowseLookup {
+  final bool Function() isCurrent;
+  final bool Function() canHandoff;
+  final bool Function()? onDispatch;
+  final _MusicDetail detail;
+  final done = Completer<void>();
+  bool sent = false;
+  bool claimed = false;
+
+  _MusicBrowseLookup(
+      this.isCurrent, this.canHandoff, this.onDispatch, this.detail);
+
+  bool get canAcceptResponse => sent && !done.isCompleted && canHandoff();
+
+  void dispatch() {
+    if (!isCurrent() || onDispatch?.call() == false) {
+      throw StateError('The Music preload was cancelled.');
+    }
+    sent = true;
+    detail.measurement = MusicPlaybackTrace.startPreload();
+  }
+
+  void finish() {
+    if (!done.isCompleted) done.complete();
+  }
 }
 
 extension _PreparedMusicMetadata on Service {
@@ -44,10 +76,11 @@ extension _PreparedMusicMetadata on Service {
     );
   }
 
-  _MusicDetail? _removeMusicDetail(String id) {
+  void _removeMusicDetail(String id) {
     final entry = _preparedMusic.remove(id);
     entry?.expiry?.cancel();
-    return entry;
+    entry?.browse?.finish();
+    entry?.measurement?.unused();
   }
 
   void _expireMusicDetail(String id, _MusicDetail detail, Duration duration) {
@@ -65,11 +98,45 @@ extension _PreparedMusicMetadata on Service {
     if (_preparedMusic.length >= _MusicDetail.limit) {
       _removeMusicDetail(_preparedMusic.keys.first);
     }
-    // The marker suppresses redundant focus requests even if a server
-    // prohibits reuse. Pending lookups cannot be borrowed by a selection.
+    // Suppress redundant focus requests even if a server prohibits reuse.
     final detail = _preparedMusic[id] = _MusicDetail(scope, _now());
     _expireMusicDetail(id, detail, _MusicDetail.lifetime);
     return detail;
+  }
+
+  Future<Video?> _takeMusicDetail(
+      String id, Server server, Future<void> Function() recheck) async {
+    final detail = _preparedMusic[id];
+    if (detail == null) return null;
+    bool stillMapped() => identical(_preparedMusic[id], detail);
+    bool fresh() => detail.isFresh(_now(), _musicDetailScope(server));
+    final lookup = detail.browse;
+    try {
+      if (lookup != null &&
+          !lookup.claimed &&
+          lookup.canAcceptResponse &&
+          fresh()) {
+        lookup.claimed = true;
+        detail.measurement?.joined();
+        final completed = await lookup.done.future
+            .then((_) => true)
+            .timeout(_MusicDetail.joinWindow, onTimeout: () => false);
+        if (!completed && stillMapped()) _removeMusicDetail(id);
+        await recheck();
+      }
+      final prepared = detail.video;
+      if (prepared == null ||
+          !stillMapped() ||
+          !fresh() ||
+          lookup?.canHandoff() == false ||
+          !musicVideoAllowed(prepared)) {
+        return null;
+      }
+      detail.measurement?.usedReady();
+      return prepared.copyWith(playbackSourceId: PreparedMusicSource());
+    } finally {
+      if (stillMapped()) _removeMusicDetail(id);
+    }
   }
 
   DateTime? _musicResponseExpiry(Response response) {
@@ -125,8 +192,8 @@ extension _PreparedMusicMetadata on Service {
     _expireMusicDetail(id, detail, until.difference(_now()));
   }
 
-  Future<void> _preloadMusicDetail(
-      Video entry, bool Function() isCurrent) async {
+  Future<void> _preloadMusicDetail(Video entry, bool Function() isCurrent,
+      bool Function()? onDispatch, bool Function()? canHandoff) async {
     if (_preloadingMusic) return;
     _preloadingMusic = true;
     try {
@@ -178,13 +245,31 @@ extension _PreparedMusicMetadata on Service {
       if (route.primary != primary || !needed()) return;
       final detail = _beginMusicDetail(id, primary);
       if (detail == null) return;
-      bool active() => current() && identical(_preparedMusic[id], detail);
-      final video = await _getVideoMetadata(id, primary,
-          backendRequest: BackendPlayback(primary, activityRoute: route),
-          loadObserver: VideoLoadObserver(isCurrent: active, onRetry: () {}),
-          preparingMusic: detail,
-          metadataRetry: _MetadataRetry.none);
-      if (active()) _offerMusicDetail(detail, video);
+      bool admitted() =>
+          identical(_preparedMusic[id], detail) &&
+          db.profileId == profile &&
+          detail.isFresh(_now(), _musicDetailScope(primary));
+      bool active() => admitted() && isCurrent();
+      final lookup = detail.browse = _MusicBrowseLookup(
+          active,
+          () => admitted() && (isCurrent() || canHandoff?.call() == true),
+          onDispatch,
+          detail);
+      try {
+        final video = await _getVideoMetadata(id, primary,
+            backendRequest: BackendPlayback(primary, activityRoute: route),
+            loadObserver: VideoLoadObserver(isCurrent: active, onRetry: () {}),
+            preparingMusic: detail,
+            metadataRetry: _MetadataRetry.none);
+        if (lookup.canAcceptResponse) _offerMusicDetail(detail, video);
+      } finally {
+        if (!lookup.sent && identical(_preparedMusic[id], detail)) {
+          _removeMusicDetail(id);
+        }
+        if (detail.video == null) detail.measurement?.unused();
+        detail.browse = null;
+        lookup.finish();
+      }
     } catch (_) {
       // No speculative outcome can fail playback or authorize recovery.
     } finally {

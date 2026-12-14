@@ -267,7 +267,8 @@ class _NativeAudio implements AudioPlayer {
   Object? progressError;
   int progressCalls = 0;
   final progressSamples = <NativePlaybackProgress?>[];
-  Future<Duration?> Function(ProgressiveAudioSource)? readOpening;
+  Future<({Duration idle, Duration? zeroByteFor})?> Function(
+      ProgressiveAudioSource)? readOpening;
   final advisorySources = <AudioSource>[];
   Future<int?> Function(AudioSource source)? readAdvisory;
 
@@ -291,7 +292,7 @@ class _NativeAudio implements AudioPlayer {
   }
 
   @override
-  Future<Duration?> getNetworkOpeningIdle(
+  Future<({Duration idle, Duration? zeroByteFor})?> getNetworkOpeningProgress(
           ProgressiveAudioSource source) async =>
       readOpening?.call(source);
 
@@ -375,9 +376,13 @@ class _Audio extends AudioPlayerCubit {
 
   Duration? openLimit;
   Duration? idleLimit;
+  Duration? zeroByteLimit;
   @override
   Duration get musicOpeningIdleLimit =>
       idleLimit ?? super.musicOpeningIdleLimit;
+  @override
+  Duration get musicZeroByteOpeningLimit =>
+      zeroByteLimit ?? super.musicZeroByteOpeningLimit;
   @override
   Duration get musicNativeOpenLimit => openLimit ?? super.musicNativeOpenLimit;
 
@@ -2395,7 +2400,10 @@ void main() {
         expect(native.stopCalls, 0);
         reads++;
         if (reads == 1) return null;
-        return reads == 2 ? Duration.zero : const Duration(seconds: 12);
+        return (
+          idle: reads == 2 ? Duration.zero : const Duration(seconds: 12),
+          zeroByteFor: null,
+        );
       };
       native.onLoad = () {
         if (native.sources.length == 2) recovered.complete();
@@ -2417,12 +2425,75 @@ void main() {
     });
   }
 
+  for (final (name, audioAlternative, combined, zeroBytes) in [
+    ('an admitted audio rendition without bitrate metadata', true, false, true),
+    ('an open that received bytes or lacks byte evidence', true, false, false),
+    ('a combined fallback', false, true, true),
+    ('a single source', false, false, true),
+  ]) {
+    test('zero-byte startup grace with $name', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final song = _video('chosen', preferred);
+      final source = song.copyWith(
+          musicMetadata: const MusicMetadata(title: 'Chosen', artist: 'Artist'),
+          adaptiveFormats: [
+            _adaptive('${preferred.url}/first'),
+            if (audioAlternative)
+              _adaptive('${preferred.url}/second', bitrate: ''),
+          ],
+          formatStreams: combined ? song.formatStreams : []);
+      player.refreshedVideo = source.copyWith(
+          playbackSourceId: Object(),
+          adaptiveFormats: [_adaptive('${preferred.url}/fresh')]);
+      final budget = player.startupBudget = MusicStartupBudget();
+      final firstLoad = Completer<void>();
+      final native = _NativeAudio()..loadGate = firstLoad;
+      addTearDown(() {
+        if (!firstLoad.isCompleted) firstLoad.complete();
+      });
+      native.onLoad = () {
+        if (native.sources.length > 1) native.loadGate = null;
+      };
+      var reads = 0;
+      native.readOpening = (pending) async {
+        expect(pending, same(native.sources.first));
+        expect(native.stopCalls, 0);
+        return (
+          idle: ++reads == 1
+              ? const Duration(milliseconds: 1)
+              : const Duration(milliseconds: 40),
+          zeroByteFor: zeroBytes ? const Duration(milliseconds: 50) : null,
+        );
+      };
+      final audio = create(native, video: source)
+        ..idleLimit = const Duration(milliseconds: 40)
+        ..zeroByteLimit = const Duration(milliseconds: 20);
+      await audio.playVideo(false);
+      expect(reads, audioAlternative && zeroBytes ? 1 : 2);
+      expect(native.stopCalls, 1);
+      expect(native.sources.cast<UriAudioSource>().map((s) => s.uri.path), [
+        '/first',
+        if (audioAlternative)
+          '/second'
+        else if (combined)
+          '/chosen.mp4'
+        else
+          '/fresh',
+      ]);
+      expect(player.refreshCalls, audioAlternative || combined ? 0 : 1);
+      expect(budget.retriedStalledOpening, isTrue);
+      expect(native.playCalls, 1);
+      expect(audio.state.error, isNull);
+    });
+  }
+
   test('a suspended transfer probe cannot stop a newer Music selection',
       () async {
     debugDefaultTargetPlatformOverride = TargetPlatform.android;
     addTearDown(() => debugDefaultTargetPlatformOverride = null);
     const music = MusicMetadata(title: 'Song', artist: 'Artist');
-    final stalled = Completer<Duration?>();
+    final stalled = Completer<({Duration idle, Duration? zeroByteFor})?>();
     final requested = Completer<void>();
     final gate = Completer<void>();
     final native = _NativeAudio()
@@ -2433,14 +2504,22 @@ void main() {
       };
     player.startupBudget = MusicStartupBudget();
     final audio = create(native,
-        video: _video('old', preferred).copyWith(musicMetadata: music))
-      ..idleLimit = const Duration(milliseconds: 10);
+        video: _video('old', preferred)
+            .copyWith(musicMetadata: music, adaptiveFormats: [
+          _adaptive('${preferred.url}/first'),
+          _adaptive('${preferred.url}/alternative', bitrate: '96000'),
+        ]))
+      ..idleLimit = const Duration(milliseconds: 20)
+      ..zeroByteLimit = const Duration(milliseconds: 10);
     final old = audio.playVideo(false);
     await requested.future.timeout(const Duration(seconds: 3));
     native.loadGate = null;
     audio.switchVideo(_video('new', preferred).copyWith(musicMetadata: music));
     await _flush();
-    stalled.complete(const Duration(seconds: 30));
+    stalled.complete((
+      idle: const Duration(milliseconds: 1),
+      zeroByteFor: const Duration(seconds: 30),
+    ));
     gate.complete();
     await old;
     expect(native.stopCalls, 0);

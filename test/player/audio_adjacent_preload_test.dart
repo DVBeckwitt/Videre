@@ -147,9 +147,13 @@ class _ManualAudio extends AudioPlayerCubit {
   _ManualAudio(super.initialState, super.player, super.settings);
 
   Duration? idleLimit;
+  Duration? zeroByteLimit;
   @override
   Duration get musicOpeningIdleLimit =>
       idleLimit ?? super.musicOpeningIdleLimit;
+  @override
+  Duration get musicZeroByteOpeningLimit =>
+      zeroByteLimit ?? super.musicZeroByteOpeningLimit;
 }
 
 class _Decoder {
@@ -238,6 +242,7 @@ void main() {
   late TargetPlatform? originalTarget;
   Completer<void>? loadGate;
   String? heldTrack;
+  Map<String, int>? initialOpeningProgress;
   String? failingTrack;
   late Set<String> retryableTracks;
   late Set<String> blockedTracks;
@@ -251,6 +256,7 @@ void main() {
     decoders = [];
     loadGate = null;
     heldTrack = null;
+    initialOpeningProgress = null;
     failingTrack = null;
     retryableTracks = {};
     blockedTracks = {};
@@ -332,10 +338,13 @@ void main() {
             decoder.seeks.add(position);
             await decoder.report(ProcessingStateMessage.ready, position);
           }
-          if (method.method == 'getNetworkOpeningIdleMillis') {
+          if (method.method == 'getNetworkOpeningProgress') {
             expect(method.arguments['audioSourceId'], decoder.sourceId);
             decoder.idleReads++;
-            return decoder.loads.last == heldTrack ? 12000 : null;
+            if (decoder.loads.last != heldTrack) return null;
+            return decoder.idleReads == 1 && initialOpeningProgress != null
+                ? initialOpeningProgress
+                : {'idleMillis': 12000};
           }
           if (method.method == 'getPlaybackProgress') {
             decoder.nativeProgressReads++;
@@ -939,7 +948,7 @@ void main() {
   }
 
   for (final borrowed in [false, true]) {
-    test('manual network stall keeps outgoing audio, standby=$borrowed',
+    test('manual zero-byte stall keeps outgoing audio, standby=$borrowed',
         () async {
       final original = loaded('current').single;
       final selected = next.copyWith(adaptiveFormats: [
@@ -949,7 +958,10 @@ void main() {
       ]);
       heldTrack = next.videoId;
       final held = loadGate = Completer<void>();
-      audio.idleLimit = const Duration(milliseconds: 35);
+      initialOpeningProgress = {'idleMillis': 1, 'zeroByteMillis': 12000};
+      audio
+        ..idleLimit = const Duration(milliseconds: 35)
+        ..zeroByteLimit = const Duration(milliseconds: 10);
       final budget = MusicStartupBudget();
       try {
         if (borrowed) {

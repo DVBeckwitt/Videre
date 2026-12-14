@@ -1,4 +1,6 @@
+import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/utils/motion.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:auto_route/annotations.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
@@ -26,6 +28,11 @@ class AppLogsScreen extends StatelessWidget {
             appBar: AppBar(
               title: Text(locals.appLogs),
               actions: [
+                IconButton(
+                  tooltip: locals.musicStartupMeasurements,
+                  onPressed: () => _showMusicStartupMeasurements(context),
+                  icon: const Icon(Icons.speed_outlined),
+                ),
                 IconButton(
                     onPressed: cubit.selectAll,
                     icon: const Icon(Icons.checklist))
@@ -101,4 +108,91 @@ class AppLogsScreen extends StatelessWidget {
       ),
     );
   }
+}
+
+Future<void> _showMusicStartupMeasurements(BuildContext context) =>
+    showDialog<void>(
+      context: context,
+      builder: (context) => StatefulBuilder(builder: (context, setState) {
+        final locals = AppLocalizations.of(context)!;
+        return ValueListenableBuilder<int>(
+          valueListenable: playbackHistoryRevision,
+          builder: (context, _, __) {
+            final available = MusicStartupMeasurements.available;
+            final summary = MusicStartupMeasurements.summary;
+            return AlertDialog(
+              title: Text(locals.musicStartupMeasurements),
+              scrollable: true,
+              content: Column(
+                mainAxisSize: MainAxisSize.min,
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(available
+                      ? locals.musicStartupMeasurementsHelp
+                      : locals.musicStartupMeasurementsPaused),
+                  if (summary != null) ...[
+                    const Divider(),
+                    ..._measurementRows(locals, summary).map((line) => Padding(
+                          padding: const EdgeInsets.only(bottom: 8),
+                          child: Text(line),
+                        )),
+                  ],
+                ],
+              ),
+              actions: [
+                if (available)
+                  TextButton(
+                    onPressed: () => setState(() {
+                      if (summary == null) {
+                        MusicStartupMeasurements.start();
+                      } else {
+                        MusicStartupMeasurements.stop();
+                      }
+                    }),
+                    child: Text(summary == null
+                        ? locals.musicStartupMeasurementsStart
+                        : locals.musicStartupMeasurementsStop),
+                  ),
+                TextButton(
+                    onPressed: () => Navigator.of(context).pop(),
+                    child: Text(locals.ok)),
+              ],
+            );
+          },
+        );
+      }),
+    );
+
+Iterable<String> _measurementRows(
+    AppLocalizations locals, MusicStartupSummary summary) sync* {
+  String latency(String label, MusicStartupLatency stats) =>
+      locals.musicStartupMeasurementsLatency(label, stats.count,
+          stats.medianMs?.toString() ?? '—', stats.p95Ms?.toString() ?? '—');
+
+  yield locals.musicStartupMeasurementsRecent;
+  yield locals.musicStartupMeasurementsOutcomes(summary.completed,
+      summary.failed, summary.abandoned, summary.endedWithoutProgress);
+  yield latency(locals.musicStartupMeasurementsReady, summary.ready);
+  yield latency(locals.musicStartupMeasurementsProgress, summary.progress);
+  for (final entry in summary.byDecoder.entries) {
+    if (entry.value.count == 0) continue;
+    final label = switch (entry.key) {
+      MusicStartupDecoder.standby => locals.musicStartupMeasurementsStandby,
+      MusicStartupDecoder.prewarmed => locals.musicStartupMeasurementsPrewarmed,
+      MusicStartupDecoder.fresh => locals.musicStartupMeasurementsFresh,
+      MusicStartupDecoder.unknown => locals.musicStartupMeasurementsUnknown,
+    };
+    yield latency(label, entry.value);
+  }
+
+  yield locals.musicStartupMeasurementsPreloads;
+  final preloads = summary.preloads;
+  yield locals.musicStartupMeasurementsPreloadCounts(
+    preloads.started,
+    preloads.readyUsed,
+    preloads.joined,
+    preloads.joinedUsed,
+    preloads.unused,
+    preloads.pending,
+  );
 }

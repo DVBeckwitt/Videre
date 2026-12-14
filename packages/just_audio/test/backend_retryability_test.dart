@@ -8,15 +8,23 @@ import 'package:just_audio_platform_interface/just_audio_platform_interface.dart
 
 class _AudioPlatform extends JustAudioPlatform {
   PlatformException? loadError;
+  PlatformException? initializationError;
   _Player? player;
   int initializations = 0;
+  final disposed = <String>[];
+  final initializing = Completer<_Player>();
+  Completer<void>? holdInitialization;
   List<AudioEffectMessage> initialEffects = [];
 
   @override
   Future<AudioPlayerPlatform> init(InitRequest request) async {
     initializations++;
     initialEffects = request.androidAudioEffects;
-    return player = _Player(request.id, loadError);
+    if (initializationError case final error?) throw error;
+    final native = player = _Player(request.id, loadError);
+    if (!initializing.isCompleted) initializing.complete(native);
+    await holdInitialization?.future;
+    return native;
   }
 
   @override
@@ -27,6 +35,7 @@ class _AudioPlatform extends JustAudioPlatform {
   @override
   Future<DisposePlayerResponse> disposePlayer(
       DisposePlayerRequest request) async {
+    disposed.add(request.id);
     await player?.events.close();
     return DisposePlayerResponse();
   }
@@ -129,6 +138,45 @@ void main() {
     expect(error.uploadUnavailable, isFalse);
     expect(error.renditionUnplayable, isFalse);
     expect(error.hasInstanceCooldown, isFalse);
+  });
+
+  test('preparing an Android player loads no media and reuses the player',
+      () async {
+    expect(await player.initializeAndroidPlayer(), isTrue);
+    final native = platform.player!;
+    expect(platform.initializations, 1);
+    expect(native.loadPayload, isNull);
+    expect(player.processingState, ProcessingState.idle);
+    expect(player.playing, isFalse);
+
+    await player.setUrl('https://instance.example/audio.webm');
+    expect(platform.initializations, 1);
+    expect(platform.player, same(native));
+    expect(native.loadPayload, isNotNull);
+  });
+
+  test('disposing before initialization finishes releases the empty player',
+      () async {
+    final gate = platform.holdInitialization = Completer<void>();
+    final warming = player
+        .initializeAndroidPlayer()
+        .onError<PlayerInterruptedException>((_, __) => false);
+    final native = await platform.initializing.future;
+    final disposing = player.dispose();
+    gate.complete();
+    await warming;
+    await disposing;
+    expect(native.loadPayload, isNull);
+    expect(platform.disposed, [native.id]);
+  });
+
+  test('failed Android initialization can still release Dart resources',
+      () async {
+    final failure = PlatformException(code: 'initialization_failure');
+    platform.initializationError = failure;
+    await expectLater(player.initializeAndroidPlayer(), throwsA(same(failure)));
+    await player.dispose();
+    expect(await player.processingStateStream.last, ProcessingState.idle);
   });
 
   test('a failed seek carries the native source error to the waiting caller',

@@ -794,6 +794,46 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   RuntimeAudioPlayer? _runtimeAudio;
   bool get ownsAudioDecoder => _runtimeAudio != null;
   AudioPlayerCubit? get runtimeAudioDecoder => _runtimeAudio?.decoder;
+
+  bool _canInitializeColdMusicDecoder(_MusicTap tap) {
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _runtimeAudio == null ||
+        runtimeAudioDecoder != null ||
+        !tap.current ||
+        tap.committed ||
+        MusicPlaybackTrace.role != MusicRequestRole.selected ||
+        WidgetsBinding.instance.lifecycleState != AppLifecycleState.resumed ||
+        activePodcast != null ||
+        _closePodcastVideo != null) {
+      return false;
+    }
+    final published = _mediaSessionHandler?.playbackState.value;
+    if (published != null &&
+        (published.playing ||
+            published.processingState != AudioProcessingState.idle)) {
+      return false;
+    }
+    return !_runtimePlayers.any((owner) =>
+        !owner.isClosed &&
+        !owner._isDisposing &&
+        (owner.state.hasVideo || owner._backendSwitchPending));
+  }
+
+  Timer? _scheduleColdMusicDecoder(bool Function() active) {
+    final tap = _originatingMusicTap;
+    if (tap == null || !active() || !_canInitializeColdMusicDecoder(tap)) {
+      return null;
+    }
+    // Give the details request time to dispatch. A fast cache hit cancels
+    // this timer before it allocates a native player.
+    return Timer(const Duration(milliseconds: 60), () {
+      if (active() && _canInitializeColdMusicDecoder(tap)) {
+        _runtimeAudio?.initializeColdMusicDecoder(tap.trace);
+      }
+    });
+  }
+
   AndroidMusicResumption? _androidResumeSource;
   String? _androidRemoteOccurrence;
   int _androidResumeRevision = 0;
@@ -4641,6 +4681,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         unawaited(service.syncHistory());
       }
     } else {
+      _runtimeAudio?.cancelColdMusicDecoder();
       _checkpointPlayback();
       unawaited(_saveSession(state));
       final podcast = activePodcast;
@@ -7350,6 +7391,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void _cancelMusicSelection({bool keepEndWait = false}) {
+    _runtimeAudio?.cancelColdMusicDecoder();
     _pendingMusicTrace?.trace.finish(MusicPlaybackOutcome.cancelled);
     _pendingMusicTrace = null;
     _decoderMusicTrace?.trace.finish(MusicPlaybackOutcome.cancelled);
@@ -8697,7 +8739,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             backendRequest == null &&
             !isPlaybackChoice &&
             watchDetails == null,
-        playbackOnly: watchDetails != null);
+        playbackOnly: watchDetails != null,
+        onFreshRequest:
+            audio && music && video.musicMetadata != null && !retainOnFailure
+                ? () => _scheduleColdMusicDecoder(stillResolving)?.cancel
+                : null);
     Video bindPlaybackOrigin(Video resolved, Server? server) =>
         resolved.canRoutePublicly || resolved.watchSource != null
             ? resolved

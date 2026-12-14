@@ -903,6 +903,25 @@
   "@appLogsDescription": {
     "description": "Description of the app log settings"
   },
+  "musicStartupMeasurements": "Music startup measurements",
+  "musicStartupMeasurementsHelp": "Timing starts at selection and counts songs that went on to play. Ready measures when the app first sees that the decoder can play. Progress checks can lag the sound by a few seconds. P95 is the time within which 95% of samples reached that stage. Measurements stay in memory for this session.",
+  "musicStartupMeasurementsPaused": "Measurements are unavailable while Music history is paused.",
+  "musicStartupMeasurementsStart": "Start measuring",
+  "musicStartupMeasurementsStop": "Stop and clear",
+  "musicStartupMeasurementsRecent": "Recent attempts · up to 120",
+  "musicStartupMeasurementsOutcomes": "{completed} completed · {failed} failed · {abandoned} abandoned · {ended} ended before progress",
+  "@musicStartupMeasurementsOutcomes": {"placeholders": {"completed": {"type": "int"}, "failed": {"type": "int"}, "abandoned": {"type": "int"}, "ended": {"type": "int"}}},
+  "musicStartupMeasurementsLatency": "{label} · {count, plural, =1 {1 sample} other {{count} samples}}\nMedian {median} ms · P95 {p95} ms",
+  "@musicStartupMeasurementsLatency": {"placeholders": {"label": {"type": "String"}, "count": {"type": "int"}, "median": {"type": "String"}, "p95": {"type": "String"}}},
+  "musicStartupMeasurementsReady": "First decoder ready",
+  "musicStartupMeasurementsProgress": "First playback progress",
+  "musicStartupMeasurementsStandby": "Standby source",
+  "musicStartupMeasurementsPrewarmed": "Prewarmed decoder",
+  "musicStartupMeasurementsFresh": "Fresh decoder",
+  "musicStartupMeasurementsUnknown": "Decoder state unknown",
+  "musicStartupMeasurementsPreloads": "Metadata preloads · this session",
+  "musicStartupMeasurementsPreloadCounts": "{started} started · {readyUsed} used when ready · {joined} joined while loading · {joinedUsed} used after joining · {unused} unused · {pending} pending",
+  "@musicStartupMeasurementsPreloadCounts": {"placeholders": {"started": {"type": "int"}, "readyUsed": {"type": "int"}, "joined": {"type": "int"}, "joinedUsed": {"type": "int"}, "unused": {"type": "int"}, "pending": {"type": "int"}}},
   "copyToClipBoard": "Copy to clipboard",
   "@copyToClipBoard": {
     "description": "Text to copy something to clipboard"

@@ -312,6 +312,7 @@ class _MusicRecommendationCollectionState
                               child: MusicBrowsePreload(
                                   song: video,
                                   index: index,
+                                  occurrence: occurrence,
                                   isCurrent: () => selected == null && _current,
                                   child: tile)),
                         );

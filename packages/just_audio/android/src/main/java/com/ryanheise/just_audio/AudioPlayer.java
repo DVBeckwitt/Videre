@@ -57,6 +57,7 @@ import androidx.media3.exoplayer.dash.DefaultDashChunkSource;
 import androidx.media3.exoplayer.hls.HlsMediaSource; // Deprecated
 import androidx.media3.exoplayer.hls.HlsDataSourceFactory;
 import androidx.media3.exoplayer.trackselection.TrackSelectionArray;
+import androidx.media3.exoplayer.upstream.LoadErrorHandlingPolicy.LoadErrorInfo;
 import androidx.media3.datasource.DataSource;
 import androidx.media3.datasource.DataSpec;
 import androidx.media3.datasource.HttpDataSource;
@@ -105,12 +106,13 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private long updateTime;
     private long bufferedPosition;
     private volatile long sourceRevision;
-    private volatile NetworkOpening opening;
+    private NetworkOpening opening;
     private Long seekPos;
     private Result prepareResult;
     private Result playResult;
     private Result seekResult;
     private Map<String, MediaSource> mediaSources = new HashMap<String, MediaSource>();
+    private final Map<String, ProgressiveSource> progressiveSources = new HashMap<>();
     private IcyInfo icyInfo;
     private IcyHeaders icyHeaders;
     private AudioAttributes pendingAudioAttributes;
@@ -510,8 +512,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
             result.success(player == null ? null : getPlaybackProgress());
             return;
         }
-        if ("getNetworkOpeningIdleMillis".equals(call.method)) {
-            result.success(networkOpeningIdleMillis(call.argument("audioSourceId")));
+        if ("getNetworkOpeningProgress".equals(call.method)
+                || "getNetworkOpeningIdleMillis".equals(call.method)) {
+            final Map<String, Object> progress = networkOpeningProgress(call.argument("audioSourceId"));
+            result.success(progress != null && "getNetworkOpeningIdleMillis".equals(call.method)
+                    ? progress.get("idleMillis") : progress);
             return;
         }
         if ("getCurrentFileAdvisory".equals(call.method)) {
@@ -540,9 +545,14 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                 Long initialPosition = getLong(call.argument("initialPosition"));
                 Integer initialIndex = call.argument("initialIndex");
                 Map<?, ?> audioSourceMap = call.argument("audioSource");
-                MediaSource[] children = getAudioSourcesArray(audioSourceMap.get("children"));
+                List<?> sourceMaps = mapGet(audioSourceMap, "children");
+                NetworkOpening pendingOpening = networkOpeningFor(sourceMaps);
+                List<MediaSource> children = pendingOpening == null
+                        ? getAudioSources(sourceMaps)
+                        : Collections.singletonList(progressiveSource((Map<?, ?>)sourceMaps.get(0))
+                                .create(pendingOpening));
                 ShuffleOrder shuffleOrder = decodeShuffleOrder(mapGet(audioSourceMap, "shuffleOrder"));
-                load(Arrays.asList(children), shuffleOrder,
+                load(children, shuffleOrder, pendingOpening,
                         initialPosition == null ? C.TIME_UNSET : initialPosition / 1000,
                         initialIndex, result);
                 break;
@@ -748,17 +758,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         Map<?, ?> map = (Map<?, ?>)json;
         String id = (String)map.get("id");
         switch ((String)map.get("type")) {
-        case "progressive": {
-            final DataSource.Factory dataSource = buildDataSourceFactory(map, PlaybackCacheRequest.PROGRESSIVE);
-            final Runnable confirmation = PlaybackMediaCache.musicConfirmation(dataSource);
-            return new ProgressiveMediaSource.Factory(dataSource,
-                    buildExtractorsFactory(mapGet(map, "options")))
-                    .setLoadErrorHandlingPolicy(new NerdVpnMediaLoadErrorPolicy())
-                    .createMediaSource(new MediaItem.Builder()
-                            .setUri(Uri.parse((String)map.get("uri")))
-                            .setTag(confirmation == null ? id : new MusicCacheTag(id, confirmation))
-                            .build());
-        }
+        case "progressive":
+            return progressiveSource(map).create(null);
         case "dash":
             return new DashMediaSource.Factory(
                     new DefaultDashChunkSource.Factory(buildDataSourceFactory(map, PlaybackCacheRequest.ADAPTIVE_MEDIA)),
@@ -889,63 +890,134 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         }
         final Map<?, ?> companions = mapGet(source, "mediaCompanions");
         HttpDataSource.Factory http = ProxyDataSource.factory(userAgent, stringHeaders, sourceUri, companions);
-        // Observe the existing HTTP transport only. A cache or download read
-        // must never look like a stalled network transfer.
-        final String id = (String)source.get("id");
-        DataSource.Factory upstream = request != PlaybackCacheRequest.PROGRESSIVE ? http : () -> {
-            final DataSource network = http.createDataSource();
-            network.addTransferListener(new NetworkOpening(id, sourceRevision));
-            return network;
-        };
-        return PlaybackMediaCache.factory(context, ProxyDataSource.withLocalSources(context, upstream),
+        return PlaybackMediaCache.factory(context, ProxyDataSource.withLocalSources(context, http),
                 sourceUri, playbackCache, request, companions);
     }
 
-    /** Loader thread callbacks. Keep just an opaque source ID and the time
-     * since transfer initialization, response headers or positive bytes. */
-    private final class NetworkOpening implements TransferListener {
-        final String id;
-        final long revision;
-        volatile long activeSince = -1;
+    private ProgressiveSource progressiveSource(Map<?, ?> source) {
+        final String id = (String)source.get("id");
+        // Preserve the admitted data source and its cache/proxy epochs when
+        // a caller loads the same Music source again.
+        ProgressiveSource existing = progressiveSources.get(id);
+        if (existing == null) {
+            existing = new ProgressiveSource(source, id);
+            progressiveSources.put(id, existing);
+        }
+        return existing;
+    }
 
-        NetworkOpening(String id, long revision) {
-            this.id = id;
-            this.revision = revision;
+    private final class ProgressiveSource {
+        final DataSource.Factory dataSource;
+        final Map<?, ?> options;
+        final MediaItem item;
+
+        ProgressiveSource(Map<?, ?> source, String id) {
+            dataSource = buildDataSourceFactory(source, PlaybackCacheRequest.PROGRESSIVE);
+            options = mapGet(source, "options");
+            final Runnable confirmation = PlaybackMediaCache.musicConfirmation(dataSource);
+            item = new MediaItem.Builder()
+                    .setUri(Uri.parse((String)source.get("uri")))
+                    .setTag(confirmation == null ? id : new MusicCacheTag(id, confirmation))
+                    .build();
         }
 
-        @Override public void onTransferInitializing(DataSource source, DataSpec spec, boolean network) {
-            if (!network || revision != sourceRevision) return;
-            activeSince = SystemClock.uptimeMillis();
-            opening = this;
-        }
-
-        @Override public void onTransferStart(DataSource source, DataSpec spec, boolean network) {
-            activeSince = SystemClock.uptimeMillis();
-        }
-
-        @Override public void onBytesTransferred(DataSource source, DataSpec spec, boolean network, int bytes) {
-            if (bytes > 0 && opening == this) activeSince = SystemClock.uptimeMillis();
-        }
-
-        @Override public void onTransferEnd(DataSource source, DataSpec spec, boolean network) {
-            activeSince = -1;
+        MediaSource create(NetworkOpening opening) {
+            // The listener belongs to this load's MediaSource, even when an
+            // older load of the same source still has callbacks in flight.
+            final DataSource.Factory observed = opening == null ? dataSource : () -> {
+                final DataSource reader = dataSource.createDataSource();
+                reader.addTransferListener(opening);
+                return reader;
+            };
+            final NerdVpnMediaLoadErrorPolicy errors = opening == null
+                    ? new NerdVpnMediaLoadErrorPolicy()
+                    : new NerdVpnMediaLoadErrorPolicy() {
+                        @Override public long getRetryDelayMsFor(LoadErrorInfo info) {
+                            opening.onLoadError();
+                            return super.getRetryDelayMsFor(info);
+                        }
+                    };
+            return new ProgressiveMediaSource.Factory(observed, buildExtractorsFactory(options))
+                    .setLoadErrorHandlingPolicy(errors)
+                    .createMediaSource(item);
         }
     }
 
-    private Long networkOpeningIdleMillis(Object sourceId) {
+    private static NetworkOpening networkOpeningFor(List<?> sources) {
+        if (sources.size() != 1) return null;
+        final Map<?, ?> source = (Map<?, ?>)sources.get(0);
+        if (!"progressive".equals(source.get("type")) || Boolean.TRUE.equals(source.get("podcast"))) return null;
+        final String scheme = Uri.parse((String)source.get("uri")).getScheme();
+        if (!"https".equalsIgnoreCase(scheme) && !"http".equalsIgnoreCase(scheme)) return null;
+        final Map<?, ?> cache = (Map<?, ?>)source.get("playbackCache");
+        if (cache != null && (cache.get("download") != null || cache.get("cachedMusic") != null)) return null;
+        return new NetworkOpening((String)source.get("id"));
+    }
+
+    /** Transfer callbacks run on loader threads. Snapshot both clocks and
+     * sticky byte evidence together for a pending Android load. */
+    private static final class NetworkOpening implements TransferListener {
+        final String id;
+        private DataSource activeTransfer;
+        private long startedAt;
+        private long lastActivity;
+        private boolean receivedBytes;
+        private boolean requestFailed;
+
+        NetworkOpening(String id) {
+            this.id = id;
+        }
+
+        @Override public synchronized void onTransferInitializing(DataSource source, DataSpec spec, boolean network) {
+            if (!network) return;
+            activeTransfer = source;
+            startedAt = lastActivity = SystemClock.uptimeMillis();
+            requestFailed = false;
+        }
+
+        @Override public synchronized void onTransferStart(DataSource source, DataSpec spec, boolean network) {
+            if (network && activeTransfer == source) lastActivity = SystemClock.uptimeMillis();
+        }
+
+        @Override public synchronized void onBytesTransferred(DataSource source, DataSpec spec, boolean network, int bytes) {
+            if (bytes <= 0) return;
+            receivedBytes = true;
+            if (network && activeTransfer == source) lastActivity = SystemClock.uptimeMillis();
+        }
+
+        @Override public synchronized void onTransferEnd(DataSource source, DataSpec spec, boolean network) {
+            if (network && activeTransfer == source) activeTransfer = null;
+        }
+
+        synchronized void onLoadError() {
+            // An HTTP open that throws before headers may never call transferEnd.
+            requestFailed = true;
+        }
+
+        synchronized Map<String, Object> progress() {
+            if (activeTransfer == null) return null;
+            final long now = SystemClock.uptimeMillis();
+            final Map<String, Object> result = new HashMap<>();
+            result.put("idleMillis", now - lastActivity);
+            if (!receivedBytes && !requestFailed) result.put("zeroByteMillis", now - startedAt);
+            return result;
+        }
+    }
+
+    private Map<String, Object> networkOpeningProgress(Object sourceId) {
         final NetworkOpening current = opening;
         if (current == null || sourceId == null || !sourceId.equals(current.id)
-                || current.revision != sourceRevision || player == null || !player.isLoading()
+                || player == null || !player.isLoading()
                 || player.getPlayerError() != null || prepareResult == null
                 || processingState != ProcessingState.loading) return null;
-        final long since = current.activeSince;
-        return since < 0 ? null : SystemClock.uptimeMillis() - since;
+        return current.progress();
     }
 
-    private void load(final List<MediaSource> mediaSources, ShuffleOrder shuffleOrder, final long initialPosition, final Integer initialIndex, final Result result) {
+    private void load(final List<MediaSource> mediaSources, ShuffleOrder shuffleOrder,
+                      NetworkOpening pendingOpening, final long initialPosition, final Integer initialIndex, final Result result) {
         completeSeek();
         sourceRevision++;
-        opening = null;
+        opening = pendingOpening;
         currentIndex = initialIndex != null ? initialIndex : 0;
         switch (processingState) {
         case idle:
@@ -1501,7 +1573,9 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     }
 
     private void releaseDecoder() {
+        opening = null;
         mediaSources.clear();
+        progressiveSources.clear();
         try {
             clearAudioEffects();
         } finally {

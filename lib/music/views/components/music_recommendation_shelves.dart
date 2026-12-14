@@ -1136,6 +1136,7 @@ class _QuickPickRow extends StatelessWidget {
         child: MusicBrowsePreload(
             song: video,
             index: slot,
+            occurrence: musicCardOccurrence(origin, track.title),
             isCurrent: () => selected == null && isCurrent(),
             child: row));
   }

@@ -133,6 +133,7 @@ extension on PlayerCubit {
     final tap = _musicTap;
     if (tap == null) return;
     if (!tap.committed || !identical(_decoderMusicTrace?.trace, tap.trace)) {
+      _runtimeAudio?.cancelColdMusicDecoder(tap.trace);
       tap.trace.finish(MusicPlaybackOutcome.cancelled);
     }
     _musicTap = null;
@@ -147,6 +148,7 @@ extension on PlayerCubit {
       return;
     }
     tap.openingGeneration = null;
+    _runtimeAudio?.cancelColdMusicDecoder(tap.trace);
     if (_preparingSelectedSong) _abandonMusicSelection();
     tap.trace.finish(MusicPlaybackOutcome.failed, error: tap.failure?.error);
     if (tap.presentationDismissed) {

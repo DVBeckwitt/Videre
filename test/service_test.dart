@@ -2164,8 +2164,15 @@ void main() {
         isListed: true,
         musicMetadata: MusicMetadata(title: 'Song', artist: 'Artist'));
     const address = '/videoplayback?sig=secret&part=2&part=1';
+    late List<String> freshReads;
     final tap = VideoLoadObserver(
-        isCurrent: () => true, onRetry: () {}, usePreparedMusic: true);
+        isCurrent: () => true,
+        onRetry: () {},
+        usePreparedMusic: true,
+        onFreshRequest: () {
+          freshReads.add('dispatched');
+          return () => freshReads.add('settled');
+        });
     late Service api;
     late Server primary;
     late DateTime now;
@@ -2194,21 +2201,24 @@ void main() {
         api.preloadMusicMetadata(row, isCurrent: () => true);
     Future<Video> select() => api.getMusicVideo(id, loadObserver: tap);
 
-    ({Future<void> result, void Function() expire}) prepareWithTimer(
-        Duration timeout) {
+    ({Future<T> result, Future<void> scheduled, void Function() expire})
+        withTimer<T>(Future<T> Function() call, Duration timeout) {
+      final scheduled = Completer<void>();
       Timer? captured;
       void Function()? fire;
-      final result = runZoned(prepare, zoneSpecification: ZoneSpecification(
+      final result = runZoned(call, zoneSpecification: ZoneSpecification(
           createTimer: (self, parent, zone, duration, callback) {
         final timer = parent.createTimer(zone, duration, callback);
         if (duration == timeout && captured == null) {
           captured = timer;
           fire = () => zone.run(callback);
+          scheduled.complete();
         }
         return timer;
       }));
       return (
         result: result,
+        scheduled: scheduled.future,
         expire: () {
           expect(captured?.isActive, isTrue);
           captured!.cancel();
@@ -2217,6 +2227,13 @@ void main() {
       );
     }
 
+    ({
+      Future<Video> result,
+      Future<void> scheduled,
+      void Function() expire
+    }) pendingSelection([Future<Video> Function()? read]) =>
+        withTimer(read ?? select, const Duration(milliseconds: 200));
+
     setUp(() async {
       db = await SembastSqfDb.createInMemory();
       await db
@@ -2224,6 +2241,7 @@ void main() {
       primary = await db.getCurrentlySelectedServer();
       now = DateTime.utc(2026);
       requests = [];
+      freshReads = [];
       responder = (request) async => response(request);
       final client = MockClient((request) {
         requests.add(request.url);
@@ -2285,23 +2303,297 @@ void main() {
       expect(requests.single.path, '/api/v1/videos/$id');
     });
 
-    test('stalled preparation never blocks or overwrites a foreground read',
+    void measurePreloads() {
+      addTearDown(MusicStartupMeasurements.stop);
+      expect(MusicStartupMeasurements.start(), isTrue);
+    }
+
+    MusicPreloadCounts preloadCounts() =>
+        MusicStartupMeasurements.summary!.preloads;
+
+    test('only an actual browse dispatch uses the admission allowance',
         () async {
-      final started = Completer<void>(), finish = Completer<void>();
+      measurePreloads();
+      var charges = 0;
+      Future<void> preload(Video row, {required bool admit}) =>
+          api.preloadMusicMetadata(row,
+              isCurrent: () => true,
+              onDispatch: () {
+                charges++;
+                return admit;
+              });
+      await preload(song.copyWith(isListed: null), admit: true);
+      expect(charges, 0);
+      await preload(song, admit: false);
+      expect(charges, 1);
+      expect(requests, isEmpty);
+      expect(preloadCounts().started, 0);
+      responder = (request) async => requests.length == 1
+          ? http.Response('', 302,
+              request: request, headers: {'location': '/redirected/$id'})
+          : response(request);
+      await preload(song, admit: true);
+      await preload(song, admit: true);
+      expect(charges, 2);
+      expect(requests.map((url) => url.path),
+          ['/api/v1/videos/$id', '/redirected/$id']);
+      expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+      expect(preloadCounts(), (
+        started: 1,
+        readyUsed: 1,
+        joined: 0,
+        joinedUsed: 0,
+        unused: 0,
+        pending: 0,
+      ));
+    });
+
+    ({Future<http.Request> started, void Function(http.Response) complete})
+        holdFirstResponse() {
+      final started = Completer<http.Request>();
+      final finish = Completer<http.Response>();
       responder = (request) async {
-        if (requests.length == 1) {
-          started.complete();
-          await finish.future;
-        }
-        return response(request);
+        if (requests.length != 1) return response(request);
+        started.complete(request);
+        return finish.future;
+      };
+      return (started: started.future, complete: finish.complete);
+    }
+
+    test('selection feedback can retire the row while its request is reused',
+        () async {
+      measurePreloads();
+      final held = holdFirstResponse();
+      var rowActive = true;
+      var selectionFeedback = false;
+      final preparing = api.preloadMusicMetadata(song,
+          isCurrent: () => rowActive,
+          canHandoff: () => rowActive || selectionFeedback);
+      final foreground = await held.started;
+      rowActive = false;
+      selectionFeedback = true;
+      final route = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: true);
+      final selection = pendingSelection(
+          () => api.getActivityVideo(id, route, loadObserver: tap));
+      await selection.scheduled;
+      expect(requests, hasLength(1));
+      expect(freshReads, isEmpty);
+      held.complete(response(foreground));
+      expect((await selection.result).playbackSourceId,
+          isA<PreparedMusicSource>());
+      await preparing;
+      expect(requests, hasLength(1));
+      expect(freshReads, isEmpty);
+      expect(preloadCounts(), (
+        started: 1,
+        readyUsed: 0,
+        joined: 1,
+        joinedUsed: 1,
+        unused: 0,
+        pending: 0,
+      ));
+    });
+
+    test('a reply can finish as the tap is still resolving its route',
+        () async {
+      final held = holdFirstResponse();
+      var rowActive = true;
+      var selectionFeedback = false;
+      final preparing = api.preloadMusicMetadata(song,
+          isCurrent: () => rowActive, canHandoff: () => selectionFeedback);
+      final first = await held.started;
+      rowActive = false;
+      selectionFeedback = true;
+      held.complete(response(first));
+      await preparing;
+      expect((await select()).playbackSourceId, isA<PreparedMusicSource>());
+      expect(requests, hasLength(1));
+    });
+
+    test('a row retired without selection cannot populate reusable details',
+        () async {
+      final held = holdFirstResponse();
+      var rowActive = true;
+      final preparing = api.preloadMusicMetadata(song,
+          isCurrent: () => rowActive, canHandoff: () => false);
+      final first = await held.started;
+      rowActive = false;
+      held.complete(response(first, stream: '/videoplayback?sig=obsolete'));
+      await preparing;
+      expect((await select()).adaptiveFormats!.single.url, address);
+      expect(requests, hasLength(2));
+    });
+
+    test('retiring the session wakes a claimed lookup without using it',
+        () async {
+      final held = holdFirstResponse();
+      final preparing = prepare();
+      final first = await held.started;
+      final selection = pendingSelection();
+      final rejection = expectLater(selection.result, throwsStateError);
+      await selection.scheduled;
+      api.clearSessionCaches();
+      await rejection;
+      expect(requests, hasLength(1));
+      held.complete(response(first, stream: '/videoplayback?sig=retired'));
+      await preparing;
+      expect((await select()).adaptiveFormats!.single.url, address);
+      expect(requests, hasLength(2));
+    });
+
+    test('a revoked media grant invalidates a pending handoff', () async {
+      mockMediaCompanionTransport();
+      const origin = 'https://companion.example';
+      primary =
+          await db.setMediaCompanionOrigin(primary, origin, enabled: true);
+      final held = holdFirstResponse();
+      final preparing = prepare();
+      final first = await held.started;
+      final selection = pendingSelection();
+      final rejection = expectLater(selection.result, throwsStateError);
+      await selection.scheduled;
+      primary =
+          await db.setMediaCompanionOrigin(primary, origin, enabled: false);
+      held.complete(response(first, stream: '/videoplayback?sig=revoked'));
+      await rejection;
+      await preparing;
+      expect(requests, hasLength(1));
+      expect((await select()).adaptiveFormats!.single.url, address);
+      expect(requests, hasLength(2));
+    });
+
+    const unusedJoin = (
+      started: 1,
+      readyUsed: 0,
+      joined: 1,
+      joinedUsed: 0,
+      unused: 1,
+      pending: 0,
+    );
+
+    test('stalled preparation spends only the bounded join window', () async {
+      measurePreloads();
+      final held = holdFirstResponse();
+      final baseResponder = responder;
+      final fallbackSent = Completer<http.Request>();
+      final fallbackResponse = Completer<http.Response>();
+      responder = (request) {
+        if (requests.length != 2) return baseResponder(request);
+        fallbackSent.complete(request);
+        return fallbackResponse.future;
       };
       final preparing = prepare();
-      await started.future;
-      await select();
-      finish.complete();
+      final first = await held.started;
+      final selection = pendingSelection();
+      await selection.scheduled;
+      expect(requests, hasLength(1));
+      expect(freshReads, isEmpty);
+      selection.expire();
+      final fallback = await fallbackSent.future;
+      expect(freshReads, ['dispatched']);
+      fallbackResponse.complete(response(fallback));
+      expect((await selection.result).playbackSourceId,
+          isNot(isA<PreparedMusicSource>()));
+      expect(freshReads, ['dispatched', 'settled']);
+      expect(preloadCounts(), unusedJoin);
+      held.complete(response(first, stream: '/videoplayback?sig=stale'));
       await preparing;
-      await select();
+      final fresh = await select();
+      expect(fresh.adaptiveFormats!.single.url, address);
       expect(requests, hasLength(3));
+      expect(freshReads, ['dispatched', 'settled', 'dispatched', 'settled']);
+      expect(preloadCounts(), unusedJoin);
+    });
+
+    for (final policy in ['private, no-store', 'max-age=0']) {
+      test('a pending response with $policy needs a foreground read', () async {
+        measurePreloads();
+        final held = holdFirstResponse();
+        final preparing = prepare();
+        final first = await held.started;
+        final selection = pendingSelection();
+        await selection.scheduled;
+        held.complete(response(first, headers: {'cache-control': policy}));
+        expect((await selection.result).playbackSourceId,
+            isNot(isA<PreparedMusicSource>()));
+        await preparing;
+        expect(requests, hasLength(2));
+        expect(preloadCounts(), unusedJoin);
+      });
+    }
+
+    test('a foreground cancellation during the join spends no new request',
+        () async {
+      final held = holdFirstResponse();
+      var selected = true;
+      final preparing = prepare();
+      final first = await held.started;
+      final selection = pendingSelection(() => api.getMusicVideo(id,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => selected,
+              onRetry: () {},
+              usePreparedMusic: true)));
+      final rejection = expectLater(selection.result, throwsStateError);
+      await selection.scheduled;
+      selected = false;
+      held.complete(response(first, stream: '/videoplayback?sig=obsolete'));
+      await rejection;
+      await preparing;
+      expect(requests, hasLength(1));
+      expect((await select()).adaptiveFormats!.single.url, address);
+      expect(requests, hasLength(2));
+    });
+
+    test('lost browse admission forbids a pending handoff', () async {
+      final held = holdFirstResponse();
+      var permitted = true;
+      final preparing = api.preloadMusicMetadata(song,
+          isCurrent: () => permitted, canHandoff: () => permitted);
+      final first = await held.started;
+      final selection = pendingSelection();
+      await selection.scheduled;
+      permitted = false;
+      held.complete(response(first, stream: '/videoplayback?sig=revoked'));
+      expect((await selection.result).adaptiveFormats!.single.url, address);
+      await preparing;
+      expect(requests, hasLength(2));
+    });
+
+    test('server cooldown arriving during the join stops new requests',
+        () async {
+      final held = holdFirstResponse();
+      final preparing = prepare();
+      final first = await held.started;
+      final selection = pendingSelection();
+      final rejection =
+          expectLater(selection.result, throwsA(isA<RecordingRetryCooldown>()));
+      await selection.scheduled;
+      held.complete(http.Response('', 429,
+          request: first, headers: {'retry-after': '3'}));
+      await rejection;
+      await preparing;
+      expect(requests, hasLength(1));
+    });
+
+    test('a claimed request cannot redirect after the row loses admission',
+        () async {
+      final held = holdFirstResponse();
+      var rowActive = true;
+      final preparing = api.preloadMusicMetadata(song,
+          isCurrent: () => rowActive, canHandoff: () => true);
+      final first = await held.started;
+      rowActive = false;
+      final selection = pendingSelection();
+      await selection.scheduled;
+      held.complete(http.Response('', 302,
+          request: first, headers: {'location': '/redirected/$id'}));
+      expect((await selection.result).playbackSourceId,
+          isNot(isA<PreparedMusicSource>()));
+      await preparing;
+      expect(requests.map((url) => url.path),
+          ['/api/v1/videos/$id', '/api/v1/videos/$id']);
     });
 
     for (final lateRedirect in [true, false]) {
@@ -2323,7 +2615,7 @@ void main() {
           }
           return response(request);
         };
-        final timed = prepareWithTimer(const Duration(seconds: 15));
+        final timed = withTimer(prepare, const Duration(seconds: 15));
         final first = await firstRequest.future;
         timed.expire();
         await timed.result;
@@ -2357,7 +2649,7 @@ void main() {
 
     test('an unsuccessful preload releases its expired marker', () async {
       responder = (request) async => http.Response('', 404, request: request);
-      final timed = prepareWithTimer(const Duration(seconds: 30));
+      final timed = withTimer(prepare, const Duration(seconds: 30));
       await timed.result;
       await prepare();
       expect(requests, hasLength(1));

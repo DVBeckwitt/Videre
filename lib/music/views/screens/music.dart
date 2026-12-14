@@ -3485,6 +3485,7 @@ class MusicScreenState extends State<MusicScreen> with WidgetsBindingObserver {
           : MusicBrowsePreload(
               song: video,
               index: preloadIndex,
+              occurrence: occurrence,
               isCurrent: () =>
                   generation == _generation &&
                   intent == _searchIntentRevision &&

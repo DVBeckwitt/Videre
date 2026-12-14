@@ -59,6 +59,7 @@ typedef AudioPlaybackSources = ({
   BackendPlayback? menuRoute,
   Set<MusicAudioQuality> qualities,
   Map<AudioSource, MusicAudioQuality> sourceQualities,
+  Set<AudioSource> audioOnlySources,
   MusicStreamingQuality streamingQuality,
   List<WatchAudioTrack> watchTracks,
   Map<AudioSource, String> watchTrackIds,
@@ -141,6 +142,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
   final sources = <AudioSource>[];
   final qualities = <MusicAudioQuality>{};
   final sourceQualities = <AudioSource, MusicAudioQuality>{};
+  final audioOnlySources = <AudioSource>{};
   final watchTrackIds = <AudioSource, String>{};
   List<WatchAudioTrack> watchTracks = const [];
   BackendPlayback? playbackRoute;
@@ -459,6 +461,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
           playbackCache: cache,
           progressiveOnly: isAlternate);
       sources.add(source);
+      if (audioByUrl.containsKey(url)) audioOnlySources.add(source);
       final quality = qualityByUrl[url];
       if (quality != null) sourceQualities[source] = quality;
       if (watchPlan?.trackIds[url] case final id?) watchTrackIds[source] = id;
@@ -499,6 +502,7 @@ Future<AudioPlaybackSources?> resolveAudioPlaybackSources({
     menuRoute: menuRoute,
     qualities: qualities,
     sourceQualities: sourceQualities,
+    audioOnlySources: audioOnlySources,
     streamingQuality: streamingQuality,
     watchTracks: watchTracks,
     watchTrackIds:

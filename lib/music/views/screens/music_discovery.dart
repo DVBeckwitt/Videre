@@ -1331,6 +1331,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                     return MusicBrowsePreload(
                         song: song.toVideo(),
                         index: index,
+                        occurrence: musicCardOccurrence(cardOrigin, song.title),
                         isCurrent: () => selected == null && currentSong(),
                         child: card);
                   },
@@ -2420,6 +2421,7 @@ class _FreshSelectionState extends State<_FreshSelection>
                 return MusicBrowsePreload(
                     song: track.toVideo(),
                     index: index,
+                    occurrence: musicCardOccurrence(cardOrigin, track.title),
                     isCurrent: () => selected == null && current(),
                     child: row);
               },

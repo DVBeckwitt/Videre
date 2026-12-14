@@ -1,6 +1,7 @@
 import 'dart:async';
 
-import 'package:audio_service/audio_service.dart' show PlaybackState;
+import 'package:audio_service/audio_service.dart'
+    show AudioProcessingState, PlaybackState;
 import 'package:audio_session/audio_session.dart';
 import 'package:clipious/app/states/app.dart';
 import 'package:clipious/globals.dart';
@@ -15,15 +16,18 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/music/services/music_song_radio.dart';
+import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
 import 'package:clipious/player/models/watch_audio_track.dart';
 import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/views/components/audio_player.dart' as view;
 import 'package:clipious/player/views/components/player_controls.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -31,6 +35,7 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
 import 'package:clipious/videos/models/format_stream.dart';
 import 'package:clipious/videos/models/music_metadata.dart';
+import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
@@ -91,9 +96,47 @@ class _PlayableRadioTrack extends MusicTrack {
   Video toVideo() => video;
 }
 
+class _PendingSongDetails extends Service {
+  final requested = Completer<void>();
+  final response = Completer<Video>();
+  VoidCallback? onRequested;
+  Video? immediate;
+  bool joined = false;
+
+  Future<Video> _load(VideoLoadObserver? observer) async {
+    requested.complete();
+    onRequested?.call();
+    final finish = joined ? null : observer?.onFreshRequest?.call();
+    try {
+      return immediate ?? await response.future;
+    } finally {
+      finish?.call();
+    }
+  }
+
+  @override
+  Future<Video> getMusicVideo(String videoId,
+          {Server? serverOverride,
+          void Function(BackendPlayback)? onBackendRequest,
+          VideoLoadObserver? loadObserver}) =>
+      _load(loadObserver);
+
+  @override
+  Future<Video> getActivityVideo(String videoId, ActivityInstanceRoute route,
+          {void Function(BackendPlayback)? onBackendRequest,
+          VideoLoadObserver? loadObserver}) =>
+      _load(loadObserver);
+
+  @override
+  Future<List<SponsorSegment>> getSponsorSegments(
+          String videoId, List<SponsorSegmentType> types) async =>
+      [];
+}
+
 class _TransportPlatform extends JustAudioPlatform {
   final players = <String, _TransportPlayer>{};
   final loadGates = <String, Future<void>>{};
+  VoidCallback? onInitialize;
   _TransportPlayer? get player => players.values.lastOrNull;
 
   Iterable<_TransportPlayer> loaded(String trackId) =>
@@ -103,8 +146,10 @@ class _TransportPlatform extends JustAudioPlatform {
               trackId)));
 
   @override
-  Future<AudioPlayerPlatform> init(InitRequest request) async =>
-      players[request.id] = _TransportPlayer(request.id, loadGates);
+  Future<AudioPlayerPlatform> init(InitRequest request) async {
+    onInitialize?.call();
+    return players[request.id] = _TransportPlayer(request.id, loadGates);
+  }
 
   @override
   Future<DisposeAllPlayersResponse> disposeAllPlayers(
@@ -334,6 +379,118 @@ Future<void> _waitForRadio(bool Function() ready, String reason) async {
 
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
+
+  for (final scenario in [
+    'admitted',
+    'cancelled',
+    'active video service',
+    'cancelled during grace',
+    'immediate details',
+    'joined details',
+  ]) {
+    testWidgets('cold Music decoder while metadata is pending ($scenario)',
+        (tester) async {
+      final target = debugDefaultTargetPlatformOverride;
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      final lifecycle = tester.binding.lifecycleState;
+      tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
+      if (lifecycle != null) {
+        addTearDown(
+            () => tester.binding.handleAppLifecycleStateChanged(lifecycle));
+      }
+      try {
+        await _withRadioPlayer(tester,
+            (player, platform, handler, server) async {
+          final original = service;
+          final api = _PendingSongDetails();
+          service = api;
+          addTearDown(() {
+            service = original;
+            api.httpClient.close();
+          });
+          final activeService = scenario == 'active video service';
+          if (activeService) {
+            handler.playbackState.add(PlaybackState(
+                processingState: AudioProcessingState.ready, playing: true));
+          }
+          final admitted = _playableVideo('selected001', server, music: true);
+          final immediate = scenario == 'immediate details';
+          final joined = api.joined = scenario == 'joined details';
+          final earlyCancellation = scenario == 'cancelled during grace';
+          final admittedAtInitialization = <bool>[];
+          platform.onInitialize =
+              () => admittedAtInitialization.add(player.state.hasVideo);
+          if (immediate) api.immediate = admitted;
+          if (earlyCancellation) {
+            api.onRequested =
+                () => scheduleMicrotask(player.cancelPendingMusicSelection);
+          }
+          final unresolved = admitted.copyWith(
+              playbackConnection: null,
+              playbackSourceId: null,
+              formatStreams: null,
+              adaptiveFormats: null);
+          final selecting = player.selectMusicOccurrence(
+              const MusicSelectionOccurrence(
+                  source: 'test', id: 'selected001', title: 'Selected song'),
+              (current) =>
+                  player.playMusicResultSong(unresolved, isCurrent: current));
+          await _waitForRadio(() => api.requested.isCompleted,
+              'an incomplete recording requests song metadata');
+          if (immediate) {
+            await _waitForRadio(() => platform.player?.plays == 1,
+                'fast details reach ordinary playback');
+            expect(admittedAtInitialization, [true]);
+            return;
+          }
+          expect(player.state.hasVideo, isFalse);
+          expect(player.runtimeAudioDecoder, isNull);
+          if (joined) {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            expect(platform.players, isEmpty);
+            api.response.complete(admitted);
+            await _waitForRadio(() => platform.player?.plays == 1,
+                'joined details reach ordinary playback');
+            expect(admittedAtInitialization, [true]);
+            return;
+          }
+          if (activeService || earlyCancellation) {
+            await Future<void>.delayed(const Duration(milliseconds: 100));
+            expect(platform.players, isEmpty);
+            player.cancelPendingMusicSelection();
+            api.response.complete(admitted);
+            await selecting;
+            return;
+          }
+          await _waitForRadio(() => platform.player != null,
+              'native player initializes during the metadata request');
+          final warmed = platform.player!;
+          expect(warmed.loads, isEmpty);
+          expect(warmed.plays, 0);
+          expect(handler.playbackState.value.processingState,
+              AudioProcessingState.idle);
+          if (scenario == 'cancelled') player.cancelPendingMusicSelection();
+          api.response.complete(admitted);
+
+          if (scenario == 'cancelled') {
+            await selecting;
+            await _waitForRadio(() => warmed.events.isClosed,
+                'a cancelled warm-up releases the native player');
+            expect(warmed.loads, isEmpty);
+            expect(warmed.plays, 0);
+            expect(player.state.hasVideo, isFalse);
+          } else {
+            await _waitForRadio(() => warmed.plays == 1,
+                'the original native player starts the admitted song');
+            expect(platform.players.values, [warmed]);
+            expect(warmed.loads, hasLength(1));
+          }
+        });
+      } finally {
+        debugDefaultTargetPlatformOverride = target;
+      }
+    });
+  }
 
   test(
       'audio companion approval applies only to the current account and preload',

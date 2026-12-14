@@ -6,6 +6,8 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/views/components/music_browse_preload.dart';
+import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/states/player.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/states/settings.dart';
@@ -18,18 +20,25 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:visibility_detector/visibility_detector.dart';
 
 import '../test_app_cubit.dart';
+import '../test_player_cubit.dart' show TestMusicRowSelection;
 import '../test_settings_cubit.dart';
 
 class _Service extends Service {
+  final skipped = <String>{};
   final requested = <String>[];
   final completed = <String>[];
   Completer<void>? hold;
+  bool Function()? handoff;
 
   @override
   Future<void> preloadMusicMetadata(Video entry,
-      {required bool Function() isCurrent}) async {
+      {required bool Function() isCurrent,
+      bool Function()? onDispatch,
+      bool Function()? canHandoff}) async {
     assert(isCurrent());
+    if (skipped.contains(entry.videoId) || onDispatch?.call() == false) return;
     requested.add(entry.videoId);
+    handoff = canHandoff;
     await hold?.future;
     if (isCurrent()) completed.add(entry.videoId);
   }
@@ -38,16 +47,35 @@ class _Service extends Service {
   Future<void> syncHistory() async {}
 }
 
+class _Player extends Cubit<PlayerState>
+    with TestMusicRowSelection
+    implements PlayerCubit {
+  _Player() : super(PlayerState.init(null));
+
+  @override
+  MusicPrefetchNetworkPolicy get musicPrefetchNetworkPolicy =>
+      MusicPrefetchNetworkPolicy.instance;
+
+  @override
+  dynamic noSuchMethod(Invocation invocation) => super.noSuchMethod(invocation);
+}
+
 Video _song(int id) => Video(
     title: 'Song $id',
     videoId: 'song${id.toString().padLeft(7, '0')}',
     isListed: true,
     musicMetadata: MusicMetadata(title: 'Song $id', artist: 'Artist'));
 
-Widget _row(Video song, {int index = 0, FocusNode? focus}) =>
+Widget _row(Video song,
+        {int index = 0,
+        FocusNode? focus,
+        MusicSelectionOccurrence? occurrence,
+        bool Function()? isCurrent}) =>
     MusicBrowsePreload(
         song: song,
         index: index,
+        occurrence: occurrence,
+        isCurrent: isCurrent,
         child:
             ListTile(title: Text(song.title!), onTap: () {}, focusNode: focus));
 
@@ -89,16 +117,17 @@ void main() {
     service = oldService;
   });
 
-  Future<void> show(WidgetTester tester, Widget body) async {
+  Future<void> show(WidgetTester tester, Widget body, {_Player? player}) async {
     tester.binding.handleAppLifecycleStateChanged(AppLifecycleState.resumed);
     await tester.pumpWidget(MultiBlocProvider(providers: [
       BlocProvider<AppCubit>.value(value: app),
       BlocProvider<SettingsCubit>.value(value: settings),
+      if (player != null) BlocProvider<PlayerCubit>.value(value: player),
     ], child: MaterialApp(home: Scaffold(body: body))));
     await tester.pump();
   }
 
-  testWidgets('only two leading rows and one request in flight',
+  testWidgets('only two visible rows and one request in flight',
       (tester) async {
     final list = Column(
         children: [for (var i = 0; i < 4; i++) _row(_song(i), index: i)]);
@@ -117,6 +146,137 @@ void main() {
     await show(tester, list);
     await tester.pump(dwell);
     expect(api.requested, hasLength(2));
+  });
+
+  testWidgets('a settled viewport can prepare deeper visible rows',
+      (tester) async {
+    final scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(
+        tester,
+        Align(
+          alignment: Alignment.topCenter,
+          child: SizedBox(
+            height: 192,
+            child: ListView.builder(
+              controller: scroll,
+              itemExtent: 64,
+              itemCount: 100,
+              itemBuilder: (_, index) => _row(_song(index), index: index),
+            ),
+          ),
+        ));
+    await tester.pump(const Duration(milliseconds: 650));
+    scroll.jumpTo(64 * 12);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(api.requested, isEmpty);
+    await tester.pump(dwell);
+    expect(api.completed, [_song(12).videoId, _song(13).videoId]);
+    await tester.pump(dwell);
+    expect(api.requested, hasLength(2));
+  });
+
+  testWidgets('sustained explicit focus takes the one-row budget',
+      (tester) async {
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await tester.runAsync(() => settings.setMusicQueuePrefetchCount(1));
+    await show(
+        tester,
+        Column(children: [
+          _row(_song(0)),
+          _row(_song(1), index: 1),
+          _row(_song(2), index: 2, focus: focus),
+        ]));
+    await tester.pump(const Duration(milliseconds: 650));
+    focus.requestFocus();
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 150));
+    expect(api.requested, isEmpty);
+    await tester.pump(dwell);
+    expect(api.completed, [_song(2).videoId]);
+    expect(focus.hasPrimaryFocus, isTrue);
+  });
+
+  testWidgets('focus changes can reprioritize the remaining allowance',
+      (tester) async {
+    final focus = FocusNode();
+    addTearDown(focus.dispose);
+    api.hold = Completer<void>();
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(
+        tester,
+        Column(children: [
+          _row(_song(0)),
+          _row(_song(1), index: 1),
+          _row(_song(2), index: 2, focus: focus),
+        ]));
+    await tester.pump(dwell);
+    expect(api.requested, [_song(0).videoId]);
+    focus.requestFocus();
+    await tester.pump();
+    api.hold!.complete();
+    await tester.pump();
+    expect(api.completed, [_song(0).videoId]);
+    await tester.pump(dwell);
+    expect(api.completed, [_song(0).videoId, _song(2).videoId]);
+  });
+
+  testWidgets('skipped details leave room for other visible rows',
+      (tester) async {
+    api.skipped.addAll([_song(0).videoId, _song(1).videoId]);
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(
+        tester,
+        Column(children: [
+          for (var i = 0; i < 5; i++) _row(_song(i), index: i),
+        ]));
+    await tester.pump(dwell);
+    expect(api.completed, [_song(2).videoId, _song(3).videoId]);
+    await tester.pump(dwell);
+    expect(api.requested, hasLength(2));
+  });
+
+  testWidgets('only candidates with remaining allowance validate their source',
+      (tester) async {
+    final checked = <int>[];
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await tester.runAsync(() => settings.setMusicQueuePrefetchCount(1));
+    Widget list() => Column(children: [
+          for (var i = 0; i < 6; i++)
+            _row(_song(i), index: i, isCurrent: () {
+              checked.add(i);
+              return i != 0;
+            }),
+        ]);
+    await show(tester, list());
+    await tester.pump(const Duration(milliseconds: 500));
+    await show(tester, list());
+    expect(checked, isEmpty);
+    await tester.pump(dwell);
+    expect(api.completed, [_song(1).videoId]);
+    expect(checked.toSet(), {0, 1});
+    expect(checked.where((row) => row == 0), hasLength(1));
+  });
+
+  testWidgets('a vetoed source does not repeat its check at a settled view',
+      (tester) async {
+    var checks = 0;
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(
+        tester,
+        _row(_song(1), isCurrent: () {
+          checks++;
+          return false;
+        }));
+    for (var i = 0; i < 3; i++) {
+      await tester.pump(dwell);
+    }
+    expect(checks, 1);
+    expect(api.requested, isEmpty);
   });
 
   testWidgets('queue Off, history pause, Wi-Fi and background block browsing',
@@ -186,6 +346,55 @@ void main() {
     expect(api.completed, isEmpty);
   });
 
+  testWidgets('a transient dialog makes queued candidates dwell again',
+      (tester) async {
+    api.hold = Completer<void>();
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(tester, Column(children: [_row(_song(1)), _row(_song(2))]));
+    await tester.pump(dwell);
+    expect(api.requested, [_song(1).videoId]);
+    final context = tester.element(find.text('Song 1'));
+    unawaited(showDialog<void>(
+        context: context,
+        builder: (_) => const AlertDialog(title: Text('Dialog'))));
+    await tester.pumpAndSettle();
+    Navigator.of(context).pop();
+    await tester.pumpAndSettle();
+    api.hold!.complete();
+    await tester.pump();
+    expect(api.completed, isEmpty);
+    await tester.pump(const Duration(milliseconds: 700));
+    expect(api.requested, [_song(1).videoId]);
+    await tester.pump(const Duration(milliseconds: 100));
+    expect(api.completed, [_song(2).videoId]);
+  });
+
+  testWidgets('only an eligible matching selection can take a sent result',
+      (tester) async {
+    final player = _Player();
+    addTearDown(player.close);
+    final song = _song(1);
+    final occurrence = MusicSelectionOccurrence(
+        source: 'browse', id: (song.videoId, 1), title: song.title!);
+    api.hold = Completer<void>();
+    await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
+    await show(tester, _row(song, occurrence: occurrence), player: player);
+    await tester.pump(dwell);
+    expect(api.handoff!(), isFalse);
+    player.musicSelectionFeedback.value = MusicSelectionStatus(occurrence);
+    expect(api.handoff!(), isTrue);
+    network.value = MusicPrefetchAdmission.waitingForWifi;
+    expect(api.handoff!(), isFalse);
+    network.value = MusicPrefetchAdmission.allowed;
+    player.musicSelectionFeedback.value = MusicSelectionStatus(
+        MusicSelectionOccurrence(
+            source: 'browse', id: (song.videoId, 2), title: song.title!));
+    expect(api.handoff!(), isFalse);
+    api.hold!.complete();
+    await tester.pump();
+    expect(api.completed, isEmpty);
+  });
+
   testWidgets('a scroll jump just before dispatch cannot leak a hidden row',
       (tester) async {
     visibility.updateInterval = const Duration(milliseconds: 500);
@@ -238,13 +447,14 @@ void main() {
     expect(last.hasPrimaryFocus, isTrue);
   });
 
-  testWidgets('changing results cannot exceed six attempts per minute',
+  testWidgets('changing results cannot exceed six dispatches per minute',
       (tester) async {
+    api.skipped.addAll([for (var i = 0; i < 3; i++) _song(i).videoId]);
     await tester.runAsync(() => settings.setPreloadMusicWhileBrowsing(true));
-    for (var i = 0; i < 9; i++) {
+    for (var i = 0; i < 11; i++) {
       await show(tester, _row(_song(i)));
       await tester.pump(dwell);
     }
-    expect(api.requested, hasLength(6));
+    expect(api.requested, [for (var i = 3; i < 9; i++) _song(i).videoId]);
   });
 }

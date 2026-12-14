@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:collection';
 
 import 'package:just_audio/just_audio.dart';
 import 'package:logging/logging.dart';
@@ -6,6 +7,7 @@ import 'package:logging/logging.dart';
 import '../../globals.dart';
 import '../../music/models/music_alternate_upload.dart';
 import '../../settings/models/errors/invidious_service_error.dart';
+import '../../videos/models/db/progress.dart';
 import '../../videos/models/ided_video.dart';
 import '../../videos/models/video.dart';
 import 'backend_playback.dart';
@@ -13,6 +15,8 @@ import 'media_event.dart';
 import 'manual_music_preparation.dart';
 import 'music_startup_budget.dart';
 import 'playback_recovery.dart';
+
+part 'music_startup_measurements.dart';
 
 enum MusicRequestRole { browse, prefetch, selected, alternate, preview }
 
@@ -23,6 +27,10 @@ enum MusicPlaybackStage {
   httpResponse,
   streams,
   admission,
+  nativeInitStart,
+  nativeInitReady,
+  nativeInitReused,
+  nativeInitFallback,
   decoder,
   ready,
   firstProgress,
@@ -155,17 +163,26 @@ class MusicPlaybackTrace {
   static final _candidateKey = Object();
   static final _rolePrivacyKey = Object();
   final int _id = ++_sequence;
-  final Stopwatch _clock = Stopwatch()..start();
+  final Stopwatch _clock;
   final bool Function() _permitted;
   final void Function(String) _write;
+  final MusicStartupMeasurements? _measurements =
+      MusicStartupMeasurements._current;
   int _events = 0;
   bool _closed = false;
   bool _muted = false;
   MusicPlaybackFault? _lastFault;
+  MusicStartupDecoder _nativeInit = MusicStartupDecoder.unknown;
+  bool _readyFromStandby = false;
+  int? _firstReadyMs;
 
-  MusicPlaybackTrace({bool Function()? permitted, void Function(String)? write})
+  MusicPlaybackTrace(
+      {bool Function()? permitted,
+      void Function(String)? write,
+      Stopwatch? clock})
       : _permitted = permitted ?? _privacyGate(),
-        _write = write ?? _log.info {
+        _write = write ?? _log.info,
+        _clock = (clock ?? Stopwatch())..start() {
     _emit(MusicPlaybackStage.selection);
   }
 
@@ -212,6 +229,20 @@ class MusicPlaybackTrace {
 
   static T browsing<T>(T Function() work) =>
       role == null ? withRole(MusicRequestRole.browse, work) : work();
+
+  /// Call when an admitted speculative metadata request is actually sent.
+  static MusicPreloadMeasurement? startPreload() {
+    if (role != MusicRequestRole.prefetch) return null;
+    final measurements = MusicStartupMeasurements._current;
+    final permitted = Zone.current[_rolePrivacyKey] as bool Function()?;
+    if (measurements == null ||
+        permitted == null ||
+        !MusicStartupMeasurements._allowed(permitted)) {
+      return null;
+    }
+    measurements._preloadsStarted++;
+    return MusicPreloadMeasurement._(measurements);
+  }
 
   static void event(MusicPlaybackStage stage,
       {MusicPlaybackTrace? trace,
@@ -272,6 +303,16 @@ class MusicPlaybackTrace {
       int? status,
       MusicPlaybackOutcome? outcome}) {
     if (_closed || _muted) return;
+    if (_measurements != null && fault == null) {
+      if (stage == MusicPlaybackStage.nativeInitReused) {
+        _nativeInit = MusicStartupDecoder.prewarmed;
+      } else if (stage == MusicPlaybackStage.nativeInitFallback) {
+        _nativeInit = MusicStartupDecoder.fresh;
+      } else if (stage == MusicPlaybackStage.ready) {
+        _firstReadyMs ??= _elapsedMs;
+        _readyFromStandby = cache == MusicPlaybackCache.standby;
+      }
+    }
     if (stage == MusicPlaybackStage.ready ||
         stage == MusicPlaybackStage.decoder && fault == null) {
       _lastFault = null;
@@ -294,7 +335,7 @@ class MusicPlaybackTrace {
         return;
       }
       _events++;
-      final elapsed = (_clock.elapsedMilliseconds.clamp(0, 180000) ~/ 10) * 10;
+      final elapsed = _elapsedMs;
       candidate ??=
           identical(current, this) ? Zone.current[_candidateKey] as int? : null;
       final fields = _fields(
@@ -319,8 +360,12 @@ class MusicPlaybackTrace {
     }
   }
 
+  int get _elapsedMs =>
+      (_clock.elapsedMilliseconds.clamp(0, 180000) ~/ 10) * 10;
+
   void finish(MusicPlaybackOutcome outcome, {Object? error, int? candidate}) {
     if (_closed) return;
+    _clock.stop();
     _emit(
         outcome == MusicPlaybackOutcome.played
             ? MusicPlaybackStage.firstProgress
@@ -328,7 +373,10 @@ class MusicPlaybackTrace {
         fault: error == null ? null : musicPlaybackFault(error),
         candidate: candidate,
         outcome: outcome);
-    _clock.stop();
+    if (!_muted) {
+      _measurements?._record(outcome, _elapsedMs, _firstReadyMs,
+          _readyFromStandby ? MusicStartupDecoder.standby : _nativeInit);
+    }
     _closed = true;
   }
 }

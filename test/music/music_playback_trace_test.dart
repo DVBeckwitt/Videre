@@ -6,6 +6,7 @@ import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/videos/models/db/progress.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:clipious/utils/interfaces/db.dart';
 import 'package:logging/logging.dart';
@@ -21,6 +22,15 @@ class _PrivacyStore extends Fake implements IDbClient {
   String profileId = 'original';
   @override
   bool musicHistoryRecordingPaused = false;
+}
+
+class _TraceClock extends Fake implements Stopwatch {
+  @override
+  int elapsedMilliseconds = 0;
+  @override
+  void start() {}
+  @override
+  void stop() {}
 }
 
 void main() {
@@ -179,5 +189,141 @@ void main() {
     expect(rows.last, contains('fault=missingRecording'));
     expect(musicPlaybackFault(PlaybackFailureReason.uploadUnavailable),
         MusicPlaybackFault.unknown);
+  });
+
+  group('local Music startup measurements', () {
+    late _PrivacyStore store;
+
+    setUp(() => globals.db = store = _PrivacyStore());
+    tearDown(MusicStartupMeasurements.stop);
+
+    test('only first playback progress supplies latency samples', () {
+      final beforeOptIn = MusicPlaybackTrace();
+      expect(MusicStartupMeasurements.summary, isNull);
+      expect(MusicStartupMeasurements.start(), isTrue);
+      beforeOptIn.finish(MusicPlaybackOutcome.played);
+
+      void measure(int elapsed, MusicPlaybackOutcome outcome,
+          {MusicPlaybackStage? nativeInit,
+          MusicPlaybackCache? readyCache,
+          int? readyAt,
+          int? duplicateReadyAt}) {
+        final clock = _TraceClock();
+        final trace = MusicPlaybackTrace(clock: clock);
+        if (nativeInit != null) {
+          MusicPlaybackTrace.event(nativeInit, trace: trace);
+        }
+        if (readyAt != null) {
+          clock.elapsedMilliseconds = readyAt;
+          MusicPlaybackTrace.event(MusicPlaybackStage.ready,
+              trace: trace, cache: readyCache);
+        }
+        if (duplicateReadyAt != null) {
+          clock.elapsedMilliseconds = duplicateReadyAt;
+          MusicPlaybackTrace.event(MusicPlaybackStage.ready,
+              trace: trace, cache: readyCache);
+        }
+        clock.elapsedMilliseconds = elapsed;
+        trace.finish(outcome);
+        trace.finish(MusicPlaybackOutcome.played);
+      }
+
+      measure(110, MusicPlaybackOutcome.played,
+          readyCache: MusicPlaybackCache.standby,
+          readyAt: 30,
+          duplicateReadyAt: 100);
+      measure(220, MusicPlaybackOutcome.played,
+          nativeInit: MusicPlaybackStage.nativeInitReused);
+      measure(330, MusicPlaybackOutcome.played,
+          nativeInit: MusicPlaybackStage.nativeInitFallback,
+          readyAt: 200,
+          duplicateReadyAt: 300);
+      measure(450, MusicPlaybackOutcome.played,
+          nativeInit: MusicPlaybackStage.nativeInitReady);
+      measure(500, MusicPlaybackOutcome.failed,
+          readyCache: MusicPlaybackCache.network, readyAt: 400);
+      measure(600, MusicPlaybackOutcome.cancelled, readyAt: 500);
+      measure(700, MusicPlaybackOutcome.endedWithoutProgress, readyAt: 600);
+      MusicPlaybackTrace.event(MusicPlaybackStage.ready,
+          trace: MusicPlaybackTrace());
+
+      final summary = MusicStartupMeasurements.summary!;
+      expect(summary.completed, 7);
+      expect(summary.failed, 1);
+      expect(summary.abandoned, 1);
+      expect(summary.endedWithoutProgress, 1);
+      expect(summary.progress, (count: 4, medianMs: 275, p95Ms: 450));
+      expect(summary.ready, (count: 2, medianMs: 115, p95Ms: 200));
+      expect(summary.byDecoder[MusicStartupDecoder.standby]?.medianMs, 110);
+      expect(summary.byDecoder[MusicStartupDecoder.prewarmed]?.medianMs, 220);
+      expect(summary.byDecoder[MusicStartupDecoder.fresh]?.medianMs, 330);
+      expect(summary.byDecoder[MusicStartupDecoder.unknown]?.medianMs, 450);
+    });
+
+    test('the last 120 completed attempts define the window', () {
+      MusicStartupMeasurements.start();
+      MusicPlaybackTrace().finish(MusicPlaybackOutcome.failed);
+      for (var i = 1; i <= 120; i++) {
+        MusicPlaybackTrace(clock: _TraceClock()..elapsedMilliseconds = i * 10)
+            .finish(MusicPlaybackOutcome.played);
+      }
+      final summary = MusicStartupMeasurements.summary!;
+      expect(summary.completed, 120);
+      expect(summary.failed, 0);
+      expect(summary.progress, (count: 120, medianMs: 605, p95Ms: 1140));
+      expect(summary.ready, (count: 0, medianMs: null, p95Ms: null));
+    });
+
+    test('preloads distinguish joining from actually using the response', () {
+      MusicStartupMeasurements.start();
+      expect(MusicPlaybackTrace.startPreload(), isNull);
+      MusicPlaybackTrace.withRole(MusicRequestRole.prefetch, () {
+        MusicPlaybackTrace.startPreload()!
+          ..usedReady()
+          ..unused();
+        MusicPlaybackTrace.startPreload()!
+          ..joined()
+          ..joined()
+          ..usedReady();
+        MusicPlaybackTrace.startPreload()!
+          ..joined()
+          ..unused();
+        MusicPlaybackTrace.startPreload()!.unused();
+        MusicPlaybackTrace.startPreload();
+      });
+
+      expect(MusicStartupMeasurements.summary?.preloads, (
+        started: 5,
+        readyUsed: 1,
+        joined: 2,
+        joinedUsed: 1,
+        unused: 2,
+        pending: 1
+      ));
+    });
+
+    test('pause and profile changes clear data and retire in-flight work', () {
+      expect(MusicStartupMeasurements.start(), isTrue);
+      final oldTrace = MusicPlaybackTrace();
+      final oldPreload = MusicPlaybackTrace.withRole(
+          MusicRequestRole.prefetch, MusicPlaybackTrace.startPreload)!;
+
+      store.musicHistoryRecordingPaused = true;
+      playbackHistoryRevision.value++;
+      expect(MusicStartupMeasurements.start(), isFalse);
+      store.musicHistoryRecordingPaused = false;
+      expect(MusicStartupMeasurements.summary, isNull);
+      expect(MusicStartupMeasurements.start(), isTrue);
+      oldTrace.finish(MusicPlaybackOutcome.played);
+      oldPreload.usedReady();
+      expect(MusicStartupMeasurements.summary?.completed, 0);
+      expect(MusicStartupMeasurements.summary?.preloads.started, 0);
+
+      MusicPlaybackTrace().finish(MusicPlaybackOutcome.failed);
+      store.profileId = 'next';
+      MusicStartupMeasurements.refreshPrivacy();
+      store.profileId = 'original';
+      expect(MusicStartupMeasurements.summary, isNull);
+    });
   });
 }

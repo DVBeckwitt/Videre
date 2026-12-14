@@ -158,7 +158,8 @@ class _ManualMusicDecoder {
                 position: position,
                 isCurrent: admitted,
                 route: plan.playbackRoute,
-                nextOpening: _nextOpening(plan.sources, index),
+                nextOpening:
+                    _nextOpening(plan.sources, index, plan.audioOnlySources),
                 budget: MusicStartupBudget.current);
             openingSource = false;
           }

@@ -514,6 +514,7 @@ class _MusicCatalogArtistSearchState extends State<MusicCatalogArtistSearch> {
             MusicBrowsePreload(
                 song: song.toVideo(),
                 index: index,
+                occurrence: occurrence(song),
                 isCurrent: () => _current(revision),
                 child: ListTile(
                   key: ValueKey('music-artist-search-song-${song.videoId}'),

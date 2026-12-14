@@ -23,6 +23,7 @@ import '../../network/content_link.dart';
 import '../../network/network_proxy.dart';
 import '../../playlists/models/playlist.dart';
 import '../../playlists/models/playlist_reference.dart';
+import '../../player/models/music_playback_trace.dart';
 import '../../player/models/playback_instance_fallback.dart';
 import '../../player/services/watch_local_subtitles.dart';
 import '../../podcasts/services/podcast_library_service.dart';
@@ -789,6 +790,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
         await PlaybackCache.invalidate();
         _requireOpen();
         await db.useProfile(profileId);
+        MusicStartupMeasurements.refreshPrivacy();
         _requireOpen();
         if (saved != null) {
           final latest = owner.getAccount(saved.accountId);
@@ -1021,6 +1023,7 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
       bool stopRuntime = false}) async {
     if (stopRuntime && !isClosed) await before?.call();
     await db.useProfile(selection.profileId);
+    MusicStartupMeasurements.refreshPrivacy();
     final owner = db.forProfile(selection.profileId);
     final latest = selection.accountId == null
         ? null

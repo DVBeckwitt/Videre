@@ -2010,6 +2010,7 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
                                 : MusicBrowsePreload(
                                     song: song,
                                     index: position,
+                                    occurrence: occurrence,
                                     isCurrent: () =>
                                         !_playlistSelecting &&
                                         instanceOccurrenceCurrent(),

@@ -73,12 +73,19 @@ class _StalledOpening extends PlayerException {
             backendRetryable: true);
 }
 
-int _nextOpening(List<AudioSource> sources, int index) {
+typedef _NextOpening = ({int index, bool audioOnly});
+
+_NextOpening _nextOpening(List<AudioSource> sources, int index,
+    [Set<AudioSource> audioOnlySources = const {}]) {
   final current = sources[index];
-  if (current is! ProgressiveAudioSource) return -1;
-  return sources.indexWhere(
+  if (current is! ProgressiveAudioSource) return (index: -1, audioOnly: false);
+  final next = sources.indexWhere(
       (source) => source is UriAudioSource && source.uri != current.uri,
       index + 1);
+  return (
+    index: next,
+    audioOnly: next >= 0 && audioOnlySources.contains(sources[next]),
+  );
 }
 
 class _NoAdmittedAudioOrigin implements Exception {
@@ -171,7 +178,7 @@ class _StandbyAudio {
     if (error is _StalledOpening &&
         source is UriAudioSource &&
         source.uri == error.uri) {
-      throw _StalledOpening(_nextOpening(sources, index), error.uri);
+      throw _StalledOpening(_nextOpening(sources, index).index, error.uri);
     }
   }
 
@@ -295,8 +302,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   Set<String> _albumGainOccurrences = const {};
   final _playerSubscriptions = <StreamSubscription<dynamic>>[];
 
-  AudioPlayerCubit(super.initialState, super.player, this.settings) {
+  AudioPlayerCubit(super.initialState, super.player, this.settings,
+      {AudioPlayer? initializedDecoder}) {
     PlaybackInstanceFallback.revision.addListener(_fallbackConsentChanged);
+    if (initializedDecoder != null) _bindDecoder(initializedDecoder);
     onInit();
   }
 
@@ -578,19 +587,26 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       (entry is Video && entry.musicMetadata != null ||
           entry is DownloadedVideo && entry.musicMetadata != null);
 
-  AudioPlayer _newDecoder(IdedVideo? entry) {
+  // A focus event can arrive before the widget forwards Pause or Stop
+  // to an already paused decoder. Consult the current parent intent.
+  bool shouldResumeDecoder(AudioPlayer decoder) =>
+      !isClosed &&
+      _ownsParentPlayback &&
+      _wantsToPlay &&
+      player.intendsPlayback &&
+      !_terminalErrorSent &&
+      identical(audioPlayer, decoder);
+
+  AudioPlayer _newDecoder(IdedVideo? entry) => createDecoder(
+      musicGain: _supportsMusicGain(entry), shouldResume: shouldResumeDecoder);
+
+  static AudioPlayer createDecoder(
+      {required bool musicGain,
+      required bool Function(AudioPlayer) shouldResume}) {
     late final AudioPlayer decoder;
     decoder = AudioPlayer(
-        androidMusicGainEnabled: _supportsMusicGain(entry),
-        // A focus event can arrive before the widget forwards Pause or Stop
-        // to an already paused decoder. Consult the current parent intent.
-        shouldResumeAfterInterruption: () =>
-            !isClosed &&
-            _ownsParentPlayback &&
-            _wantsToPlay &&
-            player.intendsPlayback &&
-            !_terminalErrorSent &&
-            identical(audioPlayer, decoder),
+        androidMusicGainEnabled: musicGain,
+        shouldResumeAfterInterruption: () => shouldResume(decoder),
         // Keep recently played samples for rewinding prepared songs.
         audioLoadConfiguration: const AudioLoadConfiguration(
             androidLoadControl:
@@ -609,13 +625,16 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   @protected
   Duration get musicOpeningIdleLimit => const Duration(seconds: 12);
 
+  @protected
+  Duration get musicZeroByteOpeningLimit => const Duration(seconds: 8);
+
   Future<void> _openAudioSource(AudioPlayer decoder, AudioSource source,
       {required IdedVideo? entry,
       required Duration? position,
       required bool Function() isCurrent,
       MusicStartupBudget? budget,
       BackendPlayback? route,
-      int? nextOpening,
+      _NextOpening? nextOpening,
       _StandbyAudio? standby,
       bool foreground = false}) async {
     final music = entry is Video && entry.musicMetadata != null ||
@@ -638,8 +657,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     var opening = true;
     try {
       var attempt = decoder.setAudioSource(source, initialPosition: position);
-      // A slow transfer can still be a healthy one. Check only a pending
-      // foreground HTTP open on Android, after the minimum idle interval.
+      // A slow transfer can still be a healthy one. Require a pending Android
+      // HTTP open and a foreground owner before using native transfer evidence.
       if (!kIsWeb &&
           defaultTargetPlatform == TargetPlatform.android &&
           source is ProgressiveAudioSource &&
@@ -648,7 +667,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               budget != null && !budget.retriedStalledOpening) &&
           nextOpening != null &&
           route != null &&
-          (nextOpening >= 0 ||
+          (nextOpening.index >= 0 ||
               entry is Video &&
                   (entry.playbackConnection ?? entry.backendPlayback) != null &&
                   entry.playbackSourceId is! MusicAlternateUpload &&
@@ -658,6 +677,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   route.activityRoute?.canRetrySameInstance != false)) {
         final stalled = Completer<Duration?>();
         final threshold = musicOpeningIdleLimit;
+        final zeroByteThreshold =
+            nextOpening.audioOnly && musicZeroByteOpeningLimit < threshold
+                ? musicZeroByteOpeningLimit
+                : null;
+        final watchClock = Stopwatch()..start();
         Future<void> observe() async {
           if (!opening || !isCurrent()) return;
           final claim = standby?.claim;
@@ -671,8 +695,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             };
             return;
           }
-          final idle =
-              await Future.sync(() => decoder.getNetworkOpeningIdle(source))
+          final progress =
+              await Future.sync(() => decoder.getNetworkOpeningProgress(source))
                   .timeout(const Duration(seconds: 1))
                   .onError((Object _, StackTrace __) => null);
           if (!opening || !isCurrent()) return;
@@ -680,14 +704,29 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             watch = Timer(Duration.zero, observe);
             return;
           }
-          if (idle == null || idle < threshold) {
-            watch = Timer(idle == null ? threshold : threshold - idle, observe);
+          if (progress == null) {
+            final untilRegularCheck = threshold - watchClock.elapsed;
+            watch = Timer(
+                untilRegularCheck > Duration.zero
+                    ? untilRegularCheck
+                    : threshold,
+                observe);
+            return;
+          }
+          var wait = threshold - progress.idle;
+          final zeroByteFor = progress.zeroByteFor;
+          if (zeroByteThreshold != null && zeroByteFor != null) {
+            final zeroByteWait = zeroByteThreshold - zeroByteFor;
+            if (zeroByteWait < wait) wait = zeroByteWait;
+          }
+          if (wait > Duration.zero) {
+            watch = Timer(wait, observe);
             return;
           }
           if (!settings.state.musicAutoReconnect ||
               !audioPlaybackRouteIsCurrent(route) ||
               service.recordingRetryCooldown(route.server) != null ||
-              !startup.retryStalledOpening(refresh: nextOpening < 0)) {
+              !startup.retryStalledOpening(refresh: nextOpening.index < 0)) {
             return;
           }
           MusicPlaybackTrace.event(MusicPlaybackStage.decoder,
@@ -696,11 +735,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               candidate: musicCandidateOrdinal(entry),
               failure: MusicPlaybackFault.noProgress,
               cache: MusicPlaybackCache.network);
-          stalled.completeError(_StalledOpening(nextOpening, source.uri));
+          stalled.completeError(_StalledOpening(nextOpening.index, source.uri));
           unawaited(decoder.stop().onError((Object _, StackTrace __) {}));
         }
 
-        watch = Timer(threshold, observe);
+        watch = Timer(zeroByteThreshold ?? threshold, observe);
         attempt = Future.any([attempt, stalled.future]);
       }
       await attempt.timeout(deadline, onTimeout: () {
@@ -1071,7 +1110,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               entry: entry,
               position: Duration.zero,
               isCurrent: active,
-              nextOpening: _nextOpening(sources.sources, 0),
+              nextOpening:
+                  _nextOpening(sources.sources, 0, sources.audioOnlySources),
               standby: slot,
               route: sources.playbackRoute);
         }
@@ -2375,6 +2415,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             :menuRoute,
             :qualities,
             :sourceQualities,
+            :audioOnlySources,
             :watchTracks,
             :watchTrackIds,
             :streamingQuality
@@ -2528,7 +2569,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                     budget: player.musicStartupBudgetFor(entry),
                     route: playbackRoute,
                     nextOpening: selectionRoute == null
-                        ? _nextOpening(sources, index)
+                        ? _nextOpening(sources, index, audioOnlySources)
                         : null,
                     foreground: true,
                     isCurrent: active);
