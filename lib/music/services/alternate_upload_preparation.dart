@@ -155,13 +155,24 @@ extension on InvidiousMusicCatalogService {
         // Restoring the saved original has its own scoped metadata/decoder
         // attempt. The replacement page must never schedule it a second time.
         final savedOriginal = original.musicMetadata?.versionOrigin?.originalId;
+        final playability =
+            MusicRecommendationPlayability.forProfile(db, db.profileId);
+        MusicPlayabilityPreference preference(Video video) =>
+            playability.preferenceFor(
+                video.isListed == null &&
+                        video.hasPublicWatchOrigin(fromPublicListing: true)
+                    ? video.copyWith(isListed: true)
+                    : video,
+                route);
         final eligible = results.videos.take(12).where((row) =>
             row.videoId != original.videoId &&
             row.videoId != savedOriginal &&
             InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) &&
-            musicVideoAllowed(row));
+            musicVideoAllowed(row) &&
+            preference(row) != MusicPlayabilityPreference.rejected);
         final ranked = {
-          for (final row in recording.rankAudioSearchRows(eligible))
+          for (final row in recording.rankAudioSearchRows(eligible,
+              preferredPlayback: (row) => preference(row).index))
             row.videoId,
         }.take(3).toList(growable: false);
         final choices = <Video>[];
@@ -212,6 +223,9 @@ extension on InvidiousMusicCatalogService {
               backendPlayback: original.backendPlayback,
               playbackSourceId: MusicUploadCandidate(index),
             );
+            if (preference(upload) == MusicPlayabilityPreference.rejected) {
+              continue;
+            }
             if (match == AudioUploadMatch.preferred) {
               return MusicAlternateUploadResult(
                 MusicAlternateUploadStatus.ready,

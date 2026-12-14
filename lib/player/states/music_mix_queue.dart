@@ -145,6 +145,7 @@ class _RollingMusicMix extends _RollingMusicQueue {
               onInstanceFailure: rejected);
         } else if (source != null && song != null) {
           tracks = await source.getRelatedToSong(song,
+              includePlaybackWindow: true,
               excludeVideoIds: excluded,
               isCurrent: current,
               onInstanceFailure: rejected);

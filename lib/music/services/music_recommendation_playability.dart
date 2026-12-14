@@ -236,6 +236,30 @@ final class MusicRecommendationPlayability {
 
   bool isKnownUnplayable(Video candidate) => _known(candidate) == false;
 
+  /// Project only the currently admitted copies. Apply eligibility (including
+  /// feedback and account visibility) before comparing equivalent recordings.
+  List<T> knownPlayable<T>(
+    Iterable<T> candidates, {
+    required Video Function(T) toVideo,
+    bool preferEquivalentVersions = false,
+  }) =>
+      (preferEquivalentVersions
+              ? preferKnownCopies(candidates, toVideo: toVideo)
+              : candidates)
+          .where((value) => isKnownPlayable(toVideo(value)))
+          .toList();
+
+  /// Retain the caller's order and unused candidates for a future check.
+  /// A preferred copy occupies the first eligible slot of its recording.
+  List<T> preferKnownCopies<T>(Iterable<T> candidates,
+      {required Video Function(T) toVideo}) {
+    final primary = _primary;
+    final supplied = candidates.toList(growable: false);
+    return primary != null && _routeIsCurrent(primary)
+        ? _preferredVersions(supplied, toVideo, primary, _scope(primary))
+        : supplied;
+  }
+
   bool? _known(Video candidate) {
     final primary = _primary;
     if (primary == null ||
@@ -346,7 +370,10 @@ final class MusicRecommendationPlayability {
     if (observations.length > _maximumEvidence) {
       observations.remove(observations.keys.first);
     }
-    if (playable != true && wasPlayable) _revision.changed();
+    if ((playable != true && wasPlayable) ||
+        (fromDecoder && playable == true)) {
+      _revision.changed();
+    }
     _scheduleExpiry();
   }
 
@@ -529,7 +556,7 @@ final class MusicRecommendationPlayability {
       }
     }
     return [
-      for (final index in values.indices)
+      for (var index = 0; index < values.length; index++)
         if (!omitted.contains(index)) values[chosen[index] ?? index],
     ];
   }

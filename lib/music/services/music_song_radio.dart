@@ -96,8 +96,9 @@ Future<List<Video>> loadMusicSongRadioCandidates(
             seen.add(song.videoId));
   }
 
-  List<Video> known(Iterable<MusicTrack> tracks) => eligibleSongs(tracks)
-      .where(playability.isKnownPlayable)
+  List<Video> known(Iterable<MusicTrack> tracks) => playability
+      .knownPlayable(eligibleSongs(tracks),
+          toVideo: (song) => song, preferEquivalentVersions: true)
       .take(_relatedSongLimit)
       .toList();
 
@@ -124,6 +125,7 @@ Future<List<Video>> loadMusicSongRadioCandidates(
   final List<MusicTrack> related;
   try {
     related = await source.getRelatedToSong(seed,
+        includePlaybackWindow: true,
         excludeVideoIds: excluded,
         isCurrent: current,
         onInstanceFailure: rejected);

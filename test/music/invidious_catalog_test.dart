@@ -3964,6 +3964,22 @@ void main() {
     expect(requests, hasLength(7));
   });
 
+  test('For You can check the first eight candidates for playable media',
+      () async {
+    respond = (request) async => request.url.path == '/api/v1/search'
+        ? _json(
+            [for (var index = 0; index < 12; index++) _discoveryVideo(index)],
+            request)
+        : _json(
+            _discoveryVideo(
+                int.parse(request.url.pathSegments.last.replaceAll('v', ''))),
+            request);
+    final pool = await catalog.getDiscoverySongs(includePlaybackWindow: true);
+    expect(pool.map((song) => song.videoId),
+        [for (var index = 0; index < 8; index++) _discoveryId(index)]);
+    expect(requests, hasLength(9));
+  });
+
   test('discovery never enriches summaries, details, or recommendations',
       () async {
     final previousService = service;

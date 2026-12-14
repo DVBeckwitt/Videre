@@ -649,6 +649,7 @@ class _DiscoverySongs extends StatefulWidget {
 
 class _DiscoverySongsState extends State<_DiscoverySongs>
     with WidgetsBindingObserver {
+  static const _songShelfLimit = 6;
   final _freshSelection = GlobalKey<_FreshSelectionState>();
   _DiscoverySession? _session;
   MusicRecommendationPlayability? _observedPlayability;
@@ -830,11 +831,16 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     final library = artist == null
         ? null
         : MusicLibraryService.forProfile(session.database, profileId);
-    return recommendations.eligibleMusic(
+    final eligible = recommendations.eligibleMusic(
         tracks.where((song) =>
             _availableHere(session, visibility, song) &&
             library?.contains(MusicLibraryKind.song, song.videoId) != true),
         includeCommunityHidden: _showCommunityHidden);
+    return session.playability
+        .knownPlayable(eligible,
+            toVideo: (track) => track.toVideo(), preferEquivalentVersions: true)
+        .take(_songShelfLimit)
+        .toList(growable: false);
   }
 
   Future<void> _load(_DiscoverySession session, String? artist) {
@@ -887,6 +893,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
               interestQueries[_nextInterest % interestQueries.length];
           final songs = await musicCatalogService.getInterestSongs(interest,
               excludeVideoIds: exclusions,
+              includePlaybackWindow: true,
               isCurrent: current,
               onInstanceFailure: onInstanceFailure);
           if (!current()) return;
@@ -922,6 +929,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       final songs = await musicCatalogService.getDiscoverySongs(
           artist: artist,
           excludeVideoIds: exclusions,
+          includePlaybackWindow: true,
           isCurrent: current,
           onPartialResults: showPartialResults
               ? (verified) {
@@ -1305,7 +1313,12 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     final artist = _artist;
     final batch = _batches[artist];
     final results = choices[artist];
-    final songs = results?.visible ?? const <MusicTrackResult>[];
+    final songs = session.playability
+        .knownPlayable(results?.visible ?? const <MusicTrackResult>[],
+            toVideo: (result) => result.$1.toVideo(),
+            preferEquivalentVersions: true)
+        .take(_songShelfLimit)
+        .toList(growable: false);
     final hidden = choices.values.fold(0, (sum, result) => sum + result.hidden);
     final locals = AppLocalizations.of(context)!;
     final failed = _failures.containsKey(artist);
@@ -1881,9 +1894,11 @@ class _MusicExploreState extends State<_MusicExplore>
       Listenable changes,
       List<String> preferredGenres) {
     List<MusicTrack> eligible(Iterable<MusicTrack> tracks) =>
-        recommendations.eligibleMusic(tracks.where((track) =>
-            session.playability.isKnownPlayable(track.toVideo()) &&
-            !visibility.isSnoozed(track.videoId)));
+        session.playability.knownPlayable(
+            recommendations.eligibleMusic(
+                tracks.where((track) => !visibility.isSnoozed(track.videoId))),
+            toVideo: (track) => track.toVideo(),
+            preferEquivalentVersions: true);
 
     final locals = AppLocalizations.of(context)!;
     final labels = [

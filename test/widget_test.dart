@@ -315,6 +315,7 @@ class _TestMusicCatalog extends MusicCatalogService {
   Future<List<MusicTrack>> getDiscoverySongs(
       {String? artist,
       Set<String> excludeVideoIds = const {},
+      bool includePlaybackWindow = false,
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function(List<MusicTrack>)? onPartialResults}) async {

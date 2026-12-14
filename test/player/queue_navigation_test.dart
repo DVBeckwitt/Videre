@@ -196,6 +196,7 @@ class _MixRefillCatalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
       {required bool Function() isCurrent,
+      bool includePlaybackWindow = false,
       Set<String> excludeVideoIds = const {},
       void Function()? onInstanceFailure}) {
     requested.complete(('', seed, excludeVideoIds));

@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 
 import 'package:clipious/globals.dart' as globals;
+import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/services/music_playability_probe.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -10,8 +11,10 @@ import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/music_metadata.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter/foundation.dart';
@@ -328,6 +331,112 @@ void main() {
       expect(policy.isKnownPlayable(_song), isFalse);
       expect(await filter([_song]), [_song]);
       expect(reads, 3);
+    });
+
+    test('prefers native progress within the same recording and visible order',
+        () async {
+      const artist = 'UC0123456789012345678901';
+      const recording = Video(
+          videoId: 'recording01',
+          title: 'Song',
+          author: 'Artist - Topic',
+          authorId: artist,
+          genre: 'Music',
+          lengthSeconds: 180,
+          isListed: true,
+          musicMetadata: MusicMetadata(
+              title: 'Song',
+              album: 'Album',
+              artist: 'Artist',
+              artistCredits: [MusicArtistCredit(name: 'Artist', id: artist)]));
+      final confirmed = recording.copyWith(
+          videoId: 'recording02', title: 'Artist – Song (Official Audio)');
+      final live = recording.copyWith(
+          videoId: 'recording03',
+          title: 'Song (Live)',
+          musicMetadata:
+              const MusicMetadata(title: 'Song (Live)', artist: 'Artist'));
+      final ambiguous = recording.copyWith(
+          videoId: 'recording04',
+          authorId: 'UC1123456789012345678901',
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final otherEdition = recording.copyWith(
+          videoId: 'recording05',
+          musicMetadata: const MusicMetadata(
+              title: 'Song',
+              artist: 'Artist',
+              album: 'Another release',
+              artistCredits: [MusicArtistCredit(name: 'Artist', id: artist)]));
+      final attempted = <String>[];
+      preflight = (candidate, _, __) async {
+        attempted.add(candidate.videoId);
+        return true;
+      };
+      await filter([recording, _other]);
+      final route = BackendPlayback(_primary);
+      policy.recordPlayback(confirmed, route, MusicPlayabilityOutcome.played);
+      for (final independent in [live, ambiguous, otherEdition]) {
+        policy.recordPlayback(
+            independent, route, MusicPlayabilityOutcome.played);
+      }
+      final candidates = [
+        recording,
+        _other,
+        live,
+        ambiguous,
+        otherEdition,
+        confirmed
+      ];
+      expect(
+          policy.knownPlayable(candidates,
+              toVideo: (song) => song, preferEquivalentVersions: true),
+          [confirmed, _other, live, ambiguous, otherEdition]);
+      expect(
+          await policy.pickPreferred([recording, confirmed],
+              toVideo: (song) => song, isCurrent: () => true),
+          confirmed);
+      expect(attempted, [recording.videoId, _other.videoId]);
+      expect(policy.preferenceFor(recording, route),
+          MusicPlayabilityPreference.verifiedOpening);
+      expect(policy.preferenceFor(confirmed, route),
+          MusicPlayabilityPreference.played);
+
+      policy.recordPlayback(
+          confirmed, route, MusicPlayabilityOutcome.decoderFailure);
+      expect(
+          await policy.pickPreferred([confirmed, recording],
+              toVideo: (song) => song, isCurrent: () => true),
+          recording);
+      expect(attempted, [recording.videoId, _other.videoId]);
+    });
+
+    test('initial evidence cannot move to another quality or account',
+        () async {
+      final attempted = <String>[];
+      preflight = (candidate, _, __) async {
+        attempted.add(candidate.videoId);
+        return candidate == _song;
+      };
+      final firstRoute = BackendPlayback(_primary);
+      policy.recordPlayback(_other, firstRoute, MusicPlayabilityOutcome.played);
+      Future<Video?> pick() => policy.pickPreferred([_other, _song],
+          toVideo: (song) => song, isCurrent: () => true);
+      expect(await pick(), _other);
+      expect(attempted, isEmpty);
+      await database.saveSetting(SettingsValue(musicStreamingQualitySettingName,
+          MusicStreamingQuality.dataSaver.name));
+      expect(await pick(), _song);
+      expect(attempted, [_other.videoId, _song.videoId]);
+      policy.recordPlayback(_other, firstRoute, MusicPlayabilityOutcome.played);
+      expect(await pick(), _other);
+
+      final replacement =
+          _primary.copyWith(id: 'another-account', inUse: false);
+      await database.upsertServer(replacement);
+      await database.useServer(replacement);
+      expect(await pick(), _song);
+      expect(attempted,
+          [_other.videoId, _song.videoId, _other.videoId, _song.videoId]);
     });
 
     test('terminal decoder result wins over an in-flight proof and expires',

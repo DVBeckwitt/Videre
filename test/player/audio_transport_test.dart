@@ -85,6 +85,7 @@ class _RadioCatalog extends MusicCatalogService {
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
       {Set<String> excludeVideoIds = const {},
       required bool Function() isCurrent,
+      bool includePlaybackWindow = false,
       void Function()? onInstanceFailure}) {
     final result = Completer<List<MusicTrack>>();
     refuse = onInstanceFailure;

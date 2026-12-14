@@ -299,11 +299,13 @@ class MusicVideoRecording {
   }
 
   /// Order candidates for detail verification within each search match tier.
-  List<Video> rankAudioSearchRows(Iterable<Video> candidates) {
+  List<Video> rankAudioSearchRows(Iterable<Video> candidates,
+      {int Function(Video)? preferredPlayback}) {
     final ranked = <({
       Video video,
       int index,
       AudioUploadMatch match,
+      int playback,
       int channel,
       num difference,
       int audio
@@ -316,6 +318,9 @@ class MusicVideoRecording {
         video: video,
         index: index,
         match: match,
+        playback: match == AudioUploadMatch.preferred
+            ? preferredPlayback?.call(video) ?? 0
+            : 0,
         channel: artistChannel ? 1 : 0,
         difference: _audioDurationDifference(video) ?? double.infinity,
         audio: artistChannel ? _audioUploadEvidence(video) : 0,
@@ -323,6 +328,7 @@ class MusicVideoRecording {
     }
     ranked.sort((a, b) {
       if (a.match != b.match) return b.match.index.compareTo(a.match.index);
+      if (a.playback != b.playback) return b.playback.compareTo(a.playback);
       if (a.channel != b.channel) return b.channel.compareTo(a.channel);
       if (a.difference != b.difference) {
         return a.difference.compareTo(b.difference);

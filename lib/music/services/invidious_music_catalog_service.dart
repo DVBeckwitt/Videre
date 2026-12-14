@@ -21,6 +21,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_video_match.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_video_source.dart';
 import 'package:clipious/network/content_link.dart';
 import 'package:clipious/network/gateway_context.dart';
@@ -981,6 +982,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   Future<List<MusicTrack>> getDiscoverySongs(
       {String? artist,
       Set<String> excludeVideoIds = const {},
+      bool includePlaybackWindow = false,
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function(List<MusicTrack>)? onPartialResults}) {
@@ -991,6 +993,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             ? 'official music video'
             : '$artistName official music video',
         candidateLimit: _discoveryCandidateLimit,
+        resultLimit: includePlaybackWindow
+            ? _discoveryCandidateLimit
+            : _discoverySongLimit,
         artist: artistName,
         additionalCandidatesWhenEmpty: _emptyDiscoveryCandidates,
         allowChartFallback: artistName.isEmpty,
@@ -1004,10 +1009,14 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getInterestSongs(String interest,
           {Set<String> excludeVideoIds = const {},
+          bool includePlaybackWindow = false,
           bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure}) =>
       _verifiedSongSearch('$interest music',
           candidateLimit: _discoveryCandidateLimit,
+          resultLimit: includePlaybackWindow
+              ? _discoveryCandidateLimit
+              : _discoverySongLimit,
           excludeVideoIds: excludeVideoIds,
           onInstanceFailure: onInstanceFailure,
           isCurrent: isCurrent);
@@ -1026,6 +1035,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   Future<List<MusicTrack>> _verifiedSongSearch(String query,
       {required int candidateLimit,
+      int resultLimit = _discoverySongLimit,
       String artist = '',
       String? genre,
       bool allowChartFallback = false,
@@ -1115,6 +1125,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             onInstanceFailure: onInstanceFailure,
             initialCandidateLimit: candidateLimit,
             sparseCandidateLimit: sparseLimit,
+            resultLimit: resultLimit,
             knownPublic: true,
             allowIsolatedFailures: choco,
             hasMusicEvidence: choco
@@ -1138,7 +1149,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             .where((song) =>
                 automaticMusicCandidate(song.toVideo()) &&
                 !excludeVideoIds.contains(song.videoId))
-            .take(_discoverySongLimit)
+            .take(resultLimit)
             .toList();
 
         try {
@@ -1193,16 +1204,20 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   @override
   Future<List<MusicTrack>> getRelatedToSongs(Iterable<Video> seeds,
-          {required bool Function() isCurrent}) =>
-      _getRelatedSongs(seeds, isCurrent: isCurrent);
+          {required bool Function() isCurrent,
+          bool includePlaybackWindow = false}) =>
+      _getRelatedSongs(seeds,
+          isCurrent: isCurrent, includePlaybackWindow: includePlaybackWindow);
 
   @override
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
           {required bool Function() isCurrent,
+          bool includePlaybackWindow = false,
           Set<String> excludeVideoIds = const {},
           void Function()? onInstanceFailure}) =>
       _getRelatedSongs([seed],
           isCurrent: isCurrent,
+          includePlaybackWindow: includePlaybackWindow,
           excludeVideoIds: excludeVideoIds,
           onAccessRejection: onInstanceFailure);
 
@@ -1217,6 +1232,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
   Future<List<MusicTrack>> _getRelatedSongs(Iterable<Video> seeds,
       {bool Function()? isCurrent,
+      bool includePlaybackWindow = false,
       Set<String> excludeVideoIds = const {},
       void Function()? onAccessRejection}) async {
     final recordings = <String, Video>{};
@@ -1278,6 +1294,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
       return _inspectDiscoverySongs(
           api, server, _interleaveDiscoveryLanes(lanes), check, isCurrent,
+          resultLimit: includePlaybackWindow
+              ? _discoveryCandidateLimit
+              : _discoverySongLimit,
           seedFailures: seedFailures,
           hasMusicEvidence: _queueMusicEvidence(server),
           onAccessRejection: onAccessRejection);
@@ -1542,6 +1561,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       bool Function()? isCurrent,
       {int? initialCandidateLimit,
       int? sparseCandidateLimit,
+      int resultLimit = _discoverySongLimit,
       int seedFailures = 0,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function()? onAccessRejection,
@@ -1650,7 +1670,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         if (item.failed) failures++;
         connectionFailed = connectionFailed || item.connectionFailed;
         if (item.verified case (final track, final video)
-            when songs.length < _discoverySongLimit) {
+            when songs.length < resultLimit) {
           songs.add(track);
           onVerified?.call(video);
         }
@@ -1674,7 +1694,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
         break;
       }
-      if (songs.length >= _discoverySongLimit) break;
+      if (songs.length >= resultLimit) break;
     }
     if (songs.isEmpty && failures > 0) {
       const message =
@@ -1683,7 +1703,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           ? const MusicCatalogConnectionFailure(message)
           : const MusicCatalogException(message);
     }
-    return songs.take(_discoverySongLimit).toList();
+    return songs.take(resultLimit).toList();
   }
 
   @override

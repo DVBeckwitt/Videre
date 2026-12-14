@@ -237,9 +237,12 @@ abstract class MusicCatalogService {
   /// return recordings verified before the instance rejected a request.
   /// [onPartialResults] receives immutable snapshots of verified recordings
   /// as verification batches finish.
+  /// [includePlaybackWindow] lets a caller check the whole initial candidate
+  /// window for playable media before limiting what it displays.
   Future<List<MusicTrack>> getDiscoverySongs(
           {String? artist,
           Set<String> excludeVideoIds = const {},
+          bool includePlaybackWindow = false,
           bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure,
           void Function(List<MusicTrack>)? onPartialResults}) async =>
@@ -248,6 +251,7 @@ abstract class MusicCatalogService {
   /// Finds verified recordings for one user-selected recommendation interest.
   Future<List<MusicTrack>> getInterestSongs(String interest,
           {Set<String> excludeVideoIds = const {},
+          bool includePlaybackWindow = false,
           bool Function()? isCurrent,
           void Function(InvidiousServiceError)? onInstanceFailure}) async =>
       throw const MusicCatalogUnsupported();
@@ -265,8 +269,10 @@ abstract class MusicCatalogService {
       throw const MusicCatalogUnsupported();
 
   /// Keeps the playback origin of each seed from a Music shelf or playlist.
+  /// Preflight consumers may request the full existing lookup window.
   Future<List<MusicTrack>> getRelatedToSongs(Iterable<Video> seeds,
-          {required bool Function() isCurrent}) =>
+          {required bool Function() isCurrent,
+          bool includePlaybackWindow = false}) =>
       getRelatedSongs(seeds.map((song) => song.videoId), isCurrent: isCurrent);
 
   /// Song radio can keep a partial related batch when an instance rejects a
@@ -278,6 +284,7 @@ abstract class MusicCatalogService {
 
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
           {required bool Function() isCurrent,
+          bool includePlaybackWindow = false,
           Set<String> excludeVideoIds = const {},
           void Function()? onInstanceFailure}) =>
       onInstanceFailure == null

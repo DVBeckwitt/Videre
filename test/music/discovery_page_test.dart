@@ -277,14 +277,18 @@ class _Catalog extends MusicCatalogService {
     return response.future;
   }
 
+  bool discoveryIncludedPlaybackWindow = false;
+
   @override
   Future<List<MusicTrack>> getDiscoverySongs(
       {String? artist,
       Set<String> excludeVideoIds = const {},
+      bool includePlaybackWindow = false,
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure,
       void Function(List<MusicTrack>)? onPartialResults}) {
     discoveryCalls++;
+    discoveryIncludedPlaybackWindow = includePlaybackWindow;
     discoveryFailures.add(onInstanceFailure);
     discoveryGuards.add(isCurrent);
     discoveryPartials.add(onPartialResults);
@@ -299,6 +303,7 @@ class _Catalog extends MusicCatalogService {
   @override
   Future<List<MusicTrack>> getInterestSongs(String interest,
       {Set<String> excludeVideoIds = const {},
+      bool includePlaybackWindow = false,
       bool Function()? isCurrent,
       void Function(InvidiousServiceError)? onInstanceFailure}) {
     interestQueries.add(interest);
@@ -2532,6 +2537,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text(unavailable.title), findsNothing);
     expect(find.text(_discovered.title), findsOneWidget);
+  });
+
+  testWidgets('Discover opens the verified copy from the full candidate window',
+      (tester) async {
+    final candidates = [
+      for (var index = 0; index < 8; index++)
+        MusicTrack(
+            videoId: 'recordtest$index',
+            title: index == 0 || index == 7 ? 'Same recording' : 'Song $index',
+            artists: const ['Artist'],
+            isListed: true),
+    ];
+    final good = candidates.last;
+    final checked = <String>{};
+    usePlayableMusicFixtures(db, verify: (song) async {
+      checked.add(song.videoId);
+      return song.videoId == good.videoId;
+    });
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await tester.pumpAndSettle();
+    expect(catalog.discoveryIncludedPlaybackWindow, isTrue);
+    catalog.discoveries.single.complete(candidates);
+    await tester.pumpAndSettle();
+    expect(checked, containsAll(candidates.map((song) => song.videoId)));
+    final card = find.text(good.title);
+    expect(card, findsOneWidget);
+    await tester.tap(card);
+    expectSongQueue([good.videoId], 0);
   });
 
   testWidgets(
