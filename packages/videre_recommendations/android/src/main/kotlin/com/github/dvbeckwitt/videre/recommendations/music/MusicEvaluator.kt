@@ -46,10 +46,23 @@ object MusicEvaluator {
             processed.add(eventId)
             while (processed.size > MusicStateCodec.EVENT_LIMIT) processed.remove(processed.first())
             val type = MusicStateCodec.string(event["type"], 40)
-            val candidate = MusicStateCodec.entries(event["candidate"], 40)
             val at = MusicStateCodec.timestamp(event["timeMs"], nowMs).coerceAtMost(nowMs)
+            val autoplay = event["source"] == "autoplay"
+            if (type == "search" || type == "genreListen") {
+                val learned = if (type == "search") {
+                    brain.actions.recordSearch(MusicStateCodec.string(event["query"], 400), at)
+                } else {
+                    val (played, duration) = playbackTime(event)
+                    val genre = MusicStateCodec.string(event["genre"], 80).trim().lowercase()
+                    event["candidate"] == null && duration > 0.0 && played / duration >= MusicBrainParams.COUNT_MILESTONE &&
+                        brain.actions.recordGenre(genre, at, if (autoplay) MusicBrainParams.AUTOPLAY_LEARNING_WEIGHT else 1.0)
+                }
+                if (learned) applied++ else ignored++
+                return@forEach
+            }
+            val candidate = MusicStateCodec.entries(event["candidate"], 40)
             val track = parseTrack(candidate, brain)
-            if (track.artistKey.isEmpty() || (track.id.isEmpty() && type in setOf("listen", "like"))) {
+            if (track.artistKey.isEmpty() || (track.id.isEmpty() && type in trackEvents)) {
                 ignored++
                 return@forEach
             }
@@ -64,8 +77,7 @@ object MusicEvaluator {
             )
             when (type) {
                 "listen", "like" -> {
-                    val duration = MusicStateCodec.number(event["durationMs"], 0.0, 0.0, 1.0e12)
-                    val played = MusicStateCodec.number(event["playedMs"], 0.0, 0.0, 1.0e12)
+                    val (played, duration) = playbackTime(event)
                     val fraction = if (type == "listen" && duration > 0) (played / duration).coerceIn(0.0, 1.0) else 0.0
                     val crossed = MusicBrainLearn.newlyCrossed(0.0, fraction)
                     if (crossed.isEmpty() && type != "like") {
@@ -90,13 +102,13 @@ object MusicEvaluator {
                     }
                     val counted = MusicBrainLearn.applyMusicSignal(
                         brain,
-                        signal.copy(percentPlayed = fraction, isExplicitLike = type == "like"),
+                        signal.copy(percentPlayed = fraction, isExplicitLike = type == "like", autoplay = autoplay && type == "listen"),
                         crossed,
                         at,
                         // Upstream explicit likes update the anchor but do not create a co-listen edge.
                         if (type == "like") null else coArtist,
                     )
-                    if (counted) {
+                    if (counted && (!autoplay || type == "like")) {
                         previousArtist = track.artistKey
                         previousAt = at
                     }
@@ -114,14 +126,27 @@ object MusicEvaluator {
                     MusicBrainLearn.unblockArtist(brain, track.artistKey)
                     applied++
                 }
-                // Flow has no negative learning for an early skip and no music search/save signal.
-                // A caller may send these to record delivery, but must not relabel them as dislikes/likes.
-                "skip", "save", "search" -> ignored++
+                "save", "playlistAdd" -> {
+                    if (track.artistKey.length <= 512 &&
+                        brain.actions.recordSave(track.id, track.artistKey, at, playlist = type == "playlistAdd")) {
+                        applied++
+                    } else ignored++
+                }
+                "skip" -> {
+                    val (played, duration) = playbackTime(event)
+                    if (event["source"] == "selected" && event["intentional"] == true && duration > 0.0 &&
+                        played in 1_000.0..30_000.0 && played / duration < MusicBrainParams.milestones.first() &&
+                        brain.actions.recordSkip(track.id, at)) {
+                        applied++
+                    } else ignored++
+                }
                 else -> throw IllegalArgumentException("Unsupported music event type: $type")
             }
         }
 
+        MusicBrainLearn.decayRotationIfDue(brain, nowMs)
         MusicBrainLearn.prune(brain)
+        brain.actions.prune(nowMs)
         // Bound per-bucket genre evidence at the same genre cap as the upstream global model.
         brain.timeBuckets.values.forEach { genres ->
             if (genres.size > MusicBrainParams.GENRE_AFFINITY_MAX) {
@@ -134,8 +159,10 @@ object MusicEvaluator {
             .distinctBy { it.id }.filterNot { brain.isArtistBlocked(it.artistKey) }
         val preferences = MusicInterestPreferences(explicitInterests, subscriptionInterests)
         val matches = tracks.map { preferences.match(it.title, it.artist, it.genre) }
+        val actionScorer = brain.actions.forRanking(nowMs)
+        val actionMatches = tracks.map { actionScorer.match(it.id, it.artistKey, it.artist, it.title, it.genre) }
         val inputs = tracks.mapIndexed { index, track ->
-            MusicRankInput(track.id, track.artistKey, track.genre, matches[index]?.boost ?: 0.0)
+            MusicRankInput(track.id, track.artistKey, track.genre, matches[index]?.boost ?: 0.0, actionMatches[index].adjustment)
         }
         val next = MusicStateCodec.encode(brain)
         val hidden = MusicBrainLearn.hiddenArtistKeys(brain, nowMs)
@@ -156,7 +183,7 @@ object MusicEvaluator {
                 "id" to track.id,
                 // This is the upstream score before novelty composition and artist spreading.
                 "score" to MusicBrainRanker.scoreCandidate(rankingBrain, inputs[index], weights, anchors, bucket, nowMs),
-                "reason" to reason(brain, inputs[index], anchors, nowMs, track.artistKey in followed, matches[index]?.label),
+                "reason" to reason(brain, inputs[index], anchors, nowMs, track.artistKey in followed, matches[index]?.label, actionMatches[index].reason),
             )
         }
         next["processedEventIds"] = processed.toList()
@@ -179,6 +206,9 @@ object MusicEvaluator {
                 },
                 "blockedArtists" to brain.blockedArtists.sorted(),
                 "hiddenArtists" to hidden.sorted(),
+                "genrePreferences" to MusicActionSignals.exploreGenres
+                    .map { it to MusicBrainRanker.genreAffinity(brain, it, nowMs) }
+                    .filter { it.second >= 0.02 }.sortedByDescending { it.second }.map { it.first },
                 "onRepeat" to MusicBrainRanker.heavyRotation(brain, nowMs, 16).filterNot { brain.trackMeta[it]?.artistKey in hidden },
                 "rediscover" to MusicBrainRanker.rediscover(brain, nowMs, 12),
                 "timeOfDay" to MusicBrainRanker.timeOfDayRotation(brain, nowMs, 12),
@@ -189,6 +219,12 @@ object MusicEvaluator {
             ),
         )
     }
+
+    private val trackEvents = setOf("listen", "like", "save", "playlistAdd", "skip")
+
+    private fun playbackTime(event: Map<String, Any?>): Pair<Double, Double> =
+        MusicStateCodec.number(event["playedMs"], 0.0, 0.0, 1.0e12) to
+            MusicStateCodec.number(event["durationMs"], 0.0, 0.0, 1.0e12)
 
     private data class Track(val id: String, val title: String, val artist: String, val artistKey: String, val genre: String?)
 
@@ -210,15 +246,24 @@ object MusicEvaluator {
         )
     }
 
-    private fun reason(brain: MusicBrain, input: MusicRankInput, anchors: List<String>, nowMs: Long, followed: Boolean, interest: String?): String = when {
+    private fun reason(
+        brain: MusicBrain,
+        input: MusicRankInput,
+        anchors: List<String>,
+        nowMs: Long,
+        followed: Boolean,
+        interest: String?,
+        actionReason: String?,
+    ): String = when {
         MusicBrainRanker.isInDislikeCooldown(brain, input.artistKey, nowMs) -> "Lower priority after your feedback"
         interest != null -> "Related to $interest"
         // Flow records a counted occurrence for either a listen or an explicit like.
         MusicBrainRanker.baseLevelActivation(brain, input.trackId, nowMs) > 0.0 -> "A song you have listened to or liked"
+        actionReason != null -> actionReason
         followed -> "From a music creator you follow"
         (brain.artistAffinity[input.artistKey]?.score ?: 0.0) > 0.0 -> "An artist you have listened to or liked"
         MusicBrainRanker.coocScore(brain, input.artistKey, anchors) > 0.0 -> "An artist linked to others you listen to or like"
-        (input.genre?.let { brain.genreAffinity[it] } ?: 0.0) > 0.0 -> "A genre from your listens or likes"
+        (input.genre?.let { MusicBrainRanker.genreAffinity(brain, it, nowMs) } ?: 0.0) > 0.0 -> "A genre from your listens or likes"
         input.artistKey.isNotEmpty() && input.artistKey !in brain.seenArtists -> "A new artist to explore"
         else -> "From the available music candidates"
     }

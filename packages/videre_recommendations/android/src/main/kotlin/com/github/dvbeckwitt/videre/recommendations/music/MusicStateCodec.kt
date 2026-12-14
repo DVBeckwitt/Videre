@@ -53,12 +53,24 @@ internal object MusicStateCodec {
         brain.discoveryAppetite = number(state["discoveryAppetite"], MusicBrainParams.DISCOVERY_NEUTRAL, 0.0, 1.0)
         brain.totalPlays = integer(state["totalPlays"], 0, 0, Int.MAX_VALUE)
         brain.lastRotationDecay = timestamp(state["lastRotationDecay"])
+        trackActions(state["savedTracks"], brain.actions.saves)
+        trackActions(state["playlistAdds"], brain.actions.playlistAdds)
+        repeatActions(state["musicSearches"], brain.actions.searches, MusicActionSignals.SEARCH_LIMIT, MusicActionSignals.digestKey)
+        repeatActions(state["earlySkips"], brain.actions.earlySkips, MusicActionSignals.TRACK_LIMIT)
+        entries(state["taggedGenres"], MusicActionSignals.exploreGenres.size).forEach { (key, value) ->
+            require(key in MusicActionSignals.exploreGenres) { "Unsupported tagged Music genre" }
+            val row = entries(value, 2)
+            brain.actions.taggedGenres[key] = MusicActionSignals.GenreAction(
+                affinity = number(row["affinity"], 0.0, 0.0, 1.0),
+                at = timestamp(row["at"]),
+            )
+        }
         // Videre never automatically replays historical listens. Backfill is a caller action.
         brain.backfilled = true
         return brain
     }
 
-    fun encode(brain: MusicBrain): MutableMap<String, Any?> = linkedMapOf(
+    fun encode(brain: MusicBrain): MutableMap<String, Any?> = linkedMapOf<String, Any?>(
         "schemaVersion" to 1,
         "domain" to "music",
         "artistAffinity" to brain.artistAffinity.mapValues { (_, it) ->
@@ -81,7 +93,39 @@ internal object MusicStateCodec {
         "totalPlays" to brain.totalPlays,
         "lastRotationDecay" to brain.lastRotationDecay,
         "backfilled" to true,
-    )
+    ).apply {
+        if (brain.actions.saves.isNotEmpty()) put("savedTracks", encodeTrackActions(brain.actions.saves))
+        if (brain.actions.playlistAdds.isNotEmpty()) put("playlistAdds", encodeTrackActions(brain.actions.playlistAdds))
+        if (brain.actions.searches.isNotEmpty()) put("musicSearches", brain.actions.searches.toMap())
+        if (brain.actions.earlySkips.isNotEmpty()) put("earlySkips", brain.actions.earlySkips.toMap())
+        if (brain.actions.taggedGenres.isNotEmpty()) put("taggedGenres", brain.actions.taggedGenres.mapValues { (_, row) ->
+            mapOf("affinity" to row.affinity, "at" to row.at)
+        })
+    }
+
+    private fun encodeTrackActions(actions: Map<String, MusicActionSignals.TrackAction>) =
+        actions.mapValues { (_, row) -> mapOf("artistKey" to row.artistKey, "at" to row.at) }
+
+    private fun trackActions(value: Any?, target: MutableMap<String, MusicActionSignals.TrackAction>) {
+        entries(value, MusicActionSignals.TRACK_LIMIT).forEach { (key, item) ->
+            require(key.length <= 512) { "Invalid Music track ID" }
+            val row = entries(item, 2)
+            val artist = string(row["artistKey"], 512)
+            require(artist.isNotBlank()) { "Invalid Music artist ID" }
+            target[key] = MusicActionSignals.TrackAction(artist, timestamp(row["at"]))
+        }
+    }
+
+    private fun repeatActions(value: Any?, target: MutableMap<String, List<Long>>, cap: Int, pattern: Regex? = null) {
+        entries(value, cap).forEach { (key, item) ->
+            require(key.length <= 512 && (pattern == null || pattern.matches(key))) { "Invalid Music action ID" }
+            val times = list(item, MusicActionSignals.REPEAT_LIMIT).map(::timestamp)
+            require(times.isNotEmpty() && times.zipWithNext().all { (first, second) -> first < second }) {
+                "Invalid Music action timestamps"
+            }
+            target[key] = times
+        }
+    }
 
     fun entries(value: Any?, max: Int): Map<String, Any?> {
         if (value == null) return emptyMap()

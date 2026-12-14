@@ -9,6 +9,7 @@ const recommendationMaximumCandidates = 100;
 const recommendationMaximumEvents = 2048;
 const recommendationMaximumPending = 4;
 const recommendationMaximumLocalExclusions = 2000;
+const musicSearchEvidenceField = 'musicSearches';
 
 String recommendationSettingName(RecommendationDomain domain) =>
     'recommendations-${domain.name}-v1';
@@ -491,6 +492,25 @@ final Map<String, _StateCheck> _videoFields = {
 _StateCheck _musicMap(_StateCheck item, int maximum) =>
     _dictionary(item, maximum, keyLength: 2048, nonemptyKeys: true);
 
+final _musicTrackAction = _dictionary(
+    (value) =>
+        value is Map &&
+        value['artistKey'] is String &&
+        (value['artistKey'] as String).trim().isNotEmpty &&
+        _record({'artistKey': _text(), 'at': _timestamp})(value),
+    200,
+    nonemptyKeys: true);
+
+bool _musicActionTimestamps(Object? value) {
+  if (!_list(_timestamp, 3)(value) || value is! List || value.isEmpty) {
+    return false;
+  }
+  for (var index = 1; index < value.length; index++) {
+    if ((value[index - 1] as num) >= (value[index] as num)) return false;
+  }
+  return true;
+}
+
 // Music entity maps have independent capacities and artist/track semantics.
 final Map<String, _StateCheck> _musicFields = {
   'schemaVersion': (value) => value == 1,
@@ -526,6 +546,14 @@ final Map<String, _StateCheck> _musicFields = {
   'discoveryAppetite': _probability,
   'totalPlays': _number(maximum: 2147483647, integral: true),
   'lastRotationDecay': _timestamp,
+  'savedTracks': _musicTrackAction,
+  'playlistAdds': _musicTrackAction,
+  musicSearchEvidenceField: _dictionary(_musicActionTimestamps, 80,
+      keyPattern: RegExp(r'^[0-9a-f]{64}$')),
+  'earlySkips': _dictionary(_musicActionTimestamps, 200, nonemptyKeys: true),
+  'taggedGenres': _dictionary(
+      _record({'affinity': _probability, 'at': _timestamp}), 4,
+      keys: {'pop', 'jazz', 'classical', 'electronic'}),
   'backfilled': _boolean,
   'processedEventIds': _list(_stringList, 1000),
   'sessionAnchor': _record({

@@ -54,11 +54,13 @@ internal object MusicBrainLearn {
 
         // Novelty must be read BEFORE the milestone loop marks the artist seen.
         val wasNovel = artist !in brain.seenArtists
+        val weight = if (sig.autoplay) MusicBrainParams.AUTOPLAY_LEARNING_WEIGHT else 1.0
 
         for (m in crossed) {
             if (m >= 0.15) brain.seenArtists.add(artist)
             val e = brain.artistAffinity.getOrPut(artist) { MusicAffinity() }
-            e.score = ema(e.score, milestoneWeight(m), MusicBrainParams.ALPHA_LONG)
+            val target = milestoneWeight(m)
+            e.score = ema(e.score, if (sig.autoplay) maxOf(e.score, target) else target, MusicBrainParams.ALPHA_LONG * weight)
             e.lastPlayed = nowMs
             if (sig.artistDisplay.isNotBlank()) e.display = sig.artistDisplay
         }
@@ -78,26 +80,26 @@ internal object MusicBrainLearn {
             }
 
             brain.recentRotation[artist] =
-                ema(brain.recentRotation[artist] ?: 0.0, 1.0, MusicBrainParams.ALPHA_MED)
+                ema(brain.recentRotation[artist] ?: 0.0, 1.0, MusicBrainParams.ALPHA_MED * weight)
 
             brain.seenArtists.add(artist)
             brain.totalPlays += 1
-            updateDiscoveryAppetite(brain, wasNovel)
+            updateDiscoveryAppetite(brain, wasNovel, weight)
 
             sig.genre?.takeIf { it.isNotBlank() }?.let { genre ->
                 brain.genreAffinity[genre] =
-                    ema(brain.genreAffinity[genre] ?: 0.0, 1.0, MusicBrainParams.ALPHA_LONG)
+                    ema(brain.genreAffinity[genre] ?: 0.0, 1.0, MusicBrainParams.ALPHA_LONG * weight)
                 val bucket = brain.timeBuckets.getOrPut(MusicTimeBucket.fromTimestamp(nowMs)) { HashMap() }
-                bucket[genre] = (bucket[genre] ?: 0.0) + 1.0
+                bucket[genre] = (bucket[genre] ?: 0.0) + weight
             }
 
             if (coArtist != null && coArtist != artist) {
                 val key = musicPairKey(artist, coArtist)
-                brain.artistCooc[key] = (brain.artistCooc[key] ?: 0.0) + 1.0
+                brain.artistCooc[key] = (brain.artistCooc[key] ?: 0.0) + weight
             }
 
-            // A real listen forgives a dislike; a block does not forgive.
-            brain.dislikedArtists.remove(artist)
+            // Autoplay can count as a listen without reversing deliberate feedback.
+            if (!sig.autoplay) brain.dislikedArtists.remove(artist)
         }
 
         prune(brain)
@@ -128,10 +130,11 @@ internal object MusicBrainLearn {
     fun updateDiscoveryAppetite(
         brain: MusicBrain,
         wasNovel: Boolean,
+        weight: Double = 1.0,
     ) {
         var appetite = brain.discoveryAppetite
-        appetite += (MusicBrainParams.DISCOVERY_NEUTRAL - appetite) * MusicBrainParams.APPETITE_REGRESS
-        if (wasNovel) appetite += MusicBrainParams.APPETITE_NOVEL_BONUS
+        appetite += (MusicBrainParams.DISCOVERY_NEUTRAL - appetite) * MusicBrainParams.APPETITE_REGRESS * weight
+        if (wasNovel) appetite += MusicBrainParams.APPETITE_NOVEL_BONUS * weight
         brain.discoveryAppetite = appetite.coerceIn(MusicBrainParams.APPETITE_MIN, MusicBrainParams.APPETITE_MAX)
     }
 

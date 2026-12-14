@@ -87,6 +87,7 @@ data class MusicSignal(
     val isExplicitLike: Boolean = false,
     val title: String = "",
     val thumbnail: String = "",
+    val autoplay: Boolean = false,
 )
 
 /**
@@ -95,6 +96,7 @@ data class MusicSignal(
  * MusicBrainLearn functions under the engine mutex.
  */
 class MusicBrain {
+    internal val actions = MusicActionSignals()
     val artistAffinity: MutableMap<String, MusicAffinity> = HashMap()
     val genreAffinity: MutableMap<String, Double> = HashMap()
 
@@ -176,6 +178,7 @@ object MusicBrainParams {
     const val SESSION_GAP_MS = 1_800_000L
     const val ALPHA_LONG = 0.15
     const val ALPHA_MED = 0.35
+    const val AUTOPLAY_LEARNING_WEIGHT = 0.45
     const val ROTATION_DECAY_PER_DAY = 0.85
     const val ROTATION_PRUNE_FLOOR = 0.02
     const val LIKE_SCORE_FLOOR = 0.8

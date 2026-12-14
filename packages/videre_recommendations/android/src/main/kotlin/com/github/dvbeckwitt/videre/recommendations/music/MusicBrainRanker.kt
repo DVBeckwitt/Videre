@@ -15,6 +15,7 @@ data class MusicRankInput(
     val artistKey: String,
     val genre: String? = null,
     val interestBoost: Double = 0.0,
+    val actionAdjustment: Double = 0.0,
 )
 
 /** Per-surface term weights. Surfaces not listed fall through to the balanced default. */
@@ -132,7 +133,7 @@ internal object MusicBrainRanker {
         val fam = brain.artistAffinity[artist]?.score ?: 0.0
         val act = squash(baseLevelActivation(brain, input.trackId, nowMs))
         val rot = (brain.recentRotation[artist] ?: 0.0).coerceIn(0.0, 1.0)
-        val prox = (input.genre?.let { brain.genreAffinity[it] } ?: 0.0).coerceIn(0.0, 1.0)
+        val prox = input.genre?.let { genreAffinity(brain, it, nowMs) } ?: 0.0
         val cooc = coocScore(brain, artist, anchors)
         val ctx = contextScore(brain, bucket, input.genre)
         val novel = if (artist.isEmpty() || artist in brain.seenArtists) 0.0 else 1.0
@@ -140,8 +141,11 @@ internal object MusicBrainRanker {
 
         val base = w.fam * fam + w.act * act + w.rot * rot + w.prox * prox + w.cooc * cooc + w.ctx * ctx + discovery
         val cooldown = if (isInDislikeCooldown(brain, artist, nowMs)) MusicBrainParams.DISLIKE_COOLDOWN_MULTIPLIER else 1.0
-        return (base + input.interestBoost) * cooldown
+        return (base + input.interestBoost + input.actionAdjustment) * cooldown
     }
+
+    internal fun genreAffinity(brain: MusicBrain, genre: String, nowMs: Long): Double =
+        maxOf(brain.genreAffinity[genre] ?: 0.0, brain.actions.genreAffinity(genre, nowMs))
 
     fun surfaceTargetNovelty(
         surface: String,
@@ -173,9 +177,10 @@ internal object MusicBrainRanker {
         brain: MusicBrain,
         input: MusicRankInput,
         anchors: List<String>,
+        nowMs: Long,
     ): Boolean =
-        input.interestBoost > 0.0 || coocScore(brain, input.artistKey, anchors) > 0.0 ||
-            (input.genre?.let { brain.genreAffinity[it] } ?: 0.0) > MusicBrainParams.ADJACENT_GENRE_THRESHOLD
+        input.interestBoost > 0.0 || input.actionAdjustment > 0.0 || coocScore(brain, input.artistKey, anchors) > 0.0 ||
+            (input.genre?.let { genreAffinity(brain, it, nowMs) } ?: 0.0) > MusicBrainParams.ADJACENT_GENRE_THRESHOLD
 
     /**
      * The full pipeline: score → hard-drop blocked → sink dislike-cooldowns to the
@@ -203,7 +208,7 @@ internal object MusicBrainRanker {
 
         val target = surfaceTargetNovelty(surface, brain.discoveryAppetite)
         val novel = primary.filter { inputs[it].artistKey.isNotEmpty() && inputs[it].artistKey !in brain.seenArtists }.toSet()
-        val adjacent = primary.filter { it in novel && isTasteAdjacent(brain, inputs[it], anchors) }.toSet()
+        val adjacent = primary.filter { it in novel && isTasteAdjacent(brain, inputs[it], anchors, nowMs) }.toSet()
         val composed = composeToRatio(primary, novel, adjacent, target)
 
         val maxRun =

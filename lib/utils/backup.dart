@@ -170,7 +170,8 @@ class UserBackup {
                     RecommendationSnapshot.tryParse(setting.value)!;
                 final portable = {...snapshot.state}
                   ..remove('coWatchSources')
-                  ..remove('channelCategories');
+                  ..remove('channelCategories')
+                  ..remove(musicSearchEvidenceField);
                 return SettingsValue(
                         setting.name,
                         snapshot

@@ -39,7 +39,7 @@ object RecommendationEvaluator {
     }
 
     private val videoEvents = setOf("listen", "like", "dislike", "skip", "save", "search", "notInterested", "block", "unblock", "impression", "click", "favorite")
-    private val musicEvents = setOf("listen", "like", "dislike", "skip", "save", "search", "notInterested", "block", "unblock")
+    private val musicEvents = setOf("listen", "like", "dislike", "skip", "save", "playlistAdd", "search", "genreListen", "notInterested", "block", "unblock")
     private val channelId = Regex("UC[A-Za-z0-9_-]{22}")
     private val whitespace = Regex("\\s+")
 

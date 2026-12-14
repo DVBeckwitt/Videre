@@ -9,6 +9,7 @@
  */
 package com.github.dvbeckwitt.videre.recommendations.music
 
+import com.github.dvbeckwitt.videre.recommendations.RecommendationEvaluator
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -34,6 +35,11 @@ class MusicEvaluatorTest {
 
     @Suppress("UNCHECKED_CAST")
     private fun ids(result: Map<String, Any?>): List<String> = (result["ranked"] as List<Map<String, Any?>>).map { it["id"] as String }
+
+    private fun ranked(result: Map<String, Any?>, id: String) =
+        (result["ranked"] as List<*>).map { it as Map<*, *> }.single { it["id"] == id }
+
+    private fun score(result: Map<String, Any?>, id: String): Double = ranked(result, id)["score"] as Double
 
     @Test
     fun fullListenMatchesUpstreamMilestoneFixture() {
@@ -103,13 +109,158 @@ class MusicEvaluatorTest {
     }
 
     @Test
-    fun skipSaveAndSearchDoNotInventExplicitFeedback() {
-        val events = listOf("skip", "save", "search").map { event(id = it, type = it) }
+    fun saveAndPlaylistAddNudgeThisTrackAndArtistWithoutInventingLikesOrPlays() {
+        val saved = track()
+        val related = track("related")
+        val other = track("other", "Different", "UCdifferent")
+        val candidates = listOf(other, related, saved)
+        val idle = MusicEvaluator.evaluate(emptyMap(), candidates, emptyList(), now)
+        for ((type, reason) in listOf("save" to "A song you saved", "playlistAdd" to "A song you added to a playlist")) {
+            val signal = event(type = type, played = 0)
+            val result = MusicEvaluator.evaluate(emptyMap(), candidates, listOf(signal), now)
+            val brain = MusicStateCodec.decode(state(result))
+            assertEquals(listOf("song", "related", "other"), ids(result))
+            assertEquals(reason, ranked(result, "song")["reason"])
+            assertTrue(score(result, "song") > score(result, "related"))
+            assertEquals(score(idle, "other"), score(result, "other"), 0.0)
+            assertTrue(brain.artistAffinity.isEmpty())
+            assertTrue(brain.dislikedArtists.isEmpty())
+            assertTrue(brain.trackPlays.isEmpty())
+            assertEquals(0, brain.totalPlays)
+            val duplicate = MusicEvaluator.evaluate(state(result), candidates, listOf(signal + ("id" to "copy")), now)
+            assertEquals(score(result, "song"), score(duplicate, "song"), 0.0)
+            val later = now + 35 * 86_400_000L
+            val decayed = MusicEvaluator.evaluate(state(result), candidates, emptyList(), later)
+            assertTrue(score(decayed, "song") > score(idle, "song"))
+            assertTrue(score(decayed, "song") < score(result, "song"))
+            val expired = MusicEvaluator.evaluate(state(result), candidates, emptyList(), now + 91 * 86_400_000L)
+            assertEquals(ids(idle), ids(expired))
+        }
+    }
+
+    @Test
+    fun repeatedSearchesNudgeExactMetadataWithoutStoringTheRawQuery() {
+        fun search(id: String, query: String, at: Long) =
+            mapOf("id" to id, "type" to "search", "query" to query, "timeMs" to at)
+        val exact = track(artist = "The Artist")
+        val partial = track("partial", artist = "The Artist Tribute", key = "UCpartial")
+        val candidates = listOf(partial, exact)
+        val first = search("search-1", "  THE   ARTIST ", now - 60_000)
+        val repeated = search("search-2", "the artist", now)
+        val single = MusicEvaluator.evaluate(emptyMap(), candidates, listOf(first), now)
+        assertEquals(listOf("partial", "song"), ids(single))
+        val replay = MusicEvaluator.evaluate(state(single), candidates, listOf(first), now)
+        assertEquals(state(single), state(replay))
+        val result = RecommendationEvaluator.evaluate(mapOf(
+            "domain" to "music", "nowMs" to now, "state" to state(single),
+            "events" to listOf(repeated), "candidates" to candidates,
+        ))
+        assertEquals(listOf("song", "partial"), ids(result))
+        val adjustment = score(result, "song") - score(single, "song")
+        assertTrue(adjustment > 0.0 && adjustment < 0.03)
+        assertEquals(score(single, "partial"), score(result, "partial"), 0.0)
+        assertEquals("Matches your recent Music searches", ranked(result, "song")["reason"])
+        assertFalse(state(result).toString().lowercase().contains("the artist"))
+        val rows = state(result)["musicSearches"] as Map<*, *>
+        assertTrue(MusicActionSignals.digestKey.matches(rows.keys.single() as String))
+        val retired = MusicEvaluator.evaluate(state(result), candidates, emptyList(), now + 15 * 86_400_000L)
+        assertEquals(ids(single), ids(retired))
+        assertFalse("musicSearches" in state(retired))
+    }
+
+    @Test
+    fun onlyRepeatedIntentionalEarlySelectedSkipsLowerTheSameTrack() {
+        val candidates = listOf(track(), track("other"))
+        val idle = MusicEvaluator.evaluate(emptyMap(), candidates, emptyList(), now)
+        val early = event(id = "first", type = "skip", played = 2_000, at = now - 10_000) +
+            mapOf("source" to "selected", "intentional" to true)
+        val first = MusicEvaluator.evaluate(emptyMap(), candidates, listOf(early), now)
+        assertEquals(ids(idle), ids(first))
+        val discarded = listOf(
+            early + mapOf("id" to "auto", "source" to "autoplay"),
+            early + mapOf("id" to "legacy", "source" to null),
+            early + mapOf("id" to "passive", "intentional" to false),
+            early + mapOf("id" to "late", "playedMs" to 35_000L),
+            early + mapOf("id" to "seek", "playedMs" to 50L, "positionMs" to 2_000L),
+            early + mapOf("id" to "unknown", "durationMs" to 0L),
+            early + mapOf("id" to "failed", "type" to "listen", "intentional" to false),
+        )
+        val controls = MusicEvaluator.evaluate(state(first), candidates, discarded, now)
+        assertEquals(ids(idle), ids(controls))
+        assertEquals(state(first)["earlySkips"], state(controls)["earlySkips"])
+        val repeat = early + mapOf("id" to "second", "timeMs" to now)
+        val result = MusicEvaluator.evaluate(state(controls), candidates, listOf(repeat), now)
+        assertEquals(listOf("other", "song"), ids(result))
+        assertEquals("You skipped this song early more than once", ranked(result, "song")["reason"])
+        assertEquals(score(idle, "other"), score(result, "other"), 0.0)
+        assertTrue(score(idle, "song") - score(result, "song") < 0.04)
+        val brain = MusicStateCodec.decode(state(result))
+        assertTrue(brain.dislikedArtists.isEmpty())
+        assertTrue(brain.blockedArtists.isEmpty())
+        val expired = MusicEvaluator.evaluate(state(result), candidates, emptyList(), now + 22 * 86_400_000L)
+        assertEquals(ids(idle), ids(expired))
+    }
+
+    @Test
+    fun incidentalEventsDoNotInventExplicitFeedback() {
+        val events = listOf("skip", "search").map { event(id = it, type = it) }
         val result = MusicEvaluator.evaluate(emptyMap(), emptyList(), events, now)
         val brain = MusicStateCodec.decode(state(result))
         assertTrue(brain.artistAffinity.isEmpty())
         assertTrue(brain.dislikedArtists.isEmpty())
         assertEquals(0, brain.totalPlays)
+    }
+
+    @Test
+    fun autoplayCountsHeardMusicWithLessLearningAndPreservesFeedback() {
+        val selected = event() + ("source" to "selected")
+        val autoplay = event() + ("source" to "autoplay")
+        val selectedResult = MusicEvaluator.evaluate(emptyMap(), listOf(track()), listOf(selected), now)
+        val autoplayResult = MusicEvaluator.evaluate(emptyMap(), listOf(track()), listOf(autoplay), now)
+        val selectedBrain = MusicStateCodec.decode(state(selectedResult))
+        val autoplayBrain = MusicStateCodec.decode(state(autoplayResult))
+        assertEquals(1, autoplayBrain.totalPlays)
+        assertEquals(selectedBrain.trackPlays, autoplayBrain.trackPlays)
+        assertTrue(selectedBrain.artistAffinity["UCartist"]!!.score > autoplayBrain.artistAffinity["UCartist"]!!.score)
+        assertTrue(score(selectedResult, "song") > score(autoplayResult, "song"))
+        val dislike = event(id = "dislike", type = "dislike", at = now - 10_000)
+        val afterDislike = MusicEvaluator.evaluate(emptyMap(), listOf(track()), listOf(dislike, autoplay), now)
+        assertEquals("Lower priority after your feedback", ranked(afterDislike, "song")["reason"])
+        val liked = MusicEvaluator.evaluate(emptyMap(), listOf(track()), listOf(event(id = "like", type = "like")), now)
+        val partial = autoplay + mapOf("id" to "autoplay-part", "playedMs" to 30_000L)
+        val afterPartial = MusicEvaluator.evaluate(state(liked), listOf(track()), listOf(partial), now)
+        assertTrue(score(afterPartial, "song") >= score(liked, "song"))
+        val blocked = MusicEvaluator.evaluate(emptyMap(), listOf(track()), listOf(
+            dislike + ("type" to "block"), autoplay, event(id = "save", type = "save"),
+        ), now)
+        assertTrue(ids(blocked).isEmpty())
+    }
+
+    @Test
+    fun taggedGenreOnlyLearnsRecognizedGenreFromSustainedPlayback() {
+        val tagged = mapOf("id" to "tagged", "type" to "genreListen", "genre" to "Jazz",
+            "playedMs" to 90_000L, "durationMs" to 180_000L, "source" to "selected")
+        val jazz = track() + ("genre" to "jazz")
+        val unknown = track("unknown", "Other", "UCother")
+        val candidates = listOf(unknown, jazz)
+        val result = RecommendationEvaluator.evaluate(mapOf(
+            "domain" to "music", "nowMs" to now, "events" to listOf(tagged), "candidates" to candidates,
+        ))
+        assertEquals(listOf("song", "unknown"), ids(result))
+        assertEquals("A genre from your listens or likes", ranked(result, "song")["reason"])
+        val summary = result["summary"] as Map<*, *>
+        assertEquals(listOf("jazz"), summary["genrePreferences"])
+        assertEquals(0, summary["totalPlays"])
+        val controls = MusicEvaluator.evaluate(emptyMap(), candidates, listOf(
+            tagged + mapOf("id" to "short", "playedMs" to 2_000L),
+            tagged + mapOf("id" to "category", "genre" to "Music"),
+            tagged + mapOf("id" to "metadata", "candidate" to jazz),
+        ), now)
+        assertEquals(listOf("unknown", "song"), ids(controls))
+        assertFalse("taggedGenres" in state(controls))
+        val expired = MusicEvaluator.evaluate(state(result), candidates, emptyList(), now + 91 * 86_400_000L)
+        assertFalse("taggedGenres" in state(expired))
+        assertEquals(ids(controls), ids(expired))
     }
 
     @Test
