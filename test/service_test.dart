@@ -8,6 +8,7 @@ import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/content_link.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
@@ -17,6 +18,7 @@ import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/states/playlist_in_list.dart';
+import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/subscription_management/services/subscription_account.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -34,7 +36,7 @@ import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_transcript.dart';
 import 'package:clipious/videos/services/watch_history.dart';
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, debugDefaultTargetPlatformOverride;
+    show TargetPlatform, ValueNotifier, debugDefaultTargetPlatformOverride;
 import 'package:flutter/services.dart' show MethodChannel, PlatformException;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
@@ -2182,7 +2184,7 @@ void main() {
     late DateTime now;
     late List<Uri> requests;
     late Future<http.Response> Function(http.Request) responder;
-    http.Response response(http.Request request,
+    http.Response response(http.BaseRequest request,
             {Map<String, String>? headers,
             Map<String, Object?>? fields,
             String stream = address}) =>
@@ -2546,6 +2548,223 @@ void main() {
         replySecond: finish.complete,
       );
     }
+
+    ({
+      Future<http.Request> sent,
+      bool Function() wasCancelled,
+      Future<void> cancelled,
+      void Function(http.Response) reply,
+    }) holdCancellableRead(int requestNumber) {
+      final base = responder;
+      final sent = Completer<http.Request>();
+      final cancelled = Completer<void>();
+      final response = Completer<http.Response>();
+      responder = (request) async {
+        if (requests.length != requestNumber) return base(request);
+        final cancellation = HttpRequestCancellation.current!;
+        final release = cancellation.onCancel(() {
+          cancelled.complete();
+          if (!response.isCompleted) {
+            response.completeError(const HttpRequestCancelled());
+          }
+        });
+        sent.complete(request);
+        try {
+          return await response.future;
+        } finally {
+          release();
+        }
+      };
+      return (
+        sent: sent.future,
+        wasCancelled: () => cancelled.isCompleted,
+        cancelled: cancelled.future,
+        reply: response.complete,
+      );
+    }
+
+    test('a catalog timeout aborts only its individual read', () async {
+      responder = (request) async => http.Response('[]', 200, request: request);
+      final held = holdCancellableRead(1);
+      final parent = HttpRequestCancellation();
+      Future<List<Object?>> search(int page) =>
+          parent.run(() => api.searchMusicPage('song', SearchType.video, page,
+              server: primary, beforeRequest: () async {}));
+      final timed = withTimer(() => search(1), const Duration(seconds: 15));
+      final expired =
+          expectLater(timed.result, throwsA(isA<TimeoutException>()));
+      await held.sent;
+      await timed.scheduled;
+      timed.expire();
+      await expired;
+      await held.cancelled;
+      expect(parent.isCancelled, isFalse);
+      expect(await search(2), isEmpty);
+      expect(requests, hasLength(2));
+    });
+
+    for (final browseWins in [true, false]) {
+      test('the metadata winner aborts the other transport ($browseWins)',
+          () async {
+        final browse = holdCancellableRead(1);
+        final foreground = holdCancellableRead(2);
+        final preparing = prepare();
+        final first = await browse.sent;
+        final selection = pendingSelection();
+        await selection.scheduled;
+        selection.expire();
+        final second = await foreground.sent;
+        if (browseWins) {
+          browse.reply(response(first));
+        } else {
+          foreground.reply(response(second));
+        }
+
+        expect(
+            (await selection.result).playbackSourceId,
+            browseWins
+                ? isA<PreparedMusicSource>()
+                : isNot(isA<PreparedMusicSource>()));
+        final loser = browseWins ? foreground : browse;
+        final winner = browseWins ? browse : foreground;
+        await loser.cancelled;
+        expect(winner.wasCancelled(), isFalse);
+        await preparing;
+        expect(requests, hasLength(2));
+      });
+    }
+
+    test('an abandoned foreground observer aborts its held response', () async {
+      final read = holdCancellableRead(1);
+      final admission = ValueNotifier(true);
+      addTearDown(admission.dispose);
+      final selected = api.getMusicVideo(id,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => admission.value,
+              onRetry: () {},
+              admissionChanges: admission,
+              usePreparedMusic: true));
+      final stopped = expectLater(selected, throwsStateError);
+      await read.sent;
+      admission.value = false;
+      await read.cancelled;
+      await stopped;
+      expect(requests, hasLength(1));
+    });
+
+    test('coalesced metadata keeps its transport for the surviving selection',
+        () async {
+      final read = holdCancellableRead(1);
+      final first = ValueNotifier(true);
+      final second = ValueNotifier(true);
+      addTearDown(first.dispose);
+      addTearDown(second.dispose);
+      Future<Video> load(ValueNotifier<bool> active) => api.getMusicVideo(id,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => active.value,
+              admissionChanges: active,
+              onRetry: () {},
+              usePreparedMusic: true));
+      final joined = Completer<void>();
+      final trace = MusicPlaybackTrace(
+          permitted: () => true,
+          write: (line) {
+            if (line.contains('cache=sharedRequest')) joined.complete();
+          });
+      final retired =
+          expectLater(trace.run(() => load(first)), throwsStateError);
+      final request = await read.sent;
+      final surviving = trace.run(() => load(second));
+      await joined.future;
+      first.value = false;
+      await retired;
+      expect(read.wasCancelled(), isFalse);
+      read.reply(response(request));
+      expect((await surviving).videoId, id);
+      expect(requests, hasLength(1));
+    });
+
+    test('browse invalidation cancels, but a matching selection keeps its read',
+        () async {
+      final stale = holdCancellableRead(1);
+      final matched = holdCancellableRead(2);
+      final admission = ValueNotifier(true);
+      addTearDown(admission.dispose);
+      var selected = false;
+      Future<void> preload() => api.preloadMusicMetadata(song,
+          isCurrent: () => admission.value,
+          canHandoff: () => selected,
+          admissionChanges: admission);
+      final old = preload();
+      await stale.sent;
+      admission.value = false;
+      await stale.cancelled;
+      await old;
+
+      admission.value = true;
+      final preparing = preload();
+      final request = await matched.sent;
+      selected = true;
+      admission.value = false;
+      final selection = pendingSelection();
+      await selection.scheduled;
+      expect(matched.wasCancelled(), isFalse);
+      matched.reply(response(request));
+      expect((await selection.result).playbackSourceId,
+          isA<PreparedMusicSource>());
+      await preparing;
+      expect(requests, hasLength(2));
+    });
+
+    test('received Retry-After survives cancellation of the foreground body',
+        () async {
+      final browse = Completer<http.Response>();
+      final first = Completer<http.BaseRequest>();
+      final bodyOpened = Completer<void>();
+      final bodyRetired = Completer<void>();
+      final body = StreamController<List<int>>(onListen: bodyOpened.complete);
+      final client = MockClient.streaming((request, _) async {
+        requests.add(request.url);
+        if (requests.length == 1) {
+          first.complete(request);
+          final reply = await browse.future;
+          return http.StreamedResponse(
+              Stream.value(reply.bodyBytes), reply.statusCode,
+              request: request);
+        }
+        HttpRequestCancellation.current!.onCancel(() {
+          bodyRetired.complete();
+          body.addError(const HttpRequestCancelled());
+          unawaited(body.close());
+        });
+        return http.StreamedResponse(body.stream, 429,
+            request: request, headers: {'retry-after': '6'});
+      });
+      addTearDown(client.close);
+      api = Service(httpClient: client, now: () => now);
+      final admission = ValueNotifier(true);
+      addTearDown(admission.dispose);
+      final preparing = prepare();
+      final original = await first.future;
+      final selection = pendingSelection(() => api.getMusicVideo(id,
+          loadObserver: VideoLoadObserver(
+              isCurrent: () => admission.value,
+              admissionChanges: admission,
+              onRetry: () {},
+              usePreparedMusic: true)));
+      final retired = expectLater(selection.result, throwsStateError);
+      await selection.scheduled;
+      selection.expire();
+      await bodyOpened.future;
+      expect(api.recordingRetryCooldown(primary), const Duration(seconds: 6));
+      admission.value = false;
+      await bodyRetired.future;
+      browse.complete(response(original));
+      await preparing;
+      await retired;
+      expect(api.recordingRetryCooldown(primary), const Duration(seconds: 6));
+      expect(requests, hasLength(2));
+    });
 
     for (final redirect in [true, false]) {
       final late = redirect ? 'redirect' : 'retryable response';
@@ -2985,6 +3204,61 @@ void main() {
           (await select()).playbackSourceId, isNot(isA<PreparedMusicSource>()));
       expect(requests.map((uri) => uri.host), ['inv.example', 'other.example']);
     });
+
+    for (final ranked in [true, false]) {
+      test(
+          'a late failure only disqualifies a ranked Music backup '
+          '(ranked=$ranked)', () async {
+        const backup = Server(id: 'other', url: 'https://backup.example');
+        await db.upsertServer(backup);
+        await InstanceActivityPreferences.save(
+            db,
+            InstanceActivity.music,
+            InstanceActivityPreference(backups: [
+              ranked
+                  ? InstanceActivityPreferences.bestSaved
+                  : InstanceActivityPreferences.choiceId(backup)
+            ]));
+        final plan = await ActivityInstanceRoute.resolve(
+            db, InstanceActivity.music,
+            publicContent: true);
+        final target = plan.backups.single;
+        expect(target.accountId, backup.accountId);
+        for (var sample = 0; sample < 3; sample++) {
+          BackendPlayback(primary,
+                  health: api.backendHealth,
+                  reliabilityOwner: db,
+                  musicMetadataFallback: true)
+              .recordSuccess(
+                  musicMetadataLatency: const Duration(milliseconds: 350));
+        }
+        final started = Completer<void>();
+        final release = Completer<void>();
+        responder = (request) async {
+          if (request.url.origin == primary.url) {
+            started.complete();
+            await release.future;
+          }
+          return response(request);
+        };
+        final timed = withTimer(
+            () => MusicStartupBudget().run(() => MusicPlaybackTrace(
+                    permitted: () => false, write: (_) {})
+                .run(() => api.getActivityVideo(id, plan, loadObserver: tap))),
+            const Duration(seconds: 3));
+        await started.future;
+        await timed.scheduled.timeout(const Duration(seconds: 2));
+        api.backendHealth.recordInstanceStartupFailure(target);
+        now = now.add(const Duration(seconds: 3));
+        timed.expire();
+        await Future<void>.delayed(Duration.zero);
+        release.complete();
+        final loaded = await timed.result;
+        expect(loaded.playbackConnection?.isInstanceFallback, !ranked);
+        expect(requests.map((uri) => uri.origin),
+            [primary.url, if (!ranked) backup.url]);
+      });
+    }
 
     test('focused preload observes 429 without retry or backup hunting',
         () async {

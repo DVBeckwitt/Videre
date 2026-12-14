@@ -166,8 +166,13 @@ Future<void> _showMusicStartupMeasurements(BuildContext context) =>
 Iterable<String> _measurementRows(
     AppLocalizations locals, MusicStartupSummary summary) sync* {
   String latency(String label, MusicStartupLatency stats) =>
-      locals.musicStartupMeasurementsLatency(label, stats.count,
-          stats.medianMs?.toString() ?? '—', stats.p95Ms?.toString() ?? '—');
+      locals.musicStartupMeasurementsLatency(
+        label,
+        stats.count,
+        stats.averageMs?.toString() ?? '—',
+        stats.medianMs?.toString() ?? '—',
+        stats.p95Ms?.toString() ?? '—',
+      );
 
   yield locals.musicStartupMeasurementsRecent;
   yield locals.musicStartupMeasurementsOutcomes(summary.completed,

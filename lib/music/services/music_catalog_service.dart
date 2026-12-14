@@ -165,6 +165,33 @@ abstract class MusicCatalogService {
     ]);
   }
 
+  /// Reports admitted snapshots while the requested page is still loading.
+  /// Only the completed page advances pagination. [onCached] can provide a
+  /// prior public first-page snapshot while its fresh results are loading.
+  Future<MusicCatalogSearchPage> searchPageProgressively(
+    String query,
+    MusicCatalogSearchType type,
+    int page, {
+    bool Function()? isCurrent,
+    Server? backup,
+    bool verifySongs = false,
+    required void Function(MusicCatalogSearchPage) onProgress,
+    void Function(MusicCatalogSearchPage, Duration validFor)? onCached,
+    void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
+  }) {
+    if (backup != null) {
+      return searchPageOn(query, type, page, backup,
+          isCurrent: isCurrent,
+          verifySongs: verifySongs,
+          onArtistPreview: onArtistPreview);
+    }
+    if (verifySongs) {
+      return searchVerifiedSongsPage(query, page, isCurrent: isCurrent);
+    }
+    return searchPage(query, type, page,
+        isCurrent: isCurrent, onArtistPreview: onArtistPreview);
+  }
+
   /// Saved same-profile alternatives offered only after a public search fails.
   Future<List<Server>> publicSearchBackups() async => const [];
 
@@ -310,6 +337,16 @@ abstract class MusicCatalogService {
           {String? artistName, Server? expectedServer}) =>
       getArtist(id);
 
+  /// May show an admitted public overview while the network verifies it.
+  Future<MusicArtistPage> getArtistOverviewWithPreview(String id,
+          {String? artistName,
+          Server? expectedServer,
+          required bool Function() isCurrent,
+          required void Function(MusicArtistPage, Duration validFor)
+              onPreview}) =>
+      getArtistOverview(id,
+          artistName: artistName, expectedServer: expectedServer);
+
   Future<List<MusicTrack>> getArtistUploads(
     String id, {
     bool Function()? isCurrent,
@@ -370,6 +407,14 @@ abstract class MusicCatalogService {
           {required void Function(MusicCollection) onProgress,
           required bool Function() isCurrent}) =>
       getPlaylistProgressively(id,
+          onProgress: onProgress, isCurrent: isCurrent);
+
+  /// The preview is display-only while the normal public load runs.
+  Future<MusicCollection> getPublicPlaylistWithPreview(String id,
+          {required void Function(MusicCollection, Duration validFor) onPreview,
+          required void Function(MusicCollection) onProgress,
+          required bool Function() isCurrent}) =>
+      getPublicPlaylistProgressively(id,
           onProgress: onProgress, isCurrent: isCurrent);
 
   Future<MusicCollection> getSavedPlaylistProgressively(String id,

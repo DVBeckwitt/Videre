@@ -111,8 +111,13 @@ extension on PlayerCubit {
 
   Future<void> _runMusicTap(_MusicTap tap) async {
     try {
-      await tap.trace.run(() => runZoned(() => tap.play(() => tap.current),
-          zoneValues: {_MusicTap: tap, MusicStartupBudget: tap.startupBudget}));
+      await MusicStartupPriority.runSelected(
+          tap.startupBudget,
+          () => tap.trace.run(() => runZoned(() => tap.play(() => tap.current),
+                  zoneValues: {
+                    _MusicTap: tap,
+                    MusicStartupBudget: tap.startupBudget
+                  })));
     } catch (error) {
       log.fine('Could not open selected song (${error.runtimeType})');
     } finally {
@@ -132,6 +137,7 @@ extension on PlayerCubit {
   void _retireMusicTap() {
     final tap = _musicTap;
     if (tap == null) return;
+    if (!tap.committed) _releaseMusicStartupPriority(tap.startupBudget);
     if (!tap.committed || !identical(_decoderMusicTrace?.trace, tap.trace)) {
       _runtimeAudio?.cancelColdMusicDecoder(tap.trace);
       tap.trace.finish(MusicPlaybackOutcome.cancelled);
@@ -148,6 +154,7 @@ extension on PlayerCubit {
       return;
     }
     tap.openingGeneration = null;
+    _releaseMusicStartupPriority(tap.startupBudget);
     _runtimeAudio?.cancelColdMusicDecoder(tap.trace);
     if (_preparingSelectedSong) _abandonMusicSelection();
     tap.trace.finish(MusicPlaybackOutcome.failed, error: tap.failure?.error);

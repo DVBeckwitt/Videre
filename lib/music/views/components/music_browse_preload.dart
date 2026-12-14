@@ -1,7 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart'
-    show TargetPlatform, defaultTargetPlatform, listEquals;
+    show TargetPlatform, ValueNotifier, defaultTargetPlatform, listEquals;
 import 'package:flutter/widgets.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:visibility_detector/visibility_detector.dart';
@@ -11,6 +11,7 @@ import '../../../globals.dart';
 import '../../../main.dart' show isTv;
 import '../../../player/models/local_music_playback.dart';
 import '../../../player/models/music_selection_feedback.dart';
+import '../../../player/models/music_startup_priority.dart';
 import '../../../player/states/player.dart';
 import '../../../service.dart';
 import '../../../settings/states/settings.dart';
@@ -28,6 +29,7 @@ class MusicBrowsePreload extends StatelessWidget {
     required this.index,
     required this.child,
     this.likelySearchResult = false,
+    this.allowPreload = true,
     this.occurrence,
     this.isCurrent,
   });
@@ -36,6 +38,7 @@ class MusicBrowsePreload extends StatelessWidget {
   final int index;
   final Widget child;
   final bool likelySearchResult;
+  final bool allowPreload;
   final MusicSelectionOccurrence? occurrence;
   final bool Function()? isCurrent;
 
@@ -97,7 +100,8 @@ class MusicBrowsePreload extends StatelessWidget {
       enclosing = navigator == null ? null : ModalRoute.of(navigator.context);
     }
     final uncovered = context.select(_uncovered) && TickerMode.of(context);
-    final screenAvailable = loading == false &&
+    final screenAvailable = allowPreload &&
+        loading == false &&
         recovery == false &&
         uncovered &&
         routes.every((route) => route.isCurrent);
@@ -141,6 +145,7 @@ class MusicBrowsePreload extends StatelessWidget {
       opening = (
         allowed: () =>
             consent() &&
+            !MusicStartupPriority.active.value &&
             wifi.value &&
             settings.state.canPreloadMusicOpeningsWhileBrowsing &&
             !player.isClosed &&
@@ -150,7 +155,7 @@ class MusicBrowsePreload extends StatelessWidget {
             !rolling.value.values.any((status) =>
                 status == MusicPreparationStatus.queued ||
                 status == MusicPreparationStatus.preparing),
-        gates: [wifi, rolling],
+        gates: [wifi, rolling, MusicStartupPriority.active],
         changes: [settings.stream, app.stream, player.stream],
       );
     }
@@ -167,6 +172,7 @@ class MusicBrowsePreload extends StatelessWidget {
       allowed: () =>
           screenAvailable &&
           consent() &&
+          !MusicStartupPriority.active.value &&
           _uncovered(player) &&
           feedback?.value == null &&
           routes.every((route) => route.isCurrent),
@@ -174,7 +180,11 @@ class MusicBrowsePreload extends StatelessWidget {
       canHandoff: canHandoff,
       opening: opening,
       positions: positions,
-      gates: [network, if (feedback != null) feedback],
+      gates: [
+        network,
+        MusicStartupPriority.active,
+        if (feedback != null) feedback,
+      ],
       child: child,
     );
   }
@@ -339,6 +349,7 @@ class _BrowseRowState extends State<_BrowseRow> {
 /// visible rows in screen order. Offscreen rows never enter the candidate set.
 class _BrowseView with WidgetsBindingObserver {
   final _rows = <_BrowseRowState>{};
+  final _metadataAdmission = ValueNotifier(0);
   final _positions = <ScrollPosition, int>{};
   final _gates = <Listenable, int>{};
   final _tried = <String>{};
@@ -415,6 +426,7 @@ class _BrowseView with WidgetsBindingObserver {
 
   void _gateChanged() {
     _generation++;
+    _metadataAdmission.value++;
     _vetoed.clear();
     _restartDwell();
   }
@@ -590,6 +602,7 @@ class _BrowseView with WidgetsBindingObserver {
         try {
           await widget.api.preloadMusicMetadata(widget.song,
               isCurrent: current,
+              admissionChanges: _metadataAdmission,
               onPrepared: opening != null && !_openingUsed && opening.allowed()
                   ? (metadata, _) {
                       if (!rankingCurrent() || !current()) return;

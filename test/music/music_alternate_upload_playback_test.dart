@@ -1018,6 +1018,10 @@ void main() {
           player.awaitMusicStandby = (_) async => false;
           player.addAdjacentMusicListener(observe);
           player.setMusicOpeningPlaybackReady(true);
+          // This test drives the player without a decoder. Confirm progress on
+          // the successor before expecting the next repeat cycle to prefetch.
+          player.confirmMusicStartup(player.state.currentlyPlaying!,
+              generation: player.backendPlaybackGeneration);
           final statuses = player.musicQueuePreparationStatuses;
           final scheduled = Completer<void>();
           void changed() {

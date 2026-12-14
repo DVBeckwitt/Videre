@@ -57,6 +57,10 @@ void main() {
     await openMeasurements();
     expect(find.textContaining('First decoder ready · 1 sample'), findsOne);
     expect(find.textContaining('First playback progress · 1 sample'), findsOne);
+    expect(
+        find.textContaining(
+            RegExp(r'Average \d+ ms · Median \d+ ms · P95 \d+ ms')),
+        findsNWidgets(3));
     expect(find.textContaining('Standby source'), findsNothing);
     await tester.tap(find.text('Stop and clear'));
     await tester.pumpAndSettle();

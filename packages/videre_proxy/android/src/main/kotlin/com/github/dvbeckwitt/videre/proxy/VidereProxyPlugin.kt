@@ -147,7 +147,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var accessChannel: MethodChannel? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingLock = Any()
-    private val pending = mutableSetOf<Call>()
+    private val pending = mutableMapOf<Call, Long?>()
     private val musicOpenings = MusicOpeningWorker()
     @Volatile private var connectivity: ConnectivityManager? = null
     private var engineEpoch = 0L
@@ -263,7 +263,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         val staleCalls = synchronized(pendingLock) {
             attached = false
             engineEpoch++
-            pending.toList().also { pending.clear() }
+            pending.keys.toList().also { pending.clear() }
         }
         staleCalls.forEach(Call::cancel)
         connectivity = null
@@ -328,6 +328,12 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                     result.success(null)
                 }
                 "request" -> request(call.arguments, result)
+                "cancelRequest" -> {
+                    val id = call.argument<Number>("cancellationId")?.toLong() ?: throw IllegalArgumentException()
+                    val target = synchronized(pendingLock) { pending.entries.firstOrNull { it.value == id }?.key }
+                    target?.cancel()
+                    result.success(null)
+                }
                 "requestPodcastFeed" -> request(call.arguments, result, publisherFeed = true)
                 else -> result.notImplemented()
             }
@@ -338,9 +344,14 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
 
     private fun request(arguments: Any?, result: MethodChannel.Result, publisherFeed: Boolean = false) {
         val httpCall: Call
+        val cancellationId: Long?
         try {
             val values = arguments as? Map<*, *>
                 ?: throw IllegalArgumentException("HTTP request arguments are required.")
+            cancellationId = values["cancellationId"]?.let {
+                require(!publisherFeed && values["method"] == "GET")
+                (it as? Number)?.toLong() ?: throw IllegalArgumentException()
+            }
             httpCall = if (publisherFeed) {
                 ProxyDataSource.newPodcastFeedCall(values["url"] as? String ?: throw IllegalArgumentException())
             } else {
@@ -360,7 +371,12 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 result.error("NATIVE_HTTP_ERROR", "The network request was cancelled.", null)
                 return
             }
-            pending.add(httpCall)
+            if (cancellationId != null && pending.containsValue(cancellationId)) {
+                httpCall.cancel()
+                result.error("INVALID_HTTP_REQUEST", "Duplicate request cancellation ID.", null)
+                return
+            }
+            pending[httpCall] = cancellationId
             engineEpoch
         }
         httpCall.enqueue(object : Callback {

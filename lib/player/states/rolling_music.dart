@@ -4,6 +4,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
   bool get _canPrepare =>
       _active &&
       _playbackReady &&
+      !MusicStartupPriority.active.value &&
       !player._sessionTransitionPending &&
       !player._preparingSelectedSong &&
       player._inMusicQueue &&

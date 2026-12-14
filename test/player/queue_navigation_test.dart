@@ -30,6 +30,7 @@ import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
 import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/settings/models/music_unavailable_song_action.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/manual_music_preparation.dart';
@@ -81,6 +82,7 @@ import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
 import '../podcasts/fake_podcast_player.dart';
 import 'package:clipious/player/models/music_startup_budget.dart';
+import 'package:clipious/player/models/music_startup_priority.dart';
 
 import 'held_music_preparer.dart';
 
@@ -183,6 +185,49 @@ class _ScopedAdjacentService extends _AdjacentService {
           {void Function(BackendPlayback)? onBackendRequest,
           VideoLoadObserver? loadObserver}) =>
       getMusicVideo(videoId, serverOverride: route.primary);
+}
+
+class _HeldRollingLookup extends _AdjacentService {
+  final started = Completer<void>();
+  final finish = Completer<void>();
+  final Object? failure;
+  final bool succeeds;
+  bool Function()? isCurrent;
+  bool aborted = false;
+
+  _HeldRollingLookup({this.failure, this.succeeds = false});
+
+  @override
+  Future<Video> getCatalogSongVideo(
+      String id,
+      Server server,
+      VideoLoadObserver? observer,
+      Future<void> Function() beforeRequest) async {
+    await beforeRequest();
+    requests.add(id);
+    isCurrent = observer?.isCurrent;
+    final cancellation = HttpRequestCancellation.current!;
+    final cancelled = Completer<void>();
+    final detach = cancellation.onCancel(() {
+      aborted = true;
+      cancelled.complete();
+    });
+    started.complete();
+    try {
+      await Future.any([finish.future, cancelled.future]);
+      cancellation.throwIfCancelled();
+      if (!succeeds) throw failure ?? StateError('Rolling lookup failed.');
+      return Video(
+          videoId: id,
+          title: id,
+          adaptiveFormats: [],
+          formatStreams: [],
+          playbackConnection: BackendPlayback(server),
+          playbackSourceId: sources[id] = Object());
+    } finally {
+      detach();
+    }
+  }
 }
 
 class _ReusedSongService extends _AdjacentService {
@@ -2788,6 +2833,16 @@ void main() {
     void remember(List<IdedVideo> items) => ready = List.of(items);
     List<String> readyIds() => ready.map(playbackQueueId).toList();
 
+    void reportFirstAudio() {
+      player.setEvent(const MediaEvent(
+          state: MediaState.playing, type: MediaEventType.play));
+      // These fixtures bypass the native decoder and its first-audio sample.
+      if (player.state.currentlyPlaying case final mounted?) {
+        player.confirmMusicStartup(mounted,
+            generation: player.backendPlaybackGeneration);
+      }
+    }
+
     Future<void> until(bool Function() condition) async {
       await Future.doWhile(() async {
         if (condition()) return false;
@@ -2830,8 +2885,7 @@ void main() {
             audio: true,
             startIndex: index);
       }
-      player.setEvent(const MediaEvent(
-          state: MediaState.playing, type: MediaEventType.play));
+      reportFirstAudio();
     }
 
     setUp(() async {
@@ -3471,8 +3525,7 @@ void main() {
           original,
           if (deferToPlayback) upload('successor'),
         ], audio: true);
-        player.setEvent(const MediaEvent(
-            state: MediaState.playing, type: MediaEventType.play));
+        reportFirstAudio();
         player.setMusicOpeningPlaybackReady(true);
         final occurrence = playbackQueueId(original);
         final statuses = player.musicQueuePreparationStatuses;
@@ -3490,8 +3543,7 @@ void main() {
             player.setEvent(const MediaEvent(state: MediaState.completed));
             await until(() => player.state.currentQueueId != 'playing');
             expect(player.state.currentQueueId, 'neighbor');
-            player.setEvent(const MediaEvent(
-                state: MediaState.playing, type: MediaEventType.play));
+            reportFirstAudio();
             await waitForDeferredOpening();
           }
           final outgoing = player.state.currentQueueId;
@@ -3582,8 +3634,7 @@ void main() {
           await player.playVideo(
               [upload('playing'), upload('neighbor'), chosen],
               audio: true);
-          player.setEvent(const MediaEvent(
-              state: MediaState.playing, type: MediaEventType.play));
+          reportFirstAudio();
           player.setMusicOpeningPlaybackReady(true);
           await until(() =>
               statuses.value[occurrence] == MusicPreparationStatus.buffered);
@@ -3795,6 +3846,7 @@ void main() {
       final pending = player.musicSelectionFeedback.value!;
       expect(pending.occurrence.title, 'Cold song');
       expect(pending.failed, isFalse);
+      expect(MusicStartupPriority.active.value, isTrue);
       await until(() => catalog.requests.contains('cold'));
       metadata.complete();
       await selecting;
@@ -3804,13 +3856,84 @@ void main() {
       player.setEvent(const MediaEvent(state: MediaState.ready));
       expect(player.musicSelectionFeedback.value, isNull);
       expect(attempt.closed, isFalse);
+      expect(MusicStartupPriority.active.value, isTrue);
       final generation = player.backendPlaybackGeneration;
       player.confirmMusicStartup(const Video(videoId: 'previous'),
           generation: generation);
       player.confirmMusicStartup(target, generation: generation - 1);
       expect(attempt.closed, isFalse);
-      player.confirmMusicStartup(target, generation: generation);
+      player.confirmMusicStartup(player.state.currentlyPlaying!,
+          generation: generation);
       expect(attempt.closed, isTrue);
+      await Future<void>.value();
+      expect(MusicStartupPriority.active.value, isFalse);
+    });
+
+    test('background verification yields continuously across rapid taps',
+        () async {
+      final started = Completer<void>();
+      final yielded = Completer<void>();
+      final oldGate = Completer<void>();
+      final replacementGate = Completer<void>();
+      var requests = 0;
+      final verification = MusicStartupPriority.runBackground(
+          checkCurrent: () async {},
+          read: () async {
+            if (++requests == 2) return 'verified';
+            final cancellation = HttpRequestCancellation.current!;
+            final aborted = Completer<void>();
+            final remove = cancellation.onCancel(aborted.complete);
+            started.complete();
+            try {
+              await aborted.future;
+              yielded.complete();
+              cancellation.throwIfCancelled();
+              throw StateError('The cancelled request continued.');
+            } finally {
+              remove();
+            }
+          });
+      await started.future;
+      final previous = player.selectMusicOccurrence(
+          player.musicQueueSelectionOccurrence(const Video(videoId: 'old')),
+          (_) => oldGate.future);
+      await yielded.future;
+      final replacement = player.selectMusicOccurrence(
+          player.musicQueueSelectionOccurrence(const Video(videoId: 'new')),
+          (_) async {
+        // A selected prerequisite, such as finding an artist's first song,
+        // can use the same catalog verifier while the background stays paused.
+        await MusicStartupPriority.runBackground(
+            checkCurrent: () async {},
+            read: () async =>
+                expect(MusicStartupPriority.active.value, isTrue));
+        await replacementGate.future;
+      });
+      oldGate.complete();
+      await previous;
+      expect(MusicStartupPriority.active.value, isTrue);
+      expect(requests, 1);
+      replacementGate.complete();
+      await replacement;
+      expect(await verification, 'verified');
+      expect(requests, 2);
+      expect(MusicStartupPriority.active.value, isFalse);
+    });
+
+    testWidgets('startup priority expires when playback never confirms',
+        (tester) async {
+      final owner = Object();
+      final request = MusicStartupBudget();
+      MusicStartupPriority.begin(owner, request);
+      try {
+        await tester.pump(const Duration(seconds: 19));
+        expect(MusicStartupPriority.active.value, isTrue);
+        MusicStartupPriority.begin(owner, request);
+        await tester.pump(const Duration(seconds: 1));
+        expect(MusicStartupPriority.active.value, isFalse);
+      } finally {
+        MusicStartupPriority.end(owner, request);
+      }
     });
 
     test('superseded taps close their trace while a late resolver still runs',
@@ -5432,12 +5555,96 @@ void main() {
         expect(catalog.requests.where((id) => id == 'b'), hasLength(1));
         expect(player.state.currentlyPlaying?.playbackSourceId,
             same(catalog.sources['b']));
+        reportFirstAudio();
         await until(() => readyIds().toSet().containsAll(['a', 'c']));
         expect(ready, hasLength(2));
         expect(player.state.playedVideos, ['a']);
         expect(player.state.playQueue, ['c']);
       });
     }
+
+    for (final errorsBeforeGrace in [false, true]) {
+      test(
+          'rolling metadata falls back to selected playback '
+          '(early error=$errorsBeforeGrace)', () async {
+        await configurePreparation(MusicPreparationStatus.openingFailed);
+        final lookup = _HeldRollingLookup();
+        service = catalog = lookup;
+        await open(['a', 'b']);
+        player.setMusicOpeningPlaybackReady(true);
+        await lookup.started.future.timeout(const Duration(seconds: 3));
+        expect(lookup.requests, ['b']);
+
+        final selected =
+            player.stream.firstWhere((s) => s.currentQueueId == 'b');
+        final generation = player.backendPlaybackGeneration;
+        player.playNext();
+        await until(() => player.backendPlaybackGeneration != generation);
+        if (errorsBeforeGrace) lookup.finish.complete();
+
+        await selected.timeout(const Duration(seconds: 2));
+        expect(lookup.requests.where((id) => id == 'b'), hasLength(2));
+        expect(lookup.aborted, !errorsBeforeGrace);
+        expect(player.state.currentlyPlaying?.playbackSourceId,
+            same(lookup.sources['b']));
+        expect(player.state.playedVideos, ['a']);
+      });
+    }
+
+    for (final status in [401, 403, 429]) {
+      test('a joined rolling $status is authoritative without Retry-After',
+          () async {
+        await configurePreparation(MusicPreparationStatus.openingFailed);
+        final lookup = _HeldRollingLookup(
+            failure:
+                InvidiousServiceError('Request denied', statusCode: status));
+        service = catalog = lookup;
+        await open(['a', 'b']);
+        player.setMusicOpeningPlaybackReady(true);
+        await lookup.started.future.timeout(const Duration(seconds: 3));
+        final selected = player.selectQueueOccurrence('b');
+        expect(lookup.isCurrent?.call(), isTrue);
+        lookup.finish.complete();
+        await selected.timeout(const Duration(seconds: 2));
+
+        expect(lookup.requests, ['b']);
+        expect(lookup.aborted, isFalse);
+        expect(player.musicSelectionFeedback.value?.failed, isTrue);
+      });
+    }
+
+    test('a queue preparation reset cancels retired metadata', () async {
+      await configurePreparation(MusicPreparationStatus.openingFailed);
+      final lookup = _HeldRollingLookup();
+      service = catalog = lookup;
+      await open(['a', 'b']);
+      player.setMusicOpeningPlaybackReady(true);
+      await lookup.started.future.timeout(const Duration(seconds: 3));
+
+      policy.value = MusicPrefetchAdmission.waitingForWifi;
+      await until(() => lookup.aborted);
+      expect(lookup.requests, ['b']);
+      expect(player.state.currentQueueId, 'a');
+    });
+
+    test('a queue preparation reset preserves a live joined lookup', () async {
+      await configurePreparation(MusicPreparationStatus.openingFailed);
+      final lookup = _HeldRollingLookup(succeeds: true);
+      service = catalog = lookup;
+      await open(['a', 'b']);
+      player.setMusicOpeningPlaybackReady(true);
+      await lookup.started.future.timeout(const Duration(seconds: 3));
+      final selected = player.selectQueueOccurrence('b');
+
+      policy.value = MusicPrefetchAdmission.waitingForWifi;
+      expect(lookup.aborted, isFalse);
+      expect(lookup.isCurrent?.call(), isTrue);
+      lookup.finish.complete();
+      await selected.timeout(const Duration(seconds: 2));
+      expect(lookup.requests, ['b']);
+      expect(player.state.currentlyPlaying?.playbackSourceId,
+          same(lookup.sources['b']));
+    });
 
     test('a preloaded next song uses the retry limit saved before activation',
         () async {
@@ -5523,8 +5730,7 @@ void main() {
               isListed: true,
               musicMetadata: MusicMetadata(title: id, artist: 'Artist')),
       ], audio: true, fromMusic: true);
-      player.setEvent(const MediaEvent(
-          state: MediaState.playing, type: MediaEventType.play));
+      reportFirstAudio();
       final playing = player.state.currentlyPlaying!;
       await until(() => readyIds().contains(next));
       final warmed = ready.whereType<Video>().single;
@@ -5626,7 +5832,7 @@ void main() {
         final expected = backupStatus == 200 ? first : second;
         expect(requests, [
           primary.url,
-          primary.url,
+          if (primaryStatus == 500) primary.url,
           first.url,
           if (backupStatus != 200) second.url
         ]);
@@ -5637,6 +5843,10 @@ void main() {
         expect(
             playing?.adaptiveFormats?.single.url, '${expected.url}/stream/$id');
         expect(await db.getCurrentlySelectedServer(), selected);
+        expect(
+            InstanceActivityPreferences.preference(db, InstanceActivity.music)
+                .primaryChoice,
+            InstanceActivityPreferences.choiceId(primary));
       });
     }
 
@@ -5789,6 +5999,7 @@ void main() {
       expect(player.openingMusicEntry?.videoId, 'b');
       held.complete();
       await changed.timeout(const Duration(seconds: 3));
+      reportFirstAudio();
       await until(() => readyIds().contains('c'));
       expect(player.state.currentQueueId, 'b');
       expect(player.state.playedVideos, ['a']);
@@ -6191,8 +6402,7 @@ void main() {
         await until(() => readyIds().contains('b'));
         player.setEvent(const MediaEvent(state: MediaState.completed));
         await until(() => player.state.currentQueueId == 'b');
-        player.setEvent(const MediaEvent(
-            state: MediaState.playing, type: MediaEventType.play));
+        reportFirstAudio();
         await until(() => readyIds().contains('c'));
         player.setEvent(const MediaEvent(state: MediaState.completed));
         expect(player.openingMusicEntry, isNull);

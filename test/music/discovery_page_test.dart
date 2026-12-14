@@ -37,9 +37,11 @@ import 'package:clipious/music/views/screens/music_library.dart';
 import 'package:clipious/music/views/components/music_song_selection_bar.dart';
 import 'package:clipious/music/views/components/music_top_chart.dart';
 import 'package:clipious/music/views/screens/music_discovery.dart';
+import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:clipious/player/states/player.dart';
+import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
@@ -268,6 +270,9 @@ class _Player extends Cubit<PlayerState>
   int get playlistGeneration => 0;
 
   @override
+  PlaybackSession? get savedSession => null;
+
+  @override
   bool canAddMusicRequest(IdedVideo entry) => false;
 
   @override
@@ -432,6 +437,24 @@ class _Downloads extends Cubit<DownloadManagerState>
   dynamic noSuchMethod(Invocation invocation) => throw UnimplementedError();
 }
 
+class _ReturningPlaylistCatalog extends MusicCatalogService {
+  final MusicCollection preview;
+  final response = Completer<MusicCollection>();
+
+  _ReturningPlaylistCatalog(this.preview);
+
+  @override
+  Future<MusicCollection> getPublicPlaylistWithPreview(String id,
+      {required void Function(MusicCollection, Duration) onPreview,
+      required void Function(MusicCollection) onProgress,
+      required bool Function() isCurrent}) {
+    expect(isCurrent(), isTrue);
+    expect(id, preview.id);
+    onPreview(preview, const Duration(seconds: 2));
+    return response.future;
+  }
+}
+
 class _Router extends AppRouter {
   PageRouteInfo? pushed;
   Future<void> Function()? openPlayer;
@@ -493,6 +516,7 @@ void main() {
       {double textScale = 1,
       bool active = true,
       bool settle = true,
+      Widget? screen,
       SettingsCubit? settings,
       DownloadManagerCubit? downloads,
       MusicArtworkCache? artworkCache}) async {
@@ -522,10 +546,11 @@ void main() {
           child: Scaffold(
             body: TickerMode(
               enabled: active,
-              child: MusicHomePage(
-                onSearch: () => searches++,
-                onLibrary: () => libraryVisits++,
-              ),
+              child: screen ??
+                  MusicHomePage(
+                    onSearch: () => searches++,
+                    onLibrary: () => libraryVisits++,
+                  ),
             ),
           ),
         ),
@@ -584,6 +609,42 @@ void main() {
     await tester.enterText(starterInput, query);
     await tester.pump(const Duration(milliseconds: 350));
   }
+
+  testWidgets('an expired public playlist preview cannot authorize actions',
+      (tester) async {
+    const id = 'PLtest_music';
+    const cachedTitle = 'Previously loaded playlist';
+    const songTitle = 'Previously loaded song';
+    final returning = _ReturningPlaylistCatalog(MusicCollection(
+      id: id,
+      title: cachedTitle,
+      isListed: true,
+      tracks: const [
+        MusicTrack(videoId: 'dQw4w9WgXcQ', title: songTitle, isListed: true),
+      ],
+    ));
+    musicCatalogService = returning;
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    addTearDown(settings.close);
+
+    await show(tester,
+        settings: settings,
+        settle: false,
+        screen: const MusicScreen(playlistId: id, publicPlaylist: true));
+    await tester.pump();
+    expect(find.text(cachedTitle), findsOneWidget);
+    final row = find.widgetWithText(ListTile, songTitle);
+    expect(tester.widget<ListTile>(row).onTap, isNull);
+    expect(find.byKey(const ValueKey('music-play-all')), findsNothing);
+
+    await tester.pump(const Duration(seconds: 2));
+    expect(find.text(cachedTitle), findsNothing);
+    expect(row, findsNothing);
+    returning.response.completeError(const MusicPlaylistAccessChanged());
+    await tester.pumpAndSettle();
+    expect(find.text(cachedTitle), findsNothing);
+    expect(find.text('Retry'), findsOneWidget);
+  });
 
   testWidgets('Same-name starter artists retain their exact ID and artwork',
       (tester) async {

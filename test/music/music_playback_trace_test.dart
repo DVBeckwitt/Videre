@@ -252,8 +252,10 @@ void main() {
       expect(summary.failed, 1);
       expect(summary.abandoned, 1);
       expect(summary.endedWithoutProgress, 1);
-      expect(summary.progress, (count: 4, medianMs: 275, p95Ms: 450));
-      expect(summary.ready, (count: 2, medianMs: 115, p95Ms: 200));
+      expect(summary.progress,
+          (count: 4, averageMs: 278, medianMs: 275, p95Ms: 450));
+      expect(
+          summary.ready, (count: 2, averageMs: 115, medianMs: 115, p95Ms: 200));
       expect(summary.byDecoder[MusicStartupDecoder.standby]?.medianMs, 110);
       expect(summary.byDecoder[MusicStartupDecoder.prewarmed]?.medianMs, 220);
       expect(summary.byDecoder[MusicStartupDecoder.fresh]?.medianMs, 330);
@@ -270,8 +272,10 @@ void main() {
       final summary = MusicStartupMeasurements.summary!;
       expect(summary.completed, 120);
       expect(summary.failed, 0);
-      expect(summary.progress, (count: 120, medianMs: 605, p95Ms: 1140));
-      expect(summary.ready, (count: 0, medianMs: null, p95Ms: null));
+      expect(summary.progress,
+          (count: 120, averageMs: 605, medianMs: 605, p95Ms: 1140));
+      expect(summary.ready,
+          (count: 0, averageMs: null, medianMs: null, p95Ms: null));
     });
 
     test('preloads distinguish joining from actually using the response', () {

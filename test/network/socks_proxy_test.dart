@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/nerdvpn_origin.dart';
 import 'package:clipious/network/socks_proxy.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -351,6 +352,33 @@ void main() {
     client.close(force: true);
     await failed;
     await proxy.closed.future.timeout(const Duration(seconds: 2));
+  });
+
+  test('opting in cancels a stalled SOCKS dial without closing the client',
+      () async {
+    final proxy = await _FakeSocks.start(stall: true);
+    addTearDown(proxy.close);
+    final client = _client(proxy);
+    addTearDown(() => client.close(force: true));
+    final cancellation = HttpRequestCancellation();
+    final failed = expectLater(
+        cancellation
+            .run(() => client.getUrl(Uri.parse('http://example.invalid/'))),
+        throwsA(isA<SocketException>()));
+    await proxy.connected.future;
+    cancellation.cancel();
+    await failed;
+    await proxy.closed.future.timeout(const Duration(seconds: 2));
+
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) {
+      request.response.write('still open');
+      unawaited(request.response.close());
+    });
+    final request =
+        await client.getUrl(Uri.parse('http://127.0.0.1:${server.port}'));
+    expect(await utf8.decodeStream(await request.close()), 'still open');
   });
 
   test('timeout closes a SOCKS tunnel whose TLS handshake stalls', () async {

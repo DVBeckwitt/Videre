@@ -25,6 +25,7 @@ import 'package:clipious/music/services/music_video_source.dart';
 import 'package:clipious/network/content_link.dart';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/media_companion.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/activity_instance_route.dart';
@@ -34,6 +35,7 @@ import 'package:clipious/player/media_source.dart';
 import 'package:clipious/player/models/audio_stream_sources.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_startup_budget.dart';
+import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/player/models/music_playback_trace.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
@@ -89,6 +91,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     BackendPlayback? playbackSource,
     bool sourceBound = false,
     Server? originatingAccount,
+    bool Function()? speculationCurrent,
   }) async {
     final owner = db;
     final profileId = owner.profileId;
@@ -103,6 +106,18 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
     const changed = MusicCatalogException(
         'The music connection changed. Retry the request.');
+    bool current() =>
+        identical(owner, db) &&
+        owner.profileId == profileId &&
+        api.sessionRevision == revision &&
+        !NetworkProxy.instance.isChanging &&
+        NetworkProxy.instance.revision == proxyRevision;
+    if (speculative) {
+      await MusicStartupPriority.waitForBackground(checkCurrent: () async {
+        _requireCurrentDiscovery(speculationCurrent);
+        if (!current()) throw changed;
+      });
+    }
     final operation = await resolve();
     final Server selected;
     if (playbackSource != null) {
@@ -132,12 +147,6 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     }
     final server = await api.preparePlaybackServer(serverOverride: selected);
     final route = BackendPlayback(server);
-    bool current() =>
-        identical(owner, db) &&
-        owner.profileId == profileId &&
-        api.sessionRevision == revision &&
-        !NetworkProxy.instance.isChanging &&
-        NetworkProxy.instance.revision == proxyRevision;
     Future<void> check() async {
       if (!current()) throw changed;
       if (playbackSource != null && !playbackSource.isAdmitted(owner)) {
@@ -514,6 +523,26 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       _searchPage(query, MusicCatalogSearchType.songs, page,
           isCurrent: isCurrent, verifySongs: true);
 
+  @override
+  Future<MusicCatalogSearchPage> searchPageProgressively(
+    String query,
+    MusicCatalogSearchType type,
+    int page, {
+    bool Function()? isCurrent,
+    Server? backup,
+    bool verifySongs = false,
+    required void Function(MusicCatalogSearchPage) onProgress,
+    void Function(MusicCatalogSearchPage, Duration validFor)? onCached,
+    void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
+  }) =>
+      _searchPage(query, type, page,
+          isCurrent: isCurrent,
+          verifySongs: verifySongs,
+          onProgress: onProgress,
+          onCached: onCached,
+          onArtistPreview: onArtistPreview,
+          publicSearchBackup: backup);
+
   Future<MusicCatalogSearchPage> _searchPage(
     String query,
     MusicCatalogSearchType type,
@@ -521,6 +550,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     bool Function()? isCurrent,
     void Function(List<MusicCatalogArtistHit>)? onArtistPreview,
     bool verifySongs = false,
+    void Function(MusicCatalogSearchPage)? onProgress,
+    void Function(MusicCatalogSearchPage, Duration validFor)? onCached,
     Server? publicSearchBackup,
   }) async {
     if (page < 1) throw ArgumentError.value(page, 'page');
@@ -537,7 +568,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       MusicCatalogSearchType.playlists =>
         SearchType.playlist,
     };
-    return _inSession((api, server, checkSession) async {
+    Future<MusicCatalogSearchPage> load(Service api, Server server,
+        Future<void> Function() checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
       final rows = await api.searchMusicPage(text, searchType, page,
           server: server, beforeRequest: check);
@@ -664,44 +696,136 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         throw const MusicCatalogException(
             'The instance returned too many songs to verify on one page.');
       }
-      final concurrency = _verificationConcurrency(server);
-      var verifying = true;
-      bool verificationCurrent() => verifying && isCurrent?.call() != false;
-      Future<void> checkVerification() =>
-          _checkDiscovery(checkSession, verificationCurrent);
-      try {
-        for (var offset = 0; offset < toVerify.length; offset += concurrency) {
-          await checkVerification();
-          final batch = toVerify.skip(offset).take(concurrency);
-          await Future.wait(batch.map((candidate) async {
-            final (key, id) = candidate;
-            hits[key] = verifySongs
-                ? await _verifySearchSong(api, server, id, covers,
-                    verificationCurrent, checkVerification)
-                : await _verifySearchArtist(api, server, id, checkVerification);
-          }), eagerError: true);
-          await publishArtistPreview();
-        }
-      } finally {
-        // A fatal response ends the page immediately and forbids any remaining
-        // verification from retrying or following redirects.
-        verifying = false;
-      }
-      await check();
-      if (publicSearchBackup != null) {
+
+      void rememberBackupOrigin(Iterable<MusicCatalogSearchHit> results) {
+        if (publicSearchBackup == null) return;
         api.rememberMusicSearchOrigin(
             server,
             [
-              for (final hit in hits.values.whereType<MusicCatalogSongHit>())
+              for (final hit in results.whereType<MusicCatalogSongHit>())
                 if (hit.track.isListed == true && hit.track.watchSource == null)
                   hit.id,
             ],
             verified: verifySongs);
       }
+
+      final reportProgress =
+          type == MusicCatalogSearchType.all || verifySongs ? onProgress : null;
+      final sourceKeys = List<String>.unmodifiable(rawKeys);
+      final pending = <String>{
+        if (reportProgress != null && verifySongs)
+          for (final (key, _) in toVerify) key,
+      };
+      var publishedHits = 0;
+      void publishProgress() {
+        if (reportProgress == null) return;
+        _requireCurrentDiscovery(isCurrent);
+        // Music-only results advance through a verified prefix. In All,
+        // independent songs can already be displayed while artists resolve.
+        final ready =
+            hits.entries.takeWhile((row) => !pending.contains(row.key));
+        final snapshot = List<MusicCatalogSearchHit>.unmodifiable(
+            ready.map((row) => row.value).whereType<MusicCatalogSearchHit>());
+        if (snapshot.length <= publishedHits) return;
+        publishedHits = snapshot.length;
+        rememberBackupOrigin(snapshot);
+        reportProgress(MusicCatalogSearchPage(
+            hits: snapshot, rawKeys: sourceKeys, rawCount: rows.length));
+      }
+
+      final concurrency = _verificationConcurrency(server);
+      var verifying = true;
+      bool verificationCurrent() => verifying && isCurrent?.call() != false;
+      Future<void> checkVerification() =>
+          _checkDiscovery(checkSession, verificationCurrent);
+      final transport = HttpRequestCancellation();
+      final detach =
+          HttpRequestCancellation.current?.onCancel(transport.cancel);
+      Future<void> verify((String, String) candidate) async {
+        final (key, id) = candidate;
+        final result = await transport.run(() =>
+            MusicStartupPriority.runBackground(
+                checkCurrent: checkVerification,
+                read: () => verifySongs
+                    ? _verifySearchSong(api, server, id, covers,
+                        verificationCurrent, checkVerification)
+                    : _verifySearchArtist(api, server, id, checkVerification)));
+        if (reportProgress != null) {
+          await checkVerification();
+          _requireCurrentDiscovery(verificationCurrent);
+        }
+        hits[key] = result;
+        pending.remove(key);
+        publishProgress();
+      }
+
+      var next = 0;
+      (Object, StackTrace)? verificationFailure;
+      Future<void> verifyRemaining() async {
+        try {
+          while (next < toVerify.length) {
+            _requireCurrentDiscovery(verificationCurrent);
+            await verify(toVerify[next++]);
+          }
+        } catch (error, trace) {
+          // A late failure stops the other worker before it dispatches again.
+          // Its resulting cancellation must not replace the original failure.
+          final (cause, stack) = verificationFailure ??= (error, trace);
+          verifying = false;
+          Error.throwWithStackTrace(cause, stack);
+        }
+      }
+
+      try {
+        if (reportProgress != null) {
+          await check();
+          publishProgress();
+          await Future.wait([
+            for (var lane = 0;
+                lane < concurrency && lane < toVerify.length;
+                lane++)
+              verifyRemaining(),
+          ], eagerError: true);
+        } else {
+          for (var offset = 0;
+              offset < toVerify.length;
+              offset += concurrency) {
+            await checkVerification();
+            final batch = toVerify.skip(offset).take(concurrency);
+            await Future.wait(batch.map(verify), eagerError: true);
+            await publishArtistPreview();
+          }
+        }
+      } finally {
+        // A fatal response ends the page immediately and forbids any remaining
+        // verification from retrying or following redirects.
+        verifying = false;
+        transport.cancel();
+        detach?.call();
+      }
+      await check();
+      final results = hits.values.whereType<MusicCatalogSearchHit>().toList();
+      rememberBackupOrigin(results);
       return MusicCatalogSearchPage(
-          hits: hits.values.whereType<MusicCatalogSearchHit>().toList(),
-          rawKeys: rawKeys,
-          rawCount: rows.length);
+          hits: results, rawKeys: rawKeys, rawCount: rows.length);
+    }
+
+    return _inSession((api, server, checkSession) {
+      Future<MusicCatalogSearchPage> fetch() => load(api, server, checkSession);
+      if (onCached == null ||
+          page != 1 ||
+          publicSearchBackup != null ||
+          MusicStartupPriority.forSelectedPlayback) {
+        return fetch();
+      }
+      return api.musicPages.search(
+          query: text,
+          type: type,
+          verifySongs: verifySongs,
+          server: server,
+          checkCurrent: () => _checkDiscovery(checkSession, isCurrent),
+          fetch: fetch,
+          onCached: onCached);
     }, publicSearchBackup: publicSearchBackup);
   }
 
@@ -859,8 +983,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
 
       Future<List<MusicTrack>> search() async {
         await check();
-        final rows = await api.searchMusicPage(query, SearchType.video, 1,
-            server: server, beforeRequest: check);
+        final rows = await MusicStartupPriority.runBackground(
+            checkCurrent: check,
+            read: () => api.searchMusicPage(query, SearchType.video, 1,
+                server: server, beforeRequest: check));
         await check();
         final sparseLimit = candidateLimit + _additionalDiscoveryCandidates;
         final maximumCandidates = sparseLimit + additionalCandidatesWhenEmpty;
@@ -989,7 +1115,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       if (songs.isEmpty && useChartFallback) return chartFallback();
       return songs;
-    }, speculative: true);
+    }, speculative: true, speculationCurrent: isCurrent);
   }
 
   @override
@@ -1095,6 +1221,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           seedFailures: seedFailures, onAccessRejection: onAccessRejection);
     },
         speculative: true,
+        speculationCurrent: isCurrent,
         sourceBound: !first.canRoutePublicly,
         originatingAccount: account);
   }
@@ -1137,10 +1264,14 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       for (final id in seeds) {
         await check();
         try {
-          final channel = await api.getMusicChannel(id, server, check);
+          final channel = await MusicStartupPriority.runBackground(
+              checkCurrent: check,
+              read: () => api.getMusicChannel(id, server, check));
           await check();
           if (channel.authorId != id) continue;
-          final uploads = await api.getMusicChannelVideos(id, server, check);
+          final uploads = await MusicStartupPriority.runBackground(
+              checkCurrent: check,
+              read: () => api.getMusicChannelVideos(id, server, check));
           await check();
           final lane = {
             for (final row in uploads.videos)
@@ -1208,6 +1339,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
     },
         speculative: true,
+        speculationCurrent: isCurrent,
         sourceBound: radioSeed?.canRoutePublicly == false,
         originatingAccount: account);
   }
@@ -1273,12 +1405,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
   static Future<Video> _discoveryVideo(Service api, Server server, String id,
       bool Function()? isCurrent, Future<void> Function() check,
       {void Function(bool)? onAuthorVerified}) async {
-    final video = await MusicPlaybackTrace.browsing(() =>
-        api.getDiscoveryVideoMetadata(id,
+    Future<Video> read() =>
+        MusicPlaybackTrace.browsing(() => api.getDiscoveryVideoMetadata(id,
             serverOverride: server,
             isCurrent: isCurrent,
             beforeRequest: check,
             onAuthorVerified: onAuthorVerified));
+    final video = MusicStartupBudget.speculative
+        ? await MusicStartupPriority.runBackground(
+            checkCurrent: check, read: read)
+        : await read();
     if (video.videoId != id) {
       throw const MusicCatalogException(
           'The server returned another music track.');
@@ -1317,7 +1453,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       return _inspectDiscoverySongs(
           api, server, authors.keys.toList(), check, isCurrent,
           accept: (video) => video.authorId == authors[video.videoId]);
-    }, speculative: true, sourceBound: true);
+    }, speculative: true, sourceBound: true, speculationCurrent: isCurrent);
   }
 
   static bool _hasMusicGenre(Video video) =>
@@ -1784,14 +1920,31 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           artistName: artistName,
           expectedServer: expectedServer);
 
+  @override
+  Future<MusicArtistPage> getArtistOverviewWithPreview(String id,
+          {String? artistName,
+          Server? expectedServer,
+          required bool Function() isCurrent,
+          required void Function(MusicArtistPage, Duration validFor)
+              onPreview}) =>
+      _getArtist(id,
+          deferUploads: true,
+          artistName: artistName,
+          expectedServer: expectedServer,
+          isCurrent: isCurrent,
+          onPreview: onPreview);
+
   Future<MusicArtistPage> _getArtist(String id,
       {required bool deferUploads,
       String? artistName,
-      Server? expectedServer}) {
+      Server? expectedServer,
+      bool Function()? isCurrent,
+      void Function(MusicArtistPage, Duration validFor)? onPreview}) {
     if (!_channelId.hasMatch(id)) {
       throw const MusicCatalogException('Invalid music artist.');
     }
-    return _inSession((api, server, check) async {
+    return _inSession((api, server, checkSession) async {
+      Future<void> check() => _checkDiscovery(checkSession, isCurrent);
       Future<Channel> loadChannel(String channelId) async {
         final channel = await api.getMusicChannel(channelId, server, check);
         await check();
@@ -1822,42 +1975,53 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         );
       }
 
-      Channel channel;
-      try {
-        channel = await loadChannel(id);
-      } on InvidiousServiceError catch (error) {
-        if (!_unavailableArtistProfile(error)) rethrow;
-        final match =
-            await _findTopicArtist(id, artistName, api, server, check);
-        if (match == null) rethrow;
-        requestedTopic = true;
-        final officialId = match.officialId;
-        if (officialId == null) return page(match.topic);
+      Future<MusicArtistPage> fetch() async {
+        Channel channel;
         try {
-          channel = await loadChannel(officialId);
-        } on InvidiousServiceError catch (officialError) {
-          if (!_unavailableArtistProfile(officialError)) rethrow;
-          return page(match.topic);
-        }
-      }
-      if (channel.authorId == id &&
-          channel.author.trim().toLowerCase().endsWith(_topicSuffix)) {
-        requestedTopic = true;
-        try {
+          channel = await loadChannel(id);
+        } on InvidiousServiceError catch (error) {
+          if (!_unavailableArtistProfile(error)) rethrow;
           final match =
-              await _findTopicArtist(id, channel.author, api, server, check);
-          final officialId = match?.officialId;
-          if (officialId != null) channel = await loadChannel(officialId);
-        } on MusicArtistChoiceRequired {
-          rethrow;
-        } catch (_) {
-          // Keep the provider's Topic profile if it cannot establish a match.
-          await check();
+              await _findTopicArtist(id, artistName, api, server, check);
+          if (match == null) rethrow;
+          requestedTopic = true;
+          final officialId = match.officialId;
+          if (officialId == null) return page(match.topic);
+          try {
+            channel = await loadChannel(officialId);
+          } on InvidiousServiceError catch (officialError) {
+            if (!_unavailableArtistProfile(officialError)) rethrow;
+            return page(match.topic);
+          }
         }
+        if (channel.authorId == id &&
+            channel.author.trim().toLowerCase().endsWith(_topicSuffix)) {
+          requestedTopic = true;
+          try {
+            final match =
+                await _findTopicArtist(id, channel.author, api, server, check);
+            final officialId = match?.officialId;
+            if (officialId != null) channel = await loadChannel(officialId);
+          } on MusicArtistChoiceRequired {
+            rethrow;
+          } catch (_) {
+            // Keep the provider's Topic profile if it cannot establish a match.
+            await check();
+          }
+        }
+        return page(_searchArtist(channel),
+            description: channel.description,
+            latest: requestedTopic ? channel.latestVideos : null);
       }
-      return page(_searchArtist(channel),
-          description: channel.description,
-          latest: requestedTopic ? channel.latestVideos : null);
+
+      if (onPreview == null) return fetch();
+      return api.musicPages.artist(
+          id: id,
+          server: server,
+          checkCurrent: check,
+          fetch: fetch,
+          onCached: onPreview,
+          allowSnapshot: (value) => !requestedTopic && value.artist.id == id);
     }, expectedServer: expectedServer);
   }
 
@@ -2333,8 +2497,10 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
     _requireCurrentDiscovery(isCurrent);
     return _inSession((api, server, checkSession) async {
       Future<void> check() => _checkDiscovery(checkSession, isCurrent);
-      return _chartTracks(api, server, playlistId, check);
-    }, speculative: true);
+      return MusicStartupPriority.runBackground(
+          checkCurrent: check,
+          read: () => _chartTracks(api, server, playlistId, check));
+    }, speculative: true, speculationCurrent: isCurrent);
   }
 
   Future<List<MusicTrack>> _chartTracks(Service api, Server server,
@@ -2471,8 +2637,20 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       _loadPlaylist(id,
           onProgress: onProgress, isCurrent: isCurrent, knownPublic: true);
 
+  @override
+  Future<MusicCollection> getPublicPlaylistWithPreview(String id,
+          {required void Function(MusicCollection, Duration validFor) onPreview,
+          required void Function(MusicCollection) onProgress,
+          required bool Function() isCurrent}) =>
+      _loadPlaylist(id,
+          onPreview: onPreview,
+          onProgress: onProgress,
+          isCurrent: isCurrent,
+          knownPublic: true);
+
   Future<MusicCollection> _loadPlaylist(String id,
-      {void Function(MusicCollection)? onProgress,
+      {void Function(MusicCollection, Duration validFor)? onPreview,
+      void Function(MusicCollection)? onProgress,
       bool Function()? isCurrent,
       bool knownPublic = false,
       Server? expectedServer}) {
@@ -2565,9 +2743,31 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
       }
 
-      return (await _fetchPlaylist(playlistId, api, server, check,
-              onProgress: onProgress, knownPublic: knownPublic))
-          .collection;
+      var cacheable = false;
+      Future<MusicCollection> fetch() async {
+        final result = await _fetchPlaylist(playlistId, api, server, check,
+            onProgress: onProgress, knownPublic: knownPublic);
+        cacheable = result.cacheable;
+        return result.collection;
+      }
+
+      final library = MusicLibraryService.forProfile(db, server.profileId);
+      if (onPreview == null ||
+          !knownPublic ||
+          (!isMusicPlaylistOverlapCandidate(playlistId) &&
+              validMusicAlbumPlaylistId(playlistId) == null) ||
+          library.restrictedPlaylistSource(playlistId) != null) {
+        return fetch();
+      }
+      return api.musicPages.collection(
+          id: playlistId,
+          server: server,
+          checkCurrent: check,
+          fetch: fetch,
+          onCached: onPreview,
+          allowSnapshot: (_) =>
+              cacheable &&
+              library.restrictedPlaylistSource(playlistId) == null);
     });
   }
 

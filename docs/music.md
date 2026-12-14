@@ -25,10 +25,23 @@ keeps its query, type filter, and place in the results when you switch.
 
 Choose **All** in Online to see songs, albums, artists, and playlists in
 the instance's order. The first visible item appears under **Top result**.
+Results in **All** can appear while Videre verifies artist identities. With
+**Music only**, verified songs can appear in the instance's order while Videre
+checks the remaining results on that page. Loading the next page waits for
+the current page to finish.
 Scroll or move D-pad focus toward the end of the results to fetch the next
 page. You can also select **Load more**, including when a short or filtered
 list fits on screen. If a page fails, **Retry** fetches it again once the
 instance allows another request. Earlier results stay in place.
+
+Repeating the same **Online** search can show eligible results from its first
+page while the Music instance refreshes them. The fresh page replaces the
+preview. You can select a displayed song through the usual playback checks.
+Automatic song preloading waits for a fresh page. Videre keeps these previews
+in memory for the current Music session, typically for up to 30 seconds and at
+most a minute when the instance allows longer reuse. After a temporary error,
+eligible results can stay visible with **Retry**. The preview clears when
+access or the connection changes.
 
 Tap a song in Search, artist search, or a discovery shelf to play that song
 on its own. Choose **Start related radio** from its menu to build a mix.
@@ -42,6 +55,13 @@ quality. An incomplete or missing cache entry uses the normal playback path.
 When you select an online song with no playback active on Android, Videre can
 prepare an empty audio player silently on the device while it fetches song
 details. It opens the selected stream once the song details are available.
+Optional result verification and audio preparation yield for up to 20 seconds
+while the selected song starts. Requests needed for playback can continue.
+If Android is already checking the exact next song in the queue, playback
+can give that request up to 200 milliseconds to finish before starting its
+own lookup.
+When you select a different song, Videre cancels the earlier request if nothing
+else still needs it.
 
 Tap the selected Music destination again to return to the top. Search keeps
 its query, and Library keeps its current filter and selection.
@@ -218,6 +238,11 @@ at different positions.
 On a wide tablet, a collection opens with its information and actions beside
 the track list. Scroll each pane independently. Back returns to the previous
 Music page. On narrower screens, the information and tracks share one page.
+Reopening an eligible public artist page, album, or playlist can show its
+recent information while the instance refreshes it. Album and playlist
+previews can show up to 12 visible track titles. Playback and library actions
+become available when the current catalog response arrives. The preview
+expires or clears if access changes.
 
 Selecting a track in a public or local playlist keeps the full playlist in the
 queue, including earlier tracks and repeated occurrences. **Resume playlist**
@@ -360,7 +385,9 @@ details once on the same profile, instance account, and connection. If a
 lookup for the selected song has already been sent, playback can wait up to
 200 milliseconds before starting its own request. A valid reply from the
 earlier lookup can still start playback while the new request is in progress.
-Access restrictions and instance cooldowns apply during the handoff.
+Once a reply is accepted, Videre cancels the other request if nothing else
+still needs it. Access restrictions and instance cooldowns apply during the
+handoff.
 
 Selecting the same public song again can reuse details fetched when you last
 played it, once Videre has confirmed that playback advanced. It holds details
@@ -871,6 +898,18 @@ per backend within five minutes. The recent timing ranges must differ by at
 least 250 milliseconds and 20 percent. The initial attempt uses the saved
 backend preference. Timing-based ordering pauses with Music history.
 
+For an eligible public song, a same-instance HTTP 502, 503, or 504 response
+can move playback directly to another allowed backend, then to an eligible
+configured backup instance. Videre follows the server's retry instructions and
+current access and cooldown rules.
+
+Song-detail requests normally have a 15-second timeout. When an eligible
+fallback is available, recent response times can give a delayed request a
+shorter deadline of 3–10 seconds before Videre tries the fallback. With too few
+successful samples, two temporary outages on the same route within 90 seconds
+can set a six-second deadline. These deadlines apply to automatic Music
+requests while the route and fallback still have permission to play.
+
 On Android, **Settings → YT Music → Playback & sound → After a stream
 disconnects → Retry automatically** allows Music to recover when Android
 reports that an online stream has stopped making progress. An eligible stream
@@ -923,13 +962,17 @@ to the dialog for a summary of up to 120 recent finished attempts. It also
 counts preloads started, used when ready, joined while loading, used after
 joining, unused, and still pending.
 
-For songs that played, the dialog shows the median and P95 startup times to
-the first decoder ready event and to the first confirmed playback progress.
+For songs that played, the dialog shows the average, median, and P95 startup
+times to the first decoder ready event and to the first confirmed playback
+progress. The average is rounded to the nearest millisecond.
 The samples can include manual selections and automatic Music queue transitions.
 P95 is the time within which at least 95 percent of the measured starts reached
-that stage. The playhead check can lag the sound by a few seconds. A song you
-heard briefly can count as **abandoned** if you switch before the check confirms
-progress. The dialog groups progress times by how the player was prepared.
+that stage. Android checks the native playhead twice early in playback so
+background work can resume when the song is advancing. If the early checks
+cannot confirm progress, the regular check can lag the sound by a few seconds.
+A song you heard briefly can count as **abandoned** if you switch before the
+check confirms progress. The dialog groups progress times by how the player
+was prepared.
 **Standby source** includes manual song switches where Videre prepares a second
 player after you select the song.
 

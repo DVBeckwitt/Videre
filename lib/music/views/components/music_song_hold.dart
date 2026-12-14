@@ -9,9 +9,11 @@ import 'package:flutter/services.dart';
 /// Key recycled list rows by recording or occurrence to cancel a pending hold
 /// when the row is replaced.
 class MusicSongHold extends StatefulWidget {
-  const MusicSongHold({super.key, required this.onHold, required this.child});
+  const MusicSongHold(
+      {super.key, required this.onHold, this.onActivate, required this.child});
 
   final VoidCallback? onHold;
+  final VoidCallback? onActivate;
   final Widget child;
 
   @override
@@ -76,6 +78,8 @@ class _MusicSongHoldState extends State<MusicSongHold> {
         if (!event.synthesized) {
           if (held) {
             hold();
+          } else if (widget.onActivate case final activate?) {
+            activate();
           } else if (focus.context case final context?) {
             Actions.maybeInvoke(context, const ActivateIntent());
           }

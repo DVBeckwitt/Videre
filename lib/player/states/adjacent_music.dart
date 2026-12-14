@@ -8,6 +8,12 @@ class _AdjacentSong {
   bool refreshOpening = false;
   bool stage = false;
   bool speculativeMetadata = false;
+  bool readingMetadata = false;
+  bool receivedMetadata = false;
+  ({
+    InvidiousServiceError error,
+    Future<bool> Function() current
+  })? metadataDenial;
   (String, String)? verifiedDownload;
 
   _AdjacentSong(this.entry);
@@ -16,9 +22,11 @@ class _AdjacentSong {
 /// Only the mounted audio decoder requests preparation. A playlist, a saved
 /// session, or an ordinary video playing as audio never initiates Music reads.
 class _AdjacentMusicPreparation {
+  static const _rollingJoinGrace = Duration(milliseconds: 200);
   final PlayerCubit player;
   final _listeners = <ValueChanged<List<IdedVideo>>>{};
   final _songs = <String, _AdjacentSong>{};
+  final _metadataRequests = <_AdjacentSong, HttpRequestCancellation>{};
   List<IdedVideo> _published = const [];
   StreamSubscription<dynamic>? _repeatChanges;
   late final rolling = MusicQueuePreparation<IdedVideo>(
@@ -32,13 +40,56 @@ class _AdjacentMusicPreparation {
   bool _scheduled = false;
   InstanceActivityPreference? _musicInstancePreference;
   Video? recentlyPlayed;
+  ({
+    _AdjacentSong song,
+    MusicStartupBudget budget,
+    Future<IdedVideo?> preparation,
+    bool rolling,
+  })? _joinedMetadata;
 
   _AdjacentMusicPreparation(this.player);
+
+  // Only this occurrence's dispatched metadata can move to the foreground.
+  // Its rolling token still governs any optional cache or alternate work.
+  void promotePendingMetadata(IdedVideo? entry, MusicStartupBudget budget,
+      {required bool retry}) {
+    final song = entry == null ? null : _songs[playbackQueueId(entry)];
+    final preparation = song?.preparation;
+    _joinedMetadata = song != null &&
+            song.entry == entry &&
+            preparation != null &&
+            (song.readingMetadata || song.receivedMetadata) &&
+            !retry
+        ? (
+            song: song,
+            budget: budget,
+            preparation: preparation,
+            rolling: song.speculativeMetadata,
+          )
+        : null;
+  }
+
+  void releasePendingMetadata(MusicStartupBudget budget) {
+    final joined = _joinedMetadata;
+    if (joined == null || !identical(joined.budget, budget)) return;
+    _joinedMetadata = null;
+    if (joined.rolling) {
+      _metadataRequests[joined.song]?.cancel();
+    }
+  }
+
+  bool _ownsPendingMetadata(_AdjacentSong song) {
+    final joined = _joinedMetadata;
+    return joined != null &&
+        identical(joined.song, song) &&
+        MusicStartupPriority.ownsWindow(player, joined.budget);
+  }
 
   void add(ValueChanged<List<IdedVideo>> listener) {
     if (!_listeners.add(listener)) return;
     if (_listeners.length == 1) {
       player.musicPrefetchNetworkPolicy.addListener(_policyChanged);
+      MusicStartupPriority.active.addListener(schedule);
       _musicInstancePreference =
           InstanceActivityPreferences.preference(db, InstanceActivity.music);
       InstanceActivityPreferences.revision.addListener(_activityChanged);
@@ -65,6 +116,7 @@ class _AdjacentMusicPreparation {
     _listeners.remove(listener);
     if (_listeners.isEmpty) {
       player.musicPrefetchNetworkPolicy.removeListener(_policyChanged);
+      MusicStartupPriority.active.removeListener(schedule);
       InstanceActivityPreferences.revision.removeListener(_activityChanged);
       unawaited(_repeatChanges?.cancel());
       _repeatChanges = null;
@@ -72,16 +124,33 @@ class _AdjacentMusicPreparation {
     }
   }
 
-  void reset({bool clearCooldown = false}) {
+  void reset({bool clearCooldown = false, bool preserveJoined = true}) {
+    final joined = _joinedMetadata?.song;
+    final retained = preserveJoined &&
+            !clearCooldown &&
+            _active &&
+            joined != null &&
+            _ownsPendingMetadata(joined)
+        ? joined
+        : null;
+    if (retained == null) _joinedMetadata = null;
     rolling.reset(clearCooldown: clearCooldown);
     _neighbors = const [];
-    _songs.clear();
+    _songs.removeWhere((_, song) => !identical(song, retained));
+    for (final entry in _metadataRequests.entries.toList()) {
+      // Two occurrences of the same recording can share a metadata response.
+      // Do not interrupt a response still needed by a promoted selection.
+      if (entry.key.entry.videoId != retained?.entry.videoId) {
+        entry.value.cancel();
+      }
+    }
     recentlyPlayed = null;
     _publish();
   }
 
   void dispose() {
     player.musicPrefetchNetworkPolicy.removeListener(_policyChanged);
+    MusicStartupPriority.active.removeListener(schedule);
     InstanceActivityPreferences.revision.removeListener(_activityChanged);
     reset();
     rolling.dispose();
@@ -139,6 +208,10 @@ class _AdjacentMusicPreparation {
       }
       _songs.removeWhere((id, song) => !wanted.any((e) => e == song.entry));
       for (final entry in wanted) {
+        if (MusicStartupPriority.active.value &&
+            !_offlineOnlyMusicOpening(entry)) {
+          continue;
+        }
         final id = playbackQueueId(entry);
         if (_songs.containsKey(id)) continue;
         final song = _songs[id] = _AdjacentSong(entry);
@@ -174,7 +247,8 @@ class _AdjacentMusicPreparation {
       return;
     }
     _musicInstancePreference = preference;
-    _policyChanged();
+    reset(preserveJoined: false);
+    schedule();
   }
 
   bool _matchesActivity(BackendPlayback route, ActivityInstanceRoute fresh) =>
@@ -217,9 +291,13 @@ class _AdjacentMusicPreparation {
           PlaybackInstanceFallback.backendRetries(database);
 
   Future<IdedVideo?> _prepare(_AdjacentSong song,
-          {MusicPreparationToken? token}) =>
-      MusicStartupBudget.speculate(() => MusicPlaybackTrace.withRole(
-          MusicRequestRole.prefetch, () => _prepareAdjacent(song, token)));
+      {MusicPreparationToken? token}) {
+    song.receivedMetadata = false;
+    song.metadataDenial = null;
+    return MusicStartupPriority.runUnselected(() =>
+        MusicStartupBudget.speculate(() => MusicPlaybackTrace.withRole(
+            MusicRequestRole.prefetch, () => _prepareAdjacent(song, token))));
+  }
 
   Future<IdedVideo?> _prepareAdjacent(
       _AdjacentSong song, MusicPreparationToken? token) async {
@@ -228,10 +306,12 @@ class _AdjacentMusicPreparation {
     final database = db;
     final profile = db.profileId;
     final proxy = NetworkProxy.instance.config;
+    final api = service;
+    final session = api.sessionRevision;
     bool current() =>
         _active &&
         player.admitsMusicStandby(entry) &&
-        (token == null || _mayWarm(token)) &&
+        (token == null || _mayWarm(token) || _ownsPendingMetadata(song)) &&
         identical(_songs[id], song) &&
         identical(database, db) &&
         db.profileId == profile &&
@@ -305,6 +385,36 @@ class _AdjacentMusicPreparation {
                   .recentlyMissing(entry.videoId)) {
             return null;
           }
+          Future<Video> readMetadata() {
+            if (activity.requiresScopedPlayback) {
+              return api.getActivityVideo(entry.videoId, activity,
+                  loadObserver:
+                      VideoLoadObserver(isCurrent: current, onRetry: () {}));
+            }
+            if (token != null) {
+              return api.getCatalogSongVideo(entry.videoId, selected,
+                  VideoLoadObserver(isCurrent: current, onRetry: () {}),
+                  () async {
+                if (!current() ||
+                    !BackendPlayback(selected)
+                        .matches(await database.getCurrentlySelectedServer()) ||
+                    !current()) {
+                  throw StateError('The Music preparation route changed.');
+                }
+              });
+            }
+            return api.getMusicVideo(entry.videoId,
+                onBackendRequest: (request) {
+              // The active account may change between the local probe and
+              // the metadata service choosing its request route.
+              if (!current() || !request.matches(selected)) {
+                throw StateError('The Music playback connection changed.');
+              }
+            },
+                loadObserver:
+                    VideoLoadObserver(isCurrent: current, onRetry: () {}));
+          }
+
           final video = !song.refreshOpening &&
                   _admitsPreparedSource(entry, cached) &&
                   !cached.downloadPlaybackOnly &&
@@ -315,35 +425,54 @@ class _AdjacentMusicPreparation {
                   _matchesActivity(connection, activity) &&
                   _hasCurrentRetryLimit(connection, database)
               ? cached
-              : activity.requiresScopedPlayback
-                  ? await service.getActivityVideo(entry.videoId, activity,
-                      loadObserver:
-                          VideoLoadObserver(isCurrent: current, onRetry: () {}))
-                  : token != null
-                      ? await service.getCatalogSongVideo(
-                          entry.videoId,
-                          selected,
-                          VideoLoadObserver(isCurrent: current, onRetry: () {}),
-                          () async {
-                          if (!current() ||
-                              !BackendPlayback(selected).matches(await database
-                                  .getCurrentlySelectedServer()) ||
-                              !current()) {
-                            throw StateError(
-                                'The Music preparation route changed.');
+              : await MusicStartupPriority.runBackground(
+                  checkCurrent: () async {
+                    if (!current()) {
+                      throw StateError('The Music preparation route changed.');
+                    }
+                  },
+                  hasForegroundOwner: () =>
+                      _ownsPendingMetadata(song) && current(),
+                  read: () async {
+                    final request = HttpRequestCancellation.current;
+                    if (request != null) _metadataRequests[song] = request;
+                    song.readingMetadata = true;
+                    try {
+                      final response = await readMetadata();
+                      song.receivedMetadata = true;
+                      return response;
+                    } on InvidiousServiceError catch (error) {
+                      if (token != null &&
+                          const {401, 403, 429}.contains(error.statusCode)) {
+                        song.metadataDenial = (
+                          error: error,
+                          current: () async {
+                            bool sameSession() =>
+                                current() &&
+                                identical(service, api) &&
+                                api.sessionRevision == session &&
+                                activity.isCurrentPrimary();
+                            if (!sameSession()) return false;
+                            try {
+                              final fresh = await _activityFor(entry, database);
+                              return sameSession() &&
+                                  fresh != null &&
+                                  fresh.isCurrentPrimary() &&
+                                  activity.sameDestinations(fresh);
+                            } catch (_) {
+                              return false;
+                            }
                           }
-                        })
-                      : await service.getMusicVideo(entry.videoId,
-                          onBackendRequest: (request) {
-                          // The active account may change between the local probe
-                          // and the metadata service choosing its request route.
-                          if (!current() || !request.matches(selected)) {
-                            throw StateError(
-                                'The Music playback connection changed.');
-                          }
-                        },
-                          loadObserver: VideoLoadObserver(
-                              isCurrent: current, onRetry: () {}));
+                        );
+                      }
+                      rethrow;
+                    } finally {
+                      song.readingMetadata = false;
+                      if (identical(_metadataRequests[song], request)) {
+                        _metadataRequests.remove(song);
+                      }
+                    }
+                  });
           if (!current() || video.videoId != entry.videoId) return null;
           if (token != null && video.title == privateVideoString) {
             throw InvidiousServiceError('Video unavailable',
@@ -390,11 +519,32 @@ class _AdjacentMusicPreparation {
     // A newly finished download wins immediately, even while a speculative
     // online request is still in flight. Keep native identity when it is the
     // same complete and freshly admitted saved rendition.
-    final source = downloaded == null &&
-            song.preparation != null &&
-            !song.speculativeMetadata
-        ? await song.preparation
-        : song.source;
+    IdedVideo? source = song.source;
+    if (downloaded == null) {
+      final join = _ownsPendingMetadata(song) ? _joinedMetadata : null;
+      if (join != null && join.rolling) {
+        try {
+          source = await join.preparation.timeout(_rollingJoinGrace);
+        } catch (error) {
+          final denial = song.metadataDenial;
+          final authoritative = denial != null &&
+              identical(denial.error, error) &&
+              _ownsPendingMetadata(song) &&
+              await denial.current() &&
+              _joinedMetadata == join;
+          if (_joinedMetadata == join) releasePendingMetadata(join.budget);
+          if (authoritative) rethrow;
+          // Use the ordinary foreground route, including its server cooldown.
+          return downloaded;
+        }
+      } else if (join != null) {
+        source = await join.preparation;
+      } else if (!song.speculativeMetadata &&
+          !MusicStartupPriority.active.value &&
+          song.preparation != null) {
+        source = await song.preparation;
+      }
+    }
     if (source is! Video ||
         !_active ||
         !identical(_songs[id], song) ||

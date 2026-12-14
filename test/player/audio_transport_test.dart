@@ -181,6 +181,10 @@ class _TransportPlayer extends AudioPlayerPlatform {
   final firstPause = Completer<void>();
   Completer<void>? nextSeek;
   String? _loadedTrack;
+  bool _playing = false;
+  var _processingState = ProcessingStateMessage.idle;
+  var _position = Duration.zero;
+  var _sampledAtMillis = 0;
 
   _TransportPlayer(super.id, this.loadGates);
 
@@ -188,6 +192,8 @@ class _TransportPlayer extends AudioPlayerPlatform {
   Stream<PlaybackEventMessage> get playbackEventMessageStream => events.stream;
 
   void report(ProcessingStateMessage state, Duration position) {
+    _processingState = state;
+    _position = position;
     events.add(PlaybackEventMessage(
       processingState: state,
       updateTime: DateTime.now(),
@@ -200,8 +206,42 @@ class _TransportPlayer extends AudioPlayerPlatform {
     ));
   }
 
+  Future<void> advanceNativePlayback(AudioPlayerCubit transport) async {
+    expect(_playing, isTrue);
+    expect(_processingState, ProcessingStateMessage.ready);
+    final channel = MethodChannel('com.ryanheise.just_audio.methods.$id');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      if (call.method != 'getPlaybackProgress') throw MissingPluginException();
+      return {
+        'positionMillis': _position.inMilliseconds,
+        'bufferedPositionMillis': 30000,
+        'durationMillis': 30000,
+        'sampledAtMillis': _sampledAtMillis,
+        'sourceRevision': loads.length,
+        'playWhenReady': _playing,
+        'isPlaying':
+            _playing && _processingState == ProcessingStateMessage.ready,
+        'processingState': _processingState.index,
+        'suppressionReason': 0,
+        'seekPending': false,
+        'hasError': false,
+      };
+    });
+    try {
+      await transport.checkForStalledPlayback();
+      _position += const Duration(milliseconds: 500);
+      _sampledAtMillis += 500;
+      await transport.checkForStalledPlayback();
+    } finally {
+      messenger.setMockMethodCallHandler(channel, null);
+    }
+  }
+
   @override
   Future<PlayResponse> play(PlayRequest request) async {
+    _playing = true;
     if (_loadedTrack case final id?) startedTracks.add(id);
     skipSilenceAtPlay.add(skipSilenceEnabled);
     plays++;
@@ -211,6 +251,7 @@ class _TransportPlayer extends AudioPlayerPlatform {
 
   @override
   Future<PauseResponse> pause(PauseRequest request) async {
+    _playing = false;
     pauses++;
     if (!firstPause.isCompleted) firstPause.complete();
     return PauseResponse();
@@ -240,6 +281,8 @@ class _TransportPlayer extends AudioPlayerPlatform {
     _loadedTrack = id;
     final gate = loadGates[id];
     if (gate != null) await gate;
+    _processingState = ProcessingStateMessage.ready;
+    _position = Duration.zero;
     events.add(PlaybackEventMessage(
       processingState: ProcessingStateMessage.ready,
       updateTime: DateTime.now(),
@@ -1288,6 +1331,7 @@ void main() {
           settings);
       await until(() => loaded(tracks[1].videoId).any((p) => p.plays > 0),
           'The middle song should start normally.');
+      await loaded(tracks[1].videoId).single.advanceNativePlayback(audio);
       await until(
           () =>
               loaded(tracks.first.videoId).isNotEmpty &&
@@ -1327,6 +1371,7 @@ void main() {
       expect(previous.loads, hasLength(1));
       expect(previous.skipSilenceAtPlay, [true]);
 
+      await previous.advanceNativePlayback(audio);
       await until(
           () =>
               loaded(tracks[1].videoId)
@@ -1477,6 +1522,7 @@ void main() {
         var rendered = false;
         tester.binding.addPostFrameCallback((_) => rendered = true);
         expect(tester.binding.framesEnabled, isFalse);
+        await decoder.advanceNativePlayback(mountedTransport);
         await fourthStarted.future.timeout(const Duration(seconds: 5));
         final openingStatuses = player.musicQueuePreparationStatuses.value;
         expect(
@@ -1503,6 +1549,7 @@ void main() {
                 player.state.playQueue, tracks.skip(2).map((s) => s.videoId));
             expect(decoder, same(nextStandby));
             expect(decoder.loads, hasLength(1));
+            await decoder.advanceNativePlayback(mountedTransport);
             releaseFourth.complete();
             await fifthStarted.future.timeout(const Duration(seconds: 5));
             expect(platform.loaded(tracks[4].videoId), isEmpty);

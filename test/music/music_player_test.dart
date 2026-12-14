@@ -6473,6 +6473,11 @@ void main() {
         queuePlayer.setEvent(const MediaEvent(
             state: MediaState.playing, type: MediaEventType.play));
         queuePlayer.setMusicOpeningPlaybackReady(true);
+        // A play command alone does not release foreground priority. Model the
+        // decoder confirming that this particular song has started.
+        expect(catalog.speculative, isEmpty);
+        queuePlayer.confirmMusicStartup(queuePlayer.state.currentlyPlaying!,
+            generation: queuePlayer.backendPlaybackGeneration);
         return queuePlayer;
       }))!;
       addTearDown(queuePlayer.close);

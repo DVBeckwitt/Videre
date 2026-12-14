@@ -2,13 +2,18 @@ import 'dart:async';
 import 'dart:convert';
 
 import 'package:clipious/globals.dart' as globals;
+import 'package:clipious/network/activity_instance_route.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_playback_trace.dart';
+import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/playback_reliability.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/settings/models/instance_activity_preferences.dart';
 import 'package:clipious/utils/request_cookies.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -41,6 +46,22 @@ void main() {
       BackendPlayback(server ?? preferred, health: health);
   BackendPlayback choose(String id) =>
       BackendPlayback.manual(preferred, id, health: health);
+
+  Future<T> selected<T>(Future<T> Function() operation) =>
+      MusicPlaybackTrace(permitted: () => false, write: (_) {}).run(operation);
+
+  const observer = VideoLoadObserver(isCurrent: _current, onRetry: _noRetry);
+
+  http.Response recording(http.Request request) => http.Response(
+      jsonEncode({
+        'videoId': request.url.pathSegments.last,
+        'title': 'Recording',
+        'isListed': true,
+        'hlsUrl': '${request.url.origin}/playlist/index.m3u8',
+      }),
+      200,
+      request: request,
+      headers: {'content-type': 'application/json'});
 
   test(
       'fresh traffic ranks proven routes ahead of unknown, skips known outages',
@@ -325,6 +346,298 @@ void main() {
     expect(start().next()!.label, 'B');
   });
 
+  test('selected Music skips same-route waits only for confirmed transients',
+      () async {
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    await db.upsertServer(preferred);
+    final routes = <String?>[];
+    final waits = <Duration>[];
+    var firstStatus = 502;
+    String? retryAfter;
+    final client = MockClient((request) async {
+      routes.add(requestCookieValue(request.headers, 'ROUTE'));
+      if (routes.length != 1) return recording(request);
+      return http.Response('{"error":"service unavailable"}', firstStatus,
+          request: request,
+          headers: {
+            'content-type': 'application/json',
+            if (retryAfter != null) 'retry-after': retryAfter,
+          });
+    });
+    addTearDown(client.close);
+    final api = Service(
+        httpClient: client,
+        now: () => now,
+        wait: (delay) async => waits.add(delay));
+    for (final status in [502, 503, 504]) {
+      firstStatus = status;
+      routes.clear();
+      await selected(
+          () => api.getMusicVideo('ABCDEFGHIJK', loadObserver: observer));
+      expect(routes, ['a', 'b']);
+    }
+    expect(waits, isEmpty);
+
+    firstStatus = 503;
+    routes.clear();
+    await api.getVideo('ABCDEFGHIJK',
+        loadObserver: const VideoLoadObserver(
+            isCurrent: _current, onRetry: _noRetry, playbackOnly: true));
+    expect(routes, ['a', 'a']);
+    expect(waits, [const Duration(seconds: 1)]);
+
+    firstStatus = 500;
+    routes.clear();
+    await selected(
+        () => api.getMusicVideo('ABCDEFGHIJK', loadObserver: observer));
+    expect(routes, ['a', 'a']);
+
+    firstStatus = 403;
+    routes.clear();
+    await expectLater(
+        selected(
+            () => api.getMusicVideo('ABCDEFGHIJK', loadObserver: observer)),
+        throwsA(isA<InvidiousServiceError>()));
+    expect(routes, ['a']);
+
+    firstStatus = 503;
+    retryAfter = '60';
+    routes.clear();
+    await expectLater(
+        selected(
+            () => api.getMusicVideo('ABCDEFGHIJK', loadObserver: observer)),
+        throwsA(isA<InvidiousServiceError>()));
+    expect(routes, ['a']);
+  });
+
+  for (final (status, retryAfter, bodyFails) in [
+    (401, null, false),
+    (403, null, false),
+    (429, null, false),
+    (429, '120', false),
+    (429, 'invalid', false),
+    (403, null, true),
+    (429, '120', true),
+    (503, '120', false),
+    (503, 'invalid', false),
+  ]) {
+    test(
+        'selected Music keeps HTTP $status with a stalled or broken '
+        'body (retryAfter=$retryAfter, bodyFails=$bodyFails)', () async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      await db.upsertServer(preferred);
+      final plan = await ActivityInstanceRoute.resolve(
+          db, InstanceActivity.music,
+          publicContent: true);
+      final routes = <String?>[];
+      final readingBody = Completer<void>();
+      final body = StreamController<List<int>>(onListen: readingBody.complete);
+      final client = MockClient.streaming((request, _) async {
+        routes.add(requestCookieValue(request.headers, 'ROUTE'));
+        if (routes.length > 1) {
+          final fresh = recording(request as http.Request);
+          return http.StreamedResponse(Stream.value(fresh.bodyBytes), 200,
+              request: request);
+        }
+        HttpRequestCancellation.current!.onCancel(() {
+          if (!body.isClosed) unawaited(body.close());
+        });
+        return http.StreamedResponse(body.stream, status,
+            request: request,
+            headers: {if (retryAfter != null) 'retry-after': retryAfter});
+      });
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+      Timer? hardTimer;
+      void Function()? expire;
+      final reading = runZoned(
+          () => MusicStartupBudget().run(() => selected(() => api
+              .getActivityVideo('ABCDEFGHIJK', plan, loadObserver: observer))),
+          zoneSpecification: ZoneSpecification(
+              createTimer: (self, parent, zone, duration, callback) {
+        final timer = parent.createTimer(zone, duration, callback);
+        if (duration == const Duration(seconds: 15) && hardTimer == null) {
+          hardTimer = timer;
+          expire = () => zone.run(callback);
+        }
+        return timer;
+      }));
+      final remaining =
+          retryAfter == '120' ? Duration(seconds: bodyFails ? 120 : 105) : null;
+      final refusal = expectLater(
+          reading,
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'HTTP status', status)
+              .having((error) => error.retryAfter, 'retry time', remaining)
+              .having((error) => error.retryAfterIsInvalid,
+                  'invalid Retry-After', retryAfter == 'invalid')));
+      await readingBody.future;
+      if (bodyFails) {
+        body.addError(http.ClientException('Response body ended early.'));
+        await body.close();
+      } else {
+        now = now.add(const Duration(seconds: 15));
+        hardTimer!.cancel();
+        expire!();
+      }
+      await refusal;
+      expect(routes, ['a']);
+      expect(body.isClosed, isTrue);
+    });
+  }
+
+  for (final status in [429, 503]) {
+    test('metadata HTTP $status keeps the original header cooldown', () async {
+      final db = globals.db = await SembastSqfDb.createInMemory();
+      addTearDown(db.close);
+      await db.upsertServer(preferred);
+      final saved = await db.getCurrentlySelectedServer();
+      final readingBody = Completer<void>();
+      final body = StreamController<List<int>>(onListen: readingBody.complete);
+      final client = MockClient.streaming((request, _) async =>
+          http.StreamedResponse(body.stream, status,
+              request: request, headers: {'retry-after': '60'}));
+      addTearDown(client.close);
+      final api = Service(httpClient: client, now: () => now);
+      final reading = MusicStartupBudget().run(() => selected(
+          () => api.getMusicVideo('ABCDEFGHIJK', loadObserver: observer)));
+      final rejected = expectLater(
+          reading,
+          throwsA(isA<InvidiousServiceError>()
+              .having((error) => error.statusCode, 'HTTP status', status)));
+      await readingBody.future;
+      expect(api.recordingRetryCooldown(saved), const Duration(seconds: 60));
+      now = now.add(const Duration(seconds: 12));
+      await body.close();
+      await rejected;
+      expect(api.recordingRetryCooldown(saved), const Duration(seconds: 48));
+    });
+  }
+
+  test('a public Music plan can advance to a live saved backup', () async {
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const primary = Server(id: 'primary', url: 'https://first.example');
+    const backup = Server(id: 'backup', url: 'https://second.example');
+    await db.upsertServer(primary);
+    await db.upsertServer(backup);
+    await InstanceActivityPreferences.save(
+        db,
+        InstanceActivity.music,
+        InstanceActivityPreference(
+            primaryChoice: InstanceActivityPreferences.choiceId(primary),
+            backups: [InstanceActivityPreferences.choiceId(backup)]));
+    final clients = <String>[];
+    final waits = <Duration>[];
+    final client = MockClient((request) async {
+      clients.add(request.url.host);
+      return clients.length == 1
+          ? http.Response('{"error":"service unavailable"}', 503,
+              request: request)
+          : recording(request);
+    });
+    addTearDown(client.close);
+    final api = Service(
+        httpClient: client,
+        now: () => now,
+        wait: (delay) async => waits.add(delay));
+    Future<ActivityInstanceRoute> plan({required bool publicContent}) =>
+        ActivityInstanceRoute.resolve(db, InstanceActivity.music,
+            publicContent: publicContent, originatingAccount: primary);
+    final admitted = await plan(publicContent: true);
+    final loaded = await selected(() =>
+        api.getActivityVideo('ABCDEFGHIJK', admitted, loadObserver: observer));
+    expect(clients, ['first.example', 'second.example']);
+    expect(waits, isEmpty);
+    expect(loaded.playbackConnection?.isInstanceFallback, isTrue);
+
+    for (final route in [
+      await plan(publicContent: false),
+      ActivityInstanceRoute.forPlaybackChoice(
+          db, InstanceActivity.music, db.getAccount(primary.accountId)!),
+    ]) {
+      clients.clear();
+      final video = await selected(() =>
+          api.getActivityVideo('ABCDEFGHIJK', route, loadObserver: observer));
+      expect(clients, ['first.example', 'first.example']);
+      expect(video.playbackConnection?.isInstanceFallback, isFalse);
+    }
+  });
+
+  test('warm Music timeout retires the stalled read before its alternate',
+      () async {
+    final db = globals.db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    await db.upsertServer(preferred);
+    final routes = <String?>[];
+    var stall = false;
+    var aborted = false;
+    final client = MockClient((request) async {
+      final route = requestCookieValue(request.headers, 'ROUTE');
+      routes.add(route);
+      if (stall && route == 'a') {
+        final pending = Completer<http.Response>();
+        final token = HttpRequestCancellation.current;
+        expect(token, isNotNull);
+        token!.onCancel(() {
+          aborted = true;
+          pending.complete(recording(request));
+        });
+        return pending.future;
+      }
+      if (stall) expect(aborted, isTrue);
+      now = now.add(Duration(milliseconds: 300 + 45 * (routes.length % 3)));
+      return recording(request);
+    });
+    addTearDown(client.close);
+    final api = Service(httpClient: client, now: () => now);
+    for (var i = 0; i < 3; i++) {
+      final warmed = await selected(
+          () => api.getMusicVideo('ABCDEFGHIJ$i', loadObserver: observer));
+      expect(warmed.backendPlayback?.label, 'A');
+    }
+    expect(routes, ['a', 'a', 'a']);
+    routes.clear();
+    stall = true;
+    final loaded = await selected(
+            () => api.getMusicVideo('ABCDEFGHIJK', loadObserver: observer))
+        .timeout(const Duration(seconds: 6));
+    expect(aborted, isTrue);
+    expect(routes, ['a', 'b']);
+    expect(loaded.backendPlayback?.label, 'B');
+  });
+
+  test('deadline needs recent evidence and is isolated by proxy revision',
+      () async {
+    final db = await SembastSqfDb.createInMemory();
+    addTearDown(db.close);
+    const server = Server(url: 'https://metadata.example');
+    await db.upsertServer(server);
+    final saved = await db.getCurrentlySelectedServer();
+    BackendPlayback start() => BackendPlayback(saved,
+        health: health, reliabilityOwner: db, musicMetadataFallback: true);
+    expect(start().musicMetadataSoftDeadline, isNull);
+    start().recordMusicMetadataOutage();
+    expect(start().musicMetadataSoftDeadline, isNull);
+    start().recordMusicMetadataOutage();
+    expect(start().musicMetadataSoftDeadline, const Duration(seconds: 6));
+    now = now.add(const Duration(seconds: 90));
+    expect(start().musicMetadataSoftDeadline, isNull);
+    for (final ms in [540, 880, 1060]) {
+      start().recordSuccess(musicMetadataLatency: Duration(milliseconds: ms));
+    }
+    expect(
+        start().musicMetadataSoftDeadline, const Duration(milliseconds: 3680));
+    final old = start();
+    final savedProxy = jsonEncode(NetworkProxy.instance.config.toJson());
+    await NetworkProxy.instance
+        .initialize(saved: savedProxy, configureNative: false);
+    expect(old.musicMetadataSoftDeadline, isNull);
+    expect(start().musicMetadataSoftDeadline, isNull);
+  });
+
   test(
       'new proxy configuration retires observations and subsequent old results',
       () async {
@@ -341,3 +654,7 @@ void main() {
     expect(fresh().next()!.label, 'B');
   });
 }
+
+bool _current() => true;
+
+void _noRetry() {}

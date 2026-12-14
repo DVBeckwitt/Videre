@@ -41,6 +41,7 @@ class _MusicBrowseLookup {
   final bool Function() canHandoff;
   final bool Function()? onDispatch;
   final _MusicDetail detail;
+  VoidCallback? abandonRequest;
   final done = Completer<void>();
   bool sent = false;
 
@@ -59,6 +60,11 @@ class _MusicBrowseLookup {
 
   void finish() {
     if (!done.isCompleted) done.complete();
+  }
+
+  void retire() {
+    finish();
+    abandonRequest?.call();
   }
 }
 
@@ -86,7 +92,7 @@ extension _PreparedMusicMetadata on Service {
   void _removeMusicDetail(String id) {
     final entry = _preparedMusic.remove(id);
     entry?.expiry?.cancel();
-    entry?.browse?.finish();
+    entry?.browse?.retire();
     entry?.measurement?.unused();
   }
 
@@ -238,7 +244,8 @@ extension _PreparedMusicMetadata on Service {
       bool Function() isCurrent,
       bool Function()? onDispatch,
       bool Function()? canHandoff,
-      void Function(Video, Server)? onPrepared) async {
+      void Function(Video, Server)? onPrepared,
+      Listenable? admissionChanges) async {
     if (_preloadingMusic) return;
     _preloadingMusic = true;
     try {
@@ -307,7 +314,10 @@ extension _PreparedMusicMetadata on Service {
         final connection = BackendPlayback(primary, activityRoute: route);
         final video = await _getVideoMetadata(id, primary,
             backendRequest: connection,
-            loadObserver: VideoLoadObserver(isCurrent: active, onRetry: () {}),
+            loadObserver: VideoLoadObserver(
+                isCurrent: active,
+                onRetry: () {},
+                admissionChanges: admissionChanges),
             preparingMusic: detail,
             metadataRetry: _MetadataRetry.none);
         if (lookup.canAcceptResponse) _offerMusicDetail(detail, video);
@@ -324,6 +334,10 @@ extension _PreparedMusicMetadata on Service {
                       PreparedMusicSource()),
               primary);
         }
+      } on _MusicMetadataCancelled {
+        if (identical(_preparedMusic[id], detail)) _removeMusicDetail(id);
+      } on HttpRequestCancelled {
+        if (identical(_preparedMusic[id], detail)) _removeMusicDetail(id);
       } finally {
         if (!lookup.sent && identical(_preparedMusic[id], detail)) {
           _removeMusicDetail(id);

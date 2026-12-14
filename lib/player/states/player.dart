@@ -27,6 +27,7 @@ import 'package:clipious/music/services/music_media_save.dart';
 import 'package:clipious/music/services/android_music_output.dart';
 import 'package:clipious/music/services/music_sound_controller.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -132,6 +133,7 @@ import '../models/music_ab_repeat.dart';
 import '../models/local_music_playback.dart';
 import '../models/music_playback_trace.dart';
 import '../models/music_startup_budget.dart';
+import '../models/music_startup_priority.dart';
 import '../models/music_queue_shuffle.dart';
 import '../models/watch_audio_track.dart';
 import 'audio_player.dart';
@@ -164,6 +166,13 @@ typedef _MusicStartupBinding = ({
   Object? scope,
   MusicStartupBudget budget
 });
+
+bool _offlineOnlyMusicOpening(IdedVideo? entry) =>
+    entry is DownloadedVideo ||
+    entry is Video &&
+        (isLocalMusicPlaybackId(entry.videoId) ||
+            entry.downloadPlaybackOnly ||
+            entry.explicitMusicDownload != null);
 
 typedef _PreparedMusicSelection = ({
   IdedVideo entry,
@@ -1376,8 +1385,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   void retryMusicPreparation(String occurrenceId) =>
       unawaited(_adjacentMusic.rolling.retry(occurrenceId));
 
-  void setMusicOpeningPlaybackReady(bool ready) =>
-      _adjacentMusic.setPlaybackReady(ready);
+  void setMusicOpeningPlaybackReady(bool ready) {
+    if (ready && !shouldStartPlayback) {
+      _releaseMusicStartupPriority(_mountedStartupBudget?.budget);
+    }
+    _adjacentMusic.setPlaybackReady(ready);
+  }
 
   Future<bool> Function(IdedVideo)? awaitMusicStandby;
   bool Function(IdedVideo)? isMusicStandbyBuffered;
@@ -1433,6 +1446,27 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   // startup work at the same time. Their decoders may be in different Zones.
   _MusicStartupBinding? _pendingStartupBudget;
   _MusicStartupBinding? _mountedStartupBudget;
+  MusicStartupBudget? _prioritizedMusicStartup;
+
+  void _prioritizeMusicStartup(MusicStartupBudget budget, IdedVideo? entry,
+      {bool retry = false}) {
+    if (_offlineOnlyMusicOpening(entry)) {
+      _releaseMusicStartupPriority(_prioritizedMusicStartup);
+      _prioritizedMusicStartup = null;
+      return;
+    }
+    if (identical(budget, _prioritizedMusicStartup)) return;
+    _prioritizedMusicStartup = budget;
+    _adjacentMusic.promotePendingMetadata(entry, budget, retry: retry);
+    MusicStartupPriority.begin(this, budget);
+    _adjacentMusic.suspendRolling(entry);
+  }
+
+  void _releaseMusicStartupPriority(MusicStartupBudget? budget) {
+    if (budget == null) return;
+    MusicStartupPriority.end(this, budget);
+    _adjacentMusic.releasePendingMetadata(budget);
+  }
 
   MusicStartupBudget? musicStartupBudgetFor(IdedVideo? entry) {
     if (entry == null) return null;
@@ -1477,6 +1511,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       return;
     }
     mounted.budget.finish();
+    _releaseMusicStartupPriority(mounted.budget);
     _mountedStartupBudget = null;
   }
 
@@ -1487,10 +1522,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         (resume ? musicStartupBudgetFor(entry) : null) ??
         MusicStartupBudget();
     _bindMusicStartupBudget(entry, budget);
-    return budget.run(() => _withMusicTrace(entry, load));
+    return MusicStartupPriority.runSelected(
+        budget, () => budget.run(() => _withMusicTrace(entry, load)));
   }
 
   void _bindMusicStartupBudget(IdedVideo entry, MusicStartupBudget budget) {
+    _prioritizeMusicStartup(budget, entry,
+        retry: _originatingMusicTap?.retry == true);
     _pendingStartupBudget = (
       occurrence: playbackQueueId(entry),
       scope: _playbackSessionScope,
@@ -4548,9 +4586,11 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     }
     if (event.state == MediaState.error) {
       final details = event.value;
+      _releaseMusicStartupPriority(_mountedStartupBudget?.budget);
       musicTraceForCurrentSource?.finish(MusicPlaybackOutcome.failed,
           error: details is RecordingPlaybackFailure ? details.error : details);
     } else if (event.state == MediaState.completed) {
+      _releaseMusicStartupPriority(_mountedStartupBudget?.budget);
       musicTraceForCurrentSource
           ?.finish(MusicPlaybackOutcome.endedWithoutProgress);
     }
@@ -5592,6 +5632,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _suspendMusicForWatch(liveOnly: true);
     }
     _isDisposing = true;
+    _releaseMusicStartupPriority(_prioritizedMusicStartup);
     _exitFullscreenIfNeeded();
     invalidateSponsorReplay();
     _clearVideoAutoplayCountdown();
@@ -5719,6 +5760,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   void _hide({bool preserveQueue = false}) {
     if (isClosed || state.isClosing) return;
+    _releaseMusicStartupPriority(_prioritizedMusicStartup);
     unawaited(revokeAndroidMusicResumption());
     _pendingOpenedAudio = null;
     _currentOpenedAudio = null;
@@ -5983,6 +6025,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   /// Save under the current person and retire decoders without a UI animation.
   Future<void> _retirePlaybackSession({required bool changingProfile}) async {
     if (isClosed) return;
+    _releaseMusicStartupPriority(_prioritizedMusicStartup);
     _pendingStartupBudget = null;
     _mountedStartupBudget = null;
     _closePodcastVideo?.call();
@@ -7385,6 +7428,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void _abandonMusicSelection({bool keepEndWait = false}) {
+    _releaseMusicStartupPriority(_pendingStartupBudget?.budget);
     _preparingHistoryWrite?.cancel();
     _preparingHistoryWrite = null;
     _preparingSelectedSong = false;
@@ -7447,6 +7491,8 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     _observeMusicSelectionSession();
     musicSelectionFeedback.value = MusicSelectionStatus(occurrence,
         showOpeningPlayer: showOpeningPlayer, openingRoute: openingRoute);
+    _prioritizeMusicStartup(tap.startupBudget, occurrence.entry,
+        retry: tap.retry);
     unawaited(_runMusicTap(tap));
     return tap.done.future;
   }
@@ -8747,6 +8793,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     final observer = VideoLoadObserver(
         isCurrent: stillResolving,
         onRetry: onRetry ?? () {},
+        admissionChanges: music ? musicSelectionFeedback : null,
         usePreparedMusic: usePreparedMusic,
         useRecentMusic:
             usePreparedMusic && audio && video.musicMetadata != null,
@@ -8917,6 +8964,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             (video is DownloadedVideo ? video.audioOnly : state.isAudio)) &&
         _isMusicEntry(video);
     if (!targetIsMusic) {
+      _releaseMusicStartupPriority(_prioritizedMusicStartup);
       _suspendMusicForWatch();
     } else if (preparedMusic != null ||
         resolvedVideo != null ||
@@ -9572,6 +9620,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     } catch (err) {
       if (!active()) return;
       if (!committedQueue && targetIsMusic) {
+        final budget =
+            selectionTap?.startupBudget ?? MusicStartupBudget.current;
+        _releaseMusicStartupPriority(budget);
         final pendingTrace = _pendingMusicTrace;
         final trace = selectionTap?.trace ??
             (pendingTrace?.occurrence == queueId ? pendingTrace?.trace : null);
@@ -12319,6 +12370,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   }
 
   void pause() {
+    _releaseMusicStartupPriority(_prioritizedMusicStartup);
     _clearVideoAutoplayCountdown();
     _mediaVolumePause = null;
     _releaseMusicEndWait();

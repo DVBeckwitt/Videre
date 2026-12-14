@@ -3,6 +3,7 @@ import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
+import 'http_request_cancellation.dart';
 import 'nerdvpn_origin.dart';
 import 'youtube_privacy.dart';
 
@@ -133,13 +134,20 @@ void configureSocksHttpClient(
     checkDestination(uri);
     return 'DIRECT';
   };
-  client.connectionFactory = (uri, _, __) async => _startConnection(
-        uri,
-        config,
+  client.connectionFactory = (uri, _, __) async {
+    final cancellation = HttpRequestCancellation.current;
+    cancellation?.throwIfCancelled();
+    final connection = _startConnection(uri, config,
         context: context,
         badCertificateCallback: badCertificateCallback,
-        timeout: timeout,
-      );
+        timeout: timeout);
+    final release = cancellation?.onCancel(connection.cancel);
+    if (release != null) {
+      unawaited(connection.socket.then<void>((_) => release(),
+          onError: (Object _, StackTrace __) => release()));
+    }
+    return connection;
+  };
 }
 
 ConnectionTask<Socket> _startConnection(

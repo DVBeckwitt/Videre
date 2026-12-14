@@ -38,7 +38,8 @@ class _Service extends Service {
       {required bool Function() isCurrent,
       bool Function()? onDispatch,
       bool Function()? canHandoff,
-      void Function(Video, Server)? onPrepared}) async {
+      void Function(Video, Server)? onPrepared,
+      Listenable? admissionChanges}) async {
     assert(isCurrent());
     if (skipped.contains(entry.videoId) || onDispatch?.call() == false) return;
     requested.add(entry.videoId);

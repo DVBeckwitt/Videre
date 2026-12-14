@@ -49,6 +49,10 @@ final class ActivityInstanceRoute {
 
   bool get hasExplicitPrimary => _preference.primaryChoice != null;
 
+  /// Best saved choices are re-ranked on failure. Named backups retain
+  /// their explicit order even when a recent attempt failed.
+  bool get usesRankedBackup => _allowRankedBackup;
+
   List<Server> get backups =>
       _awaitingPublicMetadata ? const [] : _configuredBackups;
 

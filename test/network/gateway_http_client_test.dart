@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:clipious/network/gateway_context.dart';
 import 'package:clipious/network/gateway_http_client.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/instance_redirect_refused.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:clipious/player/dash_manifest_resolver.dart';
@@ -1072,6 +1073,117 @@ void main() {
     expect(raw.requests.single.sent, isFalse);
   });
 
+  test('cancelling a protected GET aborts a late-opened redirect', () async {
+    final first = origin.resolve('/first');
+    final next = origin.resolve('/next');
+    final opening = Completer<void>();
+    final release = Completer<void>();
+    final raw = _Client([
+      _Response(302, headers: {'location': next.toString()}),
+      _Response(200),
+    ], beforeOpen: (uri) async {
+      if (uri == next) {
+        opening.complete();
+        await release.future;
+      }
+    });
+    final client = GatewayHttpClient(raw, resolve: resolve, ingest: ingest);
+    final cancellation = HttpRequestCancellation();
+    final finished = expectLater(cancellation.run(() async {
+      final request = await client.getUrl(first);
+      request.headers.set(gatewayContextHeader, context.encoded);
+      return request.close();
+    }), throwsA(isA<HttpRequestCancelled>()));
+    await opening.future;
+    cancellation.cancel();
+    await finished.timeout(const Duration(seconds: 2));
+    release.complete();
+    await Future<void>.delayed(Duration.zero);
+    expect(raw.requests.map((request) => request.uri), [first, next]);
+    expect(raw.requests.last.sent, isFalse);
+    expect(raw.requests.last.aborted, isTrue);
+  });
+
+  for (final beforeHeaders in [true, false]) {
+    test(
+        'cancelling an active GET closes only its socket '
+        '(${beforeHeaders ? 'before headers' : 'during body'})', () async {
+      final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
+      final sockets = <Socket>[];
+      final waiting = Completer<void>();
+      final gotBody = Completer<void>();
+      final abandonedClosed = Completer<void>();
+      final keep = Completer<Socket>();
+      server.listen((socket) {
+        sockets.add(socket);
+        final request = StringBuffer();
+        var abandoned = false;
+        var handled = false;
+        void closed() {
+          if (abandoned && !abandonedClosed.isCompleted) {
+            abandonedClosed.complete();
+          }
+        }
+
+        socket.listen(
+            (bytes) {
+              if (handled) return;
+              request.write(ascii.decode(bytes));
+              final text = request.toString();
+              if (!text.contains('\r\n\r\n')) return;
+              handled = true;
+              abandoned = text.startsWith('GET /abandoned ');
+              if (!abandoned) {
+                keep.complete(socket);
+              } else {
+                waiting.complete();
+                if (!beforeHeaders) {
+                  socket
+                      .write('HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nx');
+                }
+              }
+            },
+            onDone: closed,
+            onError: (Object error, StackTrace stack) {
+              if (!abandoned) Error.throwWithStackTrace(error, stack);
+              closed();
+            });
+      });
+      final inner = _DirectOverrides().createHttpClient(null)
+        ..findProxy = (_) => 'DIRECT';
+      final client = GatewayHttpClient(inner);
+      addTearDown(() async {
+        client.close(force: true);
+        for (final socket in sockets) {
+          socket.destroy();
+        }
+        await server.close();
+      });
+      final base = Uri.parse('http://127.0.0.1:${server.port}');
+      final cancellation = HttpRequestCancellation();
+      final failed = expectLater(cancellation.run(() async {
+        final request = await client.getUrl(base.resolve('/abandoned'));
+        final response = await request.close();
+        await for (final _ in response) {
+          if (!gotBody.isCompleted) gotBody.complete();
+        }
+      }), throwsA(isA<HttpRequestCancelled>()));
+      final survivor = () async {
+        final request = await client.getUrl(base.resolve('/keep'));
+        return (await request.close()).transform(utf8.decoder).join();
+      }();
+      const timeout = Duration(seconds: 5);
+      await waiting.future.timeout(timeout);
+      if (!beforeHeaders) await gotBody.future.timeout(timeout);
+      final keepSocket = await keep.future.timeout(timeout);
+      cancellation.cancel();
+      await failed.timeout(timeout);
+      await abandonedClosed.future.timeout(timeout);
+      keepSocket.write('HTTP/1.1 200 OK\r\nContent-Length: 2\r\n\r\nok');
+      expect(await survivor.timeout(timeout), 'ok');
+    });
+  }
+
   test('an unmarked request retains ordinary HTTP client behavior', () async {
     final raw = _Client([_Response(200)]);
     final client = GatewayHttpClient(raw,
@@ -1216,6 +1328,70 @@ void main() {
         expect(raw.requests.single.headers.value(gatewayContextHeader), isNull);
       });
 
+      test('reports protected Music headers before inspecting a stalled body',
+          () async {
+        final reading = Completer<void>();
+        final body = StreamController<List<int>>(onListen: reading.complete);
+        addTearDown(() {
+          if (!body.isClosed) unawaited(body.close());
+        });
+        final raw = _Client([
+          _Response(503,
+              headers: {
+                'content-type': 'application/json',
+                'retry-after': '45',
+                'set-cookie': 'SID=fixture',
+              },
+              stream: body.stream),
+        ]);
+        final retryAt = DateTime.utc(2026, 1, 1, 0, 0, 45);
+        var recoveries = 0;
+        final client = GatewayHttpClient(raw,
+            resolve: (_, __) async => const GatewayResolvedSession(
+                enabled: true, needsSignIn: false, apiKey: oldKey),
+            ingest: ingest,
+            recover: (_,
+                {required error,
+                required statusCode,
+                retryAfter,
+                failedKey,
+                revision,
+                failedIntent,
+                retry = true}) async {
+              expect(error, 'unavailable');
+              expect(statusCode, 503);
+              expect(retryAfter, '45');
+              recoveries++;
+              return NerdVpnAccessStatus('rateLimited', retryAt: retryAt);
+            });
+        final seen = Completer<void>();
+        final cancellation = HttpRequestCancellation();
+        final finished = expectLater(
+            cancellation.run(() => GatewayHttpClient.withMusicResponseHeaders(
+                    () async => (await nerdRequest(client)).close(),
+                    (status, url, headers) {
+                  expect(reading.isCompleted, isFalse);
+                  expect(status, 503);
+                  expect(url, nerdOrigin.resolve('/api/v1/videos/example'));
+                  expect(headers, {
+                    'content-type': 'application/json',
+                    'retry-after': '45'
+                  });
+                  seen.complete();
+                })),
+            throwsA(isA<NerdVpnAccessRequired>()
+                .having((error) => error.state, 'state', 'rateLimited')
+                .having((error) => error.retryAt, 'retryAt', retryAt)));
+        const timeout = Duration(seconds: 2);
+        await seen.future.timeout(timeout);
+        await reading.future.timeout(timeout);
+        expect(recoveries, 0);
+        body.add(utf8.encode('{"error":"unavailable"}'));
+        await body.close();
+        await finished;
+        expect(recoveries, 1);
+      });
+
       test('recovers a key once and sends a fresh header on its read retry',
           () async {
         for (final secondFailure in [false, true]) {
@@ -1256,9 +1432,13 @@ void main() {
                 return NerdVpnAccessStatus(retry ? 'ready' : 'signInRequired',
                     retryAllowed: retry);
               });
-          final response = await (await nerdRequest(client)).close();
+          final inspected = <int>[];
+          final response = await GatewayHttpClient.withMusicResponseHeaders(
+              () async => (await nerdRequest(client)).close(),
+              (status, _, __) => inspected.add(status));
           expect(await response.transform(utf8.decoder).join(),
               secondFailure ? '{"error":"invalid_credentials"}' : 'accepted');
+          expect(inspected, secondFailure ? [401, 401] : [401]);
           expect(raw.requests, hasLength(2));
           expect(raw.requests.first.headers.value(nerdVpnKeyHeader), oldKey);
           expect(raw.requests.last.headers.value(nerdVpnKeyHeader), newKey);

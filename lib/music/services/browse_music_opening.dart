@@ -11,6 +11,7 @@ import '../../network/network_proxy.dart';
 import '../../player/audio_playback_sources.dart';
 import '../../player/media_source.dart';
 import '../../player/models/music_startup_budget.dart';
+import '../../player/models/music_startup_priority.dart';
 import '../../player/models/playback_recovery.dart';
 import '../../settings/models/instance_activity_preferences.dart';
 import '../../videos/models/db/progress.dart';
@@ -58,7 +59,10 @@ final class BrowseMusicOpening {
 
   BrowseMusicOpeningRequest? start(Video prepared,
       {required bool Function() isCurrent}) {
-    if (!PlaybackCache.supported || _active != null || !isCurrent()) {
+    if (!PlaybackCache.supported ||
+        MusicStartupPriority.active.value ||
+        _active != null ||
+        !isCurrent()) {
       return null;
     }
     final now = _elapsed();
@@ -87,6 +91,7 @@ final class BrowseMusicOpening {
     final request = BrowseMusicOpeningRequest._();
     bool admitted() =>
         !request._cancelled &&
+        !MusicStartupPriority.active.value &&
         isCurrent() &&
         identical(db, owner) &&
         identical(service, api) &&
@@ -106,6 +111,7 @@ final class BrowseMusicOpening {
     }
     _active = request;
     final gates = [
+      MusicStartupPriority.active,
       playbackHistoryRevision,
       NetworkProxy.instance.changes,
       InstanceActivityPreferences.revision,

@@ -2,7 +2,12 @@ part of 'music_playback_trace.dart';
 
 enum MusicStartupDecoder { standby, prewarmed, fresh, unknown }
 
-typedef MusicStartupLatency = ({int count, int? medianMs, int? p95Ms});
+typedef MusicStartupLatency = ({
+  int count,
+  int? averageMs,
+  int? medianMs,
+  int? p95Ms
+});
 
 typedef MusicPreloadCounts = ({
   int started,
@@ -133,9 +138,13 @@ class MusicStartupMeasurements {
   static MusicStartupLatency _latency(Iterable<int> times) {
     final sorted = times.toList()..sort();
     final count = sorted.length;
-    if (count == 0) return (count: 0, medianMs: null, p95Ms: null);
+    if (count == 0) {
+      return (count: 0, averageMs: null, medianMs: null, p95Ms: null);
+    }
+    final totalMs = sorted.fold(0, (sum, time) => sum + time);
     return (
       count: count,
+      averageMs: (totalMs / count).round(),
       medianMs: (sorted[(count - 1) ~/ 2] + sorted[count ~/ 2]) ~/ 2,
       p95Ms: sorted[(count * 95 + 99) ~/ 100 - 1],
     );

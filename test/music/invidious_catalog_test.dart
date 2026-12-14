@@ -4,6 +4,7 @@ import 'dart:io';
 
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
+import 'package:clipious/music/models/music_artist_page.dart';
 import 'package:clipious/music/models/music_catalog_search.dart';
 import 'package:clipious/music/models/music_collection.dart';
 import 'package:clipious/music/models/music_charts.dart';
@@ -883,6 +884,156 @@ void main() {
     expect(requests.where((request) => request.url.path.endsWith('/$third')),
         hasLength(1));
   });
+
+  test('Music-only previews keep order and refill an idle verification slot',
+      () async {
+    final ids = List.generate(3, (index) => _discoveryId(index + 1));
+    final fourth = _discoveryId(4);
+    final secondStarted = Completer<void>();
+    final thirdStarted = Completer<void>();
+    final fourthStarted = Completer<void>();
+    final releaseSecond = Completer<void>();
+    final previews = <MusicCatalogSearchPage>[];
+    var active = 0;
+    var peak = 0;
+    respond = (request) async {
+      final id = request.url.pathSegments.last;
+      if (id == 'search') {
+        return _json([
+          for (final id in [...ids, fourth]) _song(id: id),
+          _song(id: ids.first),
+        ], request);
+      }
+      active++;
+      if (active > peak) peak = active;
+      try {
+        if (id == ids[1]) {
+          secondStarted.complete();
+          await releaseSecond.future;
+          return _json(_discoveryVideo(2, genre: 'Entertainment'), request);
+        }
+        if (id == ids[2]) thirdStarted.complete();
+        if (id == fourth) fourthStarted.complete();
+        return _json(
+            _discoveryVideo(id == fourth ? 4 : ids.indexOf(id) + 1), request);
+      } finally {
+        active--;
+      }
+    };
+
+    final result = catalog.searchPageProgressively(
+        'query', MusicCatalogSearchType.songs, 1,
+        verifySongs: true, onProgress: previews.add);
+    final checked = expectLater(
+        result,
+        completion(isA<MusicCatalogSearchPage>().having(
+            (page) => page.hits.map((hit) => hit.id),
+            'ordered songs',
+            [ids.first, ids.last, fourth])));
+    try {
+      await secondStarted.future.timeout(const Duration(seconds: 5));
+      await thirdStarted.future.timeout(const Duration(seconds: 5));
+      await fourthStarted.future.timeout(const Duration(seconds: 5));
+      expect(peak, 2);
+      final first = previews.single;
+      expect(first.hits.map((hit) => hit.id), [ids.first]);
+      expect(first.rawCount, 5);
+      expect(first.rawKeys, [
+        for (final id in [...ids, fourth, ids.first]) 'songs:$id'
+      ]);
+      expect(() => first.hits.clear(), throwsUnsupportedError);
+      expect(() => first.rawKeys.clear(), throwsUnsupportedError);
+    } finally {
+      releaseSecond.complete();
+    }
+    await checked;
+    expect(
+        previews.last.hits.map((hit) => hit.id), [ids.first, ids.last, fourth]);
+  });
+
+  test('retiring a Music-only page stops publication and further checks',
+      () async {
+    final ids = List.generate(3, _discoveryId);
+    final initial = Completer<void>();
+    final release = Completer<void>();
+    final previews = <MusicCatalogSearchPage>[];
+    var current = true;
+    var detailRequests = 0;
+    respond = (request) async {
+      final id = request.url.pathSegments.last;
+      if (id == 'search') {
+        return _json([for (final id in ids) _song(id: id)], request);
+      }
+      if (++detailRequests == 2) initial.complete();
+      await release.future;
+      return _json(_discoveryVideo(ids.indexOf(id)), request);
+    };
+
+    final result = catalog.searchPageProgressively(
+        'query', MusicCatalogSearchType.songs, 1,
+        verifySongs: true, isCurrent: () => current, onProgress: previews.add);
+    final checked = expectLater(result, throwsStateError);
+    try {
+      await initial.future.timeout(const Duration(seconds: 5));
+      current = false;
+    } finally {
+      release.complete();
+    }
+    await checked;
+    expect(previews, isEmpty);
+    expect(detailRequests, 2);
+  });
+
+  for (final rateLimited in [false, true]) {
+    test('All previews songs before artist verification (limit: $rateLimited)',
+        () async {
+      await setMusicSource();
+      final channelStarted = Completer<void>();
+      final release = Completer<void>();
+      final previews = <MusicCatalogSearchPage>[];
+      respond = (request) async {
+        expect(request.url.origin, musicBackup.url);
+        expect(request.headers['x-activity-account'], 'backup');
+        if (request.url.pathSegments.last == 'search') {
+          return _json([_channel(), _song()], request);
+        }
+        channelStarted.complete();
+        await release.future;
+        return rateLimited
+            ? http.Response('{"error":"Retry later"}', 429,
+                request: request,
+                headers: {
+                    'content-type': 'application/json',
+                    'retry-after': '30',
+                  })
+            : _json(_channel(), request);
+      };
+
+      final result = catalog.searchPageProgressively(
+          'query', MusicCatalogSearchType.all, 1,
+          backup: musicBackup,
+          onProgress: previews.add,
+          onCached: (_, __) => fail('A backup cannot preview cached results.'));
+      final checked = expectLater(
+          result,
+          rateLimited
+              ? throwsA(isA<InvidiousServiceError>())
+              : completion(isA<MusicCatalogSearchPage>().having(
+                  (page) => page.hits.map((hit) => hit.key),
+                  'provider order',
+                  ['artists:$_channelId', 'songs:$_songId'])));
+      try {
+        await channelStarted.future.timeout(const Duration(seconds: 5));
+        expect(previews.single.hits.map((hit) => hit.key), ['songs:$_songId']);
+        expect(
+            previews.single.rawKeys, ['artists:$_channelId', 'songs:$_songId']);
+      } finally {
+        release.complete();
+      }
+      await checked;
+      expect(previews.length, rateLimited ? 1 : 2);
+    });
+  }
 
   test('Music only rejects a detail redirect away from the selected instance',
       () async {
@@ -5457,6 +5608,112 @@ void main() {
       expect(requests, hasLength(5));
     });
   }
+
+  for (final id in [_playlistId, _albumId]) {
+    test('public collection $id previews a fresh snapshot and always reloads',
+        () async {
+      final started = Completer<void>();
+      final responseGate = Completer<void>();
+      var request = 0;
+      respond = (message) async {
+        expect(message.url.path, '/api/v1/playlists/$id');
+        final current = ++request;
+        if (current == 2) {
+          started.complete();
+          await responseGate.future;
+        }
+        return http.Response(
+            jsonEncode({
+              ..._playlist(count: 1, songs: [
+                {..._song(), 'title': 'Song $current'},
+              ]),
+              'playlistId': id,
+              'isListed': true,
+              'title': 'Collection $current',
+            }),
+            200,
+            request: message,
+            headers: {
+              'content-type': 'application/json',
+              'cache-control': current == 2 ? 'no-store' : 'public, max-age=20',
+            });
+      };
+      final previews = <MusicCollection>[];
+      final previewShown = Completer<void>();
+      Future<MusicCollection> open() => catalog.getPublicPlaylistWithPreview(id,
+          isCurrent: () => true,
+          onProgress: (_) {},
+          onPreview: (collection, validFor) {
+            expect(validFor, greaterThan(Duration.zero));
+            expect(validFor, lessThanOrEqualTo(const Duration(seconds: 20)));
+            previews.add(collection);
+            if (!previewShown.isCompleted) previewShown.complete();
+          });
+
+      expect((await open()).title, 'Collection 1');
+      expect(previews, isEmpty);
+      final refreshing = open();
+      try {
+        await started.future.timeout(const Duration(seconds: 5));
+        await previewShown.future.timeout(const Duration(seconds: 5));
+        final cached = previews.single;
+        expect(cached.title, 'Collection 1');
+        expect(cached.tracks.single.title, 'Song 1');
+        expect(cached.tracks.single.watchSource, isNull);
+        expect(cached.tracks.single.playbackVideo, isNull);
+      } finally {
+        responseGate.complete();
+      }
+      expect((await refreshing).title, 'Collection 2');
+      expect((await open()).title, 'Collection 3');
+      expect(previews, hasLength(1));
+      expect(requests, hasLength(3));
+    });
+  }
+
+  test('exact artist overview can preview while the channel reloads', () async {
+    final started = Completer<void>();
+    final responseGate = Completer<void>();
+    var request = 0;
+    respond = (message) async {
+      expect(message.url.path, '/api/v1/channels/$_channelId');
+      final current = ++request;
+      if (current == 2) {
+        started.complete();
+        await responseGate.future;
+      }
+      return http.Response(
+          jsonEncode({..._channel(), 'author': 'Artist $current'}), 200,
+          request: message,
+          headers: {
+            'content-type': 'application/json',
+            'cache-control': 'public, max-age=20',
+          });
+    };
+    final previews = <MusicArtistPage>[];
+    final previewShown = Completer<void>();
+    Future<MusicArtistPage> open() =>
+        catalog.getArtistOverviewWithPreview(_channelId,
+            isCurrent: () => true,
+            onPreview: (page, _) {
+              previews.add(page);
+              if (!previewShown.isCompleted) previewShown.complete();
+            });
+    expect((await open()).artist.name, 'Artist 1');
+    expect(previews, isEmpty);
+    final refreshing = open();
+    try {
+      await started.future.timeout(const Duration(seconds: 5));
+      await previewShown.future.timeout(const Duration(seconds: 5));
+      expect(previews.single.artist.name, 'Artist 1');
+      expect(previews.single.songs, isEmpty);
+      expect(previews.single.topicRecentUploads, isNull);
+    } finally {
+      responseGate.complete();
+    }
+    expect((await refreshing).artist.name, 'Artist 2');
+    expect(requests, hasLength(2));
+  });
 
   test('repeated playlist pages do not manufacture a complete collection',
       () async {

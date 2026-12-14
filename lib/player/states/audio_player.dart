@@ -393,6 +393,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   final _stallDetector = AudioStallDetector();
   int? _reportedProgressRevision;
   Timer? _stallTimer;
+  Timer? _startupProgressTimer;
+  int? _startupProgressRevision;
   bool _focusInterrupted = false;
   bool _resumeAfterFocus = false;
   bool _deferredFocusResume = false;
@@ -1485,6 +1487,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   void _stopStallWatch({bool forgetProgress = false}) {
     _stallTimer?.cancel();
     _stallTimer = null;
+    _startupProgressTimer?.cancel();
+    _startupProgressTimer = null;
     _stallRevision++;
     _stallDetector.reset(forgetProgress: forgetProgress);
   }
@@ -1544,6 +1548,21 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _stallTimer ??= Timer.periodic(const Duration(seconds: 2), (_) {
       unawaited(checkForStalledPlayback());
     });
+    if (!_selectedSourceIsMusic ||
+        _reportedProgressRevision == _sourceLoadRevision ||
+        _startupProgressRevision == _sourceLoadRevision) {
+      return;
+    }
+    _startupProgressRevision = _sourceLoadRevision;
+    // Require the same native advancement as the regular watchdog before
+    // releasing startup priority. Never restart this pair on the same load.
+    _startupProgressTimer = Timer(const Duration(milliseconds: 200), () {
+      _startupProgressTimer = Timer(const Duration(milliseconds: 550), () {
+        _startupProgressTimer = null;
+        unawaited(checkForStalledPlayback(startupSample: true));
+      });
+      unawaited(checkForStalledPlayback(startupSample: true));
+    });
   }
 
   Future<({int revision, NativePlaybackProgress? sample})> _nativeProgress(
@@ -1558,7 +1577,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   /// Fresh native snapshots establish progress; the animated Dart position
   /// stream extrapolates time and cannot establish a silent decoder stall.
   @visibleForTesting
-  Future<void> checkForStalledPlayback() async {
+  Future<void> checkForStalledPlayback({bool startupSample = false}) async {
     final current = audioPlayer;
     if (current == null || !_canWatchProgress(current)) {
       _stopStallWatch();
@@ -1572,7 +1591,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     final video = state.video;
     final offlineVideo = state.offlineVideo;
     final request = _watchdogProgressRequest = _nativeProgress(current);
-    final result = await request.whenComplete(() {
+    final observation = startupSample
+        ? request.timeout(const Duration(milliseconds: 350),
+            onTimeout: () => (revision: _sourceLoadRevision, sample: null))
+        : request;
+    final result = await observation.whenComplete(() {
       if (identical(_watchdogProgressRequest, request)) {
         _watchdogProgressRequest = null;
         _startStallWatch();
@@ -1618,6 +1641,8 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         _stallDetector.confirmsPlayback(sample) &&
         _reportedProgressRevision != _sourceLoadRevision) {
       _reportedProgressRevision = _sourceLoadRevision;
+      _startupProgressTimer?.cancel();
+      _startupProgressTimer = null;
       if ((offlineVideo ?? video) case final entry?) {
         player.confirmMusicStartup(entry,
             generation: _parentPlaybackGeneration,

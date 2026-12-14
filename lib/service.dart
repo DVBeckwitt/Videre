@@ -70,6 +70,7 @@ import 'player/models/music_audio_quality.dart';
 import 'music/services/music_video_match.dart'
     show automaticMusicCandidate, musicVideoAllowed;
 import 'music/services/music_library_service.dart';
+import 'music/services/music_page_cache.dart';
 import 'music/services/music_playlist_covers.dart';
 import 'music/models/device_playlist_track.dart';
 import 'notifications/models/db/subscription_notifications.dart';
@@ -81,6 +82,7 @@ import 'network/origin_scoped_http_client.dart';
 import 'network/gateway_context.dart';
 import 'network/gateway_http_client.dart';
 import 'network/gateway_session_bridge.dart';
+import 'network/http_request_cancellation.dart';
 import 'network/nerdvpn_access.dart';
 import 'network/youtube_privacy.dart';
 import 'recommendations/subscription_revision.dart';
@@ -139,6 +141,10 @@ const urlAddDeleteHistory = '/api/v1/auth/history/:id';
 class VideoLoadObserver {
   final bool Function() isCurrent;
   final void Function() onRetry;
+
+  /// Signals that the owner may have retired. A shared read continues while
+  /// another admitted observer still needs it.
+  final Listenable? admissionChanges;
   final bool playbackOnly;
 
   /// Runs at the first dispatch of a fresh interactive read and reports
@@ -157,14 +163,37 @@ class VideoLoadObserver {
       this.playbackOnly = false,
       this.usePreparedMusic = false,
       this.useRecentMusic = false,
-      this.onFreshRequest});
+      this.onFreshRequest,
+      this.admissionChanges});
 }
 
 enum _MetadataRetry { sameRoute, preferAlternate, none }
 
+typedef _SelectedMusicFailover = ({
+  bool Function() canAdvance,
+  Duration? Function() softDeadline,
+  void Function() recordOutage,
+});
+
+/// A slow foreground read was interrupted while another route was available.
+class _MusicMetadataSoftTimeout extends TimeoutException {
+  _MusicMetadataSoftTimeout(Duration duration)
+      : super('The selected Music metadata route is slow.', duration);
+}
+
+class _AdvanceSelectedMusicMetadata implements Exception {
+  final Object cause;
+
+  const _AdvanceSelectedMusicMetadata(this.cause);
+}
+
 /// The foreground read settled before its already-dispatched browse peer.
 class _RetiredBrowseResponse implements Exception {
   const _RetiredBrowseResponse();
+}
+
+class _MusicMetadataCancelled extends StateError {
+  _MusicMetadataCancelled() : super('The Music metadata load was cancelled.');
 }
 
 typedef _VideoMetadata = ({
@@ -258,16 +287,66 @@ class _AccountFollowRead {
 }
 
 class _InteractiveVideoRequest {
-  final observers = <VideoLoadObserver>{};
+  _InteractiveVideoRequest(this.cancellable);
+
+  final bool cancellable;
+  final observers = <VideoLoadObserver, int>{};
+  final abandoned = Completer<void>();
+  HttpRequestCancellation? _transport;
+  VoidCallback? onAbandoned;
+
+  bool get hasAbandoned => abandoned.isCompleted;
+
+  void add(VideoLoadObserver observer) =>
+      observers.update(observer, (count) => count + 1, ifAbsent: () => 1);
+
+  void remove(VideoLoadObserver observer) {
+    final count = observers[observer];
+    if (count == null) return;
+    if (count == 1) {
+      observers.remove(observer);
+    } else {
+      observers[observer] = count - 1;
+    }
+  }
+
+  Future<T> read<T>(Future<T> Function() request) async {
+    if (hasAbandoned) throw const HttpRequestCancelled();
+    if (!cancellable) return request();
+    final transport = _transport = HttpRequestCancellation();
+    final releaseParent =
+        HttpRequestCancellation.current?.onCancel(transport.cancel);
+    try {
+      return await transport.run(request);
+    } finally {
+      releaseParent?.call();
+      if (identical(_transport, transport)) _transport = null;
+    }
+  }
+
+  void abortTransport() => _transport?.cancel();
+
+  void abandon() {
+    if (!cancellable || hasAbandoned) return;
+    abandoned.complete();
+    abortTransport();
+    onAbandoned?.call();
+  }
+
   late final Future<_VideoMetadata> result;
   bool retrying = false;
 
-  bool get hasActiveObserver =>
-      observers.any((observer) => observer.isCurrent());
+  bool get hasActiveObserver => observers.keys.any((observer) {
+        try {
+          return observer.isCurrent();
+        } on Object {
+          return false;
+        }
+      });
 
   void announceRetry() {
     retrying = true;
-    for (final observer in List.of(observers)) {
+    for (final observer in List.of(observers.keys)) {
       if (observer.isCurrent()) observer.onRetry();
     }
   }
@@ -306,12 +385,15 @@ class Service {
     int,
     _MetadataRetry,
     ActivityInstanceRoute?,
+    bool,
     Object?
   ),
       _InteractiveVideoRequest>{};
   final _browseCache = <String, ({DateTime expires, Response response})>{};
   final _preparedMusic = <String, _MusicDetail>{};
   final _recentMusic = <String, _RecentMusicDetail>{};
+  late final musicPages =
+      MusicPageCache(now: _now, sessionRevision: () => _sessionRevision);
   int _recentMusicRequest = 0;
   VoidCallback? _clearRecentMusicOnPrivacyChange;
   bool _preloadingMusic = false;
@@ -335,6 +417,8 @@ class Service {
   final _shortPreviewRequests = <Future<void>>{};
   final _recordingCooldowns =
       <(Object, String, String), ({DateTime started, Duration delay})>{};
+  // The same directive can reach the reader at headers and at decoded error.
+  final _recordingRetryUntil = Expando<DateTime>();
   final _musicSearchOrigins = <String,
       ({
     IDbClient owner,
@@ -413,6 +497,9 @@ class Service {
     _backendHealth.retire();
     _backendHealth = BackendHealth(now: _now);
     _getRequests.clear();
+    for (final request in _interactiveVideoRequests.values) {
+      request.abandon();
+    }
     _interactiveVideoRequests.clear();
     _speculativeFailures.clear();
     _musicSearchOrigins.clear();
@@ -420,6 +507,7 @@ class Service {
       _removeMusicDetail(id);
     }
     _clearRecentMusicDetails();
+    musicPages.clear();
     _browseCache.clear();
     _rosterReplies.clear();
     _clearSubscriptionReads();
@@ -574,17 +662,23 @@ class Service {
   Future<Response> _readInstance(
       ServerRequest request, Future<void> Function()? beforeRedirect,
       {void Function()? onDispatch,
+      void Function(http.BaseResponse, bool provisional)? beforeBody,
       void Function(Response)? beforeResponse}) async {
     final budget = MusicStartupBudget.current;
     final speculative = MusicStartupBudget.speculative;
     final server = request.server;
-    if ((!speculative && budget == null && beforeResponse == null) ||
+    if ((!speculative &&
+            budget == null &&
+            beforeResponse == null &&
+            beforeBody == null) ||
         server == null) {
       MusicPlaybackTrace.event(MusicPlaybackStage.request,
           cache: MusicPlaybackCache.network);
       final client = _instanceReader(beforeRedirect);
       onDispatch?.call();
       final response = await client.get(request.uri, headers: request.headers);
+      musicPages.observe(
+          server, response, () => _responseCachePolicy(response));
       beforeResponse?.call(response);
       MusicPlaybackTrace.event(MusicPlaybackStage.httpResponse,
           status: response.statusCode);
@@ -625,23 +719,62 @@ class Service {
       reserve();
     });
     onDispatch?.call();
-    final pending = client.get(request.uri, headers: request.headers);
+    final nerdVpn = isNerdVpnUrl(server.url);
+    DateTime? retryUntil;
+    Future<Response> receive() async {
+      final outgoing = http.Request('GET', request.uri)
+        ..headers.addAll(request.headers);
+      final head = beforeBody == null
+          ? await client.send(outgoing)
+          : await GatewayHttpClient.withMusicResponseHeaders(
+              () => client.send(outgoing), (status, url, headers) {
+              try {
+                checkScope();
+              } on StateError {
+                return;
+              }
+              // The signed gateway can inspect/recover its body internally
+              // before returning a final response stream to the API client.
+              beforeBody(
+                  Response('', status,
+                      request: http.Request('GET', url), headers: headers),
+                  true);
+            });
+      try {
+        // A valid directive applies even if this body is about to be
+        // cancelled. Retired accounts must never cool down their successors.
+        checkScope();
+        final status = head.statusCode;
+        if (status == 429 || status == 503) {
+          final delay = _retryAfter(head);
+          if (delay != null) retryUntil = _now().add(delay);
+          if (status == 429 || !nerdVpn) {
+            _rememberRecordingCooldown(
+                server,
+                InvidiousServiceError('Music request deferred.',
+                    statusCode: status, retryAfter: delay),
+                observedUntil: retryUntil);
+          }
+        }
+        beforeBody?.call(head, false);
+      } catch (_) {
+        await head.stream.listen(null).cancel();
+        rethrow;
+      }
+      return Response.fromStream(head);
+    }
+
+    final pending = receive();
     final response = budget == null
         ? await pending
-        : await pending.timeout(budget.remaining,
-            onTimeout: () => throw const MusicStartupBudgetExceeded());
-    // Retry-After is an origin instruction even when another response won
-    // playback. Scope must still match the account and proxy that sent this GET.
+        : await pending.timeout(budget.remaining, onTimeout: () {
+            HttpRequestCancellation.current?.cancel();
+            throw const MusicStartupBudgetExceeded();
+          });
     checkScope();
+    _recordingRetryUntil[response] = retryUntil;
     final status = response.statusCode;
     final retryAfter = _retryAfter(response);
-    final nerdVpn = isNerdVpnUrl(server.url);
-    if (status == 429 || status == 503 && !nerdVpn) {
-      _rememberRecordingCooldown(
-          server,
-          InvidiousServiceError('Music request deferred.',
-              statusCode: status, retryAfter: retryAfter));
-    }
     try {
       beforeResponse?.call(response);
     } catch (_) {
@@ -652,12 +785,14 @@ class Service {
           _handleResponse(response, logRoute: urlGetVideo);
         } on InvidiousServiceError catch (error) {
           if (!error.isGatewayAccessFailure) {
-            _rememberRecordingCooldown(server, error);
+            _rememberRecordingCooldown(server, error,
+                observedUntil: retryUntil);
           }
         }
       }
       rethrow;
     }
+    musicPages.observe(server, response, () => _responseCachePolicy(response));
     MusicPlaybackTrace.event(MusicPlaybackStage.httpResponse, status: status);
     if (key == null) return response;
     if (status >= 200 && status < 300 && recent == _speculativeFailures[key]) {
@@ -688,8 +823,10 @@ class Service {
       final delay = _retryAfter(response);
       // A long server cooldown belongs in the UI, not a hidden retry loop.
       if (delay != null && delay <= const Duration(seconds: 2)) {
+        HttpRequestCancellation.current?.throwIfCancelled();
         MusicStartupBudget.current?.checkRequestAfter(delay);
         if (delay > Duration.zero) await _wait(delay);
+        HttpRequestCancellation.current?.throwIfCancelled();
         if (beforeRequest != null) await beforeRequest();
         response = await _readInstance(request, beforeRequest);
       }
@@ -704,7 +841,8 @@ class Service {
       Object? coalescingScope,
       Future<void> Function()? beforeRequest}) async {
     final key = request._cacheKey;
-    if (cache) {
+    final freshCatalogRead = musicPages.isRefreshing(request.server);
+    if (cache && !freshCatalogRead) {
       _browseCache.removeWhere((_, entry) => !entry.expires.isAfter(_now()));
       final cached = _browseCache[key];
       if (cached != null) {
@@ -714,22 +852,36 @@ class Service {
         return cached.response;
       }
     }
-    Future<Response> send() {
+    Future<Response> send({bool individuallyOwned = false}) {
       const timeout = Duration(seconds: 15);
-      if (beforeRequest == null) return _sendGet(request).timeout(timeout);
+      final parent = individuallyOwned ? HttpRequestCancellation.current : null;
+      if (beforeRequest == null && parent == null) {
+        return _sendGet(request).timeout(timeout);
+      }
+      // A catalog operation can own several parallel GETs. Expiring this
+      // one must neither cancel its siblings nor close the shared client.
+      final transport = parent == null ? null : HttpRequestCancellation();
+      final detach =
+          transport == null ? null : parent?.onCancel(transport.cancel);
       var expired = false;
-      return _sendGet(request, beforeRequest: () async {
-        await beforeRequest();
-        if (expired) throw TimeoutException('Request expired.');
-      }).timeout(timeout, onTimeout: () {
+      Future<Response> read() => _sendGet(request, beforeRequest: () async {
+            await beforeRequest?.call();
+            if (expired) throw TimeoutException('Request expired.');
+          });
+      final response = transport?.run(read) ?? read();
+      return response.timeout(timeout, onTimeout: () {
         expired = true;
+        transport?.cancel();
         throw TimeoutException('Request expired.');
-      });
+      }).whenComplete(() => detach?.call());
     }
 
     // Operation-specific cancellation must not govern another caller. Plain
     // playback reads share the same saved account and connection lifetime.
-    if (beforeRequest != null && sharedPlaybackOwner == null) return send();
+    if (freshCatalogRead ||
+        beforeRequest != null && sharedPlaybackOwner == null) {
+      return send(individuallyOwned: sharedPlaybackOwner == null);
+    }
     if (coalesce || cache) {
       // Share only the HTTP work. Each caller decodes and applies its settings.
       final ownerKey = sharedPlaybackOwner == null
@@ -1160,11 +1312,12 @@ class Service {
           {required bool Function() isCurrent,
           bool Function()? onDispatch,
           bool Function()? canHandoff,
-          void Function(Video, Server)? onPrepared}) =>
+          void Function(Video, Server)? onPrepared,
+          Listenable? admissionChanges}) =>
       MusicStartupBudget.speculate(() => MusicPlaybackTrace.withRole(
           MusicRequestRole.prefetch,
-          () => _preloadMusicDetail(
-              entry, isCurrent, onDispatch, canHandoff, onPrepared)));
+          () => _preloadMusicDetail(entry, isCurrent, onDispatch, canHandoff,
+              onPrepared, admissionChanges)));
 
   /// A failed preview/open must not seed a later tap. An obsolete decoder
   /// cannot remove newer details for the same recording.
@@ -1535,8 +1688,19 @@ class Service {
     final selectedMusic = observer != null &&
         MusicPlaybackTrace.role == MusicRequestRole.selected &&
         !enrichResults &&
+        !catalogSong &&
         !playbackOnly &&
         activityRoute?.isPlaybackChoice != true;
+    // A Music plan captures backups only for a known public recording.
+    bool backupAvailable() =>
+        selectedMusic &&
+        _recordingId.stringMatch(videoId) == videoId &&
+        activityRoute?.activity == InstanceActivity.music &&
+        activityRoute?.peekNextBackup(
+                eligible: activityRoute.usesRankedBackup
+                    ? _rankedRecordingBackupAvailable
+                    : (account) => _recordingCooldown(account) == null) !=
+            null;
     final selectedScope = selectedMusic ? _musicDetailScope(server) : null;
     final recentScope = observer?.useRecentMusic == true ? selectedScope : null;
     if (selectedScope != null &&
@@ -1546,6 +1710,7 @@ class Service {
     }
     final recentRequest = recentScope == null ? 0 : ++_recentMusicRequest;
     DateTime? recentUntil;
+    BackendPlayback? instanceFallback;
     Video video;
     while (true) {
       if (!active()) throw StateError('The video load was cancelled.');
@@ -1558,11 +1723,43 @@ class Service {
       final check = availability?.beginCheck();
       try {
         final primary = (playback?.retryIndex ?? 0) == 0;
-        final attempt = playback;
+        final attempt = playback ?? initialRequest;
+        final _SelectedMusicFailover? musicFailover = selectedMusic &&
+                attempt != null
+            ? (
+                canAdvance: () {
+                  if (!active() ||
+                      !attempt.isAdmitted(originalDb) ||
+                      attempt.activityRoute?.hasCurrentPreference == false ||
+                      _recordingCooldown(attempt.server) != null ||
+                      (!attempt.canRetry && !backupAvailable())) {
+                    return false;
+                  }
+                  try {
+                    MusicStartupBudget.current
+                        ?.checkRequestAfter(Duration.zero);
+                    return true;
+                  } on MusicStartupBudgetExceeded {
+                    return false;
+                  }
+                },
+                softDeadline: () =>
+                    recentHistoryRevision == musicHistoryPrivacyRevision.value
+                        ? attempt.musicMetadataSoftDeadline
+                        : null,
+                recordOutage: () {
+                  if (recentHistoryRevision ==
+                      musicHistoryPrivacyRevision.value) {
+                    attempt.recordMusicMetadataOutage();
+                  }
+                },
+              )
+            : null;
         ({Duration elapsed, int historyRevision})? freshLatency;
         final requestObserver = attempt?.observesMusicMetadataLatency == true
             ? VideoLoadObserver(
                 isCurrent: observer?.isCurrent ?? active,
+                admissionChanges: observer?.admissionChanges,
                 usePreparedMusic: observer?.usePreparedMusic ?? false,
                 useRecentMusic: observer?.useRecentMusic ?? false,
                 onRetry: () {
@@ -1605,54 +1802,85 @@ class Service {
             loadObserver: requestObserver,
             beforeRequest: beforeRequest,
             playbackOnly: playbackOnly,
+            musicFailover: musicFailover,
             metadataRetry: (playback?.retryIndex ?? 0) == 0
                 ? firstRetry
                 : _MetadataRetry.none);
         musicMetadataLatency = freshLatency;
         break;
-      } catch (error) {
+      } catch (failure, stack) {
+        final error =
+            failure is _AdvanceSelectedMusicMetadata ? failure.cause : failure;
+        final advanceMusic = failure is _AdvanceSelectedMusicMetadata ||
+            failure is _MusicMetadataSoftTimeout;
+        if (error is HttpRequestCancelled || error is _MusicMetadataCancelled) {
+          rethrow;
+        }
         if (connectionCurrent() && active() && check != null) {
           availability!.recordFailure(videoId, error, check: check);
         }
-        if (!active() || !isBackendRetryable(error) || playback == null) {
-          rethrow;
+        final attempt = playback ?? initialRequest;
+        if (!active() ||
+            !isBackendRetryable(error) ||
+            (!advanceMusic && playback == null) ||
+            attempt == null ||
+            !await _playbackRouteIsCurrent(attempt, originalDb) ||
+            !active()) {
+          Error.throwWithStackTrace(error, stack);
         }
-        if (!await _playbackRouteIsCurrent(playback, originalDb) || !active()) {
-          rethrow;
+        final next = playback?.nextAfterMetadataFailure(error);
+        if (next != null) {
+          playback = next;
+          continue;
         }
-        final next = playback.nextAfterMetadataFailure(error);
-        if (next == null) rethrow;
-        playback = next;
+        if (advanceMusic &&
+            _recordingCooldown(attempt.server) == null &&
+            backupAvailable()) {
+          final backup = await _fetchNextPlaybackInstanceMetadata(
+              videoId, attempt, active,
+              playbackOnly: false,
+              onBackendRequest: onBackendRequest,
+              admissionChanges: observer?.admissionChanges);
+          if (backup != null) {
+            video = backup.video;
+            instanceFallback = backup.route;
+            break;
+          }
+        }
+        Error.throwWithStackTrace(error, stack);
       }
     }
     if (!active()) throw StateError('The video load was cancelled.');
     final admitted = video.copyWith(
-        backendPlayback: playback,
-        playbackConnection: playback ?? connection,
+        backendPlayback: instanceFallback == null ? playback : null,
+        playbackConnection: instanceFallback ?? playback ?? connection,
         playbackSourceId: video.playbackSourceId is PreparedMusicSource
             ? video.playbackSourceId
             : Object());
     final processed = playbackOnly
         ? admitted
         : await _processVideo(admitted, enrichResults: enrichResults);
-    if (initialRequest != null &&
-        !await _playbackRouteIsCurrent(initialRequest, originalDb)) {
+    final admittedRoute = instanceFallback ?? initialRequest;
+    if (admittedRoute != null &&
+        !await _playbackRouteIsCurrent(admittedRoute, originalDb)) {
       throw StateError(
           'The playback connection changed while loading this video.');
     }
     if (!active()) throw StateError('The video load was cancelled.');
     // Prepared metadata can win after foreground dispatch. A change to
     // history between dispatch and admission also invalidates the timing.
-    _recordPlayableBackend(playback, processed,
+    _recordPlayableBackend(
+        instanceFallback == null ? playback ?? initialRequest : null, processed,
         musicMetadataLatency: video.playbackSourceId is! PreparedMusicSource &&
                 musicMetadataLatency?.historyRevision ==
                     playbackHistoryRevision.value
             ? musicMetadataLatency?.elapsed
             : null);
-    if ((playback?.retryIndex ?? 0) == 0) {
+    if (instanceFallback == null && (playback?.retryIndex ?? 0) == 0) {
       _offerMusicDetail(detail, video, source: processed.playbackSourceId);
     }
-    if (recentScope != null &&
+    if (instanceFallback == null &&
+        recentScope != null &&
         recentUntil != null &&
         recentHistoryRevision == musicHistoryPrivacyRevision.value) {
       _stageRecentMusicDetail(video, processed.playbackSourceId!,
@@ -1761,7 +1989,10 @@ class Service {
 
   void _recordPlayableBackend(BackendPlayback? route, Video video,
       {Duration? musicMetadataLatency}) {
-    if (route == null || route.server.backendSelector == null) return;
+    if (route == null ||
+        route.server.backendSelector == null && musicMetadataLatency == null) {
+      return;
+    }
     bool admits(String? candidate, {bool manifest = false}) {
       final url = resolveMediaReference(candidate, route.server);
       return url != null &&
@@ -1804,6 +2035,7 @@ class Service {
       void Function(bool)? onAuthorVerified,
       void Function(DateTime)? onRecentMusicExpiry,
       bool playbackOnly = false,
+      _SelectedMusicFailover? musicFailover,
       _MetadataRetry metadataRetry = _MetadataRetry.sameRoute}) async {
     final _VideoMetadata metadata;
     final cooldownScope = _recordingCooldownScope(server);
@@ -1820,8 +2052,20 @@ class Service {
           loadObserver: loadObserver,
           beforeRequest: beforeRequest,
           playbackOnly: playbackOnly,
+          musicFailover: musicFailover,
           metadataRetry: metadataRetry);
     } on _RetiredBrowseResponse {
+      rethrow;
+    } on _MusicMetadataCancelled {
+      rethrow;
+    } on HttpRequestCancelled {
+      rethrow;
+    } on _AdvanceSelectedMusicMetadata catch (transition) {
+      final error = transition.cause;
+      MusicPlaybackTrace.event(MusicPlaybackStage.metadata,
+          error: error,
+          route: musicPlaybackRoute(backendRequest),
+          status: error is InvidiousServiceError ? error.statusCode : null);
       rethrow;
     } on InvidiousServiceError catch (error) {
       MusicPlaybackTrace.event(MusicPlaybackStage.metadata,
@@ -1905,15 +2149,18 @@ class Service {
       _recordingCooldown(account) == null &&
       !backendHealth.hasRecentInstanceStartupFailure(account);
 
-  void _rememberRecordingCooldown(Server server, InvidiousServiceError error) {
+  void _rememberRecordingCooldown(Server server, InvidiousServiceError error,
+      {DateTime? observedUntil}) {
     final key = _recordingCooldownScope(server);
-    final delay = error.localRetryAfterFor(server.url);
+    final offered = error.localRetryAfterFor(server.url);
+    final until = observedUntil ?? _recordingRetryUntil[error];
+    final now = _now();
+    final delay = offered == null ? null : until?.difference(now) ?? offered;
     if (key == null ||
         delay == null ||
         delay <= (_recordingCooldown(server) ?? Duration.zero)) {
       return;
     }
-    final now = _now();
     _recordingCooldowns.removeWhere(
         (_, entry) => now.difference(entry.started) >= entry.delay);
     if (_recordingCooldowns.length >= 64) {
@@ -1933,6 +2180,7 @@ class Service {
     try {
       json = _handleResponse(response, logRoute: urlGetVideo);
     } on InvidiousServiceError catch (error) {
+      _recordingRetryUntil[error] = _recordingRetryUntil[response];
       if (response.statusCode < 200 ||
           response.statusCode >= 300 ||
           error.responseWasHtml) {
@@ -1981,6 +2229,7 @@ class Service {
       VideoLoadObserver? loadObserver,
       Future<void> Function()? beforeRequest,
       required bool playbackOnly,
+      _SelectedMusicFailover? musicFailover,
       required _MetadataRetry metadataRetry}) async {
     final originalDb = db;
     final profileId = originalDb.profileId;
@@ -2045,6 +2294,7 @@ class Service {
                     VideoLoadObserver(isCurrent: () => true, onRetry: () {}),
                 unchanged: unchanged,
                 retry: metadataRetry,
+                musicFailover: musicFailover,
                 browseLookup: browseLookup,
                 handoff: handoff);
         if (usePreparedMusic) {
@@ -2164,6 +2414,7 @@ class Service {
       ServerRequest request, BackendPlayback route, VideoLoadObserver observer,
       {required Future<bool> Function() unchanged,
       required _MetadataRetry retry,
+      _SelectedMusicFailover? musicFailover,
       _MusicBrowseLookup? browseLookup,
       _MusicMetadataHandoff? handoff}) async {
     final key = (
@@ -2173,40 +2424,121 @@ class Service {
       _sessionRevision,
       retry,
       route.activityRoute,
+      musicFailover != null,
       handoff?.ready ?? MusicStartupBudget.requestScope
     );
-    final existing = _interactiveVideoRequests[key];
+    final saved = _interactiveVideoRequests[key];
+    final existing = saved?.hasAbandoned == true ? null : saved;
     if (existing != null) {
       MusicPlaybackTrace.event(MusicPlaybackStage.metadata,
           cache: MusicPlaybackCache.sharedRequest,
           route: musicPlaybackRoute(route));
     }
-    final pending = existing ?? _InteractiveVideoRequest();
-    pending.observers.add(observer);
+    final cancellable = musicFailover?.softDeadline() != null ||
+        browseLookup != null ||
+        handoff != null ||
+        observer.admissionChanges != null ||
+        observer.usePreparedMusic ||
+        MusicStartupBudget.current != null;
+    final pending = existing ?? _InteractiveVideoRequest(cancellable);
+    pending.add(observer);
     if (existing == null) {
       _interactiveVideoRequests[key] = pending;
+      browseLookup?.abandonRequest = pending.abandon;
       pending.result = _loadInteractiveVideoMetadata(request, pending,
               unchanged: unchanged,
               retry: retry,
               route: route.activityRoute,
+              musicFailover: musicFailover,
               browseLookup: browseLookup,
               handoff: handoff,
               onFreshRequest: observer.onFreshRequest)
           .whenComplete(() {
+        pending.onAbandoned = null;
+        browseLookup?.abandonRequest = null;
         if (identical(_interactiveVideoRequests[key], pending)) {
           _interactiveVideoRequests.remove(key);
         }
       });
     }
+
+    final detached = Completer<void>();
+    final owner = db;
+    final profile = owner.profileId;
+    final proxy = NetworkProxy.instance.config;
+    final session = _sessionRevision;
+    bool stillAdmitted() {
+      try {
+        return identical(db, owner) &&
+            owner.profileId == profile &&
+            session == _sessionRevision &&
+            !NetworkProxy.instance.isChanging &&
+            identical(proxy, NetworkProxy.instance.config) &&
+            route.isAdmitted(owner);
+      } on Object {
+        return false;
+      }
+    }
+
+    bool observerCurrent() {
+      try {
+        return browseLookup?.sent == true
+            ? browseLookup!.canAcceptResponse
+            : observer.isCurrent();
+      } on Object {
+        return false;
+      }
+    }
+
+    void admissionChanged() {
+      if (!stillAdmitted()) {
+        pending.abandon();
+        return;
+      }
+      if (observerCurrent()) return;
+      if (!detached.isCompleted) detached.complete();
+      if (browseLookup != null || !pending.hasActiveObserver) {
+        pending.abandon();
+      }
+    }
+
+    final signals = {
+      if (pending.cancellable) ...[
+        NetworkProxy.instance.changes,
+        InstanceActivityPreferences.revision,
+        if (browseLookup != null) playbackHistoryRevision,
+      ],
+      if (observer.admissionChanges case final signal?) signal,
+    };
+    for (final signal in signals) {
+      signal.addListener(admissionChanged);
+    }
+    Future<_VideoMetadata> cancelled(Future<void> signal) =>
+        signal.then((_) => throw _MusicMetadataCancelled());
+
     try {
       if (pending.retrying && observer.isCurrent()) observer.onRetry();
-      final video = await pending.result;
+      final video = pending.cancellable
+          ? await Future.any([
+              pending.result,
+              cancelled(pending.abandoned.future),
+              cancelled(detached.future),
+            ])
+          : await pending.result;
       if (!(browseLookup?.canAcceptResponse ?? observer.isCurrent())) {
         throw StateError('The video load was cancelled.');
       }
       return video;
+    } on HttpRequestCancelled {
+      if (pending.hasAbandoned || detached.isCompleted) {
+        throw _MusicMetadataCancelled();
+      }
+      rethrow;
     } finally {
-      pending.observers.remove(observer);
+      for (final signal in signals) {
+        signal.removeListener(admissionChanged);
+      }
+      pending.remove(observer);
     }
   }
 
@@ -2215,6 +2547,7 @@ class Service {
       {required Future<bool> Function() unchanged,
       required _MetadataRetry retry,
       required ActivityInstanceRoute? route,
+      _SelectedMusicFailover? musicFailover,
       _MusicBrowseLookup? browseLookup,
       _MusicMetadataHandoff? handoff,
       void Function()? Function(bool racingBrowse)? onFreshRequest}) {
@@ -2226,9 +2559,18 @@ class Service {
     var browseWon = false;
     var blocksHandoff = false;
     var checkingFreshReply = false;
+    var verifyingErrorReply = false;
+    var provisionalGatewayReply = false;
+    Object Function()? incompleteRefusal;
     Video? ready;
+    final softDeadline = musicFailover?.softDeadline();
+    final softStop = softDeadline == null ? null : Completer<Response>();
+    Timer? softTimer;
+    _MusicMetadataSoftTimeout? softTimeout;
     void Function()? finishFreshRequest;
     void stopFreshRequest() {
+      softTimer?.cancel();
+      softTimer = null;
       final finish = finishFreshRequest;
       finishFreshRequest = null;
       try {
@@ -2238,13 +2580,7 @@ class Service {
       }
     }
 
-    bool hasActiveObserver() {
-      try {
-        return pending.hasActiveObserver;
-      } on Object {
-        return false;
-      }
-    }
+    pending.onAbandoned = stopFreshRequest;
 
     void useBrowseIfReady() {
       final prepared = ready;
@@ -2253,45 +2589,121 @@ class Service {
           prepared == null ||
           checkingFreshReply ||
           blocksHandoff ||
-          !hasActiveObserver()) {
+          provisionalGatewayReply ||
+          !pending.hasActiveObserver) {
         return;
       }
       browseWon = true;
+      pending.abortTransport();
       stopFreshRequest();
       handoff?.used();
       winner.complete(_musicMetadataFromPrepared(prepared));
+    }
+
+    void beforeBody(http.BaseResponse head, bool provisional) {
+      final status = head.statusCode;
+      verifyingErrorReply = status >= 400;
+      provisionalGatewayReply = provisional && verifyingErrorReply;
+      if (!provisional &&
+          (status >= 400 && status < 500 ||
+              status >= 400 && head.headers.containsKey('retry-after'))) {
+        blocksHandoff = true;
+      }
+      incompleteRefusal = null;
+      if (musicFailover == null) return;
+      final uri = head.request?.url ?? request.uri;
+      final gateway = isNerdVpnUrl(uri.toString());
+      if (status == 503 && gateway) {
+        // A completed gateway 503 still needs its body to distinguish access
+        // errors from a backend outage. An unfinished body proves neither.
+        incompleteRefusal = () => const GatewayTransportUnavailable();
+        return;
+      }
+      if (!const {401, 403, 429}.contains(status) &&
+          !(status == 503 && head.headers.containsKey('retry-after'))) {
+        return;
+      }
+      final retryAfter = _retryAfter(head);
+      final retryAt = retryAfter == null ? null : _now().add(retryAfter);
+      final isHtml =
+          head.headers['content-type']?.toLowerCase().contains('html') == true;
+      incompleteRefusal = () {
+        final left = retryAt?.difference(_now());
+        return InvidiousServiceError(
+          status == 429
+              ? 'Too many requests. Try again later.'
+              : _errorMessage(null, isHtml, status),
+          statusCode: status,
+          responseWasHtml: isHtml,
+          retryAfter: left?.isNegative == true ? Duration.zero : left,
+          retryAfterIsInvalid:
+              retryAfter == null && head.headers.containsKey('retry-after'),
+          isGatewayResponse: gateway,
+        );
+      };
     }
 
     void beforeResponse(Response response) {
       if (browseLookup?.done.isCompleted == true) {
         throw const _RetiredBrowseResponse();
       }
-      if (browseWon || (browseLookup == null && !hasActiveObserver())) {
-        throw StateError('The video load was cancelled.');
+      if (browseWon ||
+          softTimeout != null ||
+          pending.hasAbandoned ||
+          (browseLookup == null && !pending.hasActiveObserver)) {
+        throw const HttpRequestCancelled();
       }
       if (handoff == null) return;
       // A foreground response that already arrived keeps priority while its
       // connection and message are checked, including a private placeholder.
       checkingFreshReply = true;
-      final status = response.statusCode;
-      if (status >= 400 && status < 500 ||
-          status >= 400 && response.headers.containsKey('retry-after')) {
-        blocksHandoff = true;
-      }
     }
 
     Future<void> checkCurrent({bool acceptingResponse = false}) async {
       bool active() =>
           !browseWon &&
+          !pending.hasAbandoned &&
           (acceptingResponse && browseLookup != null
               ? browseLookup.canAcceptResponse
-              : hasActiveObserver());
+              : pending.hasActiveObserver);
+      if (browseWon || pending.hasAbandoned) throw const HttpRequestCancelled();
       if (!active() || !await unchanged() || !active()) {
         throw StateError('The video or playback connection changed.');
       }
       if (expired || remaining() <= Duration.zero) {
         throw TimeoutException('Video metadata request expired.');
       }
+    }
+
+    void onForegroundDispatch() {
+      finishFreshRequest = onFreshRequest?.call(handoff?.isPending() ?? false);
+      final deadline = softDeadline;
+      if (deadline == null ||
+          deadline >= remaining() ||
+          musicFailover?.canAdvance() != true) {
+        return;
+      }
+      softTimer = Timer(deadline, () async {
+        try {
+          await checkCurrent();
+          final currentDeadline = musicFailover?.softDeadline();
+          if (softTimer == null ||
+              checkingFreshReply ||
+              blocksHandoff ||
+              verifyingErrorReply ||
+              currentDeadline == null ||
+              currentDeadline > deadline ||
+              musicFailover?.canAdvance() != true) {
+            return;
+          }
+        } on Object {
+          return;
+        }
+        expired = true;
+        final timeout = softTimeout = _MusicMetadataSoftTimeout(deadline);
+        pending.abortTransport();
+        softStop!.completeError(timeout);
+      });
     }
 
     _VideoMetadata decode(Response reply) {
@@ -2304,32 +2716,76 @@ class Service {
       return metadata;
     }
 
+    Future<Response> read({required bool first}) async {
+      // Each dispatch owns its response headers, including a same-route retry.
+      incompleteRefusal = null;
+      try {
+        return await pending.read(() => _readInstance(request, checkCurrent,
+            beforeBody:
+                handoff != null || musicFailover != null ? beforeBody : null,
+            beforeResponse: (first
+                    ? handoff != null ||
+                        browseLookup != null ||
+                        softDeadline != null
+                    : handoff != null)
+                ? beforeResponse
+                : null,
+            onDispatch:
+                first ? browseLookup?.dispatch ?? onForegroundDispatch : null));
+      } catch (error, stack) {
+        final refusal = incompleteRefusal;
+        if (refusal != null &&
+            (error is TimeoutException ||
+                error is SocketException ||
+                error is HttpException ||
+                error is http.ClientException ||
+                error is MusicStartupBudgetExceeded)) {
+          Error.throwWithStackTrace(refusal(), stack);
+        }
+        rethrow;
+      }
+    }
+
     Future<_VideoMetadata> load() async {
       await checkCurrent();
       Response? response;
       try {
         try {
-          response = await _readInstance(request, checkCurrent,
-              beforeResponse: handoff != null || browseLookup != null
-                  ? beforeResponse
-                  : null,
-              onDispatch: browseLookup?.dispatch ??
-                  (onFreshRequest == null
-                      ? null
-                      : () => finishFreshRequest =
-                          onFreshRequest(handoff?.isPending() ?? false)));
+          final network = read(first: true);
+          response = softStop == null
+              ? await network
+              : await Future.any([network, softStop.future]);
         } finally {
           stopFreshRequest();
         }
         await checkCurrent(acceptingResponse: true);
-        return decode(response);
+        return decode(response!);
       } catch (error) {
-        if (browseWon) rethrow;
+        if (softTimeout case final timeout?) throw timeout;
+        if (browseWon ||
+            pending.hasAbandoned ||
+            error is HttpRequestCancelled) {
+          rethrow;
+        }
         if (error is NerdVpnAccessRequired ||
             error is GatewayAuthenticationRequired ||
             error is GatewayTransportUnavailable ||
             error is InvidiousServiceError && error.blocksFurtherFeedRequests) {
           blocksHandoff = true;
+        }
+        final reply = response;
+        if (musicFailover != null &&
+            reply != null &&
+            error is InvidiousServiceError &&
+            const {502, 503, 504}.contains(error.statusCode) &&
+            isBackendRetryable(error) &&
+            !reply.headers.containsKey('retry-after') &&
+            (reply.request?.url.origin ?? request.uri.origin) ==
+                request.uri.origin) {
+          musicFailover.recordOutage();
+          if (musicFailover.canAdvance()) {
+            throw _AdvanceSelectedMusicMetadata(error);
+          }
         }
         final delay = retry == _MetadataRetry.none
             ? null
@@ -2345,8 +2801,7 @@ class Service {
         await checkCurrent();
         // Keep one budget for transient failures and rate limits. The follow-up
         // uses the exact original request, with no second retry wrapper.
-        final retried = await _readInstance(request, checkCurrent,
-            beforeResponse: handoff != null ? beforeResponse : null);
+        final retried = await read(first: false);
         await checkCurrent();
         return decode(retried);
       }
@@ -2354,8 +2809,10 @@ class Service {
 
     final network = load().timeout(budget, onTimeout: () {
       expired = true;
+      pending.abortTransport();
       stopFreshRequest();
-      throw TimeoutException('Video metadata request expired.');
+      throw incompleteRefusal?.call() ??
+          TimeoutException('Video metadata request expired.');
     });
     if (handoff == null || winner == null) return network;
 
@@ -2863,6 +3320,32 @@ class Service {
       Video original, BackendPlayback source, bool Function() isCurrent,
       {Server? expectedTarget,
       MissingMusicPlaybackRecovery? missingMusic}) async {
+    final owner = db;
+    final revision = _sessionRevision;
+    final result = await _fetchNextPlaybackInstanceMetadata(
+        original.videoId, source, isCurrent,
+        playbackOnly:
+            original.musicMetadata == null && original.hasOnlinePlaybackDetails,
+        expectedTarget: expectedTarget,
+        missingMusic: missingMusic);
+    if (result == null ||
+        !identical(db, owner) ||
+        revision != _sessionRevision ||
+        !isCurrent() ||
+        !result.route.isAdmitted(owner)) {
+      return null;
+    }
+    return _videoOnBackup(original, result.video, result.route);
+  }
+
+  Future<({Video video, BackendPlayback route})?>
+      _fetchNextPlaybackInstanceMetadata(
+          String videoId, BackendPlayback source, bool Function() isCurrent,
+          {required bool playbackOnly,
+          Server? expectedTarget,
+          MissingMusicPlaybackRecovery? missingMusic,
+          void Function(BackendPlayback request)? onBackendRequest,
+          Listenable? admissionChanges}) async {
     final plan = source.activityRoute!;
     final owner = db;
     final revision = _sessionRevision;
@@ -2921,13 +3404,15 @@ class Service {
         }
         final Video loaded;
         try {
-          loaded = await _getVideoMetadata(original.videoId, server,
+          loaded = await _getVideoMetadata(videoId, server,
               rejectPrivatePlaceholder: true,
               backendRequest: route,
-              playbackOnly: original.musicMetadata == null &&
-                  original.hasOnlinePlaybackDetails,
-              loadObserver:
-                  VideoLoadObserver(isCurrent: admitted, onRetry: () {}),
+              playbackOnly: playbackOnly,
+              onBackendRequest: onBackendRequest,
+              loadObserver: VideoLoadObserver(
+                  isCurrent: admitted,
+                  onRetry: () {},
+                  admissionChanges: admissionChanges),
               metadataRetry: _MetadataRetry.none);
         } catch (error) {
           if (expectedTarget == null && error is RecordingRetryCooldown) {
@@ -2967,7 +3452,7 @@ class Service {
           if (expectedTarget != null) return null;
           continue;
         }
-        return _videoOnBackup(original, loaded, route);
+        return (video: loaded, route: route);
       }
       return null;
     } finally {
@@ -3932,6 +4417,7 @@ class Service {
     if (data is! List<Object?>) {
       throw const FormatException('Invalid music search results.');
     }
+    musicPages.noteSearchRows(request.server, data);
     // A mixed page may contain malformed rows the Music adapter skips.
     // Keep those responses out of the shared typed browse cache.
     return data;

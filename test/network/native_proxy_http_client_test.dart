@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 
+import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/network/native_proxy_http_client.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
 import 'package:flutter/services.dart';
@@ -62,6 +63,35 @@ void main() {
     expect(result.body, '{"saved":true}');
     expect(result.request!.url, uri);
     expect(result.contentLength, utf8.encode(result.body).length);
+  });
+
+  test('cancellation targets only the opted-in GET', () async {
+    final dispatched = Completer<int>();
+    final stopped = Completer<void>();
+    final cancellation = HttpRequestCancellation();
+    final endpoint = Uri.parse('https://api.invalid/abandoned');
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      final arguments = call.arguments as Map;
+      if (call.method == 'cancelRequest') {
+        expect(arguments['cancellationId'], await dispatched.future);
+        stopped.complete();
+        return null;
+      }
+      expect(call.method, 'request');
+      if (arguments['url'] == endpoint.toString()) {
+        dispatched.complete(arguments['cancellationId'] as int);
+        await stopped.future;
+        throw PlatformException(code: 'NATIVE_HTTP_ERROR');
+      }
+      expect(arguments.containsKey('cancellationId'), isFalse);
+      return response();
+    });
+    final failed = expectLater(cancellation.run(() => client.get(endpoint)),
+        throwsA(isA<HttpRequestCancelled>()));
+    await dispatched.future;
+    cancellation.cancel();
+    await failed;
+    expect((await client.get(endpoint.resolve('/keep'))).body, 'ok');
   });
 
   test('forwards explicit redirect options and retains redirect response',

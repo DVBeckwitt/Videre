@@ -1940,9 +1940,26 @@ void main() {
             settings);
         await _until(() => loaded(a.videoId).any((d) => d.playing),
             'The current song starts');
+        final outgoing = loaded(a.videoId).single;
+        if (scenario == 'delayed EOF') {
+          final startup =
+              queue.musicStartupBudgetFor(queue.state.currentlyPlaying)!;
+          outgoing.advanceNativePosition = false;
+          await _until(() => outgoing.nativeProgressReads > 0,
+              'The initial native playhead sample arrives');
+          expect(outgoing.lastNativePositionMs, 0);
+          expect(startup.finished, isFalse);
+          expect(loaded(digest), isEmpty);
+          outgoing.advanceNativePosition = true;
+        }
         await _until(() => loaded(digest).isNotEmpty,
             'The complete cached successor is staged');
-        final outgoing = loaded(a.videoId).single;
+        if (scenario == 'delayed EOF') {
+          expect(
+              outgoing.playClock.elapsed, lessThan(const Duration(seconds: 3)),
+              reason:
+                  'Native advancement releases priority before the second periodic sample.');
+        }
         final incoming = loaded(digest).last;
         await outgoing.report(
             ProcessingStateMessage.ready, const Duration(seconds: 112));

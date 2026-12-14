@@ -6,6 +6,7 @@ import '../utils/request_cookies.dart';
 import '../settings/models/db/server.dart';
 import 'gateway_context.dart';
 import 'gateway_session_bridge.dart';
+import 'http_request_cancellation.dart';
 import 'instance_redirect_refused.dart';
 import 'media_companion.dart';
 import 'nerdvpn_access.dart';
@@ -27,6 +28,9 @@ typedef NerdVpnRecovery = Future<NerdVpnAccessStatus> Function(String context,
     int? failedIntent,
     bool retry});
 
+typedef MusicResponseHeaderObserver = void Function(
+    int status, Uri url, Map<String, String> headers);
+
 /// Keeps gateway cookies in the native account jar, including for image caches
 /// and streaming downloads that use dart:io rather than the API client.
 /// The internal account marker is removed before any request can be written.
@@ -35,6 +39,13 @@ class GatewayHttpClient implements HttpClient {
   static final _discoveryKey = Object();
   static final _downloadKey = Object();
   static final _connectionProbeKey = Object();
+  static final _musicResponseHeadersKey = Object();
+
+  /// Exposes a protected Music reply's status before gateway authentication
+  /// completes. The final response still goes through session/key handling.
+  static Future<T> withMusicResponseHeaders<T>(
+          Future<T> Function() send, MusicResponseHeaderObserver observe) =>
+      runZoned(send, zoneValues: {_musicResponseHeadersKey: observe});
 
   /// Read a single API endpoint with the given account and routing policy.
   /// A diagnostic response must not change the session or recover a key.
@@ -153,7 +164,8 @@ class GatewayHttpClient implements HttpClient {
   @override
   Future<HttpClientRequest> open(
       String method, String host, int port, String path) {
-    if (Zone.current[_downloadKey] != null) {
+    if (Zone.current[_downloadKey] != null ||
+        method == 'GET' && HttpRequestCancellation.current != null) {
       return openUrl(
           method, Uri(scheme: 'http', host: host, port: port).resolve(path));
     }
@@ -164,7 +176,36 @@ class GatewayHttpClient implements HttpClient {
   Future<HttpClientRequest> openUrl(String method, Uri url) async {
     final scope = Zone.current[_downloadKey] as _DownloadMediaScope?;
     scope?.checkInitial(method, url);
-    return _GatewayRequest(this, await _delegate.openUrl(method, url), scope);
+    final cancellation =
+        method == 'GET' ? HttpRequestCancellation.current : null;
+    final request = await _openUrl(method, url, cancellation);
+    return _GatewayRequest(this, request, scope, cancellation);
+  }
+
+  Future<HttpClientRequest> _openUrl(
+      String method, Uri url, HttpRequestCancellation? cancellation) {
+    if (cancellation == null) return _delegate.openUrl(method, url);
+    cancellation.throwIfCancelled();
+    final pending = _delegate.openUrl(method, url);
+    // dart:io may still be connecting before it exposes a request to abort.
+    final opened = Completer<HttpClientRequest>();
+    final release = cancellation.onCancel(() {
+      if (!opened.isCompleted) {
+        opened.completeError(const HttpRequestCancelled());
+      }
+    });
+    unawaited(pending.then<void>((request) {
+      if (cancellation.isCancelled) {
+        unawaited(request.done
+            .then<void>((_) {}, onError: (Object _, StackTrace __) {}));
+        request.abort(const HttpRequestCancelled());
+      } else {
+        opened.complete(request);
+      }
+    }, onError: (Object error, StackTrace stack) {
+      if (!opened.isCompleted) opened.completeError(error, stack);
+    }));
+    return opened.future.whenComplete(release);
   }
 
   @override
@@ -355,7 +396,9 @@ class _GatewayRequest implements HttpClientRequest {
   final GatewayHttpClient _client;
   final HttpClientRequest _delegate;
   final _DownloadMediaScope? _download;
+  final HttpRequestCancellation? _cancellation;
   final _result = Completer<HttpClientResponse>();
+  void Function()? _releaseCancellation;
   Future<void> _writes = Future.value();
   Future<void>? _preparing;
   _GatewayExchange? _exchange;
@@ -366,15 +409,18 @@ class _GatewayRequest implements HttpClientRequest {
   bool _addingStream = false;
   bool _startedWriting = false;
 
-  _GatewayRequest(this._client, this._delegate, [this._download]) {
+  _GatewayRequest(this._client, this._delegate,
+      [this._download, this._cancellation]) {
     // Observe connection failures immediately, even while session resolution is
     // pending. close()/done still expose the error to the caller.
     _delegate.done.then((response) async {
+      _releaseCancellation?.call();
       try {
+        final bound = _cancellableResponse(response, _cancellation);
         final exchange = _exchange;
         final result = exchange == null
-            ? response
-            : await exchange.process(response, _delegate.uri, _delegate.method,
+            ? bound
+            : await exchange.process(bound, _delegate.uri, _delegate.method,
                 revision: _resolvedRevision);
         if (!_result.isCompleted) _result.complete(result);
       } catch (error, stack) {
@@ -384,9 +430,12 @@ class _GatewayRequest implements HttpClientRequest {
     // Synchronous IOSink writes may fail before callers attach to done.
     unawaited(_result.future
         .then<void>((_) {}, onError: (Object _, StackTrace __) {}));
+    _releaseCancellation =
+        _cancellation?.onCancel(() => abort(const HttpRequestCancelled()));
   }
 
   void _fail(Object error, [StackTrace? stack]) {
+    _releaseCancellation?.call();
     if (!_result.isCompleted) _result.completeError(error, stack);
     _aborted = true;
     _exchange?.abortDownload(error, stack);
@@ -451,7 +500,8 @@ class _GatewayRequest implements HttpClientRequest {
             original, followRedirects, maxRedirects, persistentConnection,
             origin: download?.instance ?? origin,
             download: download,
-            probe: probe);
+            probe: probe,
+            cancellation: _cancellation);
         _exchange = exchange;
         _requestedRedirects = _delegate.followRedirects;
         _delegate.followRedirects = false;
@@ -605,6 +655,7 @@ class _GatewayExchange {
   final bool persistentConnection;
   final _DownloadMediaScope? download;
   final _ConnectionProbeScope? probe;
+  final HttpRequestCancellation? cancellation;
   final redirects = <RedirectInfo>[];
   final visited = <Uri>{};
   HttpClientRequest? _downloadRedirect;
@@ -623,7 +674,7 @@ class _GatewayExchange {
 
   _GatewayExchange(this.client, this.context, this.originalHeaders,
       this.followRedirects, this.maxRedirects, this.persistentConnection,
-      {Uri? origin, this.download, this.probe})
+      {Uri? origin, this.download, this.probe, this.cancellation})
       : origin = origin ?? context!.origin;
 
   void abortDownload(Object error, StackTrace? stack) {
@@ -682,6 +733,7 @@ class _GatewayExchange {
     probe?.checkCurrent();
     final resolve = probe == null ? client._resolve : client._resolveReadOnly;
     final session = await resolve(context.encoded, request.uri);
+    cancellation?.throwIfCancelled();
     probe?.checkCurrent();
     final keyOnly = probe?.keyOnly == true;
     if (session.needsSignIn && !keyOnly) {
@@ -731,6 +783,7 @@ class _GatewayExchange {
   Future<HttpClientResponse> process(
       HttpClientResponse response, Uri uri, String method,
       {bool? follow, int? revision}) async {
+    cancellation?.throwIfCancelled();
     visited.add(uri);
     final scope = download;
     final companion = scope != null && !scope.isInstance(uri);
@@ -749,8 +802,26 @@ class _GatewayExchange {
         Zone.current[GatewayHttpClient._discoveryKey] == (context.key, uri);
     final updateSession =
         client._updateSessionFromResponse && !discovery && probe == null;
+    final status = response.statusCode;
+    final nerdVpnResource = _isNerdVpn &&
+        !const {'/api/v1/token', '/api/v1/auth/api_key'}.contains(uri.path);
     if (updateSession && context != null && context.allows(uri)) {
       try {
+        if (method == 'GET' &&
+            nerdVpnResource &&
+            const {401, 403, 429, 503}.contains(status)) {
+          final observe =
+              Zone.current[GatewayHttpClient._musicResponseHeadersKey]
+                  as MusicResponseHeaderObserver?;
+          observe?.call(status, uri, {
+            for (final name in const [
+              HttpHeaders.contentTypeHeader,
+              HttpHeaders.retryAfterHeader,
+            ])
+              if (response.headers[name] case final values?)
+                name: values.join(','),
+          });
+        }
         final location = response.headers.value(HttpHeaders.locationHeader);
         // An HTML redirect body describes the handoff, not a login page.
         // Native ingestion still checks Location and applies every Set-Cookie.
@@ -773,12 +844,11 @@ class _GatewayExchange {
         rethrow;
       }
     }
-    final status = response.statusCode;
+    cancellation?.throwIfCancelled();
     if (updateSession &&
         context != null &&
-        _isNerdVpn &&
+        nerdVpnResource &&
         context.allows(uri) &&
-        !const {'/api/v1/token', '/api/v1/auth/api_key'}.contains(uri.path) &&
         const {401, 403, 503}.contains(status) &&
         (response.headers.value(HttpHeaders.contentTypeHeader) ?? '')
             .toLowerCase()
@@ -802,6 +872,7 @@ class _GatewayExchange {
         'access_denied',
         'unavailable'
       }.contains(error)) {
+        cancellation?.throwIfCancelled();
         final recovered = await client._recover(context.encoded,
             error: error!,
             statusCode: status,
@@ -810,6 +881,7 @@ class _GatewayExchange {
             revision: _apiKeyRevision,
             failedIntent: _apiKeyIntent,
             retry: !_recoveredKey);
+        cancellation?.throwIfCancelled();
         if (recovered.state == 'rateLimited') {
           throw NerdVpnAccessRequired('rateLimited',
               retryAt: recovered.retryAt);
@@ -882,7 +954,7 @@ class _GatewayExchange {
 
   Future<HttpClientResponse> _send(Uri target, String method) async {
     if (_downloadAborted) throw const HttpException('Download was aborted.');
-    final request = await client._delegate.openUrl(method, target);
+    final request = await client._openUrl(method, target, cancellation);
     // Authentication can abort before close() observes the request's error.
     unawaited(
         request.done.then<void>((_) {}, onError: (Object _, StackTrace __) {}));
@@ -903,17 +975,58 @@ class _GatewayExchange {
         }
       }
     }
+    final release = cancellation
+        ?.onCancel(() => request.abort(const HttpRequestCancelled()));
     try {
+      cancellation?.throwIfCancelled();
       if (download != null) _downloadRedirect = request;
       if (_downloadAborted) throw const HttpException('Download was aborted.');
       final revision = await authenticate(request);
       if (_downloadAborted) throw const HttpException('Download was aborted.');
-      return process(await request.close(), target, method, revision: revision);
+      final response = await request.close();
+      final bound = _cancellableResponse(response, cancellation);
+      return process(bound, target, method, revision: revision);
     } catch (error, stack) {
       request.abort(error, stack);
       rethrow;
+    } finally {
+      release?.call();
     }
   }
+}
+
+HttpClientResponse _cancellableResponse(
+    HttpClientResponse response, HttpRequestCancellation? cancellation) {
+  if (cancellation == null) return response;
+  final body = StreamController<List<int>>();
+  StreamSubscription<List<int>>? input;
+  final release = cancellation.onCancel(() {
+    // abort() stops a request until headers arrive. Once they arrive, stopping
+    // this response's subscription closes the in-progress body instead.
+    final active = input ?? response.listen(null, onError: (Object _) {});
+    unawaited(active.cancel());
+    body.addError(const HttpRequestCancelled());
+    unawaited(body.close());
+  });
+  body
+    ..onListen = () {
+      if (cancellation.isCancelled) return;
+      input = response.listen(body.add, onError: body.addError, onDone: () {
+        release();
+        unawaited(body.close());
+      });
+    }
+    ..onPause = () {
+      input?.pause();
+    }
+    ..onResume = () {
+      input?.resume();
+    }
+    ..onCancel = () {
+      release();
+      return input?.cancel();
+    };
+  return _GatewayResponse.withBody(response, body.stream);
 }
 
 /// Inspect at most 64 KiB, preserving every consumed chunk for callers when the
@@ -953,13 +1066,16 @@ Future<({List<int>? bytes, Stream<List<int>> stream})> _inspectBody(
 
 class _GatewayResponse extends Stream<List<int>> implements HttpClientResponse {
   final HttpClientResponse _delegate;
-  final _GatewayExchange _exchange;
-  final Uri _uri;
-  final String _method;
+  final ({_GatewayExchange exchange, Uri uri, String method})? _context;
   final Stream<List<int>>? _body;
-  _GatewayResponse(this._delegate, this._exchange, this._uri, this._method,
+  _GatewayResponse(
+      this._delegate, _GatewayExchange exchange, Uri uri, String method,
       {Stream<List<int>>? body})
-      : _body = body;
+      : _context = (exchange: exchange, uri: uri, method: method),
+        _body = body;
+
+  _GatewayResponse.withBody(this._delegate, this._body) : _context = null;
+
   @override
   StreamSubscription<List<int>> listen(void Function(List<int>)? onData,
           {Function? onError, void Function()? onDone, bool? cancelOnError}) =>
@@ -968,13 +1084,16 @@ class _GatewayResponse extends Stream<List<int>> implements HttpClientResponse {
   @override
   Future<HttpClientResponse> redirect(
       [String? method, Uri? url, bool? followLoops]) {
+    final context = _context;
+    if (context == null) return _delegate.redirect(method, url, followLoops);
     final location = headers.value(HttpHeaders.locationHeader);
-    final target = url ?? (location == null ? null : _uri.resolve(location));
+    final target =
+        url ?? (location == null ? null : context.uri.resolve(location));
     if (target == null) {
       throw const HttpException('Missing HTTP redirect target.');
     }
-    return _exchange.redirect(
-        _uri, method ?? _method, statusCode, target, followLoops ?? false);
+    return context.exchange.redirect(context.uri, method ?? context.method,
+        statusCode, target, followLoops ?? false);
   }
 
   @override
@@ -991,7 +1110,13 @@ class _GatewayResponse extends Stream<List<int>> implements HttpClientResponse {
   @override
   bool get isRedirect => _delegate.isRedirect;
   @override
-  List<RedirectInfo> get redirects => List.unmodifiable(_exchange.redirects);
+  List<RedirectInfo> get redirects {
+    final context = _context;
+    return context == null
+        ? _delegate.redirects
+        : List.unmodifiable(context.exchange.redirects);
+  }
+
   @override
   HttpHeaders get headers => _delegate.headers;
   @override
