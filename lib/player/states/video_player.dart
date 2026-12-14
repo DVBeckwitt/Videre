@@ -459,6 +459,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   bool _playbackOffline = false;
   bool _requestedPlaying = true;
   double _playbackSpeed = 1;
+  double? _pendingPlaybackSpeed;
+  int _speedSelectionRevision = 0;
+  Future<void>? _initialSpeedApplication;
   VoidCallback? _endSpeedBoost;
   VoidCallback? _cancelRewindHold;
   bool _nativeRewindActive = false;
@@ -683,10 +686,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             state: MediaState.ready,
             type: MediaEventType.pitchChanged,
             value: getPitchSemitones()));
-        player.setEvent(MediaEvent<double>(
-            state: MediaState.ready,
-            type: MediaEventType.speedChanged,
-            value: getSpeed()));
+        if (_initialSpeedApplication == null) {
+          super.setSpeed(getSpeed());
+        }
         player.setEvent(MediaEvent<double>(
             state: MediaState.ready,
             type: MediaEventType.aspectRatioChanged,
@@ -849,14 +851,15 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       // Loading a source resets river_player's Dart value to 1 without resetting
       // the native rate. Apply our rate for every source, including resolution
       // changes, while keeping it unchanged for the current video.
-      final decoder = videoController?.videoPlayerController;
-      if (decoder != null) {
+      final controller = videoController;
+      final decoder = controller?.videoPlayerController;
+      if (controller != null && decoder != null) {
         // An unseekable source cannot acknowledge a saved resume position.
         if ((decoder.value.duration ?? Duration.zero) <= Duration.zero) {
           _waitingForInitialSeek = false;
         }
         // Restore the decoder without emitting a user speed/pitch selection.
-        decoder.setSpeed(_playbackSpeed);
+        _initialSpeedApplication = _restorePlaybackSpeed(controller);
         if (!kIsWeb && defaultTargetPlatform == TargetPlatform.android) {
           decoder.setPitch(pitchFactorForSemitones(_playbackPitchSemitones));
         }
@@ -1355,6 +1358,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _nativePositionSubscription = null;
     if (!_isCurrentAttempt(_playbackGeneration, _playbackSourceIndex)) return;
     _cancelRewindHold?.call();
+    _endSpeedBoost?.call();
+    _initialSpeedApplication = null;
     player.beginDecoderPlaybackSource();
     _sourceBackendRetryable = false;
     _nativeStartupTransportFailure = null;
@@ -1706,6 +1711,8 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             type: MediaEventType.progress,
             value: position()));
       }
+      await _initialSpeedApplication;
+      if (!_isCurrentAttempt(generation, sourceIndex)) return;
       final pendingSeek = _pendingSeek;
       if ((nativeStart == null && seekAfterSetup) || pendingSeek != null) {
         await seek(pendingSeek ?? _playbackStartAt);
@@ -1837,6 +1844,12 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _cancelSetup();
     _setupCancellation = Completer<void>();
     final generation = ++_playbackGeneration;
+    if (generation > 1 && _pendingPlaybackSpeed != null) {
+      // A selection on the previous load cannot become the next video's rate.
+      _pendingPlaybackSpeed = null;
+      _speedSelectionRevision++;
+      super.setSpeed(_playbackSpeed);
+    }
     _subtitleTimingPlayback = null;
     _clearQualityPreparation();
     _parentPlaybackGeneration = player.backendPlaybackGeneration;
@@ -1866,6 +1879,9 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
     _playbackVideoId = null;
     if (newState.video != null || newState.offlineVideo != null) {
       final idedVideo = offline ? newState.offlineVideo! : newState.video!;
+      final tuning = player.playbackTuningFor(idedVideo);
+      _playbackPitchSemitones = tuning.pitch;
+      if (_pendingPlaybackSpeed == null) _playbackSpeed = tuning.speed;
       final isWatch = offline
           ? newState.offlineVideo!.musicMetadata == null
           : newState.video!.musicMetadata == null;
@@ -1896,9 +1912,6 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
             ? settings.state.lastVideoQuality
             : null;
       }
-      final tuning = player.playbackTuningFor(idedVideo);
-      _playbackPitchSemitones = tuning.pitch;
-      _playbackSpeed = tuning.speed;
       newState = newState.copyWith(bufferPosition: Duration.zero);
 
       if (startAt == null && !player.state.hasEditedDownloadTimeline) {
@@ -3079,11 +3092,26 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
       return null;
     }
 
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
     Future<void> apply(double? speed, {VoidCallback? onRejected}) async {
+      final revision = _speedSelectionRevision;
       try {
         await decoder.setTemporarySpeed(speed);
-      } on PlatformException catch (error) {
-        log.fine('Could not apply temporary playback speed (${error.code})');
+      } catch (error) {
+        if (speed == null &&
+            revision == _speedSelectionRevision &&
+            _isCurrentAttempt(generation, sourceIndex) &&
+            identical(videoController?.videoPlayerController, decoder) &&
+            decoder.value.speed != _playbackSpeed) {
+          _playbackSpeed = decoder.value.speed;
+          player.rememberPlaybackTuning(
+              _playbackOffline ? state.offlineVideo : state.video,
+              speed: _playbackSpeed);
+          super.setSpeed(_playbackSpeed);
+        }
+        log.fine(
+            'Could not apply temporary playback speed (${error.runtimeType})');
         onRejected?.call();
       }
     }
@@ -3101,13 +3129,77 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
   }
 
   @override
-  void setSpeed(double d) {
-    super.setSpeed(d);
-    _playbackSpeed = d;
-    player.rememberPlaybackTuning(state.video ?? state.offlineVideo, speed: d);
-    if (videoController?.videoPlayerController != null) {
-      videoController?.setSpeed(d);
+  Future<void> setSpeed(double d) async {
+    if (isClosed || player.state.isAudio || !d.isFinite || d <= 0 || d > 10) {
+      return;
     }
+    _pendingPlaybackSpeed = d;
+    final revision = ++_speedSelectionRevision;
+    final controller = videoController;
+    if (controller == null ||
+        !_playbackInitialized ||
+        _initialSpeedApplication != null) {
+      // Preserve the selection during setup and when handing off to audio.
+      super.setSpeed(d);
+      return;
+    }
+    await _applyPlaybackSpeed(controller, d, revision: revision);
+  }
+
+  Future<void> _restorePlaybackSpeed(BetterPlayerController controller) async {
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
+    bool current() =>
+        _isCurrentAttempt(generation, sourceIndex) &&
+        identical(videoController, controller);
+
+    await _applyPlaybackSpeed(controller, _playbackSpeed);
+    while (current() && _pendingPlaybackSpeed != null) {
+      await _applyPlaybackSpeed(controller, _pendingPlaybackSpeed!,
+          revision: _speedSelectionRevision);
+    }
+    if (current()) _initialSpeedApplication = null;
+  }
+
+  Future<void> _applyPlaybackSpeed(
+      BetterPlayerController controller, double speed,
+      {int? revision}) async {
+    final decoder = controller.videoPlayerController;
+    if (decoder == null) return;
+    final generation = _playbackGeneration;
+    final sourceIndex = _playbackSourceIndex;
+    bool current() =>
+        _isCurrentAttempt(generation, sourceIndex) &&
+        identical(videoController, controller);
+
+    try {
+      if (!current()) return;
+      await decoder.setSpeed(speed);
+      if (!current()) return;
+      _playbackSpeed = speed;
+      if (revision != null) {
+        player.rememberPlaybackTuning(
+            _playbackOffline ? state.offlineVideo : state.video,
+            speed: speed);
+      }
+    } catch (error) {
+      log.fine('Could not apply playback speed (${error.runtimeType})');
+      if (!current()) return;
+      if (revision == null) {
+        // A reused native decoder may still be running at the previous
+        // source's rate. Explicitly restore the default after a rejected rate.
+        try {
+          await decoder.setSpeed(1);
+        } catch (error) {
+          log.fine(
+              'Could not restore default playback speed (${error.runtimeType})');
+        }
+        if (!current()) return;
+        _playbackSpeed = decoder.value.speed;
+      }
+    }
+    if (revision == _speedSelectionRevision) _pendingPlaybackSpeed = null;
+    if (_pendingPlaybackSpeed == null) super.setSpeed(_playbackSpeed);
   }
 
   @override

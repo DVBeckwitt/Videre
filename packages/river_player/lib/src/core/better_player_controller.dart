@@ -845,17 +845,15 @@ class BetterPlayerController {
     ));
   }
 
-  ///Set playback speed of video. Allows to set speed value between 0 and 2.
+  /// Changes the playback speed, then reports the accepted value.
   Future<void> setSpeed(double speed) async {
-    if (speed <= 0 || speed > 10) {
-      BetterPlayerUtils.log("Speed must be between 0 and 2");
-      throw ArgumentError("Speed must be between 0 and 2");
-    }
-    if (videoPlayerController == null) {
-      BetterPlayerUtils.log("The data source has not been initialized");
+    final controller = videoPlayerController;
+    if (controller == null) {
       throw StateError("The data source has not been initialized");
     }
-    await videoPlayerController?.setSpeed(speed);
+    final generation = _sourceGeneration;
+    await controller.setSpeed(speed);
+    if (_disposed || generation != _sourceGeneration) return;
     _postEvent(
       BetterPlayerEvent(
         BetterPlayerEventType.setSpeed,

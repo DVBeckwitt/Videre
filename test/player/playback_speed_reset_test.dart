@@ -193,6 +193,9 @@ void main() {
   late double nativeVideoPitch;
   late Size? nativeVideoSize;
   late bool rejectDoubleSpeed;
+  Completer<void>? pendingVideoSpeed;
+  double? delayedVideoSpeed;
+  Completer<void>? pendingVideoSource;
   late int videoPitchCalls;
   late List<double> videoSpeedCalls;
   late List<String> videoSources;
@@ -222,6 +225,9 @@ void main() {
     nativeVideoPitch = 1;
     nativeVideoSize = const Size(640, 360);
     rejectDoubleSpeed = false;
+    pendingVideoSpeed = null;
+    delayedVideoSpeed = null;
+    pendingVideoSource = null;
     videoPitchCalls = 0;
     videoSpeedCalls = [];
     videoSources = [];
@@ -276,6 +282,7 @@ void main() {
       }
       if (call.method == 'setSpeed') {
         final speed = (call.arguments['speed'] as num).toDouble();
+        if (speed == delayedVideoSpeed) await pendingVideoSpeed?.future;
         if (rejectDoubleSpeed && speed == 2) {
           throw PlatformException(code: 'speed_rejected');
         }
@@ -284,6 +291,7 @@ void main() {
       }
       if (call.method == 'setDataSource') {
         videoSources.add(call.arguments['dataSource']['uri'] as String);
+        await pendingVideoSource?.future;
         // Native players retain their rate across sources. The Dart wrapper
         // independently resets its value to 1, so asserting the UI is not enough.
         final size = nativeVideoSize;
@@ -322,6 +330,150 @@ void main() {
         player,
         settings,
       );
+
+  test('a rejected choice preserves the last accepted video speed', () async {
+    await settings.setRememberPlayBackSpeed(true);
+    final video = videoCubit();
+    try {
+      await video.playVideo(false);
+      await video.setSpeed(1.25);
+      rejectDoubleSpeed = true;
+
+      await video.setSpeed(2);
+
+      expect(nativeVideoSpeed, 1.25);
+      expect(video.getSpeed(), 1.25);
+      expect(player.state.speed, 1.25);
+      expect(settings.state.lastSpeed, 1.25);
+    } finally {
+      await video.close();
+    }
+  });
+
+  test('an accepted speed survives rejection of the next pending choice',
+      () async {
+    final video = videoCubit();
+    final first = Completer<void>();
+    try {
+      await video.playVideo(false);
+      delayedVideoSpeed = 1.25;
+      pendingVideoSpeed = first;
+      rejectDoubleSpeed = true;
+
+      final accepted = video.setSpeed(1.25);
+      final rejected = video.setSpeed(2);
+      await _flush();
+      expect(videoSpeedCalls, [1]);
+      expect(settings.state.lastSpeed, 1);
+      first.complete();
+      await Future.wait([accepted, rejected]);
+
+      expect(videoSpeedCalls, [1, 1.25]);
+      expect(video.getSpeed(), 1.25);
+      expect(player.state.speed, 1.25);
+      expect(settings.state.lastSpeed, 1.25);
+    } finally {
+      if (!first.isCompleted) first.complete();
+      await video.close();
+    }
+  });
+
+  test('a speed acknowledged after a source switch belongs to the old video',
+      () async {
+    final video = videoCubit();
+    final first = Completer<void>();
+    try {
+      await settings.setRememberPlayBackSpeed(true);
+      await video.playVideo(false);
+      delayedVideoSpeed = 1.75;
+      pendingVideoSpeed = first;
+      final stale = video.setSpeed(1.75);
+      await _flush();
+
+      video.switchVideo(_video('second'));
+      await _flush();
+      expect(videoSources.last, contains('second'));
+      final current = video.setSpeed(1.5);
+      first.complete();
+      await Future.wait([stale, current, video.sourceSetup]);
+
+      expect(nativeVideoSpeed, 1.5);
+      expect(video.getSpeed(), 1.5);
+      expect(player.state.speed, 1.5);
+      expect(settings.state.lastSpeed, 1.5);
+      expect(videoSpeedCalls, [1, 1.75, 1, 1.5]);
+    } finally {
+      if (!first.isCompleted) first.complete();
+      await video.close();
+    }
+  });
+
+  for (final offline in [false, true]) {
+    test(
+        'a rejected loading speed preserves the accepted rate with offline=$offline',
+        () async {
+      final video = videoCubit();
+      final loaded = Completer<void>();
+      try {
+        await settings.setRememberPlayBackSpeed(true);
+        await settings.setLastSpeed(1.25);
+        pendingVideoSource = loaded;
+        if (offline) {
+          video.switchToOfflineVideo(const DownloadedVideo(
+            videoId: 'saved',
+            title: 'Saved',
+            lengthSeconds: 60,
+            audioOnly: false,
+            quality: '720p',
+            downloadComplete: true,
+            storageUri: 'content://documents/tree/folder/document/saved.webm',
+          ));
+        } else {
+          unawaited(video.playVideo(false));
+        }
+        await _flush();
+        expect(videoSources, hasLength(1));
+        rejectDoubleSpeed = true;
+
+        await video.setSpeed(2);
+        expect(settings.state.lastSpeed, 1.25);
+        loaded.complete();
+        await video.sourceSetup;
+
+        expect(nativeVideoSpeed, 1.25);
+        expect(video.getSpeed(), 1.25);
+        expect(player.state.speed, 1.25);
+        expect(settings.state.lastSpeed, 1.25);
+      } finally {
+        if (!loaded.isCompleted) loaded.complete();
+        await video.close();
+      }
+    });
+  }
+
+  test('a rejected base rate after boost restores the prior accepted speed',
+      () async {
+    final video = videoCubit();
+    try {
+      await video.playVideo(false);
+      await video.setSpeed(1.25);
+      final release = video.startSpeedBoost()!;
+      await _flush();
+      expect(nativeVideoSpeed, 2);
+
+      await video.setSpeed(2);
+      rejectDoubleSpeed = true;
+      release();
+      await _flush();
+
+      expect(nativeVideoSpeed, 1.25);
+      expect(video.getSpeed(), 1.25);
+      expect(player.state.speed, 1.25);
+      expect(settings.state.lastSpeed, 1.25);
+    } finally {
+      await video.close();
+    }
+  });
 
   for (final remember in [false, true]) {
     test('video new source applies native rate with remember=$remember',
@@ -865,7 +1017,7 @@ void main() {
     AudioPlayerCubit? audio;
     try {
       await video.playVideo(false);
-      video.setSpeed(1.75);
+      await video.setSpeed(1.75);
       video.setPitchSemitones(7);
       await video.close();
       player.setAudio(true);
@@ -897,7 +1049,7 @@ void main() {
     final video = videoCubit();
     try {
       await video.playVideo(false);
-      video.setSpeed(1.75);
+      await video.setSpeed(1.75);
       video.setPitchSemitones(7);
       video.switchVideo(_video('live').copyWith(liveNow: true));
       await _flush();

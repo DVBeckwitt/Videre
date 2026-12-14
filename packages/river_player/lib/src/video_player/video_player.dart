@@ -247,6 +247,8 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
   Timer? _timer;
   bool _isDisposed = false;
   double? _temporarySpeed;
+  double? _speedBeforeBoost;
+  Future<void>? _speedOperation;
   int _playPauseGeneration = 0;
   int _sourceGeneration = 0;
   int _seekRevision = 0;
@@ -553,6 +555,8 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     }
 
     final sourceGeneration = ++_sourceGeneration;
+    _temporarySpeed = null;
+    _speedBeforeBoost = null;
     final previousInitialization = _initializingCompleter;
     if (previousInitialization != null && !previousInitialization.isCompleted) {
       previousInitialization.complete();
@@ -720,14 +724,21 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     await _videoPlayerPlatform.setVolume(_textureId, value.volume);
   }
 
-  Future<void> _applySpeed() async {
-    if (!_created || _isDisposed) {
-      return;
+  Future<void> _queueSpeedChange(Future<void> Function(int) apply) async {
+    final generation = _sourceGeneration;
+    final previous = _speedOperation;
+    final finished = Completer<void>();
+    _speedOperation = finished.future;
+    try {
+      if (previous != null) await previous;
+      if (!_isDisposed && generation == _sourceGeneration) {
+        await apply(generation);
+      }
+    } finally {
+      // A rejected operation still allows the next speed to reach the decoder.
+      finished.complete();
+      if (identical(_speedOperation, finished.future)) _speedOperation = null;
     }
-    await _videoPlayerPlatform.setSpeed(
-      _textureId,
-      _temporarySpeed ?? value.speed,
-    );
   }
 
   /// The position in the current video.
@@ -803,27 +814,56 @@ class VideoPlayerController extends ValueNotifier<VideoPlayerValue> {
     await _applyVolume();
   }
 
-  /// Sets the speed of [this].
-  ///
-  /// [speed] indicates a value between 0.0 and 2.0 on a linear scale.
-  Future<void> setSpeed(double speed) async {
-    final double previousSpeed = value.speed;
-    try {
-      value = value.copyWith(speed: speed);
-      await _applySpeed();
-    } catch (exception) {
-      value = value.copyWith(speed: previousSpeed);
-      rethrow;
+  /// Changes the base rate after the decoder accepts it.
+  Future<void> setSpeed(double speed) {
+    if (!speed.isFinite || speed <= 0 || speed > 10) {
+      throw ArgumentError.value(
+          speed, 'speed', 'Must be positive and at most 10');
     }
+    return _queueSpeedChange((generation) async {
+      if (_created && _temporarySpeed == null) {
+        await _videoPlayerPlatform.setSpeed(_textureId, speed);
+      }
+      if (!_isDisposed && generation == _sourceGeneration) {
+        value = value.copyWith(speed: speed);
+      }
+    });
   }
 
   /// Overrides the decoder rate until cleared without changing [value].
-  Future<void> setTemporarySpeed(double? speed) async {
+  Future<void> setTemporarySpeed(double? speed) {
     if (speed != null && (!speed.isFinite || speed <= 0)) {
       throw ArgumentError.value(speed, 'speed', 'Must be positive and finite');
     }
-    _temporarySpeed = speed;
-    await _applySpeed();
+    return _queueSpeedChange((generation) async {
+      final previousBaseSpeed = _speedBeforeBoost;
+      // Clearing the logical override lets the next ordinary choice reach the
+      // decoder even when restoring the selected base speed fails.
+      if (speed == null) {
+        _temporarySpeed = null;
+        _speedBeforeBoost = null;
+      }
+      try {
+        if (_created) {
+          await _videoPlayerPlatform.setSpeed(_textureId, speed ?? value.speed);
+        }
+      } catch (_) {
+        if (speed == null &&
+            previousBaseSpeed != null &&
+            !_isDisposed &&
+            generation == _sourceGeneration) {
+          await _videoPlayerPlatform.setSpeed(_textureId, previousBaseSpeed);
+          if (!_isDisposed && generation == _sourceGeneration) {
+            value = value.copyWith(speed: previousBaseSpeed);
+          }
+        }
+        rethrow;
+      }
+      if (!_isDisposed && generation == _sourceGeneration && speed != null) {
+        _speedBeforeBoost ??= value.speed;
+        _temporarySpeed = speed;
+      }
+    });
   }
 
   /// Changes audio pitch independently of playback speed. Android supports
