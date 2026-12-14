@@ -129,7 +129,8 @@ class _RecommendationSettingsState extends State<_RecommendationSettings> {
                     subtitle: !widget.service.learningEnabled(domain)
                         ? Text(locals.recommendationLearningPaused)
                         : domain == RecommendationDomain.music
-                            ? Text(locals.musicHistoryRecommendationLearningHelp)
+                            ? Text(
+                                locals.musicHistoryRecommendationLearningHelp)
                             : null,
                     value: widget.service.learningEnabled(domain),
                     onChanged: _busy || !widget.service.isCurrent
