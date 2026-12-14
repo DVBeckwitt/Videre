@@ -1219,14 +1219,17 @@ class RecommendationService extends ChangeNotifier {
 
   Future<void> _changeLearning(RecommendationDomain domain,
       RecommendationSnapshot Function(RecommendationSnapshot) change) {
+    final session = _sessionGeneration;
     _generations[domain] = (_generations[domain] ?? 0) + 1;
     _sessionContexts.remove(domain);
     final token = generation(domain);
     _pendingLearningChanges[domain] = token;
     final write = _serialized(() async {
       try {
-        if (!_valid(domain, token)) return;
-        await _write(domain, change(_read(domain)), token);
+        // Generations retire earlier ranking work immediately. The queued
+        // privacy changes still compose in order for their original session.
+        if (_sessionGeneration != session || !_current) return;
+        await _write(domain, change(_read(domain)), generation(domain));
       } finally {
         if (_pendingLearningChanges[domain] == token) {
           _pendingLearningChanges.remove(domain);

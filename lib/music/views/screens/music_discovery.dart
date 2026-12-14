@@ -814,9 +814,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         generation == _generation &&
         _current(session, artist) &&
         scope == _scopeFor(recommendations);
-    final interest = artist == null && _interestQueries.isNotEmpty
-        ? _interestQueries[_nextInterest % _interestQueries.length]
-        : null;
+    final interestQueries = _interestQueries;
     final exclusions = widget.displayedIds;
     setState(() {
       _loadingArtist = artist;
@@ -825,56 +823,78 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       _requestedExclusions[artist] = exclusions;
       _refreshForLayout.remove(artist);
     });
-    final cached = _batches[artist];
-    final showPartialResults =
-        cached == null || _playableSongs(session, artist, cached.songs).isEmpty;
     try {
       void onInstanceFailure(InvidiousServiceError error) {
         if (current()) _pause(error);
       }
 
-      final songs = interest == null
-          ? await musicCatalogService.getDiscoverySongs(
-              artist: artist,
-              excludeVideoIds: exclusions,
-              isCurrent: current,
-              onPartialResults: showPartialResults
-                  ? (verified) {
-                      if (!current()) return;
-                      final admitted = recommendations.eligibleMusic(verified,
-                          includeCommunityHidden: true);
-                      if (admitted.isNotEmpty) {
-                        setState(() {
-                          _batches[artist] =
-                              (songs: admitted, reasons: const {});
-                          // The visible batch is incomplete until the lookup
-                          // finishes, even if leaving Discover cancels it.
-                          _refreshExisting.add(artist);
-                        });
-                      }
-                      final cache = session.cache;
-                      if (cache != null && verified.isNotEmpty) {
-                        unawaited(cache.writePartialSongs(artist, verified,
-                            isCurrent: current));
-                      }
-                    }
-                  : null,
-              onInstanceFailure: onInstanceFailure)
-          : await musicCatalogService.getInterestSongs(interest,
+      if (artist == null && interestQueries.isNotEmpty) {
+        // Try at most one more distinct term when the first has no playable
+        // results. Refresh continues at the next term.
+        for (var attempt = 0;
+            attempt < 2 && attempt < interestQueries.length;
+            attempt++) {
+          final interest =
+              interestQueries[_nextInterest % interestQueries.length];
+          final songs = await musicCatalogService.getInterestSongs(interest,
               excludeVideoIds: exclusions,
               isCurrent: current,
               onInstanceFailure: onInstanceFailure);
+          if (!current()) return;
+          final batch = await _rank(recommendations, songs);
+          if (!current()) return;
+          _nextInterest++;
+          final playable =
+              _playableSongs(session, artist, batch.songs).isNotEmpty;
+          final previous = _batches[artist];
+          if (playable ||
+              previous == null ||
+              (batch.songs.isNotEmpty &&
+                  _playableSongs(session, artist, previous.songs).isEmpty)) {
+            _batches[artist] = batch;
+          }
+          if (playable || _paused) return;
+        }
+        return;
+      }
+
+      final cached = _batches[artist];
+      final showPartialResults = cached == null ||
+          _playableSongs(session, artist, cached.songs).isEmpty;
+      final songs = await musicCatalogService.getDiscoverySongs(
+          artist: artist,
+          excludeVideoIds: exclusions,
+          isCurrent: current,
+          onPartialResults: showPartialResults
+              ? (verified) {
+                  if (!current()) return;
+                  final admitted = recommendations.eligibleMusic(verified,
+                      includeCommunityHidden: true);
+                  if (admitted.isNotEmpty) {
+                    setState(() {
+                      _batches[artist] = (songs: admitted, reasons: const {});
+                      // The visible batch is incomplete until the lookup
+                      // finishes, even if leaving Discover cancels it.
+                      _refreshExisting.add(artist);
+                    });
+                  }
+                  final cache = session.cache;
+                  if (cache != null && verified.isNotEmpty) {
+                    unawaited(cache.writePartialSongs(artist, verified,
+                        isCurrent: current));
+                  }
+                }
+              : null,
+          onInstanceFailure: onInstanceFailure);
       if (!current()) return;
       final batch = await _rank(recommendations, songs);
       if (!current()) return;
-      if (interest != null ||
-          batch.songs.isNotEmpty ||
+      if (batch.songs.isNotEmpty ||
           _batches[artist]?.songs.isNotEmpty != true) {
         _batches[artist] = batch;
       }
       final cache = session.cache;
-      if (interest != null) _nextInterest++;
-      if (interest == null && cache != null && songs.isNotEmpty) {
+      if (cache != null && songs.isNotEmpty) {
         unawaited(cache.writeSongs(artist, batch.songs,
             publicCandidates: songs, isCurrent: current));
       }
@@ -1195,7 +1215,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     final ready = choices.keys
         .where((seed) => choices[seed]!.visible.isNotEmpty)
         .toList();
-    if (!ready.contains(_artist)) _artist = ready.firstOrNull;
+    final personalized = _interestQueries.isNotEmpty;
+    if (!ready.contains(_artist) && (_artist != null || !personalized)) {
+      _artist = ready.firstOrNull;
+    }
     final artist = _artist;
     final batch = _batches[artist];
     final results = choices[artist];
@@ -1257,7 +1280,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                         color: Theme.of(context).colorScheme.onSurfaceVariant)),
               ),
               if (songs.isNotEmpty ||
-                  (batch != null && missing.isEmpty && !_paused))
+                  (batch != null &&
+                      (missing.isEmpty || (personalized && artist == null)) &&
+                      !_paused))
                 IconButton(
                   key: const ValueKey('music-discovery-refresh'),
                   tooltip: locals.refresh,
@@ -1275,26 +1300,33 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                   spacing: 8,
                   runSpacing: 8,
                   children: [
-                    for (final seed in ready)
-                      ChoiceChip(
-                        label: Text(seed ?? locals.musicDiscoverAllMusic,
-                            maxLines: 2, overflow: TextOverflow.ellipsis),
-                        selected: seed == artist,
-                        onSelected: (selected) {
-                          if (selected && seed != artist && readyNow(seed)) {
-                            setState(() {
-                              _artist = seed;
-                              _artistSelectionRevision++;
-                            });
-                          }
-                        },
-                      ),
+                    for (final seed in seeds)
+                      if (ready.contains(seed) ||
+                          (personalized && seed == null))
+                        ChoiceChip(
+                          label: Text(seed ?? locals.musicDiscoverAllMusic,
+                              maxLines: 2, overflow: TextOverflow.ellipsis),
+                          selected: seed == artist,
+                          onSelected: (selected) {
+                            final available = personalized && seed == null
+                                ? _current(session, seed) &&
+                                    scope == _scopeFor(recommendations)
+                                : readyNow(seed);
+                            if (selected && seed != artist && available) {
+                              setState(() {
+                                _artist = seed;
+                                _artistSelectionRevision++;
+                              });
+                            }
+                          },
+                        ),
                   ],
                 ),
               ),
             ],
             if (_visible &&
-                ready.isEmpty &&
+                (ready.isEmpty ||
+                    (personalized && artist == null && songs.isEmpty)) &&
                 hidden == 0 &&
                 !_paused &&
                 missing.isEmpty &&

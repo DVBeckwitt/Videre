@@ -3513,6 +3513,94 @@ void main() {
     expect(catalog.discoveryCalls, 4);
   });
 
+  testWidgets(
+      'empty Music interests advance twice per load and remain selectable',
+      (tester) async {
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() async {
+      await library.save(_saved);
+      await engine.setInterests(RecommendationDomain.music,
+          explicitInterests: ['empty', 'another empty', 'jazz']);
+    });
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await tester.pump();
+    expect(catalog.interestQueries, ['empty']);
+    catalog.interestResponses.single.complete([]);
+    await tester.pump();
+    expect(catalog.interestQueries, ['empty', 'another empty']);
+    catalog.interestResponses.last.complete([]);
+    await tester.pump();
+    await finishDiscovery(tester, [artistSong]);
+    await tester.pumpAndSettle();
+    expect(catalog.interestQueries, ['empty', 'another empty']);
+
+    final allMusic = artistChip('All music');
+    final savedArtist = artistChip('Saved artist');
+    await tester.ensureVisible(savedArtist);
+    await tester.tap(savedArtist);
+    await tester.pumpAndSettle();
+    expect(find.text(artistSong.title), findsOneWidget);
+    await tester.tap(allMusic);
+    await tester.pumpAndSettle();
+    expect(tester.widget<ChoiceChip>(allMusic).selected, isTrue);
+    expect(find.text(artistSong.title), findsNothing);
+
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.interestQueries, ['empty', 'another empty', 'jazz']);
+    catalog.interestResponses.last.complete([_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(catalog.discoveryArtists, ['Saved artist']);
+  });
+
+  testWidgets('an empty interest refresh keeps the prior playable recordings',
+      (tester) async {
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() => engine.setInterests(RecommendationDomain.music,
+        explicitInterests: ['jazz', 'empty', 'another empty']));
+    await show(tester, settle: false);
+    await tester.pump();
+    catalog.interestResponses.single.complete([_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.interestQueries, ['jazz', 'empty']);
+    catalog.interestResponses.last.complete([]);
+    await tester.pump();
+    expect(catalog.interestQueries, ['jazz', 'empty', 'another empty']);
+    expect(find.text(_discovered.title), findsOneWidget);
+    catalog.interestResponses.last.complete([]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-discovery-empty')), findsNothing);
+    expect(catalog.discoveryCalls, 0);
+  });
+
+  testWidgets('a valid Music interest follows an empty first lookup',
+      (tester) async {
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() => engine.setInterests(RecommendationDomain.music,
+        explicitInterests: ['empty', 'jazz']));
+    await show(tester, settle: false);
+    await tester.pump();
+    expect(catalog.interestQueries, ['empty']);
+    catalog.interestResponses.single.complete([]);
+    await tester.pump();
+    expect(catalog.interestQueries, ['empty', 'jazz']);
+    catalog.interestResponses.last.complete([_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+    expect(catalog.discoveryCalls, 0);
+  });
+
   testWidgets('Home pull waits for a different seed then refreshes its own',
       (tester) async {
     const refreshed = MusicTrack(

@@ -1,3 +1,5 @@
+import 'dart:async';
+
 import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/offline_subscriptions/models/offline_subscription.dart';
@@ -63,6 +65,70 @@ void main() {
     await tester.ensureVisible(entry);
     await tester.tap(entry);
     await tester.pumpAndSettle();
+  }
+
+  for (final resetFirst in [true, false]) {
+    testWidgets(
+        'queued ${resetFirst ? 'reset then pause' : 'pause then reset'} '
+        'clears interests and pauses learning after reopening settings',
+        (tester) async {
+      const domain = RecommendationDomain.video;
+      final service =
+          RecommendationService.forProfile(database, database.profileId);
+      const channel = MethodChannel('videre/recommendations');
+      final messenger =
+          TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+      final held = Completer<Object?>();
+      var entered = false;
+      messenger.setMockMethodCallHandler(channel, (_) {
+        entered = true;
+        return held.future;
+      });
+      addTearDown(() {
+        if (!held.isCompleted) held.complete({'ranked': []});
+        messenger.setMockMethodCallHandler(channel, null);
+      });
+      await tester.runAsync(() =>
+          service.setInterests(domain, explicitInterests: ['private-keyword']));
+      await show(tester);
+      final rank = service.rankVideos([], subscriptionChannels: const {});
+      await tester.pump();
+      expect(entered, isTrue);
+
+      Future<void> changeLearning({required bool reset}) async {
+        if (reset) {
+          await tester
+              .tap(find.byKey(const ValueKey('recommendation-reset-video')));
+          await tester.pumpAndSettle();
+          await tester.tap(
+              find.widgetWithText(FilledButton, 'Reset learned preferences'));
+        } else {
+          await tester
+              .tap(find.byKey(const ValueKey('recommendation-learning-video')));
+        }
+        await tester.pump();
+      }
+
+      await changeLearning(reset: resetFirst);
+      await tester.pump(const Duration(seconds: 1));
+      expect(find.byType(LinearProgressIndicator), findsOneWidget);
+      expect(service.canDiscoverInterests(domain), isFalse);
+      await tester.tap(find.text('Close'));
+      await tester.pumpAndSettle();
+      await tester.tap(find.text('Open taste'));
+      await tester.pumpAndSettle();
+      await changeLearning(reset: !resetFirst);
+      expect(service.canDiscoverInterests(domain), isFalse);
+      held.complete({'ranked': []});
+      await tester.pumpAndSettle();
+      await rank;
+
+      expect(find.text('Learning paused'), findsOneWidget);
+      await openInterests(tester, 'video');
+      final editor = tester.widget<TextField>(find.byType(TextField));
+      expect(editor.controller!.text, isEmpty);
+      expect(service.learningEnabled(domain), isFalse);
+    });
   }
 
   testWidgets('edit and clear interests independently for video and music',
