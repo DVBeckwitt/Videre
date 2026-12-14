@@ -6,6 +6,9 @@ import 'package:clipious/settings/models/errors/no_server_selected.dart';
 import 'package:flutter/material.dart';
 import 'package:logging/logging.dart';
 
+final _log = Logger('Startup');
+const _televisionProbeLimit = Duration(seconds: 3);
+
 /// Keep the first-frame fallback active until the initial route is known.
 /// The audio engine can start without an Activity, so use no frame barrier.
 Future<({Server? server, bool television})> prepareStartupSession({
@@ -18,21 +21,34 @@ Future<({Server? server, bool television})> prepareStartupSession({
       () => show(const _StartupStorageView()));
   var storageReady = false;
   while (true) {
+    var stage = 'local storage';
     try {
       if (!storageReady) {
         await prepareStorage();
         storageReady = true;
       }
+      stage = 'account lookup';
       Server? server;
       try {
         server = await selectServer();
       } on NoServerSelected {
         // Only a profile with no saved server follows the welcome flow.
       }
-      return (server: server, television: await detectTelevision());
-    } catch (error, stack) {
-      Logger('Startup').warning(
-          'Unable to prepare the app (${error.runtimeType})', null, stack);
+      stage = 'device mode';
+      // The optional capability query must not hold the app or its headless
+      // audio engine. A late result cannot replace the route chosen here.
+      final television = await detectTelevision().timeout(
+        _televisionProbeLimit,
+        onTimeout: () {
+          _log.info('Device mode check timed out. Opening the mobile layout.');
+          return false;
+        },
+      );
+      return (server: server, television: television);
+    } catch (error) {
+      // The exported log can include this failure once storage is available.
+      // Keep only a fixed stage name and the exception class.
+      _log.info('Startup failed during $stage (${error.runtimeType})');
     } finally {
       loading.cancel();
     }

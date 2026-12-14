@@ -1,11 +1,16 @@
 import 'dart:async';
 
 import 'package:clipious/app/views/components/startup_storage.dart';
+import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/settings/models/db/settings.dart';
 import 'package:clipious/settings/models/errors/no_server_selected.dart';
+import 'package:clipious/utils.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:logging/logging.dart';
 
 const _savedServer = Server(url: 'https://example.com');
 
@@ -22,6 +27,26 @@ void main() {
     await tester.pump(const Duration(seconds: 1));
     expect(startup, (server: null, television: false));
     expect(views, isEmpty);
+  });
+
+  test('Force TV needs no capability reply', () async {
+    TestWidgetsFlutterBinding.ensureInitialized();
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    await database.saveSetting(SettingsValue(forceTvUiSettingName, 'true'));
+    const channel = MethodChannel('dev.fluttercommunity.plus/device_info');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    var deviceReads = 0;
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      deviceReads++;
+      throw PlatformException(code: 'no_device_information');
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    expect(await isDeviceTv(), isTrue);
+    expect(deviceReads, 0);
   });
 
   testWidgets('slow storage draws a frame without starting account work',
@@ -109,11 +134,75 @@ void main() {
     });
   }
 
+  for (final lateError in [false, true]) {
+    testWidgets(
+        'a device capability read with no reply still opens the app '
+        '(late native error: $lateError)', (tester) async {
+      final views = <Widget>[];
+      final nativeReply = Completer<bool>();
+      final startups = <({Server? server, bool television})>[];
+      var storageOpens = 0;
+      var accountReads = 0;
+      var deviceReads = 0;
+      final opening = prepareStartupSession(
+        prepareStorage: () async {
+          storageOpens++;
+        },
+        selectServer: () async {
+          accountReads++;
+          return _savedServer;
+        },
+        detectTelevision: () {
+          deviceReads++;
+          return nativeReply.future;
+        },
+        show: views.add,
+      ).then(startups.add);
+      await tester.pump(const Duration(milliseconds: 300));
+      await tester.pumpWidget(views.single);
+      expect(find.byType(CircularProgressIndicator), findsOneWidget);
+      await tester.pump(const Duration(seconds: 3));
+      expect(startups, [(server: _savedServer, television: false)]);
+      expect(nativeReply.isCompleted, isFalse);
+      await opening;
+      var acted = false;
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: TextButton(
+            onPressed: () => acted = true,
+            child: const Text('Use the app'),
+          ),
+        ),
+      ));
+      await tester.tap(find.text('Use the app'));
+      expect(acted, isTrue);
+
+      if (lateError) {
+        nativeReply.completeError(PlatformException(code: 'late_error'));
+      } else {
+        nativeReply.complete(true);
+      }
+      await tester.pump();
+      expect(tester.takeException(), isNull);
+      expect(startups, [(server: _savedServer, television: false)]);
+      expect(storageOpens, 1);
+      expect(accountReads, 1);
+      expect(deviceReads, 1);
+      expect(views, hasLength(1));
+      expect(find.text('Use the app'), findsOneWidget);
+    });
+  }
+
   for (final failAccountRead in [false, true]) {
     testWidgets(
         'startup retries the initial route without reopening storage '
         '(account lookup failure: $failAccountRead)', (tester) async {
       final views = <Widget>[];
+      final diagnostics = <LogRecord>[];
+      final logs = Logger.root.onRecord
+          .where((record) => record.loggerName == 'Startup')
+          .listen(diagnostics.add);
+      addTearDown(logs.cancel);
       var storageOpens = 0;
       var accountReads = 0;
       var modeReads = 0;
@@ -144,6 +233,12 @@ void main() {
       expect(storageOpens, 1);
       expect(accountReads, 2);
       expect(modeReads, failAccountRead ? 1 : 2);
+      final diagnostic = diagnostics.single;
+      expect(diagnostic.message,
+          contains(failAccountRead ? 'account lookup' : 'device mode'));
+      expect(diagnostic.message, isNot(contains('private')));
+      expect(diagnostic.error, isNull);
+      expect(diagnostic.stackTrace, isNull);
     });
   }
 }

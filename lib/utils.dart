@@ -259,11 +259,9 @@ DeviceType getDeviceType() {
 }
 
 Future<bool> isDeviceTv() async {
-  final forceTv = db.getSettings(forceTvUiSettingName);
-  DeviceInfoPlugin deviceInfo = DeviceInfoPlugin();
-  AndroidDeviceInfo androidInfo = await deviceInfo.androidInfo;
-  return forceTv?.value == 'true' ||
-      androidInfo.systemFeatures.contains('android.software.leanback');
+  if (db.getSettings(forceTvUiSettingName)?.value == 'true') return true;
+  final androidInfo = await DeviceInfoPlugin().androidInfo;
+  return androidInfo.systemFeatures.contains('android.software.leanback');
 }
 
 int getGridCount(BuildContext context) {
