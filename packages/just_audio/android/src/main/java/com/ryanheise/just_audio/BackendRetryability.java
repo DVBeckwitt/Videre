@@ -6,6 +6,8 @@ import androidx.media3.common.PlaybackException;
 import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
+import com.github.dvbeckwitt.videre.proxy.GatewayAuthenticationRequired;
+import com.github.dvbeckwitt.videre.proxy.GatewaySessionUnavailable;
 import com.github.dvbeckwitt.videre.proxy.InvalidMediaRangeResponse;
 import com.github.dvbeckwitt.videre.proxy.NerdVpnAccessRequired;
 import com.github.dvbeckwitt.videre.proxy.NativeHttpRetryPolicy;
@@ -47,12 +49,26 @@ final class BackendRetryability {
     static boolean isUnexpectedProgressiveMedia(int type, String scheme, String mimeType, Throwable cause) {
         if (type != ExoPlaybackException.TYPE_SOURCE || mimeType != null ||
                 !("https".equalsIgnoreCase(scheme) || "http".equalsIgnoreCase(scheme))) return false;
-        if (cause instanceof UnrecognizedInputFormatException) return true;
-        if (cause instanceof HttpDataSource.InvalidContentTypeException) return true;
-        // Scoped OkHttp failures are wrapped only at the DataSource boundary.
-        return cause instanceof UnexpectedMediaDocument ||
-                cause instanceof HttpDataSource.HttpDataSourceException &&
-                        cause.getCause() instanceof UnexpectedMediaDocument;
+        // Media3, its cache and the scoped transport can each wrap the failure.
+        boolean unexpected = false;
+        for (int depth = 0; cause != null && depth < 16; depth++, cause = cause.getCause()) {
+            if (cause instanceof GatewayAuthenticationRequired ||
+                    cause instanceof GatewaySessionUnavailable ||
+                    cause instanceof NerdVpnAccessRequired ||
+                    cause instanceof SelectedOriginBlocked ||
+                    cause instanceof LocalDownloadUnavailable ||
+                    cause instanceof HttpDataSource.InvalidResponseCodeException ||
+                    cause instanceof SocketException || cause instanceof UnknownHostException ||
+                    cause instanceof SSLException || cause instanceof GeneralSecurityException ||
+                    cause instanceof CancellationException || cause instanceof InterruptedException ||
+                    cause instanceof InterruptedIOException || cause instanceof ClosedChannelException) {
+                return false;
+            }
+            unexpected |= cause instanceof UnexpectedMediaDocument ||
+                    cause instanceof HttpDataSource.InvalidContentTypeException ||
+                    cause instanceof UnrecognizedInputFormatException;
+        }
+        return cause == null && unexpected;
     }
 
     static boolean isRenditionUnplayable(PlaybackException error, MediaItem item) {

@@ -27,6 +27,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/models/music_content_advisory.dart';
 import 'package:clipious/player/models/local_music_playback.dart';
+import 'package:clipious/player/models/manual_music_preparation.dart';
 import 'package:clipious/music/views/components/music_audio_quality_button.dart';
 import 'package:clipious/player/audio_playback_sources.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
@@ -125,6 +126,22 @@ class _MissingMusicCatalog extends MusicCatalogService {
     }
     return MusicAlternateUploadResult(status, automatic: alternative);
   }
+}
+
+class _RecordMusicPreparation implements ManualMusicPreparer {
+  final entries = <IdedVideo>[];
+
+  @override
+  Future<bool> prepareMusicSelection(
+      IdedVideo entry, Duration startAt, bool Function() isCurrent,
+      {bool skipDownload = false,
+      void Function(ManualMusicSourceFailure)? onSourceFailure}) async {
+    if (isCurrent()) entries.add(entry);
+    return false;
+  }
+
+  @override
+  void cancelMusicSelection() {}
 }
 
 class _RecordingPlayer extends TestPlayerCubit {
@@ -4723,6 +4740,8 @@ void main() {
       final evidence =
           MusicRecommendationPlayability.forProfile(db, db.profileId);
       evidence.recordPlayback(source, route, MusicPlayabilityOutcome.played);
+      final preparation =
+          player.manualMusicPreparer = _RecordMusicPreparation();
       player.emit(player.state.copyWith(isHidden: false));
       final audio = create(_NativeAudio()..errors.add(error), video: source);
       await audio.playVideo(false);
@@ -4732,6 +4751,18 @@ void main() {
           isNull);
       expect(catalog.originals, [if (!manuallySelected) source]);
       expect(catalog.routes, [if (!manuallySelected) preferred]);
+      if (!manuallySelected) {
+        final selected = (preparation.entries.single as Video).playbackSourceId;
+        expect(
+            selected,
+            isA<MusicAlternateUpload>()
+                .having((match) => match.upload.videoId, 'alternate recording',
+                    alternate.videoId)
+                .having((match) => match.allowSavingMatch, 'saved replacement',
+                    isFalse));
+      } else {
+        expect(preparation.entries, isEmpty);
+      }
     });
   }
 

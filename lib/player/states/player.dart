@@ -1346,6 +1346,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         .recordPlayed(upload.videoId);
     if (source is! MusicAlternateUpload ||
         !source.confident ||
+        !source.allowSavingMatch ||
         identical(source, _persistingMusicMatch)) {
       return;
     }

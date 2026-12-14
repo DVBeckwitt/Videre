@@ -2,9 +2,13 @@ package com.ryanheise.just_audio;
 
 import androidx.media3.common.MimeTypes;
 import androidx.media3.common.PlaybackException;
+import androidx.media3.datasource.HttpDataSource;
 import androidx.media3.exoplayer.ExoPlaybackException;
 import androidx.media3.exoplayer.source.UnrecognizedInputFormatException;
 import com.github.dvbeckwitt.videre.proxy.GatewayAuthenticationRequired;
+import com.github.dvbeckwitt.videre.proxy.UnexpectedMediaDocument;
+import java.io.IOException;
+import java.util.concurrent.ExecutionException;
 import org.junit.Test;
 import static org.junit.Assert.assertFalse;
 import static org.junit.Assert.assertTrue;
@@ -28,6 +32,19 @@ public class RenditionUnplayableTest {
         assertFalse(BackendRetryability.isUnexpectedProgressiveMedia(source, "file", null, unrecognized));
         assertFalse(BackendRetryability.isUnexpectedProgressiveMedia(source, "https", MimeTypes.APPLICATION_MPD, unrecognized));
         assertFalse(BackendRetryability.isUnexpectedProgressiveMedia(source, "https", null, new GatewayAuthenticationRequired()));
+    }
+
+    @Test public void nativeMediaDocumentFailureSurvivesTransportAndMedia3Wrappers() {
+        int source = ExoPlaybackException.TYPE_SOURCE;
+        var document = new UnexpectedMediaDocument();
+        var wrapped = new ExecutionException(new IOException(document));
+        var media3 = new HttpDataSource.HttpDataSourceException(new IOException(wrapped), null,
+                PlaybackException.ERROR_CODE_IO_UNSPECIFIED, HttpDataSource.HttpDataSourceException.TYPE_OPEN);
+        assertTrue(BackendRetryability.isUnexpectedProgressiveMedia(source, "https", null, media3));
+        var authentication = new GatewayAuthenticationRequired();
+        authentication.initCause(document);
+        assertFalse(BackendRetryability.isUnexpectedProgressiveMedia(source, "https", null,
+                new IOException(authentication)));
     }
 
     @Test public void onlyExplicitAudioFormatFailuresIdentifyTheRendition() {

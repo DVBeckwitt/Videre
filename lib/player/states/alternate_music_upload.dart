@@ -287,7 +287,8 @@ extension _MusicUploadRecovery on PlayerCubit {
           !connection.matchesConnection(failedRoute!.server)) {
         throw error;
       }
-      return MusicAlternateUpload(alternate, confident: true)
+      return MusicAlternateUpload(alternate,
+              confident: true, allowSavingMatch: false)
           .playbackFor(requested);
     }
     if (result.status == MusicAlternateUploadStatus.ready &&

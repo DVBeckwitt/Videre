@@ -131,6 +131,7 @@ class MusicAlternateUpload {
   final Video upload;
   final bool confident;
   final bool userSelected;
+  final bool allowSavingMatch;
   final Video? original;
   final MusicAlternateUploadCursor? remainingCandidates;
 
@@ -144,19 +145,20 @@ class MusicAlternateUpload {
   const MusicAlternateUpload(this.upload,
       {this.confident = false,
       this.userSelected = false,
+      this.allowSavingMatch = true,
       this.remainingCandidates})
       : original = null;
 
-  const MusicAlternateUpload._matched(
-      this.upload, this.original, this.remainingCandidates, this.userSelected)
+  const MusicAlternateUpload._matched(this.upload, this.original,
+      this.remainingCandidates, this.userSelected, this.allowSavingMatch)
       : confident = true;
 
   Video playbackFor(Video original) => original.copyWith(
         // The decoder uses the upload's connection. Keep the failed
         // recording's own provenance for a later, local-only saved edit.
         playbackSourceId: confident
-            ? MusicAlternateUpload._matched(
-                upload, original, remainingCandidates, userSelected)
+            ? MusicAlternateUpload._matched(upload, original,
+                remainingCandidates, userSelected, allowSavingMatch)
             : this,
         lengthSeconds: upload.lengthSeconds,
         adaptiveFormats: upload.adaptiveFormats,
