@@ -100,6 +100,31 @@ and prepares selections for saved artists and genres. The **Discover music**
 shortcut appears when it can take you to songs. Artist and genre choices
 appear as their tracks become available. Select one to see its prepared list.
 
+Open **Music → Discover → For you → Recommendation interests** to add an
+artist, genre, or phrase. Choose **Use my subscriptions** to preview verified
+music creators and credited artists from channels you follow. Review and edit
+the suggestions before choosing **Save**. Each profile keeps its own Music
+interests. With recommendation learning on, saved interests influence local
+ranking and may be used in searches through your Music instance. When the first
+interest yields no playable matches, Discover can try one more interest.
+Refresh keeps the current playable selection if neither search finds a
+replacement.
+
+With recommendation learning on, saving a catalog song, adding it individually
+to a playlist, or repeating an Online search can influence Music recommendations.
+**Exclude from recommendations** applies to the source playlist when you save
+a song and to the source and destination when you add a song to a playlist.
+Autoplay listens carry less weight than songs you choose. Repeated early skips
+of songs you chose can make those songs less likely to appear in recommendations.
+Search-based recommendations depend on the shared Search History setting.
+Turning off Search History or clearing it also removes its recommendation
+influence.
+
+Explore can move Pop, Jazz, Classical, or Electronic higher based on the genre
+tags of songs you listen to on your device. It uses this listening only while
+Music history and recommendation learning are on. Device titles and file paths
+stay out of recommendation data.
+
 On touch screens, pull down from the top of **Music Home** to refresh the
 current Discover selection, the regional chart, and releases from saved
 artists. Music keeps playing during the refresh, and a failed request keeps
@@ -331,6 +356,8 @@ it appears.
 
 In **Queue**, use **Steer mix** to adjust artist variety. With recommendation
 learning enabled, you can also favor familiar songs or new discoveries.
+Tracks left out of the upcoming selection can still appear in a later refill.
+If you undo a queue removal, restored mix tracks can be steered again.
 
 The queue stays in place when the next playing row is already visible. If the
 row is offscreen, the list waits for an active scroll or drag to finish before

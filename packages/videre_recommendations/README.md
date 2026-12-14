@@ -3,16 +3,22 @@
 Android-only Flutter plugin containing extracted Flow video and music algorithms.
 See `ATTRIBUTION.md` for the exact upstream revision and adaptation ledger.
 
-The method channel is `videre/recommendations`, method `evaluate`. Its argument is
-`{domain, state, candidates, events, nowMs, seed, surface, subscriptionChannels}`. `domain` is `video` or
-`music`; an empty state starts cold. The result is `{schemaVersion, domain, state,
-ranked, summary}`. Ranked rows contain `id`, `score`, and `reason`; retain the
-returned order because diversity composition follows numeric scoring.
+The method channel is `videre/recommendations`, method `evaluate`. The request
+contains `domain`, `state`, `candidates`, `events`, `nowMs`, `seed`, and `surface`,
+with optional `subscriptionChannels`, `explicitInterests`, and
+`subscriptionInterests`. The domain can be `video` or `music`. An empty state
+starts cold. The result is `{schemaVersion, domain, state, ranked, summary}`.
+Ranked rows contain `id`, `score`, and `reason`. Retain the returned order because
+diversity composition follows numeric scoring.
 
 Candidates use `id`, `title`, `author`, `authorId`, `durationSeconds`, `keywords`,
 `description`, `category`, `genre`, `publishedMs`, `isLive`, `isShort`, `isUpcoming`,
 `viewCount`, `likeCount`, `isSubscribed`, `artistKey`, and `artist` as applicable.
-There are no media or artwork URLs. Missing metadata is allowed.
+There are no media or artwork URLs. Missing metadata is allowed. The host sends
+`isShort: true` when Watch has explicit Shorts metadata or opens the video from
+a Shorts listing or supported Shorts link. It preserves that flag in local
+history and playback checkpoints. The evaluator defaults to regular video when
+the flag is absent.
 
 `subscriptionChannels` is an optional batch of up to 200 `{id, name}` rows from
 the current admitted subscription source. IDs must be canonical channel IDs
@@ -29,12 +35,28 @@ active domain. The host stores these preferences per profile. It can edit or
 clear them independently of learned playback history. Subscription suggestions
 enter these lists only when the user saves them.
 
-Events use a unique occurrence `id`, `type`, `candidate`, `playedMs`, `durationMs`,
-and `timeMs`. Searches carry `query`. Both domains accept `listen`, `like`,
-`dislike`, `skip`, `save`, `search`, `notInterested`, `block`, `unblock`. Video also
-accepts actual `impression`, `click`, and `favorite` actions. Music skip/save/search
-have no inferred learning weight. A listen is finalized once, using elapsed
-playing time, never the seek position. Duplicate event IDs are ignored.
+Events use a unique occurrence `id`, `type`, and `timeMs`. Playback carries
+`candidate`, `playedMs`, and `durationMs`. Searches carry `query`. Both domains
+accept `listen`, `like`, `dislike`, `skip`, `save`, `search`, `notInterested`,
+`block`, and `unblock`. Video also accepts actual `impression`, `click`, and
+`favorite` actions. Music also accepts `playlistAdd` with a candidate and
+`genreListen` with a supported genre and playback timing. A listen is finalized
+once using elapsed playing time. Duplicate event IDs are ignored.
+
+Music playback can carry `source: selected` or `source: autoplay`. Autoplay
+listens have reduced affinity weight. `save` and `playlistAdd` contribute
+bounded ranking adjustments for up to 90 days. Repeated eligible searches at
+least a minute apart match whole normalized artist, title, or verified genre
+labels. Search digests expire after 14 days and stay out of portable backups.
+Clearing or disabling Search History removes them. An intentional skip qualifies
+after 1–30 seconds and before 15% of the selected track. Repeated qualifying skips
+lower that track's rank and expire after 21 days. Saves, playlist adds, searches,
+and early skips leave play counts and dislike cooldowns unchanged.
+
+A `genreListen` supplies a supported genre and playback timing from a qualifying
+device listen. The host uses the resulting `genrePreferences` to order existing
+Explore tiles while Music history and recommendation learning are enabled.
+
 Video departures explicitly initiated by the viewer use the pinned classifier
 with confirmed elapsed playing time. At 20% or more the occurrence teaches a
 watch. A shorter departure teaches a skip after 10 seconds and otherwise
@@ -76,8 +98,11 @@ events per profile, stamps async work with its profile/session generation, saves
 returned state atomically, and discards stale replies. The plugin owns no files,
 preferences, HTTP clients or native playback state. Clear the ephemeral video
 `session` and music `sessionAnchor` at process start and profile switches.
-Apply learning/history/pause settings before sending events. Reset means discarding
-that domain's state; no automatic historical replay occurs.
+The host applies learning and history settings before sending and committing
+events. A pending learning change or reset retires earlier ranking work and
+pauses interest discovery. The host applies queued changes in order for the
+active profile. Reset discards that domain's state and learning starts with
+subsequent events when enabled.
 
 State uses schema 1 and bounded primitive maps. Unknown schema, wrong domain,
 malformed values, nonfinite numbers and oversized batches are rejected. A call
