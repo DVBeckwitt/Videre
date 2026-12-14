@@ -67,6 +67,7 @@ final class MusicChartProviders {
     String countryCode,
     Iterable<MusicChartEntry> entries, {
     required bool Function() isCurrent,
+    (String title, String artist) Function(MusicChartEntry)? matchingIdentity,
   }) async {
     if (!isCurrent()) throw const HttpRequestCancelled();
     final rows = entries.take(musicChartMaximumLimit).toList(growable: false);
@@ -100,10 +101,12 @@ final class MusicChartProviders {
       }
     }
 
-    final classifications = _unique(source);
-    final distinct = _unique(rows);
+    (String, String) identityFor(MusicChartEntry row) =>
+        _identity(row, alias: matchingIdentity);
+    final classifications = _unique(source, _identity);
+    final distinct = _unique(rows, identityFor);
     return List.unmodifiable(rows.map((row) {
-      final identity = _identity(row);
+      final identity = identityFor(row);
       final match = classifications[identity];
       if (row.genres.isNotEmpty ||
           distinct[identity] == null ||
@@ -126,14 +129,18 @@ final class MusicChartProviders {
   static String _exact(String value) =>
       unicode.nfc(value.trim().toLowerCase().replaceAll(_spaces, ' '));
 
-  static (String, String) _identity(MusicChartEntry row) =>
-      (_exact(row.title), _exact(row.artist));
+  static (String, String) _identity(MusicChartEntry row,
+      {(String, String) Function(MusicChartEntry)? alias}) {
+    final (title, artist) = alias?.call(row) ?? (row.title, row.artist);
+    return (_exact(title), _exact(artist));
+  }
 
   static Map<(String, String), MusicChartEntry?> _unique(
-      Iterable<MusicChartEntry> rows) {
+      Iterable<MusicChartEntry> rows,
+      (String, String) Function(MusicChartEntry) identityFor) {
     final unique = <(String, String), MusicChartEntry?>{};
     for (final row in rows) {
-      final key = _identity(row);
+      final key = identityFor(row);
       unique[key] = unique.containsKey(key) ? null : row;
     }
     return unique;

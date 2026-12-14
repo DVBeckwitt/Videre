@@ -35,7 +35,21 @@ abstract interface class RankedMusicChartProvider {
       {int limit = musicChartDefaultLimit, required bool Function() isCurrent});
 }
 
-enum MusicChartFailure { unsupportedMarket, invalidResponse, unavailable }
+/// A publisher with separate, explicitly ranked genre charts.
+abstract interface class RankedMusicChartGenreProvider
+    implements RankedMusicChartProvider {
+  Set<String> genresForMarket(String countryCode);
+  Uri? genreSourcePage(String countryCode, String genre);
+  Future<List<MusicChartEntry>> fetchGenre(String countryCode, String genre,
+      {int limit = musicChartDefaultLimit, required bool Function() isCurrent});
+}
+
+enum MusicChartFailure {
+  unsupportedMarket,
+  unsupportedGenre,
+  invalidResponse,
+  unavailable,
+}
 
 class MusicChartUnavailable implements Exception {
   final MusicChartFailure reason;
