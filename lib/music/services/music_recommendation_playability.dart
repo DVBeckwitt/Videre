@@ -33,10 +33,10 @@ typedef _Scope = ({
   int proxy,
   int session,
   int preference,
-  int privacy,
   MusicStreamingQuality quality,
 });
 typedef _Recording = (_Scope, String);
+typedef _Observation = ({bool? playable, DateTime until, int? historyRevision});
 
 /// Ephemeral evidence for recommendation admission. Playback always resolves
 /// and authorizes its own request. No stream URLs, credentials, or media are
@@ -114,7 +114,8 @@ final class MusicRecommendationPlayability {
   bool get waitingForSelectedPlayback =>
       _respectStartupPriority && MusicStartupPriority.active.value;
   final DateTime Function() _clock;
-  final _evidence = <_Recording, ({bool? playable, DateTime until})>{};
+  final _evidence = <_Recording, _Observation>{};
+  final _decoderEvidence = <_Recording, _Observation>{};
   final _inFlight = <_Recording, _PendingProbe>{};
   late final _revision = _PlayabilityChanges(_scheduleExpiry);
   Timer? _expiryTimer;
@@ -134,6 +135,7 @@ final class MusicRecommendationPlayability {
     if (!_revision.observed) return;
     final now = _clock();
     final expires = _evidence.values
+        .followedBy(_decoderEvidence.values)
         .where((row) => row.playable == true && row.until.isAfter(now))
         .map((row) => row.until)
         .fold<DateTime?>(
@@ -180,7 +182,6 @@ final class MusicRecommendationPlayability {
         proxy: NetworkProxy.instance.revision,
         session: _testPreflight == null ? globals.service.sessionRevision : 0,
         preference: InstanceActivityPreferences.revision.value,
-        privacy: musicHistoryPrivacyRevision.value,
         quality: MusicStreamingQuality.forDatabase(_owner),
       );
 
@@ -241,23 +242,40 @@ final class MusicRecommendationPlayability {
   bool? exactEvidenceForTesting(String videoId, Server server) =>
       _recent((_scope(server), videoId))?.playable;
 
-  ({bool? playable, DateTime until})? _recent(_Recording key) {
+  _Observation? _recent(_Recording key) {
+    final now = _clock();
+    final decoder = _decoderEvidence[key];
+    if (decoder != null &&
+        !_owner.musicHistoryRecordingPaused &&
+        decoder.historyRevision == musicHistoryPrivacyRevision.value &&
+        now.isBefore(decoder.until)) {
+      return decoder;
+    }
     final observation = _evidence[key];
-    return observation != null && _clock().isBefore(observation.until)
+    return observation != null && now.isBefore(observation.until)
         ? observation
         : null;
   }
 
-  void _store(_Recording key, bool? playable, Duration lifetime) {
+  void _store(_Recording key, bool? playable, Duration lifetime,
+      {bool fromDecoder = false}) {
     final wasPlayable = _recent(key)?.playable == true;
-    _evidence.remove(key);
     final now = _clock();
-    _evidence.removeWhere((_, row) => !now.isBefore(row.until));
-    _evidence[key] = (playable: playable, until: now.add(lifetime));
-    if (_evidence.length > _maximumEvidence) {
-      _evidence.remove(_evidence.keys.first);
+    final observations = fromDecoder ? _decoderEvidence : _evidence;
+    // A failed exact decoder contradicts any older opening check. Successful
+    // openings remain independently useful when listening history is paused.
+    if (fromDecoder && playable == false) _evidence.remove(key);
+    observations
+      ..remove(key)
+      ..removeWhere((_, row) => !now.isBefore(row.until));
+    observations[key] = (
+      playable: playable,
+      until: now.add(lifetime),
+      historyRevision: fromDecoder ? musicHistoryPrivacyRevision.value : null,
+    );
+    if (observations.length > _maximumEvidence) {
+      observations.remove(observations.keys.first);
     }
-    // A decoder can contradict a previously accepted opening probe.
     if (playable != true && wasPlayable) _revision.changed();
     _scheduleExpiry();
   }
@@ -291,7 +309,8 @@ final class MusicRecommendationPlayability {
           MusicPlayabilityOutcome.played => _playedLifetime,
           MusicPlayabilityOutcome.decoderFailure => _retryLifetime,
           MusicPlayabilityOutcome.unavailable => _failedLifetime,
-        });
+        },
+        fromDecoder: true);
   }
 
   /// A small verification window for online candidates in caller order.
@@ -401,6 +420,8 @@ final class MusicRecommendationPlayability {
     bool Function() current,
   ) {
     final request = _PendingProbe();
+    final releaseParent =
+        HttpRequestCancellation.current?.onCancel(request.cancel.cancel);
     _inFlight[key] = request;
     bool admitted() =>
         identical(_inFlight[key], request) &&
@@ -452,6 +473,7 @@ final class MusicRecommendationPlayability {
       } on StateError {
         // The route or candidate was revoked while resolving this request.
       } finally {
+        releaseParent?.call();
         if (identical(_inFlight[key], request)) _inFlight.remove(key);
         for (final gate in gates) {
           gate.removeListener(recheck);

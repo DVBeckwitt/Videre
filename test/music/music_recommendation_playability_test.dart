@@ -369,6 +369,19 @@ void main() {
       expect(reads, 1);
     });
 
+    test(
+        'pausing history retains prior preflight but drops decoder-only evidence',
+        () async {
+      preflight = (_, __, ___) async => true;
+      expect(await filter([_song]), [_song]);
+      final route = BackendPlayback(_primary);
+      policy.recordPlayback(_other, route, MusicPlayabilityOutcome.played);
+      expect(policy.isKnownPlayable(_other), isTrue);
+      await database.setMusicHistoryRecordingPaused(true);
+      expect(policy.isKnownPlayable(_song), isTrue);
+      expect(policy.isKnownPlayable(_other), isFalse);
+    });
+
     test('keeps catalog checks available while Music history is paused',
         () async {
       await database.setMusicHistoryRecordingPaused(true);
