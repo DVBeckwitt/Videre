@@ -183,6 +183,56 @@ void main() {
     }
   });
 
+  test('an established Music stall tolerates negligible buffer movements', () {
+    final detector = AudioStallDetector();
+    _arm(detector);
+    for (var at = 4000; at <= 26000; at += 2000) {
+      expect(
+          detector.observe(
+              _sample(at,
+                  buffer: 15000 + at ~/ 200,
+                  processing: ProcessingState.buffering,
+                  isPlaying: false),
+              eligible: true,
+              watchMusic: true,
+              fastMusicRecovery: true),
+          at == 24000);
+    }
+  });
+
+  test('material Music buffer gains preserve slow streaming', () {
+    final detector = AudioStallDetector();
+    _arm(detector);
+    for (var at = 4000; at <= 80000; at += 2000) {
+      expect(
+          detector.observe(
+              _sample(at,
+                  buffer: 15000 + at ~/ 50,
+                  processing: ProcessingState.buffering,
+                  isPlaying: false),
+              eligible: true,
+              watchMusic: true,
+              fastMusicRecovery: true),
+          isFalse);
+    }
+  });
+
+  test('the faster Music window requires established playback', () {
+    final detector = AudioStallDetector();
+    for (var at = 0; at <= 62000; at += 2000) {
+      expect(
+          detector.observe(
+              _sample(at,
+                  position: 0,
+                  processing: ProcessingState.buffering,
+                  isPlaying: false),
+              eligible: true,
+              watchMusic: true,
+              fastMusicRecovery: true),
+          at == 60000);
+    }
+  });
+
   test('slow buffer growth keeps buffering recovery from firing', () {
     final detector = AudioStallDetector();
     _arm(detector);

@@ -15,6 +15,7 @@ class AudioStallDetector {
   Duration _forwardProgress = Duration.zero;
   bool _hasAdvanced = false;
   int? _stationarySinceMillis;
+  Duration? _stationaryBuffer;
   bool _reported = false;
 
   /// Two eligible native samples from this source accumulated playback time.
@@ -39,16 +40,21 @@ class AudioStallDetector {
     _previousCandidate = false;
     _forwardProgress = Duration.zero;
     _stationarySinceMillis = null;
+    _stationaryBuffer = null;
   }
 
   /// Returns true once per explicit reset, using only continuous, current native
   /// observations. [eligible] excludes replaced or recovering sources.
   /// [watchMusic] also covers the first audio and decoder/buffer waits,
   /// including a stall in the final seconds before native completion.
+  /// [recoveringMusic] applies the established-stream window to a remount
+  /// of the same stalled passage, which may never reach its first audio.
   bool observe(NativePlaybackProgress sample,
       {required bool eligible,
       bool watchStartup = false,
-      bool watchMusic = false}) {
+      bool watchMusic = false,
+      bool fastMusicRecovery = false,
+      bool recoveringMusic = false}) {
     if (!eligible) {
       _clearBaseline();
       return false;
@@ -133,6 +139,8 @@ class AudioStallDetector {
       return false;
     }
 
+    final establishedMusic =
+        fastMusicRecovery && (_hasAdvanced || recoveringMusic);
     final stationary = previous != null &&
         continuous &&
         wasCandidate &&
@@ -142,14 +150,23 @@ class AudioStallDetector {
                 (!previous.isPlaying ||
                     previous.bufferedPosition - previous.position <
                         _bufferMargin)) &&
-        (!waiting || sample.bufferedPosition == previous.bufferedPosition);
+        (!waiting ||
+            (establishedMusic
+                ? _stationaryBuffer != null &&
+                    sample.bufferedPosition - _stationaryBuffer! <
+                        _minimumProgress
+                : sample.bufferedPosition == previous.bufferedPosition));
     if (!stationary || _stationarySinceMillis == null) {
       _stationarySinceMillis = sample.sampledAtMillis;
+      _stationaryBuffer = sample.bufferedPosition;
       return false;
     }
 
-    final threshold =
-        waiting ? _bufferingThresholdMillis : _readyThresholdMillis;
+    // During an established stream, essentially no new decodable audio
+    // over the ready-stall window is enough to try a fresh rendition.
+    final threshold = waiting && !establishedMusic
+        ? _bufferingThresholdMillis
+        : _readyThresholdMillis;
     if (!_reported &&
         (_hasAdvanced || watchStartup || watchMusic) &&
         sample.sampledAtMillis - _stationarySinceMillis! >= threshold) {

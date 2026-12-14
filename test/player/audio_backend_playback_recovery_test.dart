@@ -256,6 +256,9 @@ class _NativeAudio implements AudioPlayer {
   final errors = <Object>[];
   final sources = <AudioSource>[];
   final sourcePositions = <Duration?>[];
+
+  @override
+  AudioSource? get audioSource => sources.lastOrNull;
   final seeks = <Duration>[];
   double nativeSpeed = 1;
   double nativePitch = 1;
@@ -3014,6 +3017,73 @@ void main() {
         } else {
           expect(player.state.mediaEvent.state, MediaState.error);
         }
+      } finally {
+        pendingLoad.complete();
+      }
+    });
+  }
+
+  for (final (outage, backup) in [
+    (false, false),
+    (true, false),
+    (false, true)
+  ]) {
+    test(
+        'measured trickles exhaust the refreshed plan once '
+        '(outage=$outage, backup=$backup)', () async {
+      debugDefaultTargetPlatformOverride = TargetPlatform.android;
+      addTearDown(() => debugDefaultTargetPlatformOverride = null);
+      final route = BackendPlayback(preferred);
+      final source = musicStallSource().copyWith(
+          playbackConnection: route,
+          backendPlayback: outage ? route : null,
+          adaptiveFormats: [_adaptive('${preferred.url}/song.m4a')]);
+      if (outage) {
+        retryService.backendRetryError =
+            InvidiousServiceError('Bad gateway', statusCode: 502);
+      }
+      final backupServer = backup ? await enableBackup(source) : null;
+      final native = _NativeAudio();
+      player.emit(player.state.copyWith(isHidden: false));
+      final audio = create(native, video: source)
+        ..stalledReopenLimit = const Duration(milliseconds: 45)
+        ..openLimit = const Duration(milliseconds: 250);
+      await audio.playVideo(false);
+      player.refreshedVideo = source.copyWith(playbackSourceId: Object());
+      final pendingLoad = native.loadGate = Completer<void>();
+      native.onLoad = () {
+        if (backup && native.sources.length == 4) native.loadGate = null;
+      };
+      native.openingTransfers.addAll([
+        (revision: 1, bytes: 110000),
+        (revision: 1, bytes: 110001),
+        (revision: 2, bytes: 110000),
+        (revision: 2, bytes: 110001),
+      ]);
+      try {
+        await observeStalledSong(audio, native);
+        if (audio.state.loading) {
+          await audio.stream
+              .firstWhere((state) => !state.loading)
+              .timeout(const Duration(seconds: 1));
+        }
+        expect(player.refreshCalls, 1);
+        expect(native.sources, hasLength(backup ? 4 : 3));
+        expect((native.sources[1] as UriAudioSource).uri.path, '/song.m4a');
+        expect((native.sources[2] as UriAudioSource).uri.path, '/song.mp4');
+        expect(native.sourcePositions.skip(1),
+            everyElement(const Duration(seconds: 12)));
+        expect(player.unavailableOccurrences.map((item) => item.occurrenceId),
+            [if (!outage && !backup) 'stalled-occurrence']);
+        expect(retryService.retryCalls, outage ? 1 : 0);
+        expect(retryService.instanceFallbackCalls, backup ? 1 : 0);
+        if (backupServer != null) {
+          expect((native.sources.last as UriAudioSource).uri.host,
+              Uri.parse(backupServer.url).host);
+          expect(native.nativePlaying, isTrue);
+        }
+        if (outage) expect(player.state.mediaEvent.state, MediaState.error);
+        expect(native.stopCalls, 2);
       } finally {
         pendingLoad.complete();
       }

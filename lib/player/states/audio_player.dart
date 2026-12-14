@@ -749,8 +749,10 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   @protected
   Duration get musicNativeOpenLimit => const Duration(seconds: 150);
 
+  // Only for a reopened passage with confirmed prior playback and almost
+  // no bytes moving on a live transfer. A cold open keeps its full deadline.
   @visibleForTesting
-  Duration get musicStalledReopenLimit => const Duration(seconds: 30);
+  Duration get musicStalledReopenLimit => const Duration(seconds: 12);
 
   @protected
   Duration get musicOpeningIdleLimit => const Duration(seconds: 12);
@@ -1696,8 +1698,18 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             : sample.processingState == ProcessingState.buffering
                 ? MediaState.buffering
                 : MediaState.pause));
+    final route = video?.playbackConnection ?? video?.backendPlayback;
     final stalled = _stallDetector.observe(sample,
-        eligible: true, watchMusic: _selectedSourceIsMusic);
+        eligible: true,
+        watchMusic: _selectedSourceIsMusic,
+        fastMusicRecovery: _selectedSourceIsMusic &&
+            !_playbackOffline &&
+            settings.state.musicAutoReconnect &&
+            _remoteAudioSource(current.audioSource) &&
+            route != null &&
+            audioPlaybackRouteIsCurrent(route) &&
+            service.recordingRetryCooldown(route.server) == null,
+        recoveringMusic: _stallRecoverySourceRevision == _sourceLoadRevision);
     if (playing &&
         _selectedSourceIsMusic &&
         _stallDetector.confirmsPlayback(sample) &&
@@ -2468,7 +2480,6 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         !_usingDownloadedSource &&
         video?.downloadPlaybackOnly != true &&
         (firstError is! _MusicStartupStall || stalledAfterRecovery);
-    var freshStallRecoverySource = false;
     // A prepared Music source and its companion-enabled fallback can share
     // a URI. Re-admit only the source variants that have not been tried.
     Set<_AudioFormatRoute>? remainingAfterError = (firstError
@@ -2588,11 +2599,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           Object? metadataFailure;
           var sameRoute = false;
           try {
-            if ((allowStreamRefresh && instanceFallback == null) ||
-                source.downloadPlaybackOnly ||
-                source.playbackSourceId is ReusedMusicAudio ||
-                refreshPrepared ||
-                failure is _StalledOpening && failure.refresh) {
+            // A confirmed trickle during recovery exhausted this plan.
+            // Other admitted routes can still offer a healthy transfer.
+            if (failure is! _StalledMusicReopen &&
+                ((allowStreamRefresh && instanceFallback == null) ||
+                    source.downloadPlaybackOnly ||
+                    source.playbackSourceId is ReusedMusicAudio ||
+                    refreshPrepared ||
+                    failure is _StalledOpening && failure.refresh)) {
               try {
                 next = await player.refreshCurrentPlayback(source,
                     isCurrent: active);
@@ -2671,7 +2685,6 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
           }
           if (!active() || finishOutgoingSource()) return false;
           if (next != null) {
-            freshStallRecoverySource = establishedMusicStall;
             next = next.preservingMusicMetadataFrom(source);
             video = next;
             if (!sameRoute) player.reportBackendVideoLoaded(next);
@@ -2680,9 +2693,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 audioLength: Duration(seconds: next.lengthSeconds ?? 0),
                 loading: true,
                 error: null));
-          } else if (instanceFallback != null) {
-            freshStallRecoverySource = establishedMusicStall;
-          } else {
+          } else if (instanceFallback == null) {
             // A busy or revoked route may return without spending its retry.
             // Do not treat that as evidence to look for another recording.
             missingRenditionRecoveryUnavailable |= missingBackendRendition &&
@@ -2895,7 +2906,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
               }
               _setupPlaybackError = null;
               final recoveringStalledSong =
-                  freshStallRecoverySource && _pendingSeek == null;
+                  establishedMusicStall && _pendingSeek == null;
               final start =
                   providerCanSeek == false ? null : _pendingSeek ?? startAt;
               checkFallbackRoute();
@@ -2966,6 +2977,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   openingSource &&
                   index == sources.length - 1 &&
                   _remoteAudioSource(sources[index]) &&
+                  error is! _StalledMusicReopen &&
                   _transientAudioOpenFailure(error)) {
                 playbackRoute?.recordDecoderOutcome(database, success: false);
               }
@@ -2993,11 +3005,11 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                   (error.renditionUnplayable ||
                       error.uploadUnavailable &&
                           _remoteAudioSource(sources[index]));
-              if (unplayableMusicRendition &&
+              if ((unplayableMusicRendition || error is _StalledMusicReopen) &&
                   index == sources.length - 1 &&
                   otherRenditionFailure != null) {
-                // A dead rendition does not prove an upload is unavailable
-                // while another remote rendition has a route or access error.
+                // Preserve the earlier route or access error when another
+                // rendition is dead or never produces enough audio.
                 throw otherRenditionFailure;
               }
               if (index == sources.length - 1 ||
@@ -3009,6 +3021,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 rethrow;
               }
               if (!unplayableMusicRendition &&
+                  error is! _StalledMusicReopen &&
                   _remoteAudioSource(sources[index])) {
                 otherRenditionFailure = error;
               }
@@ -3357,6 +3370,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
             settings.state.musicAutoReconnect &&
             stallRoute != null &&
             audioPlaybackRouteIsCurrent(stallRoute) &&
+            service.recordingRetryCooldown(stallRoute.server) == null &&
             (skipUnavailable ||
                 error is _StalledMusicReopen ||
                 stalledAfterRecovery && identical(error, firstError));
