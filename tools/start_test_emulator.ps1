@@ -115,10 +115,11 @@ function Start-VidereTestEmulator {
     if (-not (Test-Path -LiteralPath $registration -PathType Leaf)) { throw $setupMessage }
     $paths = @(Get-Content -LiteralPath $registration | Where-Object { $_ -match '^path=' } |
         ForEach-Object { $_.Substring(5).Trim() })
-    if ($paths.Count -ne 1 -or -not [System.IO.Path]::IsPathFullyQualified($paths[0]) -or
-        -not (Test-Path -LiteralPath (Join-Path $paths[0] 'config.ini') -PathType Leaf)) {
+    if ($paths.Count -ne 1 -or -not [System.IO.Path]::IsPathFullyQualified($paths[0])) {
         throw $setupMessage
     }
+    $configPath = Join-Path $paths[0] 'config.ini'
+    if (-not (Test-Path -LiteralPath $configPath -PathType Leaf)) { throw $setupMessage }
 
     $previousHome = $env:ANDROID_AVD_HOME
     try {
@@ -136,7 +137,15 @@ function Start-VidereTestEmulator {
             if (-not (Test-VidereEmulatorPortsFree $Port)) {
                 throw "Port $Port or $($Port + 1) is occupied and its AVD identity cannot be verified. No process was stopped or replaced."
             }
-            Start-VidereEmulatorProcess $emulator @('-avd', $AvdName, '-port', "$Port", '-no-snapshot', '-no-audio', '-gpu', 'swiftshader')
+            $config = Get-Content -LiteralPath $configPath -Raw
+            $gpuMode = if ($config -match '(?m)^[ \t]*hw\.gpu\.mode[ \t]*=[ \t]*host[ \t]*\r?$') { 'host' }
+            else { 'swiftshader' }
+            $arguments = @('-avd', $AvdName, '-port', "$Port", '-no-snapshot', '-gpu', $gpuMode)
+            # Use the host audio clock when the AVD explicitly enables audio output.
+            if ($config -notmatch '(?m)^[ \t]*hw\.audioOutput[ \t]*=[ \t]*yes[ \t]*\r?$') {
+                $arguments += '-no-audio'
+            }
+            Start-VidereEmulatorProcess $emulator $arguments
             Write-Host "Starting persistent test AVD '$AvdName' on $serial."
         }
         else { Write-Host "Checking existing emulator $serial." }

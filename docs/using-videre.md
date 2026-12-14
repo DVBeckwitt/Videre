@@ -146,6 +146,8 @@ To decode a trace from App Logs, extract the symbols ZIP from the matching relea
 
 The Windows acceptance setup uses the saved `Videre_NerdVPN_Test` Android virtual device in `%LOCALAPPDATA%\Videre\testing\avd-home`. Run `pwsh -NoProfile -File ./tools/start_test_emulator.ps1` to start it or reconnect to it on port 5596. To install an update with the same signing key and preserve the account, pass `-ApkPath` followed by the APK path. The launcher expects an existing device and reports its registration path if it cannot find one. Offline validation runs without the emulator. [Emulator launcher](../tools/start_test_emulator.ps1)
 
+For playback timing tests, set `hw.audioOutput=yes` in the AVD's `config.ini` and start the AVD from a stopped state. This lets Android use the host audio output clock. Keep `hw.audioInput=no` if the test only needs playback. On hosts with a compatible GPU, set `hw.gpu.mode=host` for hardware-accelerated graphics. The launcher uses SwiftShader by default.
+
 ## Credits and license
 
 Videre is an independently maintained Clipious fork. The name means “to watch,” a nod to Invidious’s Latin roots. [Clipious](https://github.com/lamarios/clipious)

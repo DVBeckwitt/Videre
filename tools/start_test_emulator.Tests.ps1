@@ -195,6 +195,36 @@ try {
         Assert-PreservedFixture
     }
 
+    Invoke-Test 'honors explicitly enabled AVD audio output on cold boot' {
+        New-LauncherFixture
+        $script:Running = $false
+        $configPath = Join-Path $script:Fixture.AvdDirectory 'config.ini'
+        Add-Content -LiteralPath $configPath -Value @('hw.audioInput=no', 'hw.audioOutput=yes')
+        $configHash = (Get-FileHash -LiteralPath $configPath).Hash
+
+        Invoke-FixtureLauncher | Out-Null
+
+        Assert-True ($script:Starts.Count -eq 1) 'The launcher did not start the AVD.'
+        Assert-True (-not ($script:Starts[0].Arguments -contains '-no-audio')) 'The launcher disabled enabled AVD audio.'
+        Assert-True ((Get-FileHash -LiteralPath $configPath).Hash -eq $configHash) 'The launcher modified the AVD config.'
+        Assert-PreservedFixture
+    }
+
+    Invoke-Test 'honors explicitly configured host graphics on cold boot' {
+        New-LauncherFixture
+        $script:Running = $false
+        $configPath = Join-Path $script:Fixture.AvdDirectory 'config.ini'
+        Add-Content -LiteralPath $configPath -Value @('hw.gpu.mode=host', 'hw.audioOutput=no')
+
+        Invoke-FixtureLauncher | Out-Null
+
+        Assert-True ($script:Starts.Count -eq 1) 'The launcher did not start the AVD.'
+        $arguments = $script:Starts[0].Arguments -join '|'
+        Assert-True ($arguments -match '-gpu\|host(\||$)') 'The launcher did not select the configured host GPU.'
+        Assert-True ($script:Starts[0].Arguments -contains '-no-audio') 'Host graphics unexpectedly enabled audio.'
+        Assert-PreservedFixture
+    }
+
     Invoke-Test 'refuses an occupied port that adb cannot identify' {
         New-LauncherFixture
         $script:Running = $false
