@@ -40,7 +40,7 @@ android {
     }
 
     defaultConfig {
-        minSdk = 16
+        minSdk = 21
     }
 
     lintOptions {
@@ -50,7 +50,7 @@ android {
 dependencies {
     implementation project(':videre_proxy')
     testImplementation 'junit:junit:4.13.2'
-    def exoplayer_version = "1.4.1"
+    def exoplayer_version = "1.5.1"
     implementation "androidx.media3:media3-exoplayer:$exoplayer_version"
     implementation "androidx.media3:media3-exoplayer-dash:$exoplayer_version"
     implementation "androidx.media3:media3-exoplayer-hls:$exoplayer_version"

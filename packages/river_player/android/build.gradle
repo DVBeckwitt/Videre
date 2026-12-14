@@ -2,7 +2,7 @@ group 'ir.r3r.river_player.better_player'
 version '1.0-SNAPSHOT'
 
 buildscript {
-    ext.exoPlayerVersion = "1.1.1"
+    ext.exoPlayerVersion = "1.5.1"
     ext.lifecycleVersion = "2.7.0"
     ext.annotationVersion = "1.7.1"
     ext.workVersion = "2.9.0"
@@ -33,7 +33,7 @@ apply plugin: 'kotlin-android'
 
 android {
     namespace 'ir.r3r.river_player'
-    compileSdk 34
+    compileSdk 35
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
@@ -49,7 +49,7 @@ android {
     }
 
     defaultConfig {
-        minSdkVersion 16
+        minSdkVersion 21
     }
 
     dependencies {

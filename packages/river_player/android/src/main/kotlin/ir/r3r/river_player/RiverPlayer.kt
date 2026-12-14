@@ -112,6 +112,7 @@ import androidx.media3.common.ColorInfo
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
 
 //import com.google.android.exoplayer2.LoadControl
 
@@ -181,6 +182,7 @@ internal class RiverPlayer(
     private val loadControl: RewindResumeLoadControl
     private var isInitialized = false
     private var podcastAudioPolicy = false
+    @Volatile private var watchVodPcm = false
     private var mixWithOthers = true
     var videoOnly = false
         set(value) {
@@ -229,9 +231,14 @@ internal class RiverPlayer(
                     context: Context,
                     enableFloatOutput: Boolean,
                     enableAudioTrackPlaybackParams: Boolean
-                ): AudioSink? = super.buildAudioSink(
-                    context, enableFloatOutput, enableAudioTrackPlaybackParams
-                )?.let(reverseAudio::wrapAudioSink)
+                ): AudioSink {
+                    val sink = DefaultAudioSink.Builder(context)
+                        .setEnableFloatOutput(enableFloatOutput)
+                        .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                        .setAudioTrackProvider(WatchAudioTrackProvider { watchVodPcm })
+                        .build()
+                    return reverseAudio.wrapAudioSink(sink)
+                }
             }.setEnableAudioTrackPlaybackParams(true)
         )
             .setTrackSelector(trackSelector)
@@ -380,6 +387,7 @@ internal class RiverPlayer(
         this.key = key
         isInitialized = false
         isDashSource = formatHint == FORMAT_DASH
+        watchVodPcm = !podcast && !liveStream && !videoOnly && drmSessionManager == null
         if (podcastAudioPolicy != podcast) {
             // Only the dedicated podcast decoder owns native audio focus.
             podcastAudioPolicy = podcast
