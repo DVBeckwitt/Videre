@@ -14,6 +14,7 @@ import '../../player/models/music_startup_budget.dart';
 import '../../player/models/music_startup_priority.dart';
 import '../../player/models/playback_recovery.dart';
 import '../../settings/models/db/server.dart';
+import '../../settings/models/errors/invidious_service_error.dart';
 import '../../settings/models/instance_activity_preferences.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/db/progress.dart';
@@ -511,7 +512,11 @@ final class MusicRecommendationPlayability {
           isPrivateRecordingPlaceholder(error)) {
         return false;
       }
-      if (error is Error && error is! StateError) rethrow;
+      if (error is Error &&
+          error is! StateError &&
+          error is! InvidiousServiceError) {
+        rethrow;
+      }
       return null;
     }
     if (!isCurrent() ||

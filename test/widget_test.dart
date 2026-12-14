@@ -78,6 +78,7 @@ import 'package:flutter_cache_manager/flutter_cache_manager.dart' as cache;
 import 'package:flutter_test/flutter_test.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
+import 'music/music_recommendation_playability_fixture.dart';
 import 'test_app_cubit.dart';
 import 'test_player_cubit.dart';
 import 'test_settings_cubit.dart';
@@ -797,6 +798,7 @@ void main() {
         version: '1.0.0',
         buildNumber: '1');
     globals.db = await createPlayerTestDatabase();
+    usePlayableMusicFixtures(globals.db);
     final messenger =
         TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
     messenger.setMockMethodCallHandler(musicOutputChannel, (call) async {

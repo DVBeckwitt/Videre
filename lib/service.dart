@@ -1313,20 +1313,27 @@ class Service {
 
     await check();
     final detail = _beginMusicDetail(videoId, server);
-    late final Video video;
     try {
-      video = await _getVideoMetadata(videoId, server,
-          preparingMusic: detail,
-          beforeRequest: check,
-          onAuthorVerified: onAuthorVerified,
-          rejectPrivatePlaceholder: singleAttempt,
-          metadataRetry:
-              singleAttempt ? _MetadataRetry.none : _MetadataRetry.sameRoute);
-    } finally {
-      await check();
+      late final Video video;
+      try {
+        video = await _getVideoMetadata(videoId, server,
+            preparingMusic: detail,
+            beforeRequest: check,
+            onAuthorVerified: onAuthorVerified,
+            rejectPrivatePlaceholder: singleAttempt,
+            metadataRetry:
+                singleAttempt ? _MetadataRetry.none : _MetadataRetry.sameRoute);
+      } finally {
+        await check();
+      }
+      _offerMusicDetail(detail, video);
+      return video;
+    } catch (_) {
+      if (detail != null && identical(_preparedMusic[videoId], detail)) {
+        _removeMusicDetail(videoId);
+      }
+      rethrow;
     }
-    _offerMusicDetail(detail, video);
-    return video;
   }
 
   /// A focused public row can prepare its first Music metadata request.

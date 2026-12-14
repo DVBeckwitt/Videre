@@ -1,12 +1,14 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/music/services/music_playability_probe.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
+import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
@@ -253,6 +255,35 @@ void main() {
     reading.complete(true);
     expect(await pending, isEmpty);
     expect(policy.isKnownPlayable(_song), isFalse);
+  });
+
+  testWidgets('a metadata HTTP rejection withholds the recommendation cleanly',
+      (tester) async {
+    final database = (await tester.runAsync(() async {
+      final owner = await SembastSqfDb.createInMemory();
+      await owner.upsertServer(_primary);
+      await owner.useServer(_primary);
+      return owner;
+    }))!;
+    final requests = <Uri>[];
+    final client = MockClient((request) async {
+      requests.add(request.url);
+      return http.Response('Rejected', 400, request: request);
+    });
+    globals.db = database;
+    globals.service = Service(httpClient: client);
+    addTearDown(() async {
+      client.close();
+      await database.close();
+    });
+    final policy =
+        MusicRecommendationPlayability.forProfile(database, database.profileId);
+    expect(await policy.filter([_song], toVideo: (song) => song), isEmpty);
+    expect(policy.isKnownUnplayable(_song), isFalse);
+    expect(await policy.filter([_song], toVideo: (song) => song), isEmpty);
+    expect(requests, [
+      Uri.parse('${_primary.url}/api/v1/videos/${_song.videoId}?local=true')
+    ]);
   });
 
   group('recommendation evidence', () {
