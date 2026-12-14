@@ -1263,7 +1263,8 @@ class Service {
       {required Server serverOverride,
       bool Function()? isCurrent,
       Future<void> Function()? beforeRequest,
-      void Function(bool)? onAuthorVerified}) async {
+      void Function(bool)? onAuthorVerified,
+      bool singleAttempt = false}) async {
     final owner = db;
     final profileId = owner.profileId;
     final revision = _sessionRevision;
@@ -1296,7 +1297,10 @@ class Service {
       video = await _getVideoMetadata(videoId, server,
           preparingMusic: detail,
           beforeRequest: check,
-          onAuthorVerified: onAuthorVerified);
+          onAuthorVerified: onAuthorVerified,
+          rejectPrivatePlaceholder: singleAttempt,
+          metadataRetry:
+              singleAttempt ? _MetadataRetry.none : _MetadataRetry.sameRoute);
     } finally {
       await check();
     }

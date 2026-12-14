@@ -1,0 +1,346 @@
+import 'dart:async';
+import 'dart:io';
+
+import 'package:clipious/music/services/music_playability_probe.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
+import 'package:clipious/network/network_proxy.dart';
+import 'package:clipious/player/models/backend_playback.dart';
+import 'package:clipious/player/models/music_audio_quality.dart';
+import 'package:clipious/settings/models/db/server.dart';
+import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/adaptive_format.dart';
+import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:http/http.dart' as http;
+import 'package:http/testing.dart';
+
+const _primary = Server(
+    id: 'primary',
+    url: 'https://music.example',
+    inUse: true,
+    customHeaders: {'x-instance-access': 'sample-only'});
+const _song = Video(videoId: 'abcdefghijk', title: 'Reference', isListed: true);
+const _other = Video(videoId: 'bcdefghijkl', title: 'Second', isListed: true);
+const _third = Video(videoId: 'cdefghijklm', title: 'Third', isListed: true);
+
+AdaptiveFormat _audio(String name, String mime, {String bitrate = '128000'}) =>
+    AdaptiveFormat.fromJson({
+      'url': 'https://music.example/videoplayback/$name',
+      'type': mime,
+      'itag': '140',
+      'bitrate': bitrate,
+    });
+
+Future<bool?> _probe(List<AdaptiveFormat> audio,
+        Future<http.Response> Function(http.Request) respond,
+        {Server server = _primary, bool Function()? current}) =>
+    probeMusicRenditions(_song.copyWith(adaptiveFormats: audio), server,
+        quality: MusicStreamingQuality.auto,
+        isCurrent: current ?? () => true,
+        openClient: () => MockClient(respond));
+
+final class _Trickle extends http.BaseClient {
+  final _body = StreamController<List<int>>();
+  bool closed = false;
+
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    _body.add(const [0, 0, 0]);
+    return http.StreamedResponse(_body.stream, 200,
+        headers: {'content-type': 'audio/mp4'});
+  }
+
+  @override
+  void close() {
+    if (closed) return;
+    closed = true;
+    unawaited(_body.close());
+  }
+}
+
+void main() {
+  TestWidgetsFlutterBinding.ensureInitialized();
+  final aac =
+      File('test/fixtures/music_playability/tone.m4a').readAsBytesSync();
+  final opus =
+      File('test/fixtures/music_playability/tone.webm').readAsBytesSync();
+  http.Response opened(List<int> bytes, String mime) =>
+      http.Response.bytes(bytes, 206, headers: {
+        'content-type': mime,
+        'content-range': 'bytes 0-${bytes.length - 1}/${bytes.length}',
+      });
+
+  test('reads a bounded opening of real AAC and Opus audio', () async {
+    for (final (bytes, mime) in [(aac, 'audio/mp4'), (opus, 'audio/webm')]) {
+      final result = await _probe([_audio('sound', mime)], (request) async {
+        expect(request.headers['range'], 'bytes=0-65535');
+        expect(request.followRedirects, isFalse);
+        return opened(bytes, mime);
+      });
+      expect(result, isTrue, reason: mime);
+    }
+  });
+
+  test('rejects HTML gateway, malformed range and MIME-only media', () async {
+    final adaptive = [_audio('fallback', 'audio/mp4')];
+    expect(
+        await _probe(
+            adaptive,
+            (_) async => http.Response('<!doctype html><html>Sign in', 200,
+                headers: {'content-type': 'text/html'})),
+        isFalse);
+    expect(
+        await _probe(
+            adaptive,
+            (_) async => http.Response.bytes(aac, 206, headers: {
+                  'content-range': 'bytes 4096-5990/20000',
+                  'content-type': 'audio/mp4',
+                })),
+        isFalse);
+    expect(
+        await _probe(
+            adaptive,
+            (_) async => http.Response('<html>Not audio</html>', 200,
+                headers: {'content-type': 'audio/mp4'})),
+        isNull);
+    expect(
+        await _probe(
+            adaptive, (_) async => opened(aac.take(23).toList(), 'audio/mp4')),
+        isNull);
+  });
+
+  test('tries a fallback and distinguishes definitive and transient replies',
+      () async {
+    final requests = <String>[];
+    final adaptive = [
+      _audio('preferred', 'audio/mp4'),
+      _audio('fallback', 'audio/mp4', bitrate: '64000')
+    ];
+    expect(
+        await _probe(adaptive, (request) async {
+          requests.add(request.url.pathSegments.last);
+          return request.url.path.endsWith('preferred')
+              ? http.Response('missing', 410)
+              : opened(aac, 'audio/mp4');
+        }),
+        isTrue);
+    expect(requests, ['preferred', 'fallback']);
+    expect(
+        await _probe([adaptive.first], (_) async => http.Response('gone', 404)),
+        isFalse);
+    expect(
+        await _probe(
+            [adaptive.first],
+            (_) async =>
+                http.Response('busy', 503, headers: {'retry-after': '90'})),
+        isNull);
+    expect(
+        await _probe([adaptive.first, _audio('unassessed', 'audio/unknown')],
+            (_) async => http.Response('gone', 404)),
+        isNull);
+  });
+
+  test('follows approved media redirects without sending instance headers',
+      () async {
+    debugDefaultTargetPlatformOverride = TargetPlatform.android;
+    addTearDown(() => debugDefaultTargetPlatformOverride = null);
+    final server =
+        _primary.copyWith(mediaCompanionOrigins: ['https://edge.example']);
+    final seen = <Uri>[];
+    expect(
+        await _probe([_audio('preferred', 'audio/mp4')], (request) async {
+          seen.add(request.url);
+          if (request.url.host == 'music.example') {
+            expect(request.headers['x-instance-access'], 'sample-only');
+            return http.Response('', 307, headers: {
+              'location': 'https://edge.example/videoplayback/audio.m4a'
+            });
+          }
+          expect(request.headers['x-instance-access'], isNull);
+          expect(request.headers['cookie'], isNull);
+          expect(request.headers['range'], 'bytes=0-65535');
+          return opened(aac, 'audio/mp4');
+        }, server: server),
+        isTrue);
+    expect(seen.map((uri) => uri.host), ['music.example', 'edge.example']);
+
+    for (final destination in [
+      '/login/audio.m4a',
+      'https://unapproved.example/videoplayback/audio',
+      'https://rr1.googlevideo.com/videoplayback/audio',
+    ]) {
+      var requests = 0;
+      final result =
+          await _probe([_audio('preferred', 'audio/mp4')], (_) async {
+        requests++;
+        return http.Response('', 307, headers: {'location': destination});
+      }, server: server);
+      expect(result, isNull);
+      expect(requests, 1);
+    }
+  });
+
+  test('a stalling response closes before the next rendition', () async {
+    final slow = _Trickle();
+    final next = MockClient((request) async {
+      expect(slow.closed, isTrue);
+      expect(request.url.path, '/videoplayback/next');
+      return opened(aac, 'audio/mp4');
+    });
+    final clients = <http.Client>[slow, next].iterator;
+    final format = _song.copyWith(adaptiveFormats: [
+      _audio('slow', 'audio/mp4'),
+      _audio('next', 'audio/mp4', bitrate: '64000'),
+    ]);
+    expect(
+        await probeMusicRenditions(format, _primary,
+            quality: MusicStreamingQuality.auto,
+            isCurrent: () => true,
+            openClient: () {
+              expect(clients.moveNext(), isTrue);
+              return clients.current;
+            }),
+        isTrue);
+  });
+
+  test('a revoked context cannot dispatch a redirect', () async {
+    var alive = true;
+    var requests = 0;
+    final result = await _probe([_audio('preferred', 'audio/mp4')], (_) async {
+      requests++;
+      alive = false;
+      return http.Response('', 307,
+          headers: {'location': '/videoplayback/next'});
+    }, current: () => alive);
+    expect(result, isNull);
+    expect(requests, 1);
+  });
+
+  group('recommendation evidence', () {
+    late SembastSqfDb database;
+    late DateTime clock;
+    late MusicRecommendationPlayability policy;
+    late MusicRecommendationPreflight preflight;
+
+    setUp(() async {
+      database = await SembastSqfDb.createInMemory();
+      await database.upsertServer(_primary);
+      await NetworkProxy.instance
+          .initialize(saved: '{}', configureNative: false);
+      clock = DateTime.utc(2026, 12, 14);
+      policy = MusicRecommendationPlayability.installForTesting(database,
+          preflight: (candidate, server, current) =>
+              preflight(candidate, server, current),
+          clock: () => clock);
+    });
+    tearDown(() async => database.close());
+
+    Future<List<Video>> filter(List<Video> candidates) =>
+        policy.filter(candidates, toVideo: (candidate) => candidate);
+
+    test('caches exact confirmed routes but keeps unknown out of queue denial',
+        () async {
+      var reads = 0;
+      preflight = (candidate, server, current) async {
+        expect(server.accountId, _primary.accountId);
+        reads++;
+        return candidate == _song ? true : null;
+      };
+      expect(await filter([_song, _other]), [_song]);
+      expect(policy.isKnownPlayable(_song), isTrue);
+      expect(policy.isKnownPlayable(_other), isFalse);
+      expect(policy.isKnownUnplayable(_other), isFalse);
+      expect(await filter([_song, _other]), [_song]);
+      expect(reads, 2);
+
+      await NetworkProxy.instance
+          .initialize(saved: '{}', configureNative: false);
+      expect(policy.isKnownPlayable(_song), isFalse);
+      expect(await filter([_song]), [_song]);
+      expect(reads, 3);
+    });
+
+    test('terminal decoder result wins over an in-flight proof and expires',
+        () async {
+      final began = Completer<void>();
+      final pending = Completer<bool?>();
+      preflight = (_, __, ___) {
+        began.complete();
+        return pending.future;
+      };
+      final loading = filter([_song]);
+      await began.future;
+      final route = BackendPlayback(_primary);
+      policy.recordPlayback(
+          _song, route, MusicPlayabilityOutcome.decoderFailure);
+      pending.complete(true);
+      expect(await loading, isEmpty);
+      expect(policy.isKnownUnplayable(_song), isTrue);
+      expect(policy.isKnownUnplayable(_other), isFalse);
+      expect(await filter([_song]), isEmpty);
+
+      clock = clock.add(const Duration(minutes: 2));
+      expect(policy.isKnownUnplayable(_song), isFalse);
+      preflight = (_, __, ___) async => true;
+      expect(await filter([_song]), [_song]);
+      policy.recordPlayback(_song, route, MusicPlayabilityOutcome.unavailable);
+      expect(policy.isKnownUnplayable(_song), isTrue);
+      policy.recordPlayback(_song, route, MusicPlayabilityOutcome.played);
+      expect(policy.isKnownPlayable(_song), isTrue);
+    });
+
+    test('concurrent shelves share a recording and wait for unrelated slots',
+        () async {
+      final first = Completer<bool?>();
+      final second = Completer<bool?>();
+      final began = Completer<void>();
+      final ids = <String>[];
+      preflight = (candidate, server, current) {
+        ids.add(candidate.videoId);
+        if (ids.length == 2) began.complete();
+        return candidate == _song
+            ? first.future
+            : candidate == _other
+                ? second.future
+                : Future.value(true);
+      };
+      final one = filter([_song, _other]);
+      await began.future;
+      final two = filter([_song]);
+      final three = filter([_third]);
+      first.complete(true);
+      second.complete(true);
+      expect(await one, [_song, _other]);
+      expect(await two, [_song]);
+      expect(await three, [_third]);
+      expect(ids, [_song.videoId, _other.videoId, _third.videoId]);
+    });
+
+    test('bound cards stay on their account and retire after a profile change',
+        () async {
+      preflight = (_, __, ___) async => true;
+      final own =
+          _song.copyWith(watchSource: WatchVideoAccount.fromServer(_primary));
+      final foreign = _other.copyWith(
+          watchSource: WatchVideoAccount.fromServer(
+              _primary.copyWith(id: 'another', url: 'https://other.example')));
+      expect(await filter([own, foreign]), [own]);
+      final otherProfile = await database.createProfile('Other listener');
+      await database.useProfile(otherProfile.id);
+      expect(policy.isKnownPlayable(own), isFalse);
+      expect(await filter([own]), isEmpty);
+    });
+
+    test('keeps catalog checks available while Music history is paused',
+        () async {
+      await database.setMusicHistoryRecordingPaused(true);
+      preflight = (_, __, ___) async => true;
+      expect(await filter([_song]), [_song]);
+      policy.recordPlayback(_song, BackendPlayback(_primary),
+          MusicPlayabilityOutcome.decoderFailure);
+      expect(policy.isKnownPlayable(_song), isTrue);
+    });
+  });
+}
