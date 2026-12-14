@@ -2480,10 +2480,12 @@ class _FreshSelectionState extends State<_FreshSelection>
       return;
     }
     final revision = ++_genreRevision;
+    // A picker can temporarily cover Top Charts. Let the request already
+    // started for that chart finish while the picker is open.
     bool current() =>
         revision == _genreRevision &&
         widget.filter == _DiscoverFilter.charts &&
-        _current(session);
+        _sameScope(session);
     setState(() {
       _genreLoading = true;
       _genreFailed = false;

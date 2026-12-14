@@ -1626,6 +1626,29 @@ void main() {
     expect(find.text('Pop in Spotify'), findsNothing);
     expect(find.byKey(const ValueKey('music-ranked-chart-8')), findsOneWidget);
     expect(find.byKey(const ValueKey('music-ranked-chart-1')), findsNothing);
+
+    await chooseChartGenre(tester, 'pop', settle: false);
+    await waitForMusicState(tester, () => apple.replies.length == 2,
+        settle: false);
+    final filter = find.byKey(const ValueKey('music-home-chart-genres'));
+    await tester.ensureVisible(filter);
+    await tester.tap(filter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 300));
+    expect(find.text('Chart genre'), findsOneWidget);
+    apple.replies.last.complete(const [
+      MusicChartEntry(
+          title: 'New Spotify song', artist: 'DJ', rank: 1, genres: {'pop'}),
+    ]);
+    await tester.pump();
+    await tester.binding.handlePopRoute();
+    await waitForMusicState(
+        tester,
+        () => find
+            .byKey(const ValueKey('music-ranked-chart-8'))
+            .evaluate()
+            .isNotEmpty);
+    expect(find.text('Pop in Spotify'), findsOneWidget);
   });
 
   testWidgets('a chart picked before a proxy change does not open',
