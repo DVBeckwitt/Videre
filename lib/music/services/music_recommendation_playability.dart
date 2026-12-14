@@ -494,11 +494,10 @@ final class MusicRecommendationPlayability {
     }
     final Video detail;
     try {
-      detail = await api.getDiscoveryVideoMetadata(
+      detail = await api.getMusicRecommendationMetadata(
         candidate.videoId,
         serverOverride: server,
         isCurrent: isCurrent,
-        singleAttempt: true,
       );
     } on Object catch (error) {
       if (isUnavailableMusicVideo(error) ||

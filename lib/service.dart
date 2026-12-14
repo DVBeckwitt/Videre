@@ -1260,11 +1260,32 @@ class Service {
   /// Discovery inspects categories without enriching the video or its related
   /// videos. Keep its bounded lookup budget entirely on the selected instance.
   Future<Video> getDiscoveryVideoMetadata(String videoId,
+          {required Server serverOverride,
+          bool Function()? isCurrent,
+          Future<void> Function()? beforeRequest,
+          void Function(bool)? onAuthorVerified}) =>
+      _getDiscoveryVideoMetadata(videoId,
+          serverOverride: serverOverride,
+          isCurrent: isCurrent,
+          beforeRequest: beforeRequest,
+          onAuthorVerified: onAuthorVerified,
+          singleAttempt: false);
+
+  /// The audio preflight gets one metadata attempt on its admitted account.
+  Future<Video> getMusicRecommendationMetadata(String videoId,
+          {required Server serverOverride,
+          required bool Function() isCurrent}) =>
+      _getDiscoveryVideoMetadata(videoId,
+          serverOverride: serverOverride,
+          isCurrent: isCurrent,
+          singleAttempt: true);
+
+  Future<Video> _getDiscoveryVideoMetadata(String videoId,
       {required Server serverOverride,
       bool Function()? isCurrent,
       Future<void> Function()? beforeRequest,
       void Function(bool)? onAuthorVerified,
-      bool singleAttempt = false}) async {
+      required bool singleAttempt}) async {
     final owner = db;
     final profileId = owner.profileId;
     final revision = _sessionRevision;
