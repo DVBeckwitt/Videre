@@ -19,6 +19,8 @@ import 'package:clipious/home/models/db/home_layout.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/main.dart' show isTv;
 import 'package:clipious/music/models/music_card_origin.dart';
+import 'package:clipious/music/models/music_catalog_search.dart'
+    show MusicCatalogSearchPage, MusicCatalogSongHit;
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/models/music_artist_page.dart';
 import 'package:clipious/music/models/music_charts.dart';
@@ -29,6 +31,7 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/models/on_device_music_entry.dart';
 import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_chart_providers.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
@@ -88,6 +91,43 @@ const _discovered = MusicTrack(
 const _genres = ['pop', 'jazz', 'classical', 'electronic'];
 const _genreLabels = ['Pop', 'Jazz', 'Classical', 'Electronic'];
 
+class _RankedChartFixture implements RankedMusicChartProvider {
+  _RankedChartFixture(this.provider, this.markets, this.entries,
+      {this.held = false, this.edition});
+
+  @override
+  final MusicChartProvider provider;
+  final Set<String> markets;
+  final List<MusicChartEntry> entries;
+  final bool held;
+  final String? edition;
+  final requests = <String>[];
+  final replies = <Completer<List<MusicChartEntry>>>[];
+  final active = <bool Function()>[];
+
+  @override
+  bool supportsMarket(String countryCode) => markets.contains(countryCode);
+
+  @override
+  Uri? sourcePage(String countryCode) =>
+      Uri.https('chart.example', '/${provider.name}/$countryCode');
+
+  @override
+  String? editionLabel(String countryCode) => edition;
+
+  @override
+  Future<List<MusicChartEntry>> fetch(String countryCode,
+      {int limit = musicChartDefaultLimit,
+      required bool Function() isCurrent}) async {
+    requests.add(countryCode);
+    active.add(isCurrent);
+    if (!held) return entries.take(limit).toList();
+    final reply = Completer<List<MusicChartEntry>>();
+    replies.add(reply);
+    return reply.future;
+  }
+}
+
 List<MusicTrack> _genreTracks(String genre) => [
       for (var i = 1; i <= 2; i++)
         MusicTrack(
@@ -143,6 +183,8 @@ class _Catalog extends MusicCatalogService {
   final chartGuards = <bool Function()?>[];
   Completer<List<MusicTrack>>? chartResponse;
   List<MusicTrack>? chartTracks;
+  final chartRecordingMatches = <String, List<MusicTrack>>{};
+  final chartRecordingQueries = <String>[];
   Object? chartFailure;
   final artistReleaseRequests = <String>[];
   final artistReleases = <String, MusicArtistReleases>{};
@@ -158,6 +200,16 @@ class _Catalog extends MusicCatalogService {
     if (chartFailure case final error?) throw error;
     if (chartResponse case final pending?) return pending.future;
     return chartTracks ?? (throw const MusicCatalogUnsupported());
+  }
+
+  @override
+  Future<MusicCatalogSearchPage> searchVerifiedSongsPage(String query, int page,
+      {bool Function()? isCurrent}) async {
+    chartRecordingQueries.add(query);
+    final matches = chartRecordingMatches[query] ?? const [];
+    return MusicCatalogSearchPage(
+        hits: matches.map(MusicCatalogSongHit.new).toList(),
+        rawKeys: matches.map((track) => track.videoId).toList());
   }
 
   @override
@@ -536,6 +588,7 @@ void main() {
       bool active = true,
       bool settle = true,
       Widget? screen,
+      MusicChartProviders? chartProviders,
       SettingsCubit? settings,
       DownloadManagerCubit? downloads,
       MusicArtworkCache? artworkCache}) async {
@@ -569,6 +622,7 @@ void main() {
                   MusicHomePage(
                     onSearch: () => searches++,
                     onLibrary: () => libraryVisits++,
+                    chartProviders: chartProviders,
                   ),
             ),
           ),
@@ -589,8 +643,36 @@ void main() {
     await tester.pumpAndSettle();
   }
 
-  Future<void> waitForMusicState(
-      WidgetTester tester, bool Function() ready) async {
+  Future<void> chooseChartSource(
+      WidgetTester tester, MusicChartProvider provider,
+      {bool settle = true}) async {
+    final source = find.byKey(ValueKey('music-chart-source-${provider.name}'));
+    await tester.ensureVisible(source);
+    await tester.tap(source);
+    if (settle) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump();
+    }
+  }
+
+  Future<void> chooseChartGenre(WidgetTester tester, String genre,
+      {bool settle = true}) async {
+    final filter = find.byKey(const ValueKey('music-home-chart-genres'));
+    await tester.ensureVisible(filter);
+    await tester.tap(filter);
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 250));
+    await tester.tap(find.byKey(ValueKey('music-chart-genre-$genre')));
+    if (settle) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump();
+    }
+  }
+
+  Future<void> waitForMusicState(WidgetTester tester, bool Function() ready,
+      {bool settle = true}) async {
     // Verification links the widget scheduler to asynchronous profile reads.
     // Pump both while waiting, then let the verified rows finish rendering.
     final deadline = Stopwatch()..start();
@@ -600,7 +682,11 @@ void main() {
           () => Future<void>.delayed(const Duration(milliseconds: 10)));
     }
     expect(ready(), isTrue);
-    await tester.pumpAndSettle();
+    if (settle) {
+      await tester.pumpAndSettle();
+    } else {
+      await tester.pump();
+    }
   }
 
   void expectSongQueue(List<String> ids, int selected) {
@@ -1307,6 +1393,239 @@ void main() {
     await reload();
     expect(find.text('Chart track 0'), findsOneWidget);
     expect(catalog.chartRequests.toSet(), hasLength(1));
+  });
+
+  testWidgets('Sources and markets persist without hidden provider requests',
+      (tester) async {
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+      'US',
+      'CA',
+      'GLOBAL'
+    }, const [
+      MusicChartEntry(
+          id: 'duplicate', title: 'First chart row', artist: 'DJ', rank: 2),
+      MusicChartEntry(
+          id: 'duplicate', title: 'Second chart row', artist: 'DJ', rank: 8),
+    ]);
+    final apple = _RankedChartFixture(
+        MusicChartProvider.appleMusic, {'US', 'CA'}, const []);
+    final amazon = _RankedChartFixture(
+        MusicChartProvider.amazonMusic, {'GLOBAL'}, const [],
+        edition: 'Via Soundcharts');
+    final registry = MusicChartProviders(providers: [spotify, apple, amazon]);
+    catalog.chartTracks = [_discovered];
+    await show(tester, chartProviders: registry);
+    await selectFilter(tester, 'charts');
+    expect(catalog.chartRequests, hasLength(1));
+    expect([spotify.requests, apple.requests, amazon.requests],
+        everyElement(isEmpty));
+
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    expect(spotify.requests, ['US']);
+    expect(find.byKey(const ValueKey('music-ranked-chart-2')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-8')), findsOneWidget);
+    final open = find.byKey(const ValueKey('music-home-open-chart'));
+    await tester.ensureVisible(open);
+    await tester.tap(open);
+    await tester.pumpAndSettle();
+    expect(find.text('Spotify').hitTestable(), findsOneWidget);
+    expect(find.text('Second chart row').hitTestable(), findsOneWidget);
+    await tester.pageBack();
+    await tester.pumpAndSettle();
+
+    final market = find.byKey(const ValueKey('music-home-choose-chart'));
+    await tester.ensureVisible(market);
+    await tester.tap(market);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Canada'));
+    await tester.pumpAndSettle();
+    expect(spotify.requests, ['US', 'CA']);
+    expect(find.descendant(of: market, matching: find.text('Canada')),
+        findsOneWidget);
+
+    await tester.pumpWidget(const SizedBox.shrink());
+    await show(tester, chartProviders: registry);
+    expect(spotify.requests, ['US', 'CA']);
+    await selectFilter(tester, 'charts');
+    expect(spotify.requests, ['US', 'CA', 'CA']);
+    expect(apple.requests, isEmpty);
+    expect(amazon.requests, isEmpty);
+    expect(find.descendant(of: market, matching: find.text('Canada')),
+        findsOneWidget);
+  });
+
+  testWidgets('Opt-in Pop metadata keeps Spotify ranks through source switches',
+      (tester) async {
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+      'US',
+      'GLOBAL'
+    }, const [
+      MusicChartEntry(title: 'Other genre', artist: 'Other', rank: 1),
+      MusicChartEntry(title: 'Matched song', artist: 'Composer', rank: 4),
+    ]);
+    final apple = _RankedChartFixture(MusicChartProvider.appleMusic, {
+      'US'
+    }, const [
+      MusicChartEntry(
+          title: 'Matched song', artist: 'Composer', rank: 2, genres: {'pop'}),
+    ]);
+    final amazon = _RankedChartFixture(
+        MusicChartProvider.amazonMusic,
+        {'GLOBAL'},
+        const [
+          MusicChartEntry(title: 'Amazon song', artist: 'DJ', rank: 9),
+        ],
+        edition: 'Via Soundcharts');
+    final registry = MusicChartProviders(providers: [spotify, apple, amazon]);
+    await show(tester, chartProviders: registry);
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    expect(find.text('Matched song'), findsOneWidget);
+    expect(find.text('Other genre'), findsOneWidget);
+    expect(apple.requests, isEmpty);
+    await chooseChartGenre(tester, 'pop');
+    expect(apple.requests, ['US']);
+    expect(find.text('Pop in Spotify'), findsOneWidget);
+    expect(
+        find.textContaining('Genre matches from Apple Music'), findsOneWidget);
+    expect(find.text('Other genre'), findsNothing);
+    expect(find.byKey(const ValueKey('music-ranked-chart-4')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-2')), findsNothing);
+
+    await chooseChartSource(tester, MusicChartProvider.amazonMusic);
+    expect(amazon.requests, ['GLOBAL']);
+    expect(find.text('Via Soundcharts'), findsOneWidget);
+    expect(find.text('Amazon song'), findsOneWidget);
+    expect(apple.requests, ['US']);
+    expect(find.text('Pop in Spotify'), findsNothing);
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    expect(find.text('Pop in Spotify'), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-4')), findsOneWidget);
+    expect(apple.requests, ['US']);
+  });
+
+  testWidgets('Chart play resolves one exact available catalog recording',
+      (tester) async {
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+      'US'
+    }, const [
+      MusicChartEntry(
+          title: 'Same title', artist: 'Exact artist', album: 'Debut', rank: 4),
+      MusicChartEntry(title: 'Ambiguous song', artist: 'Exact artist', rank: 7),
+    ]);
+    catalog.chartRecordingMatches['Same title Exact artist'] = const [
+      MusicTrack(
+          videoId: 'wrongartist',
+          title: 'Same title',
+          artists: ['Other artist'],
+          albumTitle: 'Debut',
+          isArtTrack: true,
+          isListed: true),
+      MusicTrack(
+          videoId: 'wrongversn1',
+          title: 'Same title (Live)',
+          artists: ['Exact artist'],
+          albumTitle: 'Debut',
+          isArtTrack: true,
+          isListed: true),
+      MusicTrack(
+          videoId: 'righttrack1',
+          title: 'Same title',
+          artists: ['Exact artist'],
+          albumTitle: 'Debut',
+          isArtTrack: true,
+          isListed: true),
+    ];
+    catalog.chartRecordingMatches['Ambiguous song Exact artist'] = const [
+      MusicTrack(
+          videoId: 'artisttrack',
+          title: 'Ambiguous song',
+          artists: ['Exact artist'],
+          isArtTrack: true,
+          isListed: true),
+      MusicTrack(
+          videoId: 'artistothr1',
+          title: 'Ambiguous song',
+          artists: ['Exact artist'],
+          isArtTrack: true,
+          isListed: true),
+    ];
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [spotify]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    expect(catalog.chartRecordingQueries, isEmpty);
+    final wrong = find.byKey(const ValueKey('music-ranked-chart-7'));
+    await tester.ensureVisible(wrong);
+    await tester.tap(wrong);
+    await waitForMusicState(
+        tester,
+        () => find
+            .text('No matching recording is available on your Music instance.')
+            .evaluate()
+            .isNotEmpty);
+    expect(router.pushed, isNull);
+    final correct = find.byKey(const ValueKey('music-ranked-chart-4'));
+    await tester.ensureVisible(correct);
+    await tester.tap(correct);
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue(['righttrack1'], 0);
+  });
+
+  testWidgets('Late source and genre work never replaces the selected chart',
+      (tester) async {
+    final spotify = _RankedChartFixture(
+        MusicChartProvider.spotify, {'US'}, const [],
+        held: true);
+    final apple = _RankedChartFixture(
+        MusicChartProvider.appleMusic, {'US'}, const [],
+        held: true);
+    final amazon = _RankedChartFixture(MusicChartProvider.amazonMusic, {
+      'GLOBAL'
+    }, const [
+      MusicChartEntry(title: 'Visible Amazon song', artist: 'DJ', rank: 9),
+    ]);
+    final registry = MusicChartProviders(providers: [spotify, apple, amazon]);
+    await show(tester, chartProviders: registry);
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify, settle: false);
+    await waitForMusicState(tester, () => spotify.replies.length == 1,
+        settle: false);
+    final older = spotify.replies.single;
+    final olderGuard = spotify.active.single;
+    await chooseChartSource(tester, MusicChartProvider.amazonMusic);
+    expect(olderGuard(), isFalse);
+    older.complete(const [
+      MusicChartEntry(title: 'Stale Spotify song', artist: 'DJ', rank: 3),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Visible Amazon song'), findsOneWidget);
+    expect(find.text('Stale Spotify song'), findsNothing);
+
+    await chooseChartSource(tester, MusicChartProvider.spotify, settle: false);
+    await waitForMusicState(tester, () => spotify.replies.length == 2,
+        settle: false);
+    spotify.replies.last.complete(const [
+      MusicChartEntry(title: 'New Spotify song', artist: 'DJ', rank: 8),
+    ]);
+    await tester.pumpAndSettle();
+    await chooseChartGenre(tester, 'pop', settle: false);
+    await waitForMusicState(tester, () => apple.replies.length == 1,
+        settle: false);
+    expect(find.text('Pop in Spotify'), findsOneWidget);
+    expect(find.text('New Spotify song'), findsNothing);
+    final classified = apple.replies.single;
+    final classifiedGuard = apple.active.single;
+    await chooseChartGenre(tester, 'all');
+    expect(classifiedGuard(), isFalse);
+    classified.complete(const [
+      MusicChartEntry(
+          title: 'New Spotify song', artist: 'DJ', rank: 1, genres: {'pop'}),
+    ]);
+    await tester.pumpAndSettle();
+    expect(find.text('Pop in Spotify'), findsNothing);
+    expect(find.byKey(const ValueKey('music-ranked-chart-8')), findsOneWidget);
+    expect(find.byKey(const ValueKey('music-ranked-chart-1')), findsNothing);
   });
 
   testWidgets('a chart picked before a proxy change does not open',

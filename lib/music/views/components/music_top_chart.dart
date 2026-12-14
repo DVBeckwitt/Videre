@@ -1,10 +1,13 @@
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_card_origin.dart';
+import 'package:clipious/music/models/music_chart_preferences.dart';
 import 'package:clipious/music/models/music_charts.dart';
 import 'package:clipious/music/models/music_track.dart';
+import 'package:clipious/music/services/music_chart_providers.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/views/components/thumbnail.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'community_music_artwork.dart';
 import 'music_card_playback.dart';
@@ -12,9 +15,12 @@ import 'music_selection_row.dart';
 import 'music_song_hold.dart';
 
 String musicChartMarketLabel(AppLocalizations locals, MusicChart chart) =>
-    chart.countryCode == null
+    musicChartCountryLabel(locals, chart.countryCode);
+
+String musicChartCountryLabel(AppLocalizations locals, String? countryCode) =>
+    countryCode == null || countryCode == 'GLOBAL'
         ? locals.musicChartWorldwide
-        : getCountryFromCode(chart.countryCode!).name;
+        : getCountryFromCode(countryCode).name;
 
 String musicChartTypeLabel(AppLocalizations locals, MusicChart chart) =>
     chart.type == MusicChartType.songs
@@ -22,84 +28,188 @@ String musicChartTypeLabel(AppLocalizations locals, MusicChart chart) =>
         : locals.musicChartTopVideos;
 
 class MusicTopChartHeader extends StatelessWidget {
-  final MusicChart chart;
+  final MusicChart? chart;
+  final MusicChartProvider provider;
+  final String market;
+  final String? edition;
+  final String? genre;
+  final List<String> genres;
+  final bool genreLoading;
+  final String? appleGenreMarket;
+  final ValueChanged<MusicChartProvider> onChooseProvider;
+  final ValueChanged<String?> onChooseGenre;
   final VoidCallback onChooseChart;
-  final VoidCallback onOpenChart;
+  final VoidCallback? onOpenChart;
   final VoidCallback? onRefresh;
 
   const MusicTopChartHeader({
     super.key,
-    required this.chart,
+    this.chart,
+    required this.provider,
+    required this.market,
+    this.edition,
+    this.genre,
+    this.genres = const [],
+    this.genreLoading = false,
+    this.appleGenreMarket,
+    required this.onChooseProvider,
+    required this.onChooseGenre,
     required this.onChooseChart,
     required this.onOpenChart,
     this.onRefresh,
   });
+
+  Future<void> _pickGenre(BuildContext context, AppLocalizations locals) async {
+    final selected = await showDialog<String>(
+      context: context,
+      builder: (context) => Shortcuts(
+        shortcuts: const {
+          SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+        },
+        child: SimpleDialog(
+          title: Text(locals.musicChartGenre),
+          children: [
+            SimpleDialogOption(
+              key: const ValueKey('music-chart-genre-all'),
+              onPressed: () => Navigator.of(context).pop(''),
+              child: Text(locals.musicChartAllGenres),
+            ),
+            for (final available in genres)
+              SimpleDialogOption(
+                key: ValueKey('music-chart-genre-$available'),
+                onPressed: () => Navigator.of(context).pop(available),
+                child: Text(musicChartGenreLabel(available)),
+              )
+          ],
+        ),
+      ),
+    );
+    if (context.mounted && selected != null) {
+      onChooseGenre(selected.isEmpty ? null : selected);
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final colors = theme.colorScheme;
     final locals = AppLocalizations.of(context)!;
-    return DecoratedBox(
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        gradient: LinearGradient(
-          begin: AlignmentDirectional.topStart,
-          end: AlignmentDirectional.bottomEnd,
-          colors: [
-            colors.surfaceContainerHighest,
-            Color.alphaBlend(colors.primary.withValues(alpha: 0.12),
-                colors.surfaceContainerHigh),
-          ],
+    return Shortcuts(
+      shortcuts: const {
+        SingleActivator(LogicalKeyboardKey.select): ActivateIntent(),
+      },
+      child: DecoratedBox(
+        decoration: BoxDecoration(
+          borderRadius: BorderRadius.circular(20),
+          gradient: LinearGradient(
+            begin: AlignmentDirectional.topStart,
+            end: AlignmentDirectional.bottomEnd,
+            colors: [
+              colors.surfaceContainerHighest,
+              Color.alphaBlend(colors.primary.withValues(alpha: 0.12),
+                  colors.surfaceContainerHigh),
+            ],
+          ),
         ),
-      ),
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          children: [
-            Semantics(
-              header: true,
-              child: Text(locals.musicTopCharts,
-                  style: theme.textTheme.headlineSmall
-                      ?.copyWith(fontWeight: FontWeight.w700)),
-            ),
-            const SizedBox(height: 4),
-            Text(musicChartTypeLabel(locals, chart),
-                style: theme.textTheme.bodyMedium
-                    ?.copyWith(color: colors.onSurfaceVariant)),
-            const SizedBox(height: 12),
-            Wrap(
-              spacing: 8,
-              runSpacing: 4,
-              crossAxisAlignment: WrapCrossAlignment.center,
-              children: [
-                FilledButton.icon(
-                  key: const ValueKey('music-home-open-chart'),
-                  onPressed: onOpenChart,
-                  icon: const Icon(Icons.list_rounded, size: 18),
-                  label: Text(locals.musicOpenPlaylist),
-                ),
-                FilledButton.tonalIcon(
-                  key: const ValueKey('music-home-choose-chart'),
-                  onPressed: onChooseChart,
-                  icon: const Icon(Icons.public, size: 18),
-                  label: Text(musicChartMarketLabel(locals, chart)),
-                ),
-                IconButton.filledTonal(
-                  key: const ValueKey('music-home-fresh-refresh'),
-                  tooltip: locals.refresh,
-                  onPressed: onRefresh,
-                  icon: const Icon(Icons.refresh_rounded),
-                ),
+        child: Padding(
+          padding: const EdgeInsets.fromLTRB(18, 16, 18, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.stretch,
+            children: [
+              Semantics(
+                header: true,
+                child: Text(locals.musicTopCharts,
+                    style: theme.textTheme.headlineSmall
+                        ?.copyWith(fontWeight: FontWeight.w700)),
+              ),
+              if (chart != null || edition != null) ...[
+                const SizedBox(height: 4),
+                Text(edition ?? musicChartTypeLabel(locals, chart!),
+                    style: theme.textTheme.bodyMedium
+                        ?.copyWith(color: colors.onSurfaceVariant)),
               ],
-            ),
-          ],
+              const SizedBox(height: 12),
+              Semantics(
+                label: locals.musicChartSource,
+                child: Wrap(
+                  spacing: 8,
+                  runSpacing: 4,
+                  children: [
+                    for (final source in MusicChartProvider.values)
+                      ChoiceChip(
+                        key: ValueKey('music-chart-source-${source.name}'),
+                        label: Text(musicChartProviderLabel(source)),
+                        selected: provider == source,
+                        onSelected: (selected) {
+                          if (selected && source != provider) {
+                            onChooseProvider(source);
+                          }
+                        },
+                      ),
+                  ],
+                ),
+              ),
+              const SizedBox(height: 8),
+              Wrap(
+                spacing: 8,
+                runSpacing: 4,
+                crossAxisAlignment: WrapCrossAlignment.center,
+                children: [
+                  FilledButton.icon(
+                    key: const ValueKey('music-home-open-chart'),
+                    onPressed: onOpenChart,
+                    icon: const Icon(Icons.list_rounded, size: 18),
+                    label: Text(chart == null
+                        ? locals.musicOpenChart
+                        : locals.musicOpenPlaylist),
+                  ),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('music-home-choose-chart'),
+                    onPressed: onChooseChart,
+                    icon: const Icon(Icons.public, size: 18),
+                    label: Text(market),
+                  ),
+                  FilledButton.tonalIcon(
+                    key: const ValueKey('music-home-chart-genres'),
+                    onPressed: genres.isEmpty
+                        ? null
+                        : () => _pickGenre(context, locals),
+                    icon: const Icon(Icons.filter_list, size: 18),
+                    label: Text(genre == null
+                        ? locals.musicChartAllGenres
+                        : musicChartGenreLabel(genre!)),
+                  ),
+                  IconButton.filledTonal(
+                    key: const ValueKey('music-home-fresh-refresh'),
+                    tooltip: locals.refresh,
+                    onPressed: onRefresh,
+                    icon: const Icon(Icons.refresh_rounded),
+                  ),
+                ],
+              ),
+              if (genre != null) ...[
+                const SizedBox(height: 6),
+                Text(
+                    locals.musicChartFilteredTitle(musicChartGenreLabel(genre!),
+                        musicChartProviderLabel(provider)),
+                    style: theme.textTheme.titleSmall),
+                Text(locals.musicChartGenreFilter,
+                    style: theme.textTheme.bodySmall),
+                if (appleGenreMarket case final storefront?)
+                  Text(locals.musicChartAppleGenres(storefront),
+                      style: theme.textTheme.bodySmall),
+                if (genreLoading) const LinearProgressIndicator(),
+              ],
+            ],
+          ),
         ),
       ),
     );
   }
 }
+
+String musicChartGenreLabel(String genre) =>
+    genre.isEmpty ? genre : '${genre[0].toUpperCase()}${genre.substring(1)}';
 
 class MusicTopChartList extends StatelessWidget {
   final int itemCount;
@@ -148,6 +258,7 @@ class MusicTopChartTrack extends StatefulWidget {
   final VoidCallback? onHold;
   final Widget trailing;
   final bool? selected;
+  final int? rank;
 
   const MusicTopChartTrack({
     super.key,
@@ -158,6 +269,7 @@ class MusicTopChartTrack extends StatefulWidget {
     this.onHold,
     required this.trailing,
     this.selected,
+    this.rank,
   });
 
   @override
@@ -243,6 +355,8 @@ class _MusicTopChartTrackState extends State<MusicTopChartTrack> {
                   padding: const EdgeInsetsDirectional.fromSTEB(12, 8, 4, 8),
                   child: Row(
                     children: [
+                      if (widget.rank case final rank?)
+                        SizedBox(width: 30, child: Text('$rank')),
                       SizedBox.square(
                         dimension: 48,
                         child: Center(

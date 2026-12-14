@@ -2374,6 +2374,29 @@
   "musicRegionalChart": "From your regional chart",
   "musicWorldwideChart": "From the worldwide chart",
   "musicTopCharts": "Top charts",
+  "musicChartSource": "Chart source",
+  "musicChartGenre": "Chart genre",
+  "musicChartMarket": "Chart market",
+  "musicChartAllGenres": "All genres",
+  "musicChartGenreFilter": "Filtered from the overall chart. Original ranks are shown.",
+  "musicChartFilteredTitle": "{genre} in {provider}",
+  "@musicChartFilteredTitle": {
+    "placeholders": {
+      "genre": {"type": "String"},
+      "provider": {"type": "String"}
+    }
+  },
+  "musicChartAppleGenres": "Genre matches from Apple Music ({market}). Tracks without a match are omitted.",
+  "@musicChartAppleGenres": {
+    "placeholders": {
+      "market": {"type": "String"}
+    }
+  },
+  "musicChartGenreUnavailable": "Genre matches could not be loaded for this chart.",
+  "musicOpenChart": "Open chart",
+  "musicChartViewSource": "View chart source",
+  "musicChartResolvingRecording": "Finding the recording",
+  "musicChartRecordingUnavailable": "No matching recording is available on your Music instance.",
   "musicChartWorldwide": "Worldwide",
   "musicChartTopSongs": "Top 100 songs",
   "musicChartTopVideos": "Top 100 music videos",
