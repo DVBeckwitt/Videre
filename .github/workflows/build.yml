@@ -31,6 +31,9 @@ jobs:
       - name: Test Windows release script
         shell: pwsh
         run: ./tools/build_android_release.Tests.ps1
+      - name: Test Windows emulator launcher
+        shell: pwsh
+        run: ./tools/start_test_emulator.Tests.ps1
       - uses: actions/setup-python@v5
         with:
           python-version: '3.13'
@@ -76,9 +79,11 @@ jobs:
           bash tools/build_ffmpeg_android.sh build
       - run: ./submodules/flutter/bin/flutter pub run flutter_native_splash:create
       - run: ./submodules/flutter/bin/flutter build apk --profile --split-per-abi
-      - name: Test native transport and local file imports
+      - name: Test native playback, transport and local file imports
         working-directory: android
-        run: ./gradlew :videre_proxy:testDebugUnitTest :videre_recommendations:testDebugUnitTest :just_audio:testDebugUnitTest :app:testDebugUnitTest
+        run: >-
+          ./gradlew :videre_proxy:testDebugUnitTest :videre_recommendations:testDebugUnitTest
+          :just_audio:testDebugUnitTest :river_player:testDebugUnitTest :app:testDebugUnitTest
       - name: Archive build artifacts
         uses: actions/upload-artifact@v4
         with:
