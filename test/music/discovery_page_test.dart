@@ -45,6 +45,7 @@ import 'package:clipious/music/views/screens/music_discovery.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/network/socks_proxy.dart';
+import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/player/models/playback_session.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
@@ -1751,6 +1752,75 @@ void main() {
       'Topic search Exact artist',
       'Topic search Exact artist Topic'
     ]);
+  });
+
+  testWidgets('Chart prefers proven native playback ahead of earlier copies',
+      (tester) async {
+    const title = 'Preferred recording';
+    const artist = 'Exact artist';
+    const album = 'Exact release';
+    final spotify = _RankedChartFixture(MusicChartProvider.spotify, {
+      'US'
+    }, [
+      const MusicChartEntry(
+          title: title,
+          artist: artist,
+          album: album,
+          durationSeconds: 212,
+          rank: 5),
+    ]);
+    MusicTrack recording(String id) => MusicTrack(
+        videoId: id,
+        title: title,
+        artists: const [artist],
+        albumTitle: album,
+        durationSeconds: 212,
+        isArtTrack: true,
+        isListed: true);
+    final candidates = [
+      for (final id in [
+        'rankdead001',
+        'byteproof01',
+        'nativegood1',
+        'nativegood2'
+      ])
+        recording(id),
+    ];
+    catalog.chartRecordingMatches['$title $artist'] = candidates;
+    final probes = <String>[];
+    usePlayableMusicFixtures(db,
+        clock: () => DateTime.utc(2026, 12, 14),
+        verify: (song) async {
+          probes.add(song.videoId);
+          return song.videoId == 'byteproof01';
+        });
+    final policy = MusicRecommendationPlayability.forProfile(db, db.profileId);
+    await tester.runAsync(() async {
+      final server = await db.getCurrentlySelectedServer();
+      expect(
+          await policy
+              .filter([candidates[1]], toVideo: (track) => track.toVideo()),
+          [candidates[1]]);
+      for (final track in candidates.skip(2)) {
+        policy.recordPlayback(track.toVideo(), BackendPlayback(server),
+            MusicPlayabilityOutcome.played);
+      }
+      expect(policy.isKnownPlayable(candidates[2].toVideo()), isTrue);
+      expect(policy.isKnownPlayable(candidates[3].toVideo()), isTrue);
+    });
+    probes.clear();
+
+    await show(tester,
+        chartProviders: MusicChartProviders(providers: [spotify]));
+    await selectFilter(tester, 'charts');
+    await chooseChartSource(tester, MusicChartProvider.spotify);
+    final row = find.byKey(const ValueKey('music-ranked-chart-5'));
+    await tester.ensureVisible(row);
+    await tester.tap(row);
+    await waitForMusicState(tester, () => router.pushed != null);
+    expectSongQueue(['nativegood1'], 0);
+    expect(catalog.chartRecordingQueries, ['$title $artist']);
+    expect(probes, isEmpty);
   });
 
   testWidgets('Late source and genre work never replaces the selected chart',

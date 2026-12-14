@@ -198,10 +198,10 @@ Future<Video?> resolveRankedMusicChartEntry(MusicChartEntry entry,
           track,
     ];
     if (candidates.isEmpty) continue;
-    final verified = await playability.filter(candidates,
+    final track = await playability.pickPreferred(candidates,
         toVideo: (track) => track.toVideo(), isCurrent: current);
     if (!current()) return null;
-    if (verified.firstOrNull case final track?) return track.toVideo();
+    if (track != null) return track.toVideo();
   }
   return null;
 }
