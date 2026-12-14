@@ -122,6 +122,7 @@ import '../player/held_music_preparer.dart';
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import 'music_recommendation_playability_fixture.dart';
 
 class _ArtistCatalog extends MusicCatalogService {
   final searches = <String>[];
@@ -620,6 +621,7 @@ void main() {
     app_main.darkColorScheme = ColorScheme.fromSeed(
         seedColor: Colors.blue, brightness: Brightness.dark);
     db = await createPlayerTestDatabase();
+    usePlayableMusicFixtures(db);
     app = _App(AppState(0, null, HomeLayout()));
     await app.initState();
     app.intentDataStreamSubscription =
@@ -7211,6 +7213,11 @@ void main() {
               loadCandidates: (_) async => tracks,
               isCurrent: () => true),
           isTrue);
+      if (player.state.playQueue.length != tracks.length) {
+        await player.stream
+            .firstWhere((state) => state.playQueue.length == tracks.length)
+            .timeout(const Duration(seconds: 3));
+      }
     });
     await pump(tester, child: const MusicQueue());
 

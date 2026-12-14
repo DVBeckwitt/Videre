@@ -17,6 +17,7 @@ import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
@@ -608,6 +609,9 @@ class _DiscoverySession {
       musicServer != null &&
       _sameSession(app, app) &&
       !NetworkProxy.instance.isChanging;
+
+  MusicRecommendationPlayability get playability =>
+      MusicRecommendationPlayability.forProfile(database, app.profileId);
 }
 
 typedef _DiscoveryBatch = ({
@@ -638,12 +642,14 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     with WidgetsBindingObserver {
   final _freshSelection = GlobalKey<_FreshSelectionState>();
   _DiscoverySession? _session;
+  MusicRecommendationPlayability? _observedPlayability;
   final _batches = <String?, _DiscoveryBatch>{};
   final _failures = <String?, Object>{};
   final _requestedExclusions = <String?, Set<String>>{};
   final _refreshForLayout = <String?>{};
   final _checkedCache = <String?>{};
   final _refreshExisting = <String?>{};
+  final _deferredProof = <String?>{};
   String? _artist;
   int _artistSelectionRevision = 0;
   UndoMusicDismissal? _visibleUndo;
@@ -701,9 +707,30 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   void dispose() {
     _generation++;
     _cooldown?.cancel();
+    _observedPlayability?.changes.removeListener(_playabilityChanged);
     WidgetsBinding.instance.removeObserver(this);
     NetworkProxy.instance.removeBeforeApply(_beforeProxyChange);
     super.dispose();
+  }
+
+  bool _refreshUnverified(_DiscoverySession session) {
+    final stale = _batches.entries.where((entry) => entry.value.songs
+        .any((song) => !session.playability.isKnownPlayable(song.toVideo())));
+    final previous = _refreshExisting.length;
+    _refreshExisting.addAll(stale.map((entry) => entry.key));
+    return previous != _refreshExisting.length;
+  }
+
+  void _playabilityChanged() {
+    final session = _session;
+    if (session != null &&
+        _visible &&
+        _sameConnection(session) &&
+        (_refreshUnverified(session) ||
+            (_deferredProof.isNotEmpty &&
+                !session.playability.waitingForSelectedPlayback))) {
+      setState(() {});
+    }
   }
 
   void _reset() {
@@ -715,6 +742,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _refreshForLayout.clear();
     _checkedCache.clear();
     _refreshExisting.clear();
+    _deferredProof.clear();
     _allowGenrePreload = false;
     _loading = false;
     _showCommunityHidden = false;
@@ -777,6 +805,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   bool _availableHere(_DiscoverySession session, MusicVisibility visibility,
           MusicTrack song) =>
       !widget.displayedIds.contains(song.videoId) &&
+      session.playability.isKnownPlayable(song.toVideo()) &&
       session.cache?.availability.recentlyMissing(song.videoId) != true &&
       !visibility.isSnoozed(song.videoId) &&
       (song.isListed != null ||
@@ -824,10 +853,19 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       _failures.remove(artist);
       _requestedExclusions[artist] = exclusions;
       _refreshForLayout.remove(artist);
+      _deferredProof.remove(artist);
     });
     try {
       void onInstanceFailure(InvidiousServiceError error) {
         if (current()) _pause(error);
+      }
+
+      void deferProof(List<MusicTrack> candidates, _DiscoveryBatch batch) {
+        if (candidates.isNotEmpty &&
+            batch.songs.isEmpty &&
+            session.playability.waitingForSelectedPlayback) {
+          _deferredProof.add(artist);
+        }
       }
 
       if (artist == null && interestQueries.isNotEmpty) {
@@ -843,8 +881,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
               isCurrent: current,
               onInstanceFailure: onInstanceFailure);
           if (!current()) return;
-          final batch = await _rank(recommendations, songs);
+          final batch = await _rank(session, recommendations, songs, current);
           if (!current()) return;
+          deferProof(songs, batch);
           _nextInterest++;
           final playable =
               _playableSongs(session, artist, batch.songs).isNotEmpty;
@@ -861,36 +900,50 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       }
 
       final cached = _batches[artist];
+      if (cached != null) {
+        // Persisted Music metadata may be portable across connections. Admit
+        // it only with evidence for this session before displaying any rows.
+        await session.playability.filter(cached.songs,
+            toVideo: (track) => track.toVideo(), isCurrent: current);
+        if (!current()) return;
+      }
       final showPartialResults = cached == null ||
           _playableSongs(session, artist, cached.songs).isEmpty;
+      var partial = Future<void>.value();
       final songs = await musicCatalogService.getDiscoverySongs(
           artist: artist,
           excludeVideoIds: exclusions,
           isCurrent: current,
           onPartialResults: showPartialResults
               ? (verified) {
-                  if (!current()) return;
-                  final admitted = recommendations.eligibleMusic(verified,
-                      includeCommunityHidden: true);
-                  if (admitted.isNotEmpty) {
+                  partial = partial.then((_) async {
+                    if (!current()) return;
+                    final admitted = await session.playability.filter(
+                        recommendations.eligibleMusic(verified,
+                            includeCommunityHidden: true),
+                        toVideo: (track) => track.toVideo(),
+                        isCurrent: current);
+                    if (!current() || admitted.isEmpty) return;
                     setState(() {
                       _batches[artist] = (songs: admitted, reasons: const {});
                       // The visible batch is incomplete until the lookup
                       // finishes, even if leaving Discover cancels it.
                       _refreshExisting.add(artist);
                     });
-                  }
-                  final cache = session.cache;
-                  if (cache != null && verified.isNotEmpty) {
-                    unawaited(cache.writePartialSongs(artist, verified,
-                        isCurrent: current));
-                  }
+                    final cache = session.cache;
+                    if (cache != null) {
+                      unawaited(cache.writePartialSongs(artist, admitted,
+                          isCurrent: current));
+                    }
+                  });
                 }
               : null,
           onInstanceFailure: onInstanceFailure);
+      await partial;
       if (!current()) return;
-      final batch = await _rank(recommendations, songs);
+      final batch = await _rank(session, recommendations, songs, current);
       if (!current()) return;
+      deferProof(songs, batch);
       if (batch.songs.isNotEmpty ||
           _batches[artist]?.songs.isNotEmpty != true) {
         _batches[artist] = batch;
@@ -961,10 +1014,17 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   }
 
   Future<_DiscoveryBatch> _rank(
-      RecommendationService recommendations, List<MusicTrack> songs) async {
+      _DiscoverySession session,
+      RecommendationService recommendations,
+      List<MusicTrack> songs,
+      bool Function() current) async {
     final ranked = await recommendations.rankMusic(songs, surface: 'discover');
+    final playable = await session.playability.filter(
+        _rankedSelection(recommendations, songs, ranked),
+        toVideo: (track) => track.toVideo(),
+        isCurrent: current);
     return (
-      songs: _rankedSelection(recommendations, songs, ranked),
+      songs: playable,
       reasons: {
         if (ranked.available)
           for (final entry in ranked.items) entry.item.videoId: entry.reason,
@@ -1027,7 +1087,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       await recommendations.feedback(
           song.toVideo(), RecommendationDomain.music, feedback);
       if (!current() || _visibleUndo != null) return;
-      final ranked = await _rank(recommendations, batch.songs);
+      final ranked =
+          await _rank(session, recommendations, batch.songs, current);
       if (current()) setState(() => _batches[artist] = ranked);
     } catch (_) {
       if (mounted && current()) {
@@ -1050,8 +1111,15 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       _session = snapshot;
     }
     final session = _session!;
+    final playability = session.eligible ? session.playability : null;
+    if (!identical(_observedPlayability, playability)) {
+      _observedPlayability?.changes.removeListener(_playabilityChanged);
+      _observedPlayability = playability;
+      playability?.changes.addListener(_playabilityChanged);
+    }
     final visible = _pageVisible;
     if (_visible && !visible) _cancelLoading();
+    if (visible && !_visible && session.eligible) _refreshUnverified(session);
     _visible = visible;
     final library = session.eligible
         ? MusicLibraryService.forProfile(
@@ -1079,6 +1147,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
           recommendations?.changes,
           starterArtists?.changes,
           visibility,
+          if (session.eligible) session.playability.changes,
           if (session.eligible) session.cache?.discoveryChartAccess,
         ]),
         builder: (context, _) =>
@@ -1174,6 +1243,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
     _refreshForLayout.retainAll(seeds);
     _checkedCache.retainAll(seeds);
     _refreshExisting.retainAll(seeds);
+    _deferredProof.retainAll(seeds);
     if (_visible) {
       final cache = session.cache;
       for (final seed in seeds.where(_checkedCache.add)) {
@@ -1189,6 +1259,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
         !_failures.containsKey(seed) &&
         (!_batches.containsKey(seed) ||
             _refreshExisting.contains(seed) ||
+            (_deferredProof.contains(seed) &&
+                !session.playability.waitingForSelectedPlayback) ||
             _refreshForLayout.contains(seed));
     final pending = seeds.where(needsLoad);
     if (_visible && !_loading && !_paused && pending.isNotEmpty) {
@@ -1519,8 +1591,10 @@ class _MusicExploreState extends State<_MusicExplore>
   final _portableGenres = <String>{};
   final _failedGenres = <String>{};
   final _refreshGenres = <String>{};
+  final _deferredProof = <String>{};
   bool _checkedCache = false;
   _DiscoverySession? _session;
+  MusicRecommendationPlayability? _observedPlayability;
   Timer? _cooldown;
   late bool _foreground;
   bool _active = false;
@@ -1556,10 +1630,31 @@ class _MusicExploreState extends State<_MusicExplore>
   @override
   void dispose() {
     _cooldown?.cancel();
+    _observedPlayability?.changes.removeListener(_playabilityChanged);
     WidgetsBinding.instance.removeObserver(this);
     NetworkProxy.instance.removeBeforeApply(_proxyChanging);
     _finishPull();
     super.dispose();
+  }
+
+  bool _refreshUnverified(_DiscoverySession session) {
+    final stale = _recordings.entries.where((entry) => entry.value
+        .any((song) => !session.playability.isKnownPlayable(song.toVideo())));
+    final previous = _refreshGenres.length;
+    _refreshGenres.addAll(stale.map((entry) => entry.key));
+    return previous != _refreshGenres.length;
+  }
+
+  void _playabilityChanged() {
+    final session = _session;
+    if (session != null &&
+        _active &&
+        _same(session) &&
+        (_refreshUnverified(session) ||
+            (_deferredProof.isNotEmpty &&
+                !session.playability.waitingForSelectedPlayback))) {
+      setState(() {});
+    }
   }
 
   bool get _visible =>
@@ -1596,6 +1691,8 @@ class _MusicExploreState extends State<_MusicExplore>
 
   bool _needsGenre(String genre) =>
       _refreshGenres.contains(genre) ||
+      (_deferredProof.contains(genre) &&
+          _session?.playability.waitingForSelectedPlayback == false) ||
       (!_recordings.containsKey(genre) && !_failedGenres.contains(genre));
 
   void _prepare(_DiscoverySession session) {
@@ -1630,20 +1727,37 @@ class _MusicExploreState extends State<_MusicExplore>
     WidgetsBinding.instance.addPostFrameCallback((_) async {
       try {
         if (!current()) return;
+        _deferredProof.remove(genre);
+        // A cached genre is a portable metadata preview. It can render during
+        // a slower catalog refresh once its exact current route is verified.
+        if (_recordings[genre] case final cached? when cached.isNotEmpty) {
+          final verified = await session.playability.filter(cached,
+              toVideo: (track) => track.toVideo(), isCurrent: current);
+          if (!current()) return;
+          if (verified.isNotEmpty) setState(() {});
+        }
         final songs = await musicCatalogService.getGenreSongs(genre,
             isCurrent: current, onInstanceFailure: stopBatch);
-        if (current() && (!stopped || songs.isNotEmpty)) {
+        final playable = await session.playability.filter(songs,
+            toVideo: (track) => track.toVideo(), isCurrent: current);
+        if (current() &&
+            songs.isNotEmpty &&
+            playable.isEmpty &&
+            session.playability.waitingForSelectedPlayback) {
+          _deferredProof.add(genre);
+        }
+        if (current() && (!stopped || playable.isNotEmpty)) {
           _failedGenres.remove(genre);
           final wasPortable = _portableGenres.remove(genre);
           if (wasPortable ||
-              songs.isNotEmpty ||
+              playable.isNotEmpty ||
               _recordings[genre]?.isNotEmpty != true) {
-            _recordings[genre] = songs;
+            _recordings[genre] = playable;
           }
           final cache = session.cache;
           if (cache != null) {
-            if (songs.isNotEmpty) {
-              unawaited(cache.writeGenre(genre, songs, isCurrent: current));
+            if (playable.isNotEmpty) {
+              unawaited(cache.writeGenre(genre, playable, isCurrent: current));
             } else if (wasPortable) {
               unawaited(cache.clearGenre(genre, isCurrent: current));
             }
@@ -1677,9 +1791,16 @@ class _MusicExploreState extends State<_MusicExplore>
       _portableGenres.clear();
       _failedGenres.clear();
       _refreshGenres.clear();
+      _deferredProof.clear();
       _checkedCache = false;
     }
     final session = _session!;
+    final playability = session.eligible ? session.playability : null;
+    if (!identical(_observedPlayability, playability)) {
+      _observedPlayability?.changes.removeListener(_playabilityChanged);
+      _observedPlayability = playability;
+      playability?.changes.addListener(_playabilityChanged);
+    }
     final active = session.eligible &&
         _visible &&
         (widget.selected || widget.preload || _preparing);
@@ -1688,6 +1809,7 @@ class _MusicExploreState extends State<_MusicExplore>
       _active = active;
       if (active && _cooldown == null) {
         _failedGenres.removeWhere((genre) => !_recordings.containsKey(genre));
+        _refreshUnverified(session);
       }
     }
     if (!session.eligible) {
@@ -1716,6 +1838,7 @@ class _MusicExploreState extends State<_MusicExplore>
       communityFilters.changes,
       recommendations.changes,
       musicHistoryPrivacyRevision,
+      session.playability.changes,
       visibility,
     ]);
     return ListenableBuilder(
@@ -1748,8 +1871,9 @@ class _MusicExploreState extends State<_MusicExplore>
       Listenable changes,
       List<String> preferredGenres) {
     List<MusicTrack> eligible(Iterable<MusicTrack> tracks) =>
-        recommendations.eligibleMusic(
-            tracks.where((track) => !visibility.isSnoozed(track.videoId)));
+        recommendations.eligibleMusic(tracks.where((track) =>
+            session.playability.isKnownPlayable(track.toVideo()) &&
+            !visibility.isSnoozed(track.videoId)));
 
     final locals = AppLocalizations.of(context)!;
     final labels = [

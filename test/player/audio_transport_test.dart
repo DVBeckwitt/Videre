@@ -53,6 +53,7 @@ import '../support/media_companion_transport.dart';
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import '../music/music_recommendation_playability_fixture.dart';
 
 class _AudioWithoutAutostart extends AudioPlayerCubit {
   _AudioWithoutAutostart(super.initialState, super.player, super.settings);
@@ -403,6 +404,7 @@ Future<void> _withRadioPlayer(
     JustAudioPlatform.instance = platform;
     addTearDown(() => JustAudioPlatform.instance = originalPlatform);
     db = await SembastSqfDb.createInMemory();
+    usePlayableMusicFixtures(db);
     addTearDown(db.close);
     const server = Server(url: 'https://instance.example');
     await db.upsertServer(server);
@@ -2189,6 +2191,14 @@ void main() {
   testWidgets('Music radio drains verified overflow after a partial refusal',
       (tester) async {
     await _withRadioPlayer(tester, (player, platform, handler, server) async {
+      var now = DateTime.utc(2026, 12, 14);
+      final probes = <String>[];
+      usePlayableMusicFixtures(db,
+          clock: () => now,
+          verify: (candidate) async {
+            probes.add(candidate.videoId);
+            return true;
+          });
       Video song(String id) => _playableVideo(id, server, music: true);
       final seed = song('radioSeed01');
       final catalog = _RadioCatalog();
@@ -2197,6 +2207,10 @@ void main() {
       await _waitForRadio(
           () => player.state.isPlaying && catalog.requests.isNotEmpty,
           'The seed is playing.');
+      await platform
+          .loaded(seed.videoId)
+          .single
+          .advanceNativePlayback(player.runtimeAudioDecoder!);
       catalog.requests[0].result.complete([
         for (var index = 0; index < 6; index++)
           _PlayableRadioTrack(song('radioFirst$index')),
@@ -2220,6 +2234,7 @@ void main() {
           'Two manual copies count as one recording in the lookahead.');
       expect(player.state.playQueue, hasLength(11));
       expect(player.state.playQueue, isNot(contains(more[1])));
+      now = now.add(const Duration(minutes: 9));
       player.removeVideoFromQueue(manualB.videoId);
       await _waitForRadio(() => player.state.playQueue.contains(more[1]),
           'The next verified song fills the vacancy during refusal.');
@@ -2228,6 +2243,7 @@ void main() {
           'The final verified song also remains available.');
       expect(player.playlistLoadingError, isNotNull);
       expect(catalog.requests, hasLength(2));
+      expect(probes.where((id) => id == more[1]), hasLength(2));
     });
   }, variant: TargetPlatformVariant.only(TargetPlatform.android));
 

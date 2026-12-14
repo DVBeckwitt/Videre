@@ -1,5 +1,20 @@
 part of 'player.dart';
 
+/// Verify one page and at most one refill to cover the queue's lookahead.
+Future<List<T>> _verifyMusicQueueCandidates<T>(
+    MusicRecommendationPlayability playability, List<T> candidates,
+    {required Video Function(T) toVideo,
+    required bool Function() isCurrent}) async {
+  final admitted = await playability.filter(candidates,
+      toVideo: toVideo, isCurrent: isCurrent);
+  if (!isCurrent() ||
+      admitted.length == candidates.length ||
+      playability.waitingForSelectedPlayback) {
+    return admitted;
+  }
+  return playability.filter(candidates, toVideo: toVideo, isCurrent: isCurrent);
+}
+
 class _RollingMusicPage {
   const _RollingMusicPage(this.videos, {required this.hasMore, this.error});
 
@@ -33,6 +48,7 @@ abstract class _RollingMusicQueue {
   final int _proxyRevision;
   final int _routeRevision;
   final _seen = <String>{};
+  final _generatedRecordings = <String>{};
   final _buffer = Queue<Video>();
   HttpRequestCancellation? _request;
   Timer? _continuation;
@@ -93,6 +109,9 @@ abstract class _RollingMusicQueue {
       _available(video, database);
 
   bool admits(Video video) => canAdmit(video, _database);
+
+  late final MusicRecommendationPlayability playability =
+      MusicRecommendationPlayability.forProfile(_database, _profile);
 
   void append(List<Video> additions) => player._appendGeneratedMusic(additions);
 
@@ -203,16 +222,34 @@ abstract class _RollingMusicQueue {
     _buffer.clear();
   }
 
-  void _publish(int limit) {
+  Future<void> _publish(int limit) async {
+    if (limit <= 0 || _buffer.isEmpty) return;
+    // A partial batch may sit behind a full queue until its evidence expires.
+    // Recheck one bounded window before retiring those buffered entries.
+    final window = _buffer.take(limit + 8).where(admits).toList();
+    if (window.any((video) =>
+        !playability.isKnownPlayable(video) &&
+        !playability.isKnownUnplayable(video))) {
+      if (playability.waitingForSelectedPlayback) return;
+      await _verifyMusicQueueCandidates(playability, window,
+          toVideo: (video) => video, isCurrent: () => _current);
+      if (playability.waitingForSelectedPlayback) return;
+    }
+    if (!_current) return;
     final additions = <Video>[];
-    while (additions.length < limit && _buffer.isNotEmpty) {
+    for (var checked = 0;
+        checked < limit + 8 && additions.length < limit && _buffer.isNotEmpty;
+        checked++) {
       final video = _buffer.removeFirst();
-      if (!_seen.contains(video.videoId) && admits(video)) {
+      if (!_seen.contains(video.videoId) &&
+          admits(video) &&
+          playability.isKnownPlayable(video)) {
         _seen.add(video.videoId);
         additions.add(video);
       }
     }
     if (additions.isNotEmpty) {
+      _generatedRecordings.addAll(additions.map((video) => video.videoId));
       append(additions);
       player._onQueuePageChanged(complete: complete, error: error);
     }
@@ -286,7 +323,7 @@ abstract class _RollingMusicQueue {
     player.playlistLoadingRevision.value++;
     Duration? delay;
     try {
-      _publish(_deficit(player.state));
+      await _publish(_deficit(player.state));
       for (var pages = 0;
           _current &&
               error == null &&
@@ -302,8 +339,11 @@ abstract class _RollingMusicQueue {
         if (page.error case final failure?) {
           _recordFailure(failure);
         }
-        _publish(_deficit(player.state));
+        await _publish(_deficit(player.state));
         _retriedConnection = false;
+        if (page.videos.isEmpty && playability.waitingForSelectedPlayback) {
+          break;
+        }
       }
       if (_current &&
           !complete &&

@@ -1,4 +1,5 @@
 import '../test_player_cubit.dart' show TestMusicRowSelection;
+import 'music_recommendation_playability_fixture.dart';
 import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
@@ -30,6 +31,7 @@ import 'package:clipious/music/services/music_artwork_cache.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_discover_cache.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/music/views/components/music_catalog_cards.dart';
@@ -504,6 +506,7 @@ void main() {
         .setMockMethodCallHandler(const MethodChannel('videre/recommendations'),
             (_) async => throw MissingPluginException());
     db = await SembastSqfDb.createInMemory();
+    usePlayableMusicFixtures(db);
     await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
     library = MusicLibraryService.forProfile(db, db.profileId);
     previousCatalog = musicCatalogService;
@@ -583,6 +586,19 @@ void main() {
     final choice = find.byKey(ValueKey('music-home-filter-$filter'));
     await tester.ensureVisible(choice);
     await tester.tap(choice);
+    await tester.pumpAndSettle();
+  }
+
+  Future<void> waitForMusicProof(
+      WidgetTester tester, Completer<void> verified) async {
+    // Verification links the widget scheduler to asynchronous profile reads.
+    // Pump both while waiting, then let the verified rows finish rendering.
+    for (var count = 0; count < 50 && !verified.isCompleted; count++) {
+      await tester.pump();
+      await tester.runAsync(
+          () => Future<void>.delayed(const Duration(milliseconds: 10)));
+    }
+    expect(verified.isCompleted, isTrue);
     await tester.pumpAndSettle();
   }
 
@@ -1868,6 +1884,93 @@ void main() {
     expect(catalog.searchCalls, 0);
     expect(catalog.discoveryArtists, [null, 'Artist', null]);
     expect(catalog.trendingCalls, 0);
+  });
+
+  testWidgets('Listen Now leaves a rejected saved candidate out of the shelf',
+      (tester) async {
+    final checked = <String>[];
+    usePlayableMusicFixtures(db, verify: (song) async {
+      checked.add(song.videoId);
+      return song.videoId != 'quickpick01';
+    });
+    await tester.runAsync(() async {
+      for (final (id, title) in [
+        ('quickpick01', 'Metadata only'),
+        ('quickpick02', 'Playable replacement'),
+      ]) {
+        await library.save(MusicLibraryEntry(
+            kind: MusicLibraryKind.song,
+            id: id,
+            title: title,
+            subtitle: 'Artist'));
+      }
+    });
+    await show(tester);
+    expect(checked, containsAll(['quickpick01', 'quickpick02']));
+    expect(find.byKey(const ValueKey('music-listen-now-quickpick01')),
+        findsNothing);
+    final playable = find.byKey(const ValueKey('music-listen-now-quickpick02'));
+    expect(playable, findsOneWidget);
+    await tester.tap(playable);
+    expectSongQueue(['quickpick02'], 0);
+  });
+
+  testWidgets('Discover withholds partial and final songs until media proof',
+      (tester) async {
+    const unavailable = MusicTrack(
+        videoId: 'unavail0001', title: 'Unavailable recording', isListed: true);
+    final proof = Completer<bool?>();
+    usePlayableMusicFixtures(db,
+        verify: (song) async =>
+            song.videoId == unavailable.videoId ? false : await proof.future);
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await tester.pumpAndSettle();
+    catalog.discoveryPartials.single!([unavailable, _discovered]);
+    await tester.pump();
+    expect(find.text(unavailable.title), findsNothing);
+    expect(find.text(_discovered.title), findsNothing);
+    proof.complete(true);
+    await tester.pumpAndSettle();
+    expect(find.text(unavailable.title), findsNothing);
+    expect(find.text(_discovered.title), findsOneWidget);
+    catalog.discoveries.single.complete([unavailable, _discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(unavailable.title), findsNothing);
+    expect(find.text(_discovered.title), findsOneWidget);
+  });
+
+  testWidgets(
+      'expired Discover evidence rechecks then refills from the catalog',
+      (tester) async {
+    var now = DateTime.utc(2026, 12, 14);
+    var allowFirst = true;
+    const fallback = MusicTrack(
+        videoId: 'freshmusic1',
+        title: 'Verified fresh recording',
+        isListed: true);
+    usePlayableMusicFixtures(db,
+        clock: () => now,
+        verify: (song) async =>
+            song.videoId != _discovered.videoId || allowFirst);
+    catalog.holdDiscovery = true;
+    await show(tester, settle: false);
+    await tester.pumpAndSettle();
+    catalog.discoveries.single.complete([_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+
+    const elapsed = Duration(minutes: 9);
+    now = now.add(elapsed);
+    allowFirst = false;
+    await tester.pump(elapsed);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsNothing);
+    expect(catalog.discoveries, hasLength(2));
+    catalog.discoveries.last.complete([fallback]);
+    await tester.pumpAndSettle();
+    expect(find.text(fallback.title), findsOneWidget);
+    expect(catalog.discoveries, hasLength(2));
   });
 
   testWidgets('Keep Listening uses music history and retires across profiles',
@@ -4595,6 +4698,38 @@ void main() {
     expect(catalog.genres, _genres);
   });
 
+  testWidgets('Explore refreshes expired genre evidence with a bounded lookup',
+      (tester) async {
+    var now = DateTime.utc(2026, 12, 14);
+    var allowCached = true;
+    const replacement = MusicTrack(
+        videoId: 'popreplace1', title: 'New Pop recording', isListed: true);
+    usePlayableMusicFixtures(db,
+        clock: () => now,
+        verify: (song) async =>
+            allowCached || song.videoId == replacement.videoId);
+    catalog.holdGenres = true;
+    await show(tester);
+    await selectFilter(tester, 'genres');
+    for (final genre in _genres) {
+      catalog.genreResponses.last.complete(_genreTracks(genre));
+      await tester.pumpAndSettle();
+    }
+    expect(find.text('Pop'), findsOneWidget);
+    final requestCount = catalog.genres.length;
+    const elapsed = Duration(minutes: 9);
+    now = now.add(elapsed);
+    allowCached = false;
+    await tester.pump(elapsed);
+    await tester.pumpAndSettle();
+    expect(find.text('Pop'), findsNothing);
+    expect(catalog.genres.skip(requestCount), ['pop']);
+    catalog.genreResponses.last.complete([replacement]);
+    await tester.pumpAndSettle();
+    expect(find.text('Pop'), findsOneWidget);
+    expect(catalog.genres.skip(requestCount), ['pop', 'jazz']);
+  });
+
   testWidgets('failed and empty genres do not advertise unavailable songs',
       (tester) async {
     catalog.holdGenres = true;
@@ -4705,9 +4840,16 @@ void main() {
 
   testWidgets('saving and removing a song updates Listen now in place',
       (tester) async {
+    final observed = Completer<void>();
+    usePlayableMusicFixtures(db, verify: (song) async {
+      if (song.videoId == _saved.id && !observed.isCompleted) {
+        observed.complete();
+      }
+      return true;
+    });
     await show(tester);
     await tester.runAsync(() => library.save(_saved));
-    await tester.pumpAndSettle();
+    await waitForMusicProof(tester, observed);
     final savedRow = find.byKey(ValueKey('music-listen-now-${_saved.id}'));
     expect(savedRow, findsOneWidget);
     expect(find.text(_saved.title), findsOneWidget);
@@ -4762,6 +4904,13 @@ void main() {
         title: 'Second recording');
     final shelf = find.byKey(const ValueKey('music-listen-now-tracks'));
     final random = find.byKey(const ValueKey('music-random-pick'));
+    final savedProof = Completer<void>();
+    usePlayableMusicFixtures(db, verify: (song) async {
+      if (song.videoId == second.id && !savedProof.isCompleted) {
+        savedProof.complete();
+      }
+      return true;
+    });
     await show(tester);
     expect(shelf, findsNothing);
     expect(random, findsNothing);
@@ -4771,7 +4920,7 @@ void main() {
       await library.save(_saved);
       await library.save(second);
     });
-    await tester.pumpAndSettle();
+    await waitForMusicProof(tester, savedProof);
     expect(shelf, findsOneWidget);
     final card = find.byKey(ValueKey('music-listen-now-${_saved.id}'));
     await tester.ensureVisible(card);
@@ -4908,6 +5057,9 @@ void main() {
         HistoryVideoCache(familiar.videoId, familiar.title, 'Artist', '',
             musicMetadata:
                 MusicMetadata(title: familiar.title, artist: 'Artist'))));
+    await tester.runAsync(() =>
+        MusicRecommendationPlayability.forProfile(db, db.profileId)
+            .filter([familiar], toVideo: (track) => track.toVideo()));
     catalog.holdDiscovery = true;
     await show(tester, settle: false);
     expect(catalog.discoveryExclusions, [
@@ -4956,6 +5108,9 @@ void main() {
         HistoryVideoCache(familiar.videoId, familiar.title, 'Artist', '',
             musicMetadata:
                 MusicMetadata(title: familiar.title, artist: 'Artist'))));
+    await tester.runAsync(() =>
+        MusicRecommendationPlayability.forProfile(db, db.profileId)
+            .filter([familiar], toVideo: (track) => track.toVideo()));
     final settings = TestSettingsCubit(SettingsState.init(), app);
     addTearDown(settings.close);
     catalog.holdDiscovery = true;

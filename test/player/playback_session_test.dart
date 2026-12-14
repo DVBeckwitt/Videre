@@ -70,6 +70,7 @@ import 'package:sembast/sembast.dart';
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import '../music/music_recommendation_playability_fixture.dart';
 import 'held_music_preparer.dart';
 
 class _GuestService extends Service {
@@ -731,6 +732,7 @@ void main() {
 
     setUp(() async {
       db = await SembastSqfDb.createInMemory();
+      usePlayableMusicFixtures(db);
       service = _GuestService();
       app = TestAppCubit(AppState(0, null, HomeLayout()));
       settings = TestSettingsCubit(SettingsState.init(), app);

@@ -12,6 +12,7 @@ import 'package:clipious/music/models/music_card_origin.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_library_service.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_starter_artists.dart';
 import 'package:clipious/music/services/music_visibility.dart';
 import 'package:clipious/network/network_proxy.dart';
@@ -174,6 +175,7 @@ class _ProfileMusicShelves extends StatefulWidget {
 class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     with WidgetsBindingObserver {
   late final RecommendationService _recommendations;
+  late final MusicRecommendationPlayability _playability;
   late final MusicVisibility _visibility;
   late final MusicLibraryService _library;
   late final RecommendationCandidates _candidates;
@@ -218,7 +220,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   int _mixVisit = 0;
   bool _preparingMix = false;
   int _generation = 0;
-  late Future<void> _ranking;
+  Future<void> _ranking = Future.value();
   final _pickFocus = <(bool, int), FocusNode>{};
   final _random = math.Random();
 
@@ -241,6 +243,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     NetworkProxy.instance.addBeforeApply(_proxyChanging);
     _recommendations = RecommendationService.forProfile(
         widget.database, widget.session.profileId);
+    _playability = MusicRecommendationPlayability.forProfile(
+        widget.database, widget.session.profileId);
     _visibility =
         MusicVisibility.forProfile(widget.database, widget.session.profileId);
     _library = MusicLibraryService.forProfile(
@@ -253,23 +257,28 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     _tasteGeneration = _recommendations.generation(RecommendationDomain.music);
     _dismissalRevision = _recommendations.musicDismissalRevision;
     _recommendations.changes.addListener(_recommendationsChanged);
+    _playability.changes.addListener(_playabilityChanged);
     recommendationSubscriptionRevision.addListener(_subscriptionsChanged);
     _library.changes.addListener(_refresh);
     _starterArtists.changes.addListener(_starterArtistsChanged);
     communityFilters.changes.addListener(_refresh);
     playbackHistoryRevision.addListener(_historyChanged);
-    _refresh();
   }
 
   @override
   void didUpdateWidget(_ProfileMusicShelves oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (_active &&
+        oldWidget.options.listenNowVisible != widget.options.listenNowVisible) {
+      unawaited(_refresh());
+    }
     if (oldWidget.options.discoverVisible == widget.options.discoverVisible) {
       return;
     }
     _mixVisit++;
     _subscriptionLoad++;
     if (_active && widget.options.discoverVisible) {
+      unawaited(_refresh());
       unawaited(_warmSubscriptions());
       unawaited(_prepareNextMix());
     }
@@ -294,6 +303,8 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     _active = active;
     _mixVisit++;
     if (active) {
+      _dropUnverifiedMixes();
+      unawaited(_refresh());
       if (_mixRetryAfter?.isAfter(DateTime.now()) != true) {
         _preparedMixes.removeWhere((_, tracks) => tracks == null);
       }
@@ -311,6 +322,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     _generation++;
     _subscriptionLoad++;
     _recommendations.changes.removeListener(_recommendationsChanged);
+    _playability.changes.removeListener(_playabilityChanged);
     recommendationSubscriptionRevision.removeListener(_subscriptionsChanged);
     _library.changes.removeListener(_refresh);
     _starterArtists.changes.removeListener(_starterArtistsChanged);
@@ -320,6 +332,19 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       node.dispose();
     }
     super.dispose();
+  }
+
+  void _playabilityChanged() {
+    if (!_active || !_current) return;
+    _dropUnverifiedMixes();
+    unawaited(_refresh(keepPickOrder: true));
+  }
+
+  void _dropUnverifiedMixes() {
+    _preparedMixes.removeWhere((_, songs) =>
+        songs != null &&
+        songs.isNotEmpty &&
+        songs.any((song) => !_playability.isKnownPlayable(song.toVideo())));
   }
 
   void _recommendationsChanged() {
@@ -403,6 +428,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   Future<void> _refreshShelves({required bool keepPickOrder}) async {
     final generation = ++_generation;
     if (!_current) return;
+    bool current() => _active && _current && generation == _generation;
     final history =
         _recommendations.eligibleMusic(_candidates.listeningHistory(limit: 12));
     final localTracks = _candidates.localMusic();
@@ -419,8 +445,25 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
               .where((pick) => candidateIds.contains(pick.item.videoId))
               .toList();
     });
+    // Keep recently played and saved songs responsive even when the
+    // optional native ranker has not finished evaluating other candidates.
+    final familiarProof = current() && widget.options.listenNowVisible
+        ? _playability
+            .filter(
+            _recommendations
+                .eligibleMusic([...history, ...localTracks])
+                .where((track) => !_visibility.isSnoozed(track.videoId))
+                .take(4),
+            toVideo: (track) => track.toVideo(),
+            isCurrent: current,
+          )
+            .then((playable) {
+            if (current() && playable.isNotEmpty) setState(() {});
+          })
+        : Future<void>.value();
     final ranked = await _recommendations.rankMusic(candidates,
         subscriptionChannels: _subscriptionChannels);
+    await familiarProof;
     if (!_current || generation != _generation) return;
     final summary =
         ranked.available ? ranked.summary : const <String, dynamic>{};
@@ -445,6 +488,38 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
             .contains(RecommendationCandidate.music(track).creatorKey))
           track.videoId: track,
     };
+    if (_active &&
+        (widget.options.listenNowVisible || widget.options.discoverVisible)) {
+      final familiar = <String, MusicTrack>{
+        for (final track in [
+          ...history,
+          for (final id in onRepeat)
+            if (tracks[id] case final track?) track,
+          ...tracks.values,
+          ..._recommendations.eligibleMusic(localTracks),
+        ])
+          if (!_visibility.isSnoozed(track.videoId)) track.videoId: track,
+      };
+      final recent = widget.options.listenNowVisible
+          ? familiar.values.toList()
+          : const <MusicTrack>[];
+      final fresh = [
+        if (widget.options.discoverVisible)
+          for (final pick in ranked.items)
+            if (!familiar.containsKey(pick.item.videoId) &&
+                !_visibility.isSnoozed(pick.item.videoId))
+              pick.item,
+      ];
+      final priority = [
+        for (var i = 0; i < math.max(recent.length, fresh.length); i++) ...[
+          if (i < recent.length) recent[i],
+          if (i < fresh.length) fresh[i],
+        ],
+      ];
+      await _playability.filter(priority,
+          toVideo: (track) => track.toVideo(), isCurrent: current);
+      if (!_current || generation != _generation) return;
+    }
     final repeatIds = onRepeat.toSet();
     // Flow MusicViewModel.refreshLocalShelves omits repeat tracks from time
     // rotation and rediscovery and hides shelves below their useful minimum.
@@ -482,8 +557,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
       MusicTrack track, Iterable<MusicTrack> tracks, String queueTitle,
       {MusicCardOrigin? cardOrigin}) async {
     if (!_current) return;
-    final selected = _recommendations
-        .eligibleMusic(tracks)
+    final selected = _eligible(tracks)
         .where((song) => song.videoId == track.videoId)
         .firstOrNull;
     if (selected == null) return;
@@ -558,6 +632,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
               .where((track) =>
                   !_hiddenArtists.contains(
                       RecommendationCandidate.music(track).creatorKey) &&
+                  _playability.isKnownPlayable(track.toVideo()) &&
                   (!applySnooze || !_visibility.isSnoozed(track.videoId)))
               .toList()
           : const [];
@@ -606,6 +681,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
               snooze: _visibility,
               changes: Listenable.merge([
                 _recommendations.changes,
+                _playability.changes,
                 communityFilters.changes,
                 _visibility,
               ]),
@@ -678,11 +754,21 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
           .expand((tracks) => tracks)
           .map((track) => track.videoId)
           .toSet();
-      final tracks =
-          _eligible(ranked.items.map((item) => item.item), applySnooze: false)
-              .where((track) => used.add(track.videoId))
-              .take(14)
-              .toList();
+      final candidates = ranked.items.map((item) => item.item).toList();
+      var playable = await _playability.filter(candidates,
+          toVideo: (track) => track.toVideo(), isCurrent: current);
+      if (current() &&
+          playable.length < 14 &&
+          playable.length < candidates.length &&
+          !_playability.waitingForSelectedPlayback) {
+        playable = await _playability.filter(candidates,
+            toVideo: (track) => track.toVideo(), isCurrent: current);
+      }
+      if (!current()) return;
+      final tracks = _eligible(playable, applySnooze: false)
+          .where((track) => used.add(track.videoId))
+          .take(14)
+          .toList();
       setState(
           () => _preparedMixes[key] = tracks.length >= 4 ? tracks : const []);
     } catch (error) {
@@ -737,7 +823,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: _visibility,
+        listenable: Listenable.merge([_visibility, _playability.changes]),
         builder: (context, _) => _buildShelves(context),
       );
 

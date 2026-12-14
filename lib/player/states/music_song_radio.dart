@@ -63,6 +63,11 @@ class _MusicSongRadio extends _RollingMusicQueue {
             'The selected instance declined the radio request.'),
         onInstanceError: (error) => rejection = error);
     if (!isCurrent()) return const _RollingMusicPage([], hasMore: false);
+    if (page.isEmpty &&
+        rejection == null &&
+        playability.waitingForSelectedPlayback) {
+      return const _RollingMusicPage([], hasMore: true);
+    }
     if (rejection == null) _queried.add(anchor.videoId);
     // Accepted rows may open a new lane after this response is admitted. Let
     // the next pass inspect the live queue if duplicates raced the response.

@@ -6839,6 +6839,18 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
 
   bool _skipUnavailableId(String id, bool automatic) {
     if (!automatic) return false;
+    if (_queueEntry(id) case final Video video when state.isAudio) {
+      final rolling = _rollingMusicQueue;
+      final recommended = _musicMixGenerated.contains(id) ||
+          isMusicQueueSuggestion(video) ||
+          rolling?._generatedRecordings.contains(video.videoId) == true;
+      if (recommended &&
+          MusicRecommendationPlayability.forProfile(
+                  db, _profileDatabase.profileId)
+              .isKnownUnplayable(video)) {
+        return true;
+      }
+    }
     final failed = _failedMusicPreparationsAtEnd;
     return _unavailableMusicOccurrences.contains(id) ||
         failed != null &&
@@ -11334,8 +11346,14 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
       if (!loading()) return null;
       final mix = MusicMix.fromArtists(seeds, candidates);
-      final eligible = recommendations.eligibleMusic(mix.candidates
+      final admitted = recommendations.eligibleMusic(mix.candidates
           .where((track) => _RollingMusicQueue.canAdmit(track.toVideo(), db)));
+      final playability = MusicRecommendationPlayability.forProfile(
+          db, _profileDatabase.profileId);
+      final eligible = (await _verifyMusicQueueCandidates(playability, admitted,
+              toVideo: (track) => track.toVideo(), isCurrent: loading))
+          .toList();
+      if (!loading()) return null;
       final anchorIndex = eligible.indexWhere(mix.isSeedTrack);
       if (anchorIndex < 0) return false;
       final anchor = eligible.removeAt(anchorIndex);
@@ -11358,6 +11376,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           canCommit: () =>
               current() &&
               initialTracks.every((track) =>
+                  playability.isKnownPlayable(track.toVideo()) &&
                   _RollingMusicQueue.canAdmit(track.toVideo(), db)) &&
               recommendations.eligibleMusic(initialTracks).length ==
                   initialTracks.length,

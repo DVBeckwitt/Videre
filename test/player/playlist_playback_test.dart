@@ -52,6 +52,7 @@ import 'package:just_audio/just_audio.dart' show ProgressiveAudioSource;
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import '../music/music_recommendation_playability_fixture.dart';
 
 class _MetadataService extends Service {
   final requests = <String>[];
@@ -221,6 +222,7 @@ void main() {
     previousService = service;
     service = metadata = _MetadataService();
     db = await SembastSqfDb.createInMemory();
+    usePlayableMusicFixtures(db);
     const server = Server(url: 'https://instance.example');
     await db.upsertServer(server);
     await db.useServer(server);

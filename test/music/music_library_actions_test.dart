@@ -67,6 +67,7 @@ import 'package:just_audio_platform_interface/just_audio_platform_interface.dart
 
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import 'music_recommendation_playability_fixture.dart';
 
 class _App extends AppCubit {
   _App() : super(AppState(0, null, HomeLayout())) {
@@ -468,6 +469,7 @@ void main() {
     app_globals.isTv = false;
     service = Service();
     db = await SembastSqfDb.createInMemory();
+    usePlayableMusicFixtures(db);
     // Run the profile's queue setup on the real database clock.
     await db.saveSetting(SettingsValue(
         namedMusicQueuesSetting, NamedMusicQueue.encodeAll(const [])));

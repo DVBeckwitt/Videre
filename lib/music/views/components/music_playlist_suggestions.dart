@@ -3,6 +3,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/views/components/music_library_actions.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/recommendations/recommendation_service.dart';
@@ -28,9 +29,22 @@ bool hasMusicPlaylistSuggestionSeeds(Playlist playlist) =>
     _seeds(playlist).isNotEmpty;
 
 Future<List<MusicTrack>> loadMusicPlaylistSuggestions(
-        Playlist playlist, MusicCatalogService catalog,
-        {required bool Function() isCurrent}) =>
-    catalog.getRelatedToSongs(_seeds(playlist).take(3), isCurrent: isCurrent);
+    Playlist playlist, MusicCatalogService catalog,
+    {required bool Function() isCurrent}) async {
+  final database = db;
+  final profile = database.profileId;
+  bool current() =>
+      identical(db, database) && database.profileId == profile && isCurrent();
+  final tracks = await catalog.getRelatedToSongs(_seeds(playlist).take(3),
+      isCurrent: current);
+  if (!current()) return const [];
+  final excluded = playlist.videos.map((video) => video.videoId).toSet();
+  return MusicRecommendationPlayability.forProfile(database, profile).filter(
+      RecommendationService.forProfile(database, profile).eligibleMusic(
+          tracks.where((track) => !excluded.contains(track.videoId))),
+      toVideo: (track) => track.toVideo(),
+      isCurrent: current);
+}
 
 List<MusicTrack> eligibleMusicPlaylistSuggestions(
     Playlist playlist, String profileId, Iterable<MusicTrack> candidates,
@@ -39,9 +53,11 @@ List<MusicTrack> eligibleMusicPlaylistSuggestions(
     for (final video in playlist.videos) video.videoId,
     ...dismissed,
   };
+  final playability = MusicRecommendationPlayability.forProfile(db, profileId);
   return RecommendationService.forProfile(db, profileId)
-      .eligibleMusic(
-          candidates.where((track) => !excluded.contains(track.videoId)))
+      .eligibleMusic(candidates.where((track) =>
+          !excluded.contains(track.videoId) &&
+          playability.isKnownPlayable(track.toVideo())))
       .take(5)
       .toList();
 }
@@ -82,6 +98,9 @@ class _MusicPlaylistSuggestionsState extends State<MusicPlaylistSuggestions> {
 
   RecommendationService get _recommendations =>
       RecommendationService.forProfile(db, widget.profileId);
+
+  MusicRecommendationPlayability get _playability =>
+      MusicRecommendationPlayability.forProfile(db, widget.profileId);
 
   bool _isActive(MusicLibrarySession session) =>
       mounted &&
@@ -127,6 +146,7 @@ class _MusicPlaylistSuggestionsState extends State<MusicPlaylistSuggestions> {
     if (!_canEdit(session) ||
         _hidden.contains(track.videoId) ||
         _recommendations.eligibleMusic([track]).isEmpty ||
+        !_playability.isKnownPlayable(track.toVideo()) ||
         !_saving.add(track.videoId)) {
       return;
     }
@@ -161,6 +181,12 @@ class _MusicPlaylistSuggestionsState extends State<MusicPlaylistSuggestions> {
   @override
   Widget build(BuildContext context) {
     if (!widget.visible) return const SizedBox.shrink();
+    return ListenableBuilder(
+        listenable: _playability.changes,
+        builder: (context, _) => _buildSuggestions(context));
+  }
+
+  Widget _buildSuggestions(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     final tracks = _candidates == null
         ? const <MusicTrack>[]

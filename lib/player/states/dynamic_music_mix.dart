@@ -18,6 +18,7 @@ class _DynamicMusicMix extends _RollingMusicQueue {
   final Set<String> _initialIds;
   late final _visibility = MusicVisibility.forProfile(db, reference.profileId);
   String? _tail;
+  int _unverifiedPages = 0;
 
   @override
   bool acceptsSnapshot(PlayerState snapshot) =>
@@ -53,8 +54,15 @@ class _DynamicMusicMix extends _RollingMusicQueue {
         if (admits(video) && seen.add(video.videoId)) video,
     ];
     if (fresh.isEmpty) return const _RollingMusicPage([], hasMore: false);
+    final admitted = await _verifyMusicQueueCandidates(playability, fresh,
+        toVideo: (video) => video, isCurrent: isCurrent);
+    if (!isCurrent()) return const _RollingMusicPage([], hasMore: false);
+    if (admitted.isEmpty && playability.waitingForSelectedPlayback) {
+      return const _RollingMusicPage([], hasMore: true);
+    }
     _tail = fresh.last.videoId;
-    return _RollingMusicPage(fresh, hasMore: true);
+    _unverifiedPages = admitted.isEmpty ? _unverifiedPages + 1 : 0;
+    return _RollingMusicPage(admitted, hasMore: _unverifiedPages < 2);
   }
 
   @override

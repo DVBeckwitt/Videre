@@ -81,6 +81,7 @@ import 'package:just_audio/just_audio.dart'
 import '../test_app_cubit.dart';
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import '../music/music_recommendation_playability_fixture.dart';
 import '../podcasts/fake_podcast_player.dart';
 import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
@@ -360,6 +361,7 @@ void main() {
   setUp(() async {
     EasyThrottle.cancel(skipToVideoThrottleName);
     db = await SembastSqfDb.createInMemory();
+    usePlayableMusicFixtures(db);
     const server = Server(url: 'https://instance.example');
     await db.upsertServer(server);
     await db.useServer(server);

@@ -48,6 +48,8 @@ import 'package:http/testing.dart';
 import 'package:just_audio/just_audio.dart' show ProgressiveAudioSource;
 import 'package:logging/logging.dart';
 
+import 'music_recommendation_playability_fixture.dart';
+
 const _songId = 'dQw4w9WgXcQ';
 const _channelId = 'UC0123456789012345678901';
 const _playlistId = 'PLtest_music';
@@ -153,6 +155,7 @@ void main() {
 
   setUp(() async {
     db = await SembastSqfDb.createInMemory();
+    usePlayableMusicFixtures(db);
     await NetworkProxy.instance.initialize(saved: '{}', configureNative: false);
     await db.upsertServer(const Server(url: 'https://invidious.example'));
     requests.clear();

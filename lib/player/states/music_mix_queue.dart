@@ -35,7 +35,10 @@ class _RollingMusicMix extends _RollingMusicQueue {
     }
   }
 
-  bool canQueue(MusicTrack track) => super.admits(track.toVideo());
+  bool canQueue(MusicTrack track) {
+    final video = track.toVideo();
+    return super.admits(video) && playability.isKnownPlayable(video);
+  }
 
   @override
   bool admits(Video video) {
@@ -102,7 +105,7 @@ class _RollingMusicMix extends _RollingMusicQueue {
         isCurrent() &&
         recommendations.generation(RecommendationDomain.music) == generation;
     const retry = _RollingMusicPage([], hasMore: true);
-    List<MusicTrack> eligible() {
+    Future<List<MusicTrack>> eligible() {
       final unavailable = {
         // A catalog read can overlap steering. Use the live seen set when
         // picking which candidates to queue.
@@ -112,11 +115,16 @@ class _RollingMusicMix extends _RollingMusicQueue {
       };
       final candidates = recommendations.eligibleMusic(musicMix.candidates
           .where((track) =>
-              !unavailable.contains(track.videoId) && canQueue(track)));
-      return player._orderMusicMix(musicMix, candidates);
+              !unavailable.contains(track.videoId) &&
+              super.admits(track.toVideo())));
+      return _verifyMusicQueueCandidates(
+          playability, player._orderMusicMix(musicMix, candidates),
+          toVideo: (track) => track.toVideo(), isCurrent: current);
     }
 
-    var ordered = eligible();
+    var ordered = await eligible();
+    if (!current()) return retry;
+    if (ordered.isEmpty && playability.waitingForSelectedPlayback) return retry;
     Object? error;
     if (ordered.isEmpty) {
       final initial = loadInitial;
@@ -169,12 +177,14 @@ class _RollingMusicMix extends _RollingMusicQueue {
           }
         }
         musicMix = musicMix.withCandidates(byId.values);
-        ordered = eligible();
+        ordered = await eligible();
       } catch (_) {
         if (!current()) return retry;
         rethrow;
       }
     }
+    if (!current()) return retry;
+    if (ordered.isEmpty && playability.waitingForSelectedPlayback) return retry;
     final selected = ordered.take(limit).toList();
     final hasMore = ordered.length > selected.length ||
         loadInitial != null ||

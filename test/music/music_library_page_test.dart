@@ -61,6 +61,7 @@ import 'package:flutter_test/flutter_test.dart';
 
 import '../test_player_cubit.dart';
 import '../test_settings_cubit.dart';
+import 'music_recommendation_playability_fixture.dart';
 
 const _cacheChannel = MethodChannel('videre/proxy');
 const _cacheServer =
@@ -505,6 +506,7 @@ void main() {
     service = Service();
     app_globals.isTv = false;
     db = await SembastSqfDb.createInMemory();
+    usePlayableMusicFixtures(db);
     // Run the profile's queue setup on the real database clock.
     await db.saveSetting(SettingsValue(
         namedMusicQueuesSetting, NamedMusicQueue.encodeAll(const [])));
@@ -1263,11 +1265,18 @@ void main() {
   testWidgets('Suggested shuffle plays a transient queue with exact copies',
       (tester) async {
     const videoOnly = Video(videoId: 'videoonly01', title: 'Video only');
+    const unavailable = MusicTrack(
+        videoId: 'unavail0001',
+        title: 'Unavailable suggestion',
+        isListed: true);
     const suggestion = MusicTrack(
         videoId: 'suggestion1', title: 'Related song', artists: ['Artist']);
+    usePlayableMusicFixtures(db,
+        verify: (song) async => song.videoId != unavailable.videoId);
     final catalog = _PlaylistSuggestionsCatalog(const [
       MusicTrack(videoId: 'abcdefghijk', title: 'Already in playlist'),
       MusicTrack(videoId: 'videoonly01', title: 'Already saved as video'),
+      unavailable,
       suggestion,
       suggestion,
     ]);

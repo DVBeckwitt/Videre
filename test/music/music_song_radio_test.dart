@@ -12,6 +12,8 @@ import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:flutter_test/flutter_test.dart';
 
+import 'music_recommendation_playability_fixture.dart';
+
 const _artist = 'UC0123456789012345678901';
 const _relatedArtist = 'UCabcdefghijklmnopqrstuv';
 
@@ -58,6 +60,7 @@ void main() {
 
   setUp(() async {
     db = await SembastSqfDb.createInMemory();
+    usePlayableMusicFixtures(db);
     catalog = _Catalog();
   });
   tearDown(() async => db.close());
@@ -127,6 +130,18 @@ void main() {
     catalog.artistSongs.addAll([_track(0), _track(1), _track(3), _track(4)]);
     expect(ids(await refill(excluded: trackIds([1, 2]).toSet())),
         trackIds([3, 4]));
+    expect(catalog.artistRequests, [
+      [_artist]
+    ]);
+  });
+
+  test('metadata-only related songs leave room for verified substitutes',
+      () async {
+    usePlayableMusicFixtures(db,
+        verify: (song) async => !trackIds([1, 2, 3]).contains(song.videoId));
+    catalog.related.addAll([_track(1), _track(2), _track(3)]);
+    catalog.artistSongs.addAll([_track(4), _track(5), _track(6)]);
+    expect(ids(await refill()), trackIds([4, 5, 6]));
     expect(catalog.artistRequests, [
       [_artist]
     ]);

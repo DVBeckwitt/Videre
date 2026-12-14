@@ -2,6 +2,7 @@ import 'package:clipious/content_filter/community_models.dart';
 import 'package:clipious/globals.dart';
 import 'package:clipious/music/models/music_track.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/settings/models/instance_activity_preferences.dart';
@@ -81,7 +82,9 @@ Future<List<Video>> loadMusicSongRadioCandidates(
   if (!current()) return const [];
 
   final excluded = {seed.videoId, ...excludeVideoIds};
-  List<Video> admit(Iterable<MusicTrack> tracks) {
+  final playability =
+      MusicRecommendationPlayability.forProfile(database, profile);
+  Iterable<Video> eligibleSongs(Iterable<MusicTrack> tracks) {
     final seen = <String>{};
     return eligible(tracks.where((track) =>
             !excluded.contains(track.videoId) &&
@@ -90,9 +93,18 @@ Future<List<Video>> loadMusicSongRadioCandidates(
         .where((song) =>
             canUseOnlineMusicSong(song) &&
             accountAvailable(song) &&
-            seen.add(song.videoId))
-        .take(_relatedSongLimit)
-        .toList();
+            seen.add(song.videoId));
+  }
+
+  List<Video> known(Iterable<MusicTrack> tracks) => eligibleSongs(tracks)
+      .where(playability.isKnownPlayable)
+      .take(_relatedSongLimit)
+      .toList();
+
+  Future<List<Video>> admit(Iterable<MusicTrack> tracks) async {
+    await playability.filter(eligibleSongs(tracks),
+        toVideo: (song) => song, isCurrent: current);
+    return current() ? known(tracks) : const [];
   }
 
   var instanceRejected = false;
@@ -121,7 +133,8 @@ Future<List<Video>> loadMusicSongRadioCandidates(
     rethrow;
   }
   if (!current()) return const [];
-  final songs = admit(related);
+  final songs = await admit(related);
+  if (!current()) return const [];
   if (instanceRejected || songs.length >= _minimumRelatedSongs) return songs;
   final seedArtist = _publicArtistId(seed);
   final artist = seedArtist ?? songs.map(_publicArtistId).nonNulls.firstOrNull;
@@ -129,23 +142,23 @@ Future<List<Video>> loadMusicSongRadioCandidates(
   bool artistCurrent() =>
       current() &&
       (seedArtist != null ||
-          admit(related).any((song) => _publicArtistId(song) == artist));
+          known(related).any((song) => _publicArtistId(song) == artist));
   try {
     final supplemental = await source.getSongRadioArtistSongs(artist,
         seed: seed,
-        excludeVideoIds: {...excluded, ...songs.map((song) => song.videoId)},
+        excludeVideoIds: {...excluded, ...related.map((song) => song.videoId)},
         isCurrent: artistCurrent,
         onInstanceFailure: rejected);
     if (!current()) return const [];
     return artistCurrent()
-        ? admit([...related, ...supplemental])
-        : admit(related);
+        ? await admit([...related, ...supplemental])
+        : known(related);
   } on MusicCatalogUnsupported {
-    return current() ? admit(related) : const [];
+    return current() ? known(related) : const [];
   } catch (error) {
     if (!current()) return const [];
     checkRefusal(error);
-    final remaining = admit(related);
+    final remaining = known(related);
     if (!artistCurrent() || remaining.isNotEmpty) return remaining;
     rethrow;
   }
