@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:flutter/foundation.dart';
+import 'package:sembast/sembast.dart' show DatabaseException;
 
 import '../../globals.dart' as globals;
 import '../../network/activity_instance_route.dart';
@@ -169,6 +170,9 @@ final class MusicRecommendationPlayability {
           !NetworkProxy.instance.isChanging;
     } on StateError {
       return false;
+    } on DatabaseException catch (error) {
+      if (error.code != DatabaseException.errDatabaseClosed) rethrow;
+      return false;
     }
   }
 
@@ -320,7 +324,7 @@ final class MusicRecommendationPlayability {
     required Video Function(T) toVideo,
     bool Function()? isCurrent,
   }) async {
-    bool active() => _active && isCurrent?.call() != false;
+    bool active() => isCurrent?.call() != false && _active;
     if (!active()) return const [];
     final Server? primary;
     try {
@@ -336,6 +340,9 @@ final class MusicRecommendationPlayability {
               ? _testPrimary
               : null);
     } on StateError {
+      return const [];
+    } on DatabaseException catch (error) {
+      if (error.code != DatabaseException.errDatabaseClosed) rethrow;
       return const [];
     }
     if (!active() || primary == null || !_routeIsCurrent(primary)) {

@@ -236,6 +236,25 @@ void main() {
     expect(requests, 1);
   });
 
+  test('a retired database discards an in-flight verification cleanly',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    await database.upsertServer(_primary);
+    final began = Completer<void>();
+    final reading = Completer<bool?>();
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        preflight: (_, __, ___) {
+      began.complete();
+      return reading.future;
+    });
+    final pending = policy.filter([_song], toVideo: (song) => song);
+    await began.future;
+    await database.close();
+    reading.complete(true);
+    expect(await pending, isEmpty);
+    expect(policy.isKnownPlayable(_song), isFalse);
+  });
+
   group('recommendation evidence', () {
     late SembastSqfDb database;
     late DateTime clock;
