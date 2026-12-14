@@ -1,5 +1,6 @@
 import 'dart:async';
 
+import 'package:collection/collection.dart';
 import 'package:flutter/foundation.dart';
 import 'package:sembast/sembast.dart' show DatabaseException;
 
@@ -23,6 +24,8 @@ import 'music_playability_probe.dart';
 import 'music_video_match.dart';
 
 enum MusicPlayabilityOutcome { played, decoderFailure, unavailable }
+
+enum MusicPlayabilityPreference { rejected, unknown, verifiedOpening, played }
 
 typedef MusicRecommendationPreflight = Future<bool?> Function(
   Video candidate,
@@ -243,6 +246,68 @@ final class MusicRecommendationPlayability {
     return _recent((_scope(primary), candidate.videoId))?.playable;
   }
 
+  /// Caller has already established recording identity and admitted the route.
+  MusicPlayabilityPreference preferenceFor(
+      Video candidate, BackendPlayback route) {
+    if (!_active ||
+        !route.isAdmitted(_database) ||
+        !_admitted(candidate, route.server)) {
+      return MusicPlayabilityPreference.unknown;
+    }
+    return _preference((_scope(route.server), candidate.videoId));
+  }
+
+  MusicPlayabilityPreference _preference(_Recording key) {
+    final observation = _recent(key);
+    return switch (observation?.playable) {
+      false => MusicPlayabilityPreference.rejected,
+      true when observation?.historyRevision != null =>
+        MusicPlayabilityPreference.played,
+      true => MusicPlayabilityPreference.verifiedOpening,
+      null => MusicPlayabilityPreference.unknown,
+    };
+  }
+
+  /// Pick only among uploads already verified as versions of one recording.
+  /// A current decoder or byte observation avoids another opening request.
+  Future<T?> pickPreferred<T>(
+    Iterable<T> candidates, {
+    required Video Function(T) toVideo,
+    required bool Function() isCurrent,
+  }) async {
+    if (!isCurrent() || !_active) return null;
+    final primary = await _resolvePrimary();
+    if (!isCurrent() || primary == null || !_routeIsCurrent(primary)) {
+      return null;
+    }
+    _primary = primary;
+    final scope = _scope(primary);
+    final unknown = <T>[];
+    T? verified;
+    for (final candidate in candidates) {
+      final video = toVideo(candidate);
+      if (!_admitted(video, primary)) continue;
+      switch (_preference((scope, video.videoId))) {
+        case MusicPlayabilityPreference.played:
+          return candidate;
+        case MusicPlayabilityPreference.verifiedOpening:
+          verified ??= candidate;
+        case MusicPlayabilityPreference.unknown:
+          unknown.add(candidate);
+        case MusicPlayabilityPreference.rejected:
+          break;
+      }
+    }
+    if (verified != null || unknown.isEmpty) return verified;
+    final playable = await filter(unknown,
+        toVideo: toVideo,
+        isCurrent: () =>
+            isCurrent() &&
+            _routeIsCurrent(primary) &&
+            _scope(primary) == scope);
+    return playable.firstOrNull;
+  }
+
   @visibleForTesting
   bool? exactEvidenceForTesting(String videoId, Server server) =>
       _recent((_scope(server), videoId))?.playable;
@@ -324,28 +389,11 @@ final class MusicRecommendationPlayability {
     Iterable<T> candidates, {
     required Video Function(T) toVideo,
     bool Function()? isCurrent,
+    bool preferEquivalentVersions = false,
   }) async {
     bool active() => isCurrent?.call() != false && _active;
     if (!active()) return const [];
-    final Server? primary;
-    try {
-      final selected =
-          (await _owner.getServers()).where((row) => row.inUse).firstOrNull;
-      primary = ActivityInstanceRoute.primaryFor(
-              _owner, InstanceActivity.music, selected) ??
-          (selected == null &&
-                  InstanceActivityPreferences.preference(
-                              _owner, InstanceActivity.music)
-                          .primaryChoice ==
-                      null
-              ? _testPrimary
-              : null);
-    } on StateError {
-      return const [];
-    } on DatabaseException catch (error) {
-      if (error.code != DatabaseException.errDatabaseClosed) rethrow;
-      return const [];
-    }
+    final primary = await _resolvePrimary();
     if (!active() || primary == null || !_routeIsCurrent(primary)) {
       return const [];
     }
@@ -353,7 +401,10 @@ final class MusicRecommendationPlayability {
     _primary = connection;
     final scope = _scope(connection);
     final elapsed = Stopwatch()..start();
-    final values = candidates.toList(growable: false);
+    final supplied = candidates.toList(growable: false);
+    final values = preferEquivalentVersions
+        ? _preferredVersions(supplied, toVideo, connection, scope)
+        : supplied;
     bool current() =>
         active() && _routeIsCurrent(connection) && _scope(connection) == scope;
 
@@ -416,9 +467,92 @@ final class MusicRecommendationPlayability {
       _notifyAfterStartup();
     }
     return [
-      for (final value in values)
+      for (final value in preferEquivalentVersions
+          ? _preferredVersions(supplied, toVideo, connection, scope)
+          : supplied)
         if (isKnownPlayable(toVideo(value))) value,
     ];
+  }
+
+  // A representative occupies the group's first slot. Every pair must match
+  // so an unknown edition or a nearby duration cannot join distinct releases.
+  List<T> _preferredVersions<T>(
+      List<T> values, Video Function(T) toVideo, Server server, _Scope scope) {
+    final videos = values.map(toVideo).toList(growable: false);
+    final evidence = [
+      for (final video in videos)
+        _admitted(video, server)
+            ? _preference((scope, video.videoId))
+            : MusicPlayabilityPreference.rejected,
+    ];
+    if (!evidence.any((value) =>
+        value.index >= MusicPlayabilityPreference.verifiedOpening.index)) {
+      return values;
+    }
+    final recordings = <int, MusicVideoRecording>{};
+    final buckets = <(String, String), List<List<int>>>{};
+    for (final (index, video) in videos.indexed) {
+      if (!video.canRoutePublicly ||
+          video.musicMetadata?.versionOrigin?.manual == true ||
+          !_admitted(video, server)) {
+        continue;
+      }
+      final recording = MusicVideoRecording.fromSong(video);
+      if (recording == null) continue;
+      recordings[index] = recording;
+      final versions = buckets.putIfAbsent(
+          (recording.title.toLowerCase(), recording.artist.toLowerCase()),
+          () => []);
+      final group = versions.firstWhereOrNull((indices) => indices.every(
+          (other) =>
+              recording.matchAudio(videos[other], fullMetadata: true) ==
+                  AudioUploadMatch.preferred &&
+              recordings[other]!.matchAudio(video, fullMetadata: true) ==
+                  AudioUploadMatch.preferred));
+      if (group == null) {
+        versions.add([index]);
+      } else {
+        group.add(index);
+      }
+    }
+    final chosen = <int, int>{};
+    final omitted = <int>{};
+    for (final group in buckets.values.expand((groups) => groups)) {
+      var best = group.first;
+      for (final index in group.skip(1)) {
+        if (evidence[index].index > evidence[best].index) best = index;
+      }
+      if (evidence[best].index >=
+          MusicPlayabilityPreference.verifiedOpening.index) {
+        chosen[group.first] = best;
+        omitted.addAll(group.skip(1));
+      }
+    }
+    return [
+      for (final index in values.indices)
+        if (!omitted.contains(index)) values[chosen[index] ?? index],
+    ];
+  }
+
+  Future<Server?> _resolvePrimary() async {
+    try {
+      final selected =
+          (await _owner.getServers()).where((row) => row.inUse).firstOrNull;
+      return ActivityInstanceRoute.primaryFor(
+              _owner, InstanceActivity.music, selected) ??
+          (selected == null &&
+                  InstanceActivityPreferences.preference(
+                              _owner, InstanceActivity.music)
+                          .primaryChoice ==
+                      null
+              ? _testPrimary
+              : null);
+    } on StateError {
+      return null;
+    } on DatabaseException catch (error) {
+      if (error.code != DatabaseException.errDatabaseClosed) rethrow;
+      return null;
+    }
   }
 
   Future<void> _start(
