@@ -6,6 +6,7 @@ import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
+import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/videos/models/adaptive_format.dart';
@@ -331,6 +332,24 @@ void main() {
       await database.useProfile(otherProfile.id);
       expect(policy.isKnownPlayable(own), isFalse);
       expect(await filter([own]), isEmpty);
+    });
+
+    test('background verification waits for the selected decoder', () async {
+      final owner = Object();
+      final starting = Object();
+      MusicStartupPriority.begin(owner, starting);
+      addTearDown(() => MusicStartupPriority.end(owner, starting));
+      var reads = 0;
+      preflight = (_, __, ___) async {
+        reads++;
+        return true;
+      };
+      final loading = filter([_song]);
+      await Future<void>.delayed(Duration.zero);
+      expect(reads, 0);
+      MusicStartupPriority.end(owner, starting);
+      expect(await loading, [_song]);
+      expect(reads, 1);
     });
 
     test('keeps catalog checks available while Music history is paused',

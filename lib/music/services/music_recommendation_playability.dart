@@ -48,7 +48,8 @@ final class MusicRecommendationPlayability {
       ({
         MusicRecommendationPreflight preflight,
         DateTime Function()? clock,
-        Server primary
+        Server primary,
+        bool respectStartupPriority,
       })>();
   static final _id = RegExp(r'^[A-Za-z0-9_-]{11}$');
   static const _maximumEvidence = 256;
@@ -71,19 +72,22 @@ final class MusicRecommendationPlayability {
         () => MusicRecommendationPlayability._(database, profileId,
             preflight: injected?.preflight,
             clock: injected?.clock,
-            testPrimary: injected?.primary.copyWith(profileId: profileId)));
+            testPrimary: injected?.primary.copyWith(profileId: profileId),
+            respectStartupPriority: injected?.respectStartupPriority ?? true));
   }
 
   @visibleForTesting
   static MusicRecommendationPlayability installForTesting(IDbClient database,
       {required MusicRecommendationPreflight preflight,
       DateTime Function()? clock,
-      Server? primary}) {
+      Server? primary,
+      bool respectStartupPriority = true}) {
     _testOverrides[database] = (
       preflight: preflight,
       clock: clock,
       primary: primary ??
-          const Server(url: 'https://music.fixture.invalid', inUse: true)
+          const Server(url: 'https://music.fixture.invalid', inUse: true),
+      respectStartupPriority: respectStartupPriority,
     );
     _profiles[database] = {};
     return MusicRecommendationPlayability.forProfile(
@@ -93,10 +97,12 @@ final class MusicRecommendationPlayability {
   MusicRecommendationPlayability._(this._database, this._profile,
       {MusicRecommendationPreflight? preflight,
       DateTime Function()? clock,
-      Server? testPrimary})
+      Server? testPrimary,
+      required bool respectStartupPriority})
       : _owner = _database.forProfile(_profile),
         _testPreflight = preflight,
         _testPrimary = testPrimary,
+        _respectStartupPriority = respectStartupPriority,
         _clock = clock ?? DateTime.now;
 
   final IDbClient _database;
@@ -104,12 +110,16 @@ final class MusicRecommendationPlayability {
   final String _profile;
   final MusicRecommendationPreflight? _testPreflight;
   final Server? _testPrimary;
+  final bool _respectStartupPriority;
+  bool get waitingForSelectedPlayback =>
+      _respectStartupPriority && MusicStartupPriority.active.value;
   final DateTime Function() _clock;
   final _evidence = <_Recording, ({bool? playable, DateTime until})>{};
   final _inFlight = <_Recording, _PendingProbe>{};
   late final _revision = _PlayabilityChanges(_scheduleExpiry);
   Timer? _expiryTimer;
   Server? _primary;
+  bool _waitingToNotify = false;
 
   late final Listenable changes = Listenable.merge([
     _revision,
@@ -135,6 +145,19 @@ final class MusicRecommendationPlayability {
       _revision.changed();
       _scheduleExpiry();
     });
+  }
+
+  void _notifyAfterStartup() {
+    if (_waitingToNotify || !waitingForSelectedPlayback) return;
+    _waitingToNotify = true;
+    void resume() {
+      if (waitingForSelectedPlayback) return;
+      MusicStartupPriority.active.removeListener(resume);
+      _waitingToNotify = false;
+      if (_active) _revision.changed();
+    }
+
+    MusicStartupPriority.active.addListener(resume);
   }
 
   bool get _active {
@@ -299,32 +322,53 @@ final class MusicRecommendationPlayability {
     if (!active() || primary == null || !_routeIsCurrent(primary)) {
       return const [];
     }
-    _primary = primary;
-    final scope = _scope(primary);
+    final connection = primary;
+    _primary = connection;
+    final scope = _scope(connection);
     final elapsed = Stopwatch()..start();
     final values = candidates.toList(growable: false);
     bool current() =>
-        active() && _routeIsCurrent(primary!) && _scope(primary) == scope;
+        active() && _routeIsCurrent(connection) && _scope(connection) == scope;
 
     final attempted = <String>{};
-    while (current() &&
-        elapsed.elapsed < _deadline &&
-        !MusicStartupPriority.active.value) {
+    bool needsProbe(Video video) =>
+        _admitted(video, connection) &&
+        _recent((scope, video.videoId)) == null &&
+        !attempted.contains(video.videoId);
+
+    while (current() && elapsed.elapsed < _deadline) {
+      if (waitingForSelectedPlayback) {
+        if (!values.map(toVideo).any(needsProbe)) break;
+        final remaining = _deadline - elapsed.elapsed;
+        final resumed = Completer<void>();
+        void changed() {
+          if ((!waitingForSelectedPlayback || !current()) &&
+              !resumed.isCompleted) {
+            resumed.complete();
+          }
+        }
+
+        final gates = Listenable.merge([MusicStartupPriority.active, changes]);
+        gates.addListener(changed);
+        try {
+          changed();
+          await resumed.future.timeout(remaining, onTimeout: () {});
+        } finally {
+          gates.removeListener(changed);
+        }
+        continue;
+      }
       var needsSlot = false;
       for (final value in values) {
         if (attempted.length >= _maximumBatchProbes) break;
         final video = toVideo(value);
         final key = (scope, video.videoId);
-        if (!_admitted(video, primary) ||
-            _recent(key) != null ||
-            attempted.contains(video.videoId)) {
-          continue;
-        }
+        if (!needsProbe(video)) continue;
         if (_inFlight.containsKey(key)) {
           attempted.add(video.videoId);
         } else if (_inFlight.length < _maximumConcurrent) {
           attempted.add(video.videoId);
-          _start(video, primary, key,
+          _start(video, connection, key,
               () => elapsed.elapsed < _deadline && current());
         } else {
           needsSlot = true;
@@ -341,6 +385,9 @@ final class MusicRecommendationPlayability {
       await Future.any(waiting).timeout(remaining, onTimeout: () {});
     }
     if (!current()) return const [];
+    if (waitingForSelectedPlayback && values.map(toVideo).any(needsProbe)) {
+      _notifyAfterStartup();
+    }
     return [
       for (final value in values)
         if (isKnownPlayable(toVideo(value))) value,
@@ -358,7 +405,7 @@ final class MusicRecommendationPlayability {
     bool admitted() =>
         identical(_inFlight[key], request) &&
         !request.cancel.isCancelled &&
-        !MusicStartupPriority.active.value &&
+        !waitingForSelectedPlayback &&
         current();
     void recheck() {
       if (!admitted()) request.cancel.cancel();
