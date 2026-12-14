@@ -300,6 +300,8 @@ class MusicQueueRemovalUndo {
   final List<_QueueRemovalRun<_QueueTraversalEntry>> _traversal;
   final Map<String, String> _recommendationSources;
   final Set<String> _shuffleAnchors;
+  final Set<String> _mixGenerated;
+  final Set<String> _newMixRemovals;
   final _age = Stopwatch()..start();
 
   MusicQueueRemovalUndo._(
@@ -311,6 +313,8 @@ class MusicQueueRemovalUndo {
     this._traversal,
     this._recommendationSources,
     this._shuffleAnchors,
+    this._mixGenerated,
+    this._newMixRemovals,
   );
 }
 
@@ -675,7 +679,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
   MusicMixFamiliarity _musicMixFamiliarity = MusicMixFamiliarity.balanced;
   Object? _musicMixRequest;
   final _musicMixGenerated = <String>{};
-  final _musicMixRemoved = <String>{};
+  final _musicMixRemoved = <String, Object>{};
   MusicCardOrigin? _musicCardOrigin;
   PlaylistLoadSession? _playlistLoader;
   _RollingMusicQueue? _rollingMusicQueue;
@@ -12613,7 +12617,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     if (slots.isEmpty) return false;
     final replaceableIds = slots.toSet();
     final excluded = {
-      ..._musicMixRemoved,
+      ..._musicMixRemoved.keys,
       for (final entry in state.videos)
         if (!replaceableIds.contains(playbackQueueId(entry))) entry.videoId,
     };
@@ -12636,7 +12640,13 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             ? null
             : existing[ordered[index].videoId] ?? ordered[index].toVideo(),
     };
-    final regenerated = replacements.values.nonNulls.map(playbackQueueId);
+    final regenerated =
+        replacements.values.nonNulls.map(playbackQueueId).toSet();
+    source.recycleDisplaced(slots
+        .where((id) => !regenerated.contains(id))
+        .map((id) => existing[id])
+        .nonNulls
+        .where((entry) => !excluded.contains(entry.videoId)));
     source.recordGenerated(regenerated);
     _musicMixGenerated
       ..removeAll(slots)
@@ -13089,7 +13099,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     var offlineVideos = List<DownloadedVideo>.from(state.offlineVideos);
     var listToUpdate = videos.isNotEmpty ? videos : offlineVideos;
     if (!listToUpdate.any((video) => playbackQueueId(video) == queueId)) return;
-    _rememberMusicMixRemovals({queueId});
+    _rememberMusicMixRemovals({queueId}, Object());
     if (listToUpdate.length == 1) {
       hide();
     } else {
@@ -13153,9 +13163,10 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           if (removed.contains(entry.key)) entry.key: entry.value,
       },
       removed.intersection(_musicShuffleAnchors),
+      removed.intersection(_musicMixGenerated),
+      _rememberMusicMixRemovals(removed, token),
     );
     _musicRecommendationSources.removeWhere((id, _) => removed.contains(id));
-    _rememberMusicMixRemovals(removed);
     emit(state.copyWith(
       videos: videos,
       offlineVideos: offline,
@@ -13204,33 +13215,44 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       undo._traversal,
     );
     final active = traversal.indexWhere((entry) => entry.current);
+    final upcoming = traversal.skip(active + 1).map((entry) => entry.id);
     _queueRemovalToken = null;
     _musicRecommendationSources.addAll(undo._recommendationSources);
-    _musicShuffleAnchors.addAll(traversal
-        .skip(active + 1)
-        .map((entry) => entry.id)
-        .where(undo._shuffleAnchors.contains));
+    _musicShuffleAnchors.addAll(upcoming.where(undo._shuffleAnchors.contains));
+    _musicMixGenerated.addAll(upcoming.where(undo._mixGenerated.contains));
+    // Another occurrence of the same song may have been deleted since this
+    // undo was offered. Restore only the exclusions owned by this removal.
+    for (final videoId in undo._newMixRemovals) {
+      if (identical(_musicMixRemoved[videoId], undo._token)) {
+        _musicMixRemoved.remove(videoId);
+      }
+    }
     emit(state.copyWith(
       videos:
           _QueueRemovalRun.restore(state.videos, playbackQueueId, undo._videos),
       offlineVideos: _QueueRemovalRun.restore(
           state.offlineVideos, playbackQueueId, undo._offline),
       playedVideos: traversal.take(active).map((entry) => entry.id).toList(),
-      playQueue:
-          ListQueue.of(traversal.skip(active + 1).map((entry) => entry.id)),
+      playQueue: ListQueue.of(upcoming),
     ));
     return true;
   }
 
-  void _rememberMusicMixRemovals(Set<String> occurrenceIds) {
-    if (_musicMix == null) return;
+  Set<String> _rememberMusicMixRemovals(
+      Set<String> occurrenceIds, Object token) {
+    final newlyRemoved = <String>{};
+    if (_musicMix == null) return newlyRemoved;
     for (final entry in state.videos) {
       final id = playbackQueueId(entry);
       if (occurrenceIds.contains(id)) {
         _musicMixGenerated.remove(id);
-        _musicMixRemoved.add(entry.videoId);
+        if (!_musicMixRemoved.containsKey(entry.videoId)) {
+          newlyRemoved.add(entry.videoId);
+        }
+        _musicMixRemoved[entry.videoId] = token;
       }
     }
+    return newlyRemoved;
   }
 
   /// Muzza QueueSelectionMenu adds new occurrences of the selected songs.

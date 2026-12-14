@@ -26,6 +26,15 @@ class _RollingMusicMix extends _RollingMusicQueue {
 
   void recordGenerated(Iterable<String> ids) => _mixTrackIds.addAll(ids);
 
+  void recycleDisplaced(Iterable<Video> entries) {
+    // Steering can swap in a reserve track. The unheard track it displaces
+    // can fill a later slot from the same candidate pool.
+    for (final entry in entries) {
+      _seen.remove(entry.videoId);
+      if (admits(entry)) _sourceComplete = false;
+    }
+  }
+
   bool canQueue(MusicTrack track) => super.admits(track.toVideo());
 
   @override
@@ -34,7 +43,7 @@ class _RollingMusicMix extends _RollingMusicQueue {
         .where((track) => track.videoId == video.videoId)
         .firstOrNull;
     return track != null &&
-        !player._musicMixRemoved.contains(video.videoId) &&
+        !player._musicMixRemoved.containsKey(video.videoId) &&
         super.admits(video) &&
         player._musicMixRecommendations.eligibleMusic([track]).isNotEmpty;
   }
@@ -66,7 +75,7 @@ class _RollingMusicMix extends _RollingMusicQueue {
           (_mixTrackIds.contains(video.videoId) ||
               prospectiveIds.contains(video.videoId)) &&
           !_queriedSongs.contains(video.videoId) &&
-          !player._musicMixRemoved.contains(video.videoId) &&
+          !player._musicMixRemoved.containsKey(video.videoId) &&
           !player.isMusicQueueOccurrenceUnavailable(playbackQueueId(video)) &&
           super.admits(video))
       .firstOrNull;
@@ -95,8 +104,10 @@ class _RollingMusicMix extends _RollingMusicQueue {
     const retry = _RollingMusicPage([], hasMore: true);
     List<MusicTrack> eligible() {
       final unavailable = {
-        ...excluded,
-        ...player._musicMixRemoved,
+        // A catalog read can overlap steering. Use the live seen set when
+        // picking which candidates to queue.
+        ..._seen,
+        ...player._musicMixRemoved.keys,
         ...player.state.videos.map((video) => video.videoId),
       };
       final candidates = recommendations.eligibleMusic(musicMix.candidates

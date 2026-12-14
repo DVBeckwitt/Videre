@@ -2434,6 +2434,97 @@ void main() {
     expect(player.state.playQueue, isEmpty);
   });
 
+  test('mix steering refills from an unheard displaced song', () async {
+    const artistId = 'UCabcdefghijklmnopqrstuv';
+    const artist = MusicArtist(id: artistId, name: 'Artist');
+    final pool = [
+      for (var index = 0; index < 12; index++)
+        MusicTrack(
+          videoId: 'Track${index.toString().padLeft(6, '0')}',
+          title: 'Song $index',
+          artists: ['Artist $index'],
+          artistCredits: index < 6
+              ? const [MusicArtistCredit(name: 'Artist', id: artistId)]
+              : const [],
+        ),
+    ];
+    final catalog = _MixRefillCatalog();
+    addTearDown(() {
+      if (!catalog.page.isCompleted) catalog.page.complete([]);
+    });
+    expect(
+        await player.playArtistMusicMix([artist],
+            queueTitle: 'Artist mix',
+            catalog: catalog,
+            loadCandidates: (_) async => pool,
+            isCurrent: () => true),
+        isTrue);
+    expect(player.state.playQueue, pool.skip(1).take(10).map((t) => t.videoId));
+
+    expect(player.steerMusicMix(MusicMixSteering.moreVariety), isTrue);
+    expect(player.state.playQueue, [
+      ...pool.skip(6).map((t) => t.videoId),
+      ...pool.skip(1).take(4).map((t) => t.videoId),
+    ]);
+    final advanced = player.stream
+        .firstWhere((state) => state.currentQueueId == pool[6].videoId);
+    final filled = player.stream
+        .firstWhere((state) => state.playQueue.contains(pool[5].videoId));
+    player.playNext();
+    final next = await advanced.timeout(const Duration(seconds: 2));
+    player.confirmMusicStartup(next.currentlyPlaying!,
+        generation: player.backendPlaybackGeneration);
+
+    final after = await filled.timeout(const Duration(seconds: 2));
+    expect(after.playQueue, [
+      ...pool.skip(7).map((t) => t.videoId),
+      ...pool.skip(1).take(5).map((t) => t.videoId),
+    ]);
+    expect(catalog.requested.isCompleted, isFalse);
+  });
+
+  for (final undoAll in [false, true]) {
+    test('mix steering includes restored generated songs (all=$undoAll)',
+        () async {
+      const anchor = Video(
+          videoId: 'MixSeed0001',
+          musicMetadata: MusicMetadata(title: 'Seed', artist: 'Artist'),
+          adaptiveFormats: [],
+          formatStreams: []);
+      const first = MusicTrack(
+          videoId: 'MixTrack001', title: 'First', artists: ['Artist']);
+      const other = MusicTrack(
+          videoId: 'MixTrack002', title: 'Other', artists: ['Other artist']);
+      const deleted = MusicTrack(
+          videoId: 'MixTrack003', title: 'Deleted', artists: ['Third artist']);
+      const manual = MusicTrack(videoId: 'MixManual01', title: 'Manual');
+      final filled = player.stream
+          .firstWhere((state) => state.playQueue.contains(deleted.videoId));
+      expect(
+          await player.playMusicMix(anchor,
+              queueTitle: 'Mix from Seed',
+              loadCandidates: (_) async => [first, other, deleted],
+              isCurrent: () => true),
+          isTrue);
+      await filled.timeout(const Duration(seconds: 2));
+      player.enqueueQueueCopies([manual.toVideo()], next: true);
+      player.removeInactiveQueueOccurrences({deleted.videoId});
+      final before = player.state.playQueue.toList();
+
+      final undo = player.removeInactiveQueueOccurrences(
+          undoAll ? before.toSet() : {other.videoId});
+      expect(player.undoQueueRemoval(undo!), isTrue);
+      expect(player.state.playQueue, before);
+      expect(player.canSteerMusicMix, isTrue);
+      expect(player.steerMusicMix(MusicMixSteering.moreVariety), isTrue);
+      expect(player.state.playQueue, [
+        manual.videoId,
+        other.videoId,
+        first.videoId,
+      ]);
+    });
+  }
+
   test('artist mix refills with fresh songs from the selected artist',
       () async {
     const artistId = 'UCabcdefghijklmnopqrstuv';
