@@ -172,7 +172,7 @@ When you select a song from Spotify, Apple Music, or Amazon Music, Videre looks
 for a matching playable recording through your Music instance. A match uses the
 regular Music player. If Videre cannot verify a match, the chart entry stays in
 the list with its original rank. In the full chart, use **View chart source**
-when available to open its source page outside Videre.
+when available to view or copy the source address.
 
 Under **Explore by saved artist**, choosing an artist switches to songs already
 found for that artist. The artist search skips songs already saved to your
