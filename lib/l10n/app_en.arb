@@ -6,6 +6,7 @@
   "profiles": "Profiles",
   "downloadSignInRequired": "Sign in to this download’s account, then retry.",
   "profileRecoveryRequired": "Your library could not be reopened. Retry to safely restore your profile.",
+  "startupRecoveryRequired": "Videre could not finish starting.",
   "addProfile": "Add profile",
   "renameProfile": "Rename profile",
   "deleteProfile": "Delete profile",

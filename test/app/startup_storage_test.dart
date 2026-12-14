@@ -91,6 +91,8 @@ void main() {
     await tester.pumpWidget(views.single);
     await tester.pumpAndSettle();
     expect(find.textContaining('private diagnostic'), findsNothing);
+    expect(find.textContaining('Your library could not be reopened'),
+        findsOneWidget);
     final retry = find.text('Retry');
     await tester.tap(retry);
     await tester.tap(retry);
@@ -227,6 +229,9 @@ void main() {
       await tester.idle();
       await tester.pumpWidget(views.single);
       expect(find.textContaining('private'), findsNothing);
+      expect(find.text('Videre could not finish starting.'), findsOneWidget);
+      expect(find.textContaining('Your library could not be reopened'),
+          findsNothing);
       expect(find.byType(CircularProgressIndicator), findsNothing);
       await tester.tap(find.text('Retry'));
       expect(await opening, (server: _savedServer, television: true));

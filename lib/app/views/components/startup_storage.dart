@@ -54,17 +54,21 @@ Future<({Server? server, bool television})> prepareStartupSession({
     }
     // Wait for the failed attempt to finish before offering another one.
     final retry = Completer<void>();
-    show(_StartupStorageView(onRetry: () {
-      if (!retry.isCompleted) retry.complete();
-    }));
+    show(_StartupStorageView(
+      libraryRecovery: !storageReady,
+      onRetry: () {
+        if (!retry.isCompleted) retry.complete();
+      },
+    ));
     await retry.future;
     show(const _StartupStorageView());
   }
 }
 
 class _StartupStorageView extends StatelessWidget {
-  const _StartupStorageView({this.onRetry});
+  const _StartupStorageView({this.onRetry, this.libraryRecovery = false});
   final VoidCallback? onRetry;
+  final bool libraryRecovery;
 
   @override
   Widget build(BuildContext context) => MaterialApp(
@@ -83,7 +87,10 @@ class _StartupStorageView extends StatelessWidget {
                         padding: const EdgeInsets.all(24),
                         child:
                             Column(mainAxisSize: MainAxisSize.min, children: [
-                          Text(strings.profileRecoveryRequired,
+                          Text(
+                              libraryRecovery
+                                  ? strings.profileRecoveryRequired
+                                  : strings.startupRecoveryRequired,
                               textAlign: TextAlign.center),
                           const SizedBox(height: 16),
                           FilledButton(
