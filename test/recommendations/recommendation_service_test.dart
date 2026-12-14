@@ -27,6 +27,7 @@ class _RecommendationDatabase extends Fake implements IDbClient {
 
   final IDbClient database;
   final bool failFirstWrite;
+  Future<void> Function()? beforeSave;
   var filterReads = 0;
   var attempts = 0;
 
@@ -57,6 +58,7 @@ class _RecommendationDatabase extends Fake implements IDbClient {
     if (++attempts == 1 && failFirstWrite) {
       throw StateError('Temporary disk failure');
     }
+    if (beforeSave case final wait?) await wait();
     await database.saveSetting(setting);
   }
 }
@@ -271,6 +273,64 @@ void main() {
     await service.reset(music);
     expect(service.explicitInterests(music), isEmpty);
     expect(service.subscriptionInterests(music), isEmpty);
+  });
+
+  test(
+      'superseded learning changes keep discovery blocked until the last write',
+      () async {
+    const video = RecommendationDomain.video;
+    const music = RecommendationDomain.music;
+    final observed = _RecommendationDatabase(database);
+    service.dispose();
+    service = RecommendationService.forTesting(observed,
+        bridge: (request) async => evaluate(request));
+    await service.setInterests(video, explicitInterests: ['Gardening']);
+    final oldGeneration = service.generation(video);
+    final pauseEntered = Completer<void>();
+    final releasePause = Completer<void>();
+    final resumeEntered = Completer<void>();
+    final releaseResume = Completer<void>();
+    observed.beforeSave = () {
+      if (!pauseEntered.isCompleted) {
+        pauseEntered.complete();
+        return releasePause.future;
+      }
+      resumeEntered.complete();
+      return releaseResume.future;
+    };
+
+    final pause = service.setLearningEnabled(video, false);
+    try {
+      await pauseEntered.future.timeout(const Duration(seconds: 5));
+      expect(service.generation(video), isNot(oldGeneration));
+      expect(service.canDiscoverInterests(video), isFalse);
+      expect(service.canDiscoverInterests(music), isTrue);
+      final resume = service.setLearningEnabled(video, true);
+      releasePause.complete();
+      await pause;
+      await resumeEntered.future.timeout(const Duration(seconds: 5));
+      expect(service.canDiscoverInterests(video), isFalse);
+      releaseResume.complete();
+      await resume;
+      expect(service.canDiscoverInterests(video), isTrue);
+      expect(service.explicitInterests(video), ['Gardening']);
+    } finally {
+      if (!releasePause.isCompleted) releasePause.complete();
+      if (!releaseResume.isCompleted) releaseResume.complete();
+    }
+  });
+
+  test('a failed learning write releases the temporary discovery block',
+      () async {
+    const video = RecommendationDomain.video;
+    final observed = _RecommendationDatabase(database, failFirstWrite: true);
+    service.dispose();
+    service = RecommendationService.forTesting(observed,
+        bridge: (request) async => evaluate(request));
+    final pause = service.setLearningEnabled(video, false);
+    expect(service.canDiscoverInterests(video), isFalse);
+    await expectLater(pause, throwsStateError);
+    expect(service.canDiscoverInterests(video), isTrue);
   });
 
   test(

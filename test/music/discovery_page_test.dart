@@ -642,7 +642,79 @@ void main() {
     expect(catalog.interestQueries, ['jazz piano', 'synthwave']);
     expect(catalog.discoveryCalls, 1);
     expect(find.text('Synthwave recording'), findsNothing);
+    await tester.runAsync(
+        () => engine.setLearningEnabled(RecommendationDomain.music, true));
+    await tester.pump();
+    await tester.pump();
+    expect(catalog.interestQueries, ['jazz piano', 'synthwave', 'synthwave']);
+    expect(catalog.interestGuards.first!(), isFalse);
+    expect(catalog.interestGuards.last!(), isTrue);
+    catalog.interestResponses.last.complete(const [_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
   });
+
+  for (final reset in [false, true]) {
+    testWidgets(
+        'Music discovery rejects stale interests during a queued ${reset ? 'reset' : 'pause'}',
+        (tester) async {
+      const domain = RecommendationDomain.music;
+      const interest = 'jazz piano';
+      final engine = RecommendationService.forProfile(db, db.profileId);
+      await tester.runAsync(
+          () => engine.setInterests(domain, explicitInterests: [interest]));
+      await show(tester, settle: false);
+      await tester.pump();
+      expect(catalog.interestQueries, [interest]);
+      expect(catalog.interestGuards.single!(), isTrue);
+
+      late Completer<void> release;
+      late Future<RecommendationResult<MusicTrack>> rank;
+      late Future<void> change;
+      await tester.runAsync(() async {
+        final entered = Completer<void>();
+        release = Completer<void>();
+        addTearDown(() {
+          if (!release.isCompleted) release.complete();
+        });
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+            .setMockMethodCallHandler(
+                const MethodChannel('videre/recommendations'), (call) async {
+          if ((call.arguments as Map)['surface'] == 'test') {
+            entered.complete();
+            await release.future;
+          }
+          throw MissingPluginException();
+        });
+        rank = engine.rankMusic(const [_discovered], surface: 'test');
+        await entered.future.timeout(const Duration(seconds: 5));
+        change = reset
+            ? engine.reset(domain)
+            : engine.setLearningEnabled(domain, false);
+      });
+
+      expect(catalog.interestGuards.single!(), isFalse);
+      await show(tester, settle: false);
+      await tester.pump();
+      expect(catalog.interestQueries, [interest]);
+      expect(catalog.discoveryCalls, greaterThan(0));
+      catalog.interestResponses.single.complete(const [_discovered]);
+      await tester.pump();
+      expect(find.text(_discovered.title), findsNothing);
+
+      await tester.runAsync(() async {
+        release.complete();
+        await rank.timeout(const Duration(seconds: 5));
+        await change.timeout(const Duration(seconds: 5));
+      });
+      await tester.pump();
+      await tester.pump();
+      expect(catalog.interestQueries, [interest]);
+      expect(find.text(_discovered.title), findsNothing);
+      expect(engine.learningEnabled(domain), reset);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   Finder starterControl(String name) => find.byKey(ValueKey(name));
 

@@ -90,6 +90,7 @@ class RecommendationService extends ChangeNotifier {
   int _musicDismissalRevision = 0;
   int _videoFeedbackRevision = 0;
   final _interestsRevisions = <RecommendationDomain, int>{};
+  final _pendingLearningChanges = <RecommendationDomain, int>{};
 
   Listenable get changes => this;
 
@@ -157,6 +158,10 @@ class RecommendationService extends ChangeNotifier {
   }
 
   bool learningEnabled(RecommendationDomain domain) => _read(domain).enabled;
+
+  /// An opt-out or reset stops using interest queries while its write waits.
+  bool canDiscoverInterests(RecommendationDomain domain) =>
+      !_pendingLearningChanges.containsKey(domain) && learningEnabled(domain);
 
   List<String> explicitInterests(RecommendationDomain domain) =>
       _read(domain).explicitInterests;
@@ -1196,41 +1201,42 @@ class RecommendationService extends ChangeNotifier {
         .saveSetting(SettingsValue(recommendationSettingName(domain), text));
   }
 
-  Future<void> setLearningEnabled(RecommendationDomain domain, bool value) {
-    _generations[domain] = (_generations[domain] ?? 0) + 1;
-    _sessionContexts.remove(domain);
-    final token = generation(domain);
-    return _serialized(() async {
-      if (!_valid(domain, token)) return;
-      final snapshot = _read(domain);
-      await _write(
+  Future<void> setLearningEnabled(RecommendationDomain domain, bool value) =>
+      _changeLearning(
           domain,
-          snapshot.copyWith(
+          (snapshot) => snapshot.copyWith(
               enabled: value,
               revision: snapshot.revision + 1,
               learningEpoch: _nextEpoch(snapshot),
-              pendingPlayback: const []),
-          token);
-      if (_valid(domain, token)) notifyListeners();
-    });
-  }
+              pendingPlayback: const []));
 
-  Future<void> reset(RecommendationDomain domain) {
+  Future<void> reset(RecommendationDomain domain) => _changeLearning(
+      domain,
+      (snapshot) => RecommendationSnapshot(
+          enabled: snapshot.enabled,
+          revision: snapshot.revision + 1,
+          learningEpoch: _nextEpoch(snapshot)));
+
+  Future<void> _changeLearning(RecommendationDomain domain,
+      RecommendationSnapshot Function(RecommendationSnapshot) change) {
     _generations[domain] = (_generations[domain] ?? 0) + 1;
     _sessionContexts.remove(domain);
     final token = generation(domain);
-    return _serialized(() async {
-      if (!_valid(domain, token)) return;
-      final previous = _read(domain);
-      await _write(
-          domain,
-          RecommendationSnapshot(
-              enabled: previous.enabled,
-              revision: previous.revision + 1,
-              learningEpoch: _nextEpoch(previous)),
-          token);
-      if (_valid(domain, token)) notifyListeners();
+    _pendingLearningChanges[domain] = token;
+    final write = _serialized(() async {
+      try {
+        if (!_valid(domain, token)) return;
+        await _write(domain, change(_read(domain)), token);
+      } finally {
+        if (_pendingLearningChanges[domain] == token) {
+          _pendingLearningChanges.remove(domain);
+          _interestsRevisions[domain] = interestsRevision(domain) + 1;
+          if (_current) notifyListeners();
+        }
+      }
     });
+    if (_current) notifyListeners();
+    return write;
   }
 
   static int _nextEpoch(RecommendationSnapshot snapshot) =>

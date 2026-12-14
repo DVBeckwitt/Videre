@@ -1106,7 +1106,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       final imported =
           recommendations.subscriptionInterests(RecommendationDomain.music);
       final queries = <String>[
-        if (recommendations.learningEnabled(RecommendationDomain.music))
+        if (recommendations.canDiscoverInterests(RecommendationDomain.music))
           for (int i = 0; i < personal.length || i < imported.length; i++) ...[
             if (i < personal.length) personal[i],
             if (i < imported.length) imported[i],

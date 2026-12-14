@@ -396,8 +396,8 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     setState(() {
       _catalogKnown = true;
       _discoverySeed = _nextRelatedSeed(candidates, publicOnly: true);
-      _discoveryQueries = result.discoveryQueries;
-      _interests = result.interests;
+      _discoveryQueries = _canDiscoverInterests ? result.discoveryQueries : [];
+      _interests = _canDiscoverInterests ? result.interests : [];
       final enabled = _layout.orderedIds(_availableTabIds);
       if (!enabled.contains(_selectedTab)) _selectedTab = enabled.firstOrNull;
       _feedsVisited |= _selectedTab == HomeTabsLayout.yourFeeds;
@@ -408,7 +408,6 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     if (previous != _selectedTab ||
         (previousInterest == null && _selectedInterest != null)) {
       _resetSelection();
-      _discoveryQueries = result.discoveryQueries;
       await _load();
       unawaited(_warmSubscriptions());
     }
@@ -491,7 +490,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
   }
 
   void _selectHomeTab(String id, {RecommendationInterest? interest}) {
-    if (_selectedTab == id) return;
+    if (_selectedTab == id || (interest != null && !_canDiscoverInterests)) {
+      return;
+    }
     _retireUnusableMembership();
     final request = _tabRequests()[id];
     final prepared = request == null ? null : _readyTab(request);
@@ -534,7 +535,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
 
   // The native catalog supplies at most four learned topics with bounded queries.
   Map<String, _TabRequest> _tabRequests() {
-    if (!_catalogKnown) return {};
+    if (!_catalogKnown || !_canDiscoverInterests) return {};
     final enabled = _layout.orderedIds(_availableTabIds);
     final topics = {
       for (final item in _interests) HomeTabsLayout.topicId(item.id): item
@@ -976,7 +977,13 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _discovered.clear();
       _interestVideos.clear();
       _sources.clearVideoDiscovery();
-      if (generationChanged) _retireSubscriptions();
+      if (generationChanged) {
+        setState(() {
+          _videos = _stillInFeed(_videos);
+          _loading = false;
+          _retireSubscriptions();
+        });
+      }
     }
     if (!_current) {
       // Resume-only and configured feeds still reflect local progress; they
@@ -1082,6 +1089,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     return eligible[(previous + 1) % eligible.length];
   }
 
+  bool get _canDiscoverInterests =>
+      _engine.canDiscoverInterests(RecommendationDomain.video);
+
   bool get _canAutomaticallyDiscover =>
       !_automaticDiscoveryAttempted &&
       _selectedTab == HomeTabsLayout.forYou &&
@@ -1095,7 +1105,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       !_loading &&
       !_failed &&
       !_coolingDown &&
-      _engine.learningEnabled(RecommendationDomain.video);
+      _canDiscoverInterests;
 
   void _scheduleAutomaticDiscovery() {
     if (!_canAutomaticallyDiscover) return;
@@ -1114,7 +1124,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       _preparedTabs.removeWhere((_, batch) => batch == null);
     }
     final selected = _selectedInterest;
-    if (selected == null && (_selectedTab?.startsWith('topic:') ?? false)) {
+    if (selected == null && _topicTab) {
       await _resolveTopicCatalog();
       return;
     }
@@ -1124,7 +1134,10 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
       return;
     }
     final local = forYou ? _sources.localVideos() : const <Video>[];
-    final queries = selected?.queries ?? _discoveryQueries;
+    final allowInterests = _canDiscoverInterests;
+    final queries = allowInterests
+        ? selected?.queries ?? _discoveryQueries
+        : const <String>[];
     final requestedQuery = search ?? _retryQuery;
     final seed = forYou && refresh && requestedQuery == null && queries.isEmpty
         ? _nextRelatedSeed(local, publicOnly: automatic)
@@ -1139,7 +1152,7 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
     final prepare = _online != false &&
         _app.state.server != null &&
         (selected != null
-            ? refresh || !_topicLoaded
+            ? allowInterests && (refresh || !_topicLoaded)
             : refresh && (query != null || queries.isNotEmpty || seed != null));
     if (prepare && _coolingDown) {
       setState(() {
@@ -1230,8 +1243,9 @@ class _FlowVideoHomeState extends State<FlowVideoHome>
         if (selected == null) {
           _discoverySeed = _nextRelatedSeed(local, publicOnly: true);
         }
-        _interests = result.interests;
-        _discoveryQueries = result.discoveryQueries;
+        _interests = _canDiscoverInterests ? result.interests : [];
+        _discoveryQueries =
+            _canDiscoverInterests ? result.discoveryQueries : [];
         var ranked = result.available
             ? result.items.map((entry) => entry.item).toList()
             : _engine.eligibleVideos(candidates);

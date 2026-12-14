@@ -249,6 +249,7 @@ void main() {
   final calls = <MethodCall>[];
   List<String> discoveryQueries = [];
   List<Map<String, Object>> interestChips = [];
+  Future<void> Function()? holdRank;
   const channel = MethodChannel('videre/recommendations');
 
   setUp(() async {
@@ -263,10 +264,14 @@ void main() {
     calls.clear();
     discoveryQueries = [];
     interestChips = [];
+    holdRank = null;
     TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
         .setMockMethodCallHandler(channel, (call) async {
       calls.add(call);
       final arguments = call.arguments as Map;
+      if (arguments['surface'] == 'test' && holdRank != null) {
+        await holdRank!();
+      }
       final candidates = arguments['candidates'] as List;
       final events = arguments['events'] as List? ?? const [];
       return {
@@ -1932,6 +1937,78 @@ void main() {
     }
     await tester.pumpWidget(const SizedBox.shrink());
   });
+
+  for (final reset in [false, true]) {
+    testWidgets(
+        'Video discovery rejects stale interests during a queued ${reset ? 'reset' : 'pause'}',
+        (tester) async {
+      _OfflinePlatform(online: true);
+      const domain = RecommendationDomain.video;
+      const interest = 'film photography';
+      const published =
+          Video(videoId: 'published01', title: 'Published result');
+      const stale = Video(videoId: 'unexpected1', title: 'Stale result');
+      final engine = RecommendationService.forProfile(db, db.profileId);
+      await tester.runAsync(() async {
+        await connect();
+        await engine.setInterests(domain, explicitInterests: [interest]);
+      });
+      final pending = Completer<List<Video>>();
+      api.discoveryResults = (_) async =>
+          api.requests == 1 ? const [published] : await pending.future;
+      await show(tester);
+      expect(api.queries, [interest]);
+      expect(find.text(published.title!), findsOneWidget);
+      Future<void> refresh() => tester
+          .widget<RefreshIndicator>(find.byType(RefreshIndicator))
+          .onRefresh();
+      final staleRefresh = refresh();
+      await tester.pump();
+      expect(api.queries, [interest, interest]);
+
+      late Completer<void> release;
+      late Future<void> rank;
+      late Future<void> change;
+      await tester.runAsync(() async {
+        final entered = Completer<void>();
+        release = Completer<void>();
+        addTearDown(() {
+          if (!pending.isCompleted) pending.complete([]);
+          if (!release.isCompleted) release.complete();
+        });
+        holdRank = () {
+          entered.complete();
+          return release.future;
+        };
+        rank = engine.rankMusic(const [], surface: 'test');
+        await entered.future.timeout(const Duration(seconds: 5));
+        change = reset
+            ? engine.reset(domain)
+            : engine.setLearningEnabled(domain, false);
+      });
+      await tester.pump();
+      expect(find.text(published.title!), findsNothing);
+      unawaited(refresh());
+      await tester.pump();
+      expect(api.queries, [interest, interest]);
+      pending.complete(const [stale]);
+      await tester.pump();
+      await staleRefresh;
+      expect(find.text(stale.title!), findsNothing);
+
+      await tester.runAsync(() async {
+        release.complete();
+        await rank.timeout(const Duration(seconds: 5));
+        await change.timeout(const Duration(seconds: 5));
+      });
+      await tester.pump();
+      await tester.pump();
+      expect(api.queries, [interest, interest]);
+      expect(find.text(stale.title!), findsNothing);
+      expect(engine.learningEnabled(domain), reset);
+      await tester.pumpWidget(const SizedBox.shrink());
+    });
+  }
 
   testWidgets(
       'For You retains a manual search through tab return and a failed refresh',
