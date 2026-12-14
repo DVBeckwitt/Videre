@@ -44,11 +44,21 @@ internal class WatchTimestampValidation(private val sampleRate: Int) {
         if (lastNs == timestampNs && lastFrames == frames) {
             return trusted && observedNs - lastUpdateObservedNs < MIN_WINDOW_NS
         }
-        lastUpdateObservedNs = observedNs
         if (lastNs != 0L && (timestampNs <= lastNs || ((frames - lastFrames) and FRAME_MASK) > FRAME_MASK / 2)) {
             unavailable()
         }
         val stationary = lastNs != 0L && lastFrames == frames
+        val framesPerSecond = sampleRate * speed.toDouble()
+        if (trusted && !stationary && timestampNs - anchorNs < MIN_WINDOW_NS) {
+            val stepFrames = (frames - lastFrames) and FRAME_MASK
+            val expectedStep = (timestampNs - lastNs) * (framesPerSecond / NANOS_PER_SECOND)
+            // Both samples can carry observation jitter. Keep the previous sample
+            // as the reference when an isolated jump falls outside that allowance.
+            if (abs(stepFrames - expectedStep) > 2 * framesPerSecond * OBSERVATION_JITTER_SECONDS) {
+                return false
+            }
+        }
+        lastUpdateObservedNs = observedNs
         if (anchorNs == 0L || stationary && timestampNs > lastNs) {
             anchorNs = timestampNs
             anchorFrames = frames
@@ -62,9 +72,9 @@ internal class WatchTimestampValidation(private val sampleRate: Int) {
         val windowNs = if (suspect) CONFIRMATION_WINDOW_NS else MIN_WINDOW_NS
         if (elapsedNs < windowNs) return trusted
         val elapsedFrames = (frames - anchorFrames) and FRAME_MASK
-        val expectedFrames = elapsedNs * (sampleRate * speed.toDouble() / 1_000_000_000)
+        val expectedFrames = elapsedNs * (framesPerSecond / NANOS_PER_SECOND)
         // Allow 15 ms of observation jitter. At Media3's 10 s poll interval, 1.5% allows 150 ms drift.
-        val tolerance = max(sampleRate * speed.toDouble() * 0.015, expectedFrames * 0.015)
+        val tolerance = max(framesPerSecond * OBSERVATION_JITTER_SECONDS, expectedFrames * 0.015)
         val drift = abs(elapsedFrames - expectedFrames) > tolerance
         rejected = suspect && drift
         suspect = drift
@@ -75,6 +85,8 @@ internal class WatchTimestampValidation(private val sampleRate: Int) {
     }
 
     private companion object {
+        const val NANOS_PER_SECOND = 1_000_000_000
+        const val OBSERVATION_JITTER_SECONDS = 0.015
         const val MIN_WINDOW_NS = 250_000_000L
         const val CONFIRMATION_WINDOW_NS = 1_000_000_000L
         const val FRAME_MASK = 0xffff_ffffL

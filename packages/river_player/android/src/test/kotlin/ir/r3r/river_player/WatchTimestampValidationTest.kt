@@ -54,6 +54,28 @@ class WatchTimestampValidationTest {
     }
 
     @Test
+    fun rejectsAnIsolatedFrameJumpInsideTheTrustedWindow() {
+        assertFalse(sample(0, 48_000L))
+        assertTrue(sample(250, 60_000L))
+        assertFalse(sample(260, 60_480L + 48L * 100))
+        assertFalse(sample(260, 60_480L + 48L * 100, observedMs = 265))
+        assertTrue(sample(270, 60_960L))
+        assertTrue(sample(10_270, 540_960L))
+    }
+
+    @Test
+    fun trustedSamplesAllowOrdinaryJitterAtDifferentPlaybackRates() {
+        for (speed in listOf(0.5f, 1f, 2f, 6f, 8f)) {
+            validation.reset()
+            assertFalse(sample(0, 48_000L, speed))
+            assertTrue(sample(250, 48_000L + (265 * 48 * speed).toLong(), speed))
+            assertTrue(sample(290, 48_000L + (276 * 48 * speed).toLong(), speed))
+            assertFalse(sample(300, 48_000L + (390 * 48 * speed).toLong(), speed))
+            assertTrue(sample(330, 48_000L + (330 * 48 * speed).toLong(), speed))
+        }
+    }
+
+    @Test
     fun sustainedFivePercentDriftAcrossSlowAndFastPollingIsRejected() {
         for (ms in 0..1900 step 100) sample(ms, 48_000L + ms * 48)
         assertTrue(sample(2000, 144_000L))
