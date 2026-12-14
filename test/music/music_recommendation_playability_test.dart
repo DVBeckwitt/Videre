@@ -183,6 +183,23 @@ void main() {
     }
   });
 
+  test('a same-host redirect cannot leave the selected installation path',
+      () async {
+    final selected = _primary.copyWith(url: 'https://music.example/instance');
+    final candidate = _audio('preferred', 'audio/mp4')
+      ..url = 'https://music.example/instance/videoplayback/audio';
+    var requests = 0;
+    expect(
+        await _probe([candidate], (request) async {
+          requests++;
+          expect(request.url.path, '/instance/videoplayback/audio');
+          return http.Response('', 307,
+              headers: {'location': '/different/videoplayback/audio'});
+        }, server: selected),
+        isNull);
+    expect(requests, 1);
+  });
+
   test('a stalling response closes before the next rendition', () async {
     final slow = _Trickle();
     final next = MockClient((request) async {

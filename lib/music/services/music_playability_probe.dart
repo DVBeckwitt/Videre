@@ -112,7 +112,9 @@ bool _admittedTarget(Uri uri, Server server, {Uri? from}) {
   if (!progressive) return false;
   final selected = Uri.parse(server.url);
   if (sameMediaOrigin(uri, selected)) {
-    return from == null || sameMediaOrigin(from, selected);
+    final prefix = selected.path.replaceFirst(RegExp(r'/+$'), '');
+    return (prefix.isEmpty || uri.path.startsWith('$prefix/')) &&
+        (from == null || sameMediaOrigin(from, selected));
   }
   return !kIsWeb &&
       defaultTargetPlatform == TargetPlatform.android &&
