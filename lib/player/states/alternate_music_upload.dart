@@ -374,6 +374,7 @@ extension _MusicUploadRecovery on PlayerCubit {
       void Function(DownloadPlaybackSource)? onPrepared,
       void Function(BackendPlayback)? onBackendRequest,
       VoidCallback? onRetry}) async {
+    final intent = _transportIntentRevision;
     if (backendRequest == null &&
         video.watchSource?.isProvisionalPlaylistOrigin == true) {
       final verified = await _verifyPlaylistPlaybackVideo(video, active);
@@ -513,10 +514,25 @@ extension _MusicUploadRecovery on PlayerCubit {
                   !playbackInterrupted &&
                   !skipAlternateMusicUpload));
       if (!maySearch()) rethrow;
-      final alternate = await _alternateAfterFailure(video, error,
-          active: maySearch,
-          stagedChoice: stagedChoice,
-          expectedServer: attempt?.preferredServer);
+      final Video? alternate;
+      try {
+        alternate = await _alternateAfterFailure(video, error,
+            active: maySearch,
+            stagedChoice: stagedChoice,
+            expectedServer: attempt?.preferredServer);
+      } on MusicAlternateUploadResult catch (result) {
+        final route = attempt;
+        if (result.status == MusicAlternateUploadStatus.exhausted &&
+            route != null &&
+            isUnavailableMusicVideo(error) &&
+            maySearch() &&
+            intent == _transportIntentRevision &&
+            intendsPlayback &&
+            !playbackInterrupted) {
+          _recordTerminalMusicPlayability(video, route, error);
+        }
+        rethrow;
+      }
       if (alternate == null && active()) rethrow;
       return alternate;
     }

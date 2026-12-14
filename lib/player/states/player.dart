@@ -46,7 +46,8 @@ import 'package:crypto/crypto.dart';
 import 'package:logging/logging.dart';
 import 'package:simple_pip_mode/simple_pip.dart';
 import 'package:uuid/uuid.dart';
-import 'package:just_audio/just_audio.dart' show ProgressiveAudioSource;
+import 'package:just_audio/just_audio.dart'
+    show PlayerException, ProgressiveAudioSource;
 import 'package:videre_proxy/videre_proxy.dart'
     show MusicOpeningState, PlaybackCache;
 
@@ -83,6 +84,7 @@ import '../../music/services/music_playlist_versions.dart';
 import '../../music/services/music_availability_history.dart';
 import '../../music/models/music_recording_replacement.dart';
 import '../../music/services/music_catalog_service.dart';
+import '../../music/services/music_recommendation_playability.dart';
 import '../../utils/video_post_processing.dart' show privateVideoString;
 import '../../music/services/music_video_match.dart'
     show automaticMusicCandidate, musicVideoAllowed;
@@ -1051,17 +1053,96 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
           : null;
 
   void confirmMusicStartup(IdedVideo entry,
-      {required int generation, bool remote = false}) {
+      {required int generation,
+      bool remote = false,
+      BackendPlayback? route,
+      MusicStreamingQuality? quality}) {
     if (generation != backendPlaybackGeneration ||
         playbackQueueId(entry) != state.currentQueueId) {
       return;
     }
     if (remote && entry is Video && _currentPlaybackSource(entry)) {
       service.confirmRecentMusicMetadata(entry);
+      if (route != null) {
+        _recordMusicPlayability(entry, route, MusicPlayabilityOutcome.played,
+            quality: quality);
+      }
     }
     musicTraceForCurrentSource?.finish(MusicPlaybackOutcome.played,
         candidate: musicCandidateOrdinal(entry));
     finishMusicStartupBudget(entry);
+  }
+
+  void reportTerminalMusicAudioFailure(
+      Video entry, BackendPlayback route, Object error,
+      {required int generation,
+      required MusicStreamingQuality quality,
+      Video? attempted}) {
+    if (generation != backendPlaybackGeneration ||
+        !_currentPlaybackSource(entry) ||
+        _preparingSelectedSong ||
+        !intendsPlayback ||
+        playbackInterrupted) {
+      return;
+    }
+    _recordTerminalMusicPlayability(attempted ?? entry, route, error,
+        quality: quality);
+  }
+
+  void _recordTerminalMusicPlayability(
+      Video entry, BackendPlayback route, Object error,
+      {MusicStreamingQuality? quality}) {
+    final MusicPlayabilityOutcome outcome;
+    if (error is NoPlayableMusicRendition || isUnavailableMusicVideo(error)) {
+      outcome = MusicPlayabilityOutcome.unavailable;
+    } else if (error is PlayerException &&
+        !error.backendRetryable &&
+        !error.hasInstanceCooldown &&
+        !error.mediaOriginBlocked &&
+        !error.nadekoMediaRefused &&
+        error.retryAfter == null) {
+      if (error.uploadUnavailable || error.renditionUnplayable) {
+        outcome = MusicPlayabilityOutcome.unavailable;
+      } else if (error.code >= 4001 && error.code <= 4005) {
+        // Media3 decoder init/query, decode and format failures can invalidate
+        // a previous result on this device. They can succeed on a later retry.
+        outcome = MusicPlayabilityOutcome.decoderFailure;
+      } else {
+        return;
+      }
+    } else {
+      return;
+    }
+    _recordMusicPlayability(entry, route, outcome, quality: quality);
+  }
+
+  void _recordMusicPlayability(
+      Video entry, BackendPlayback route, MusicPlayabilityOutcome outcome,
+      {MusicStreamingQuality? quality}) {
+    if (isClosed ||
+        _isDisposing ||
+        _switchingProfile ||
+        _profileDatabase.profileId != db.profileId ||
+        _profileDatabase.musicHistoryRecordingPaused ||
+        !audioPlaybackRouteIsCurrent(route)) {
+      return;
+    }
+    final source = entry.playbackSourceId;
+    final upload = source is MusicAlternateUpload ? source.upload : entry;
+    if (!isKnownPublicRecording(upload) ||
+        entry.downloadPlaybackOnly ||
+        entry.explicitMusicDownload != null ||
+        source is ReusedMusicAudio ||
+        CachedMusicPlayback.of(entry) != null) {
+      return;
+    }
+    try {
+      MusicRecommendationPlayability.forProfile(db, _profileDatabase.profileId)
+          .recordPlayback(upload, route, outcome, playbackQuality: quality);
+    } on StateError {
+      // A confirmed decoder cannot depend on its profile still being writable.
+      log.fine('Could not update Music recommendation playability');
+    }
   }
 
   // The audio decoder reserves a successor before a crossfade starts.
@@ -7899,6 +7980,25 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
         current() &&
         (onUnavailable == null ||
             (intent == _transportIntentRevision && !playbackInterrupted));
+    ({
+      Video entry,
+      BackendPlayback route,
+      MusicStreamingQuality quality,
+      Object error
+    })? terminalAudio;
+    void recordTerminalAudio() {
+      final observation = terminalAudio;
+      if (observation != null &&
+          current() &&
+          intent == _transportIntentRevision &&
+          intendsPlayback &&
+          !playbackInterrupted) {
+        _recordTerminalMusicPlayability(
+            observation.entry, observation.route, observation.error,
+            quality: observation.quality);
+      }
+    }
+
     try {
       var savedSponsors = const <SponsorSegment>[];
       if (entry is Video) {
@@ -7965,15 +8065,22 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       MissingMusicPlaybackRecovery? missingMusic;
       void reportAudioFailure(ManualMusicSourceFailure failure) {
         final failed = entry;
-        if (tap == null ||
-            !tap.current ||
-            !current() ||
+        if (!current() ||
             failed is! Video ||
             isLocalMusicPlaybackId(failed.videoId) ||
             failed.explicitMusicDownload != null ||
             CachedMusicPlayback.of(failed) != null) {
           return;
         }
+        if (failure.failedRemoteSource case final source?) {
+          terminalAudio = (
+            entry: failed,
+            route: source.route,
+            quality: source.quality,
+            error: failure.cause
+          );
+        }
+        if (tap == null || !tap.current) return;
         service.discardPreparedMusic(failed);
         final route = failed.playbackConnection ?? failed.backendPlayback;
         final nadekoRefused =
@@ -7992,6 +8099,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
 
       while (current()) {
+        terminalAudio = null;
         if (tap != null && entry is Video) {
           final route = entry.playbackConnection ?? entry.backendPlayback;
           tap.trackNadekoAttempt(
@@ -8143,10 +8251,17 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
             if (!uploadExhausted ||
                 (canTryInstanceFallback && !backupConfirmedMissing) ||
                 (canTryBackend && failed.backendPlayback?.canRetry == true)) {
+              if (canTryInstanceFallback ||
+                  canTryBackend && failed.backendPlayback?.canRetry == true) {
+                terminalAudio = null;
+              }
               break;
             }
           }
-          if (missingMusic?.hasUnconfirmedRoute == true) break;
+          if (missingMusic?.hasUnconfirmedRoute == true) {
+            terminalAudio = null;
+            break;
+          }
           // When the saved routes all lacked this rendition, the alternate
           // upload still belongs to the original Music connection.
           final original = route?.isInstanceFallback == true &&
@@ -8164,6 +8279,12 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
     } catch (error) {
       retryableStreamFailure = isBackendRetryable(error);
       if (current()) {
+        if ((error is MusicAlternateUploadResult &&
+                error.status == MusicAlternateUploadStatus.exhausted) ||
+            identical(terminalAudio?.error, error)) {
+          recordTerminalAudio();
+        }
+        terminalAudio = null;
         MusicPlaybackTrace.current
             ?.finish(MusicPlaybackOutcome.failed, error: error);
         if (onUnavailable != null && _isUnavailableSong(error)) {
@@ -8175,6 +8296,7 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       }
     }
     if (current()) {
+      recordTerminalAudio();
       MusicPlaybackTrace.current?.finish(MusicPlaybackOutcome.failed);
       _abandonMusicSelection();
       if (retryableStreamFailure &&

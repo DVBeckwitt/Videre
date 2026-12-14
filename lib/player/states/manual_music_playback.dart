@@ -105,6 +105,8 @@ class _ManualMusicDecoder {
         return false;
       }
       final route = plan.playbackRoute;
+      final remoteSource =
+          route == null ? null : (route: route, quality: plan.streamingQuality);
       bool admitted() => active() && _routeIsCurrent(route);
       if (!admitted()) return false;
       if (plan.sources.isEmpty &&
@@ -123,8 +125,9 @@ class _ManualMusicDecoder {
           MusicPlaybackTrace.event(MusicPlaybackStage.streams,
               candidate: musicCandidateOrdinal(entry),
               failure: MusicPlaybackFault.noRendition);
-          exhaustedSourceFailure =
-              const ManualMusicSourceFailure(NoPlayableMusicRendition());
+          exhaustedSourceFailure = ManualMusicSourceFailure(
+              const NoPlayableMusicRendition(),
+              failedRemoteSource: remoteSource);
         }
         return false;
       }
@@ -202,7 +205,11 @@ class _ManualMusicDecoder {
           if (!missingMusicRendition &&
               !error.backendRetryable &&
               !error.mediaOriginBlocked) {
-            final failure = ManualMusicSourceFailure(error);
+            final failure = ManualMusicSourceFailure(error,
+                failedRemoteSource:
+                    openingSource && _remoteAudioSource(plan.sources[index])
+                        ? remoteSource
+                        : null);
             if (alternate) {
               exhaustedSourceFailure = failure;
             } else if (openingSource &&
@@ -232,7 +239,11 @@ class _ManualMusicDecoder {
                 _remoteAudioSource(plan.sources[index]) &&
                 _transientAudioOpenFailure(failure);
             exhaustedSourceFailure = ManualMusicSourceFailure(failure,
-                canTryInstanceFallback: canTryInstanceFallback);
+                canTryInstanceFallback: canTryInstanceFallback,
+                failedRemoteSource:
+                    openingSource && _remoteAudioSource(plan.sources[index])
+                        ? remoteSource
+                        : null);
             if (canTryInstanceFallback) {
               plan.playbackRoute
                   ?.recordDecoderOutcome(_database, success: false);

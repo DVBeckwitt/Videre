@@ -21,6 +21,7 @@ import 'package:clipious/music/services/local_music_library.dart';
 import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/models/music_alternate_upload.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/music/models/music_library_entry.dart';
 import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
@@ -4634,6 +4635,102 @@ void main() {
     expect(player.events.where((event) => event.state == MediaState.error),
         hasLength(1));
   });
+
+  test('Music submits a remote route only after native playhead advancement',
+      () async {
+    final original = _video('recording01', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final upload = _video('alternate01', preferred)
+        .copyWith(adaptiveFormats: [_adaptive('${preferred.url}/audio')]);
+    final source =
+        MusicAlternateUpload(upload, confident: true).playbackFor(original);
+    final evidence =
+        MusicRecommendationPlayability.forProfile(db, db.profileId);
+    player.emit(player.state.copyWith(isHidden: false));
+    final native = _NativeAudio();
+    final audio = create(native, video: source);
+    await audio.playVideo(false, startAt: const Duration(seconds: 40));
+    expect(audio.state.error, isNull);
+    expect(evidence.exactEvidenceForTesting(upload.videoId, preferred), isNull);
+    // Neither a UI progress update nor the initial resumed position shows
+    // the decoder playing the new source.
+    audio.onPositionChanged(const Duration(seconds: 41));
+    native.progressSamples.addAll([_progress(1, 40), _progress(2, 40)]);
+    await audio.checkForStalledPlayback();
+    await audio.checkForStalledPlayback();
+    expect(evidence.exactEvidenceForTesting(upload.videoId, preferred), isNull);
+    native.progressSamples.add(_progress(3, 41));
+    await audio.checkForStalledPlayback();
+    expect(evidence.exactEvidenceForTesting(upload.videoId, preferred), isTrue);
+    expect(
+        evidence.exactEvidenceForTesting(original.videoId, preferred), isNull);
+  });
+
+  test('terminal Music decoder failure lowers confidence until real playback',
+      () async {
+    final error = PlayerException(4001, 'Decoder failed to open', 0);
+    final native = _NativeAudio()..errors.add(error);
+    final source = _video('recording01', preferred).copyWith(
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+    final evidence =
+        MusicRecommendationPlayability.forProfile(db, db.profileId);
+    evidence.recordPlayback(
+        source, source.backendPlayback!, MusicPlayabilityOutcome.played);
+    expect(evidence.exactEvidenceForTesting(source.videoId, preferred), isTrue);
+    player.emit(player.state.copyWith(isHidden: false));
+    final audio = create(native, video: source);
+    await audio.playVideo(false);
+    expect(audio.state.error, isNotNull);
+    expect(
+        evidence.exactEvidenceForTesting(source.videoId, preferred), isFalse);
+    await audio.playVideo(false);
+    expect(
+        evidence.exactEvidenceForTesting(source.videoId, preferred), isFalse);
+    native.progressSamples.addAll([_progress(1, 0), _progress(2, 1)]);
+    await audio.checkForStalledPlayback();
+    await audio.checkForStalledPlayback();
+    expect(evidence.exactEvidenceForTesting(source.videoId, preferred), isTrue);
+  });
+
+  for (final (label, playback, error) in [
+    (
+      'pause',
+      (_Audio audio) => audio.pause(),
+      PlayerException(4001, 'Decoder failed', 0)
+    ),
+    (
+      'seek',
+      (_Audio audio) => audio.seek(const Duration(seconds: 42)),
+      PlayerException(4001, 'Decoder failed', 0)
+    ),
+    (
+      'unclassified HTTP failure',
+      (_Audio _) {},
+      PlayerException(2004, 'HTTP 404', 0)
+    ),
+    ('transport failure', (_Audio _) {}, _retryable()),
+  ]) {
+    test('Music playability evidence survives a $label', () async {
+      final source = _video('recording01', preferred).copyWith(
+          musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'));
+      final evidence =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      evidence.recordPlayback(
+          source, source.backendPlayback!, MusicPlayabilityOutcome.played);
+      player.emit(player.state.copyWith(isHidden: false));
+      final native = _NativeAudio();
+      final audio = create(native, video: source);
+      await audio.playVideo(false);
+      if (error.backendRetryable) {
+        retryService.backendRetryError = const BackendPlaybackFailure();
+      }
+      playback(audio);
+      audio.onPlaybackError(error);
+      await _flush();
+      expect(
+          evidence.exactEvidenceForTesting(source.videoId, preferred), isTrue);
+    });
+  }
 
   test('audio buffering and native pause stay coherent in the media session',
       () async {
