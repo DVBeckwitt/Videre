@@ -4193,6 +4193,40 @@ void main() {
     });
   }
 
+  test('related preflight keeps both trailing candidates in the bounded lane',
+      () async {
+    await setMusicSource();
+    final seed = Video(videoId: _discoveryId(0), isListed: true);
+    final lane = [
+      for (var index = 1; index <= 9; index++) _discoveryVideo(index)
+    ];
+    respond = (request) async {
+      expect(request.url.origin, musicBackup.url);
+      final id = request.url.pathSegments.last;
+      if (id == seed.videoId) {
+        return _json(
+            {..._discoveryVideo(0), 'recommendedVideos': lane}, request);
+      }
+      final index = int.parse(id.substring(10));
+      expect(index, inInclusiveRange(1, 8));
+      return _json(_discoveryVideo(index), request);
+    };
+    final limited =
+        await catalog.getRelatedToSongs([seed], isCurrent: () => true);
+    expect(limited.map((song) => song.videoId),
+        [for (var index = 1; index <= 6; index++) _discoveryId(index)]);
+    final expanded = await catalog.getRelatedToSong(seed,
+        includePlaybackWindow: true, isCurrent: () => true);
+    expect(expanded.map((song) => song.videoId),
+        [for (var index = 1; index <= 8; index++) _discoveryId(index)]);
+    expect(requests.map((request) => request.url.pathSegments.last), [
+      for (final count in [6, 8]) ...[
+        seed.videoId,
+        for (var index = 1; index <= count; index++) _discoveryId(index),
+      ],
+    ]);
+  });
+
   for (final byArtist in [false, true]) {
     test(
         'song radio excludes queued rows before catalog limits (artist=$byArtist)',

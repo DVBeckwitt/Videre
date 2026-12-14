@@ -156,6 +156,21 @@ void main() {
     }
   });
 
+  test('a known upload only gains priority within a verified search tier', () {
+    final first = _upload.copyWith(lengthSeconds: 187);
+    final known = _upload.copyWith(videoId: 'alternate02');
+    final remix = _upload.copyWith(
+        videoId: 'alternate03', title: 'Lights (Live) (Nightcore Remix)');
+    final unclear =
+        _upload.copyWith(videoId: 'alternate04', authorId: _otherId);
+    final candidates = [first, remix, unclear, known];
+    expect(recording.rankAudioSearchRows(candidates), [first, known, unclear]);
+    expect(
+        recording.rankAudioSearchRows(candidates,
+            preferredPlayback: (candidate) => candidate == first ? 0 : 3),
+        [known, first, unclear]);
+  });
+
   test('a source uploader unrelated to the credited artist cannot verify it',
       () {
     final curated = _song.copyWith(author: 'Curator', authorId: _otherId);

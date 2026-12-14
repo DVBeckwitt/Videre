@@ -2562,8 +2562,9 @@ void main() {
     catalog.discoveries.single.complete(candidates);
     await tester.pumpAndSettle();
     expect(checked, containsAll(candidates.map((song) => song.videoId)));
-    final card = find.text(good.title);
+    final card = find.byKey(ValueKey('music-discovery-${good.videoId}'));
     expect(card, findsOneWidget);
+    await tester.ensureVisible(card);
     await tester.tap(card);
     expectSongQueue([good.videoId], 0);
   });
