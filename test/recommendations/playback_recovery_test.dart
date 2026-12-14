@@ -127,6 +127,45 @@ void main() {
     });
   }
 
+  test('confirmed Shorts playback retains its native flag after reopen',
+      () async {
+    final short = _track.copyWith(
+        title: 'Telescope mirror grinding',
+        genre: 'Education',
+        isShort: true,
+        lengthSeconds: 40);
+    const duration = Duration(seconds: 40);
+    await owner.checkpointPlayback(short,
+        domain: video,
+        played: duration,
+        duration: duration,
+        sessionId: 'short',
+        expectedGeneration: owner.generation(video));
+    final stored = snapshot(video).pendingPlayback.single;
+    expect(stored.video.isShort, isTrue);
+    expect(stored.candidate['isShort'], isTrue);
+    expect(events, isEmpty);
+
+    await reopen();
+    await owner.recoverPlayback();
+    expect(events.single['candidate'], containsPair('isShort', true));
+    await owner.recordPlayback(short.copyWith(isShort: false),
+        domain: video,
+        played: duration,
+        duration: duration,
+        sessionId: 'ordinary',
+        completed: true);
+    expect(events.last['candidate'], isNot(contains('isShort')));
+
+    await owner.recordPlayback(short,
+        domain: video,
+        played: duration,
+        duration: duration,
+        sessionId: 'short-live',
+        completed: true);
+    expect(events.last['candidate'], containsPair('isShort', true));
+  });
+
   test('normal completion learns the latest cumulative time once', () async {
     await checkpoint(music, 15);
     await checkpoint(music, 51);

@@ -192,6 +192,7 @@ class VideoCubit extends Cubit<VideoState> {
     }
     _retryTimer?.cancel();
     final generation = ++_loadGeneration;
+    final previousVideo = state.video;
     final database = db;
     final profileId = database.profileId;
     final api = service;
@@ -317,6 +318,13 @@ class VideoCubit extends Cubit<VideoState> {
         throw StateError('The playback connection changed.');
       }
       Video bindSelection(Video candidate) {
+        if (!candidate.isShort &&
+            candidate.videoId == videoId &&
+            (selection?.isShort == true ||
+                (previousVideo?.videoId == videoId && previousVideo!.isShort) ||
+                (local?.videoId == videoId && local!.isShort))) {
+          candidate = candidate.copyWith(isShort: true);
+        }
         if (_restrictedSource != null) {
           return candidate.copyWith(watchSource: _restrictedSource);
         }

@@ -139,6 +139,7 @@ class PlaybackSession {
                 'title': v.title,
                 'author': v.author,
                 'lengthSeconds': v.lengthSeconds,
+                if (v.isShort) 'isShort': true,
                 if (v.queueEntryId != null) 'queueEntryId': v.queueEntryId,
                 if (v.explicitMusicDownload != null)
                   'explicitMusicDownload': v.explicitMusicDownload,
@@ -195,6 +196,7 @@ class PlaybackSession {
                   'queueEntryId': video.queueEntryId,
                   if (video.index != null) 'index': video.index,
                   if (video.indexId != null) 'indexId': video.indexId,
+                  if (video.isShort) 'isShort': true,
                   if (video.canRoutePublicly) 'isListed': true,
                   if (video.watchSourceForStorage case final source?)
                     'watchSource': source.toJson(),
@@ -298,6 +300,7 @@ class PlaybackSession {
                 'index',
                 'indexId',
                 'isListed',
+                'isShort',
                 'musicMetadata',
                 'videoThumbnails'
               }.contains(key));

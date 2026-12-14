@@ -32,6 +32,7 @@ import '../../settings/models/db/settings.dart';
 import '../../settings/models/errors/no_server_selected.dart';
 import '../../utils/file_db.dart';
 import '../../utils/interfaces/db.dart';
+import '../../videos/models/watch_video_selection.dart';
 import '../services/android_incoming_links.dart';
 
 part 'app.freezed.dart';
@@ -539,8 +540,14 @@ class AppCubit extends Cubit<AppState> with WidgetsBindingObserver {
       if (isTv) return TvChannelRoute(channelId: link.id);
       return ChannelRoute(channelId: link.id);
     }
-    if (isTv) return TvVideoRoute(videoId: link.id, startAt: link.startAt);
-    return VideoRoute(videoId: link.id, startAt: link.startAt);
+    final selection =
+        link.isShort ? const WatchVideoSelection.fromShortLink() : null;
+    if (isTv) {
+      return TvVideoRoute(
+          videoId: link.id, startAt: link.startAt, selection: selection);
+    }
+    return VideoRoute(
+        videoId: link.id, startAt: link.startAt, selection: selection);
   }
 
   rebuildApp() {

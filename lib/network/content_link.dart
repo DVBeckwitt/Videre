@@ -12,8 +12,10 @@ class ContentLink {
   final String id;
   final bool music;
   final String? timestamp;
+  final bool isShort;
 
-  const ContentLink._(this.kind, this.id, this.music, [this.timestamp]);
+  const ContentLink._(this.kind, this.id, this.music,
+      [this.timestamp, this.isShort = false]);
 
   /// Explicit link positions override saved progress only when supplied.
   Duration? get startAt {
@@ -207,7 +209,7 @@ class ContentLink {
         (kind == ContentLinkKind.playlist && !_musicPlaylistId.hasMatch(id))) {
       return this;
     }
-    return ContentLink._(kind, id, true, timestamp);
+    return ContentLink._(kind, id, true, timestamp, isShort);
   }
 
   static ContentLink? _parseContent(Uri uri, String host, [int depth = 0]) {
@@ -307,8 +309,10 @@ class ContentLink {
       _ => null,
     };
     if (id == null || !_videoId.hasMatch(id)) return null;
+    final isShort = parts.first == 'shorts' &&
+        youtubeHosts.contains(uri.host.replaceFirst(RegExp(r'\.+$'), ''));
     return ContentLink._(
-        ContentLinkKind.video, id, music, _parseTimestamp(uri));
+        ContentLinkKind.video, id, music, _parseTimestamp(uri), isShort);
   }
 
   static String? _parseTimestamp(Uri uri) {

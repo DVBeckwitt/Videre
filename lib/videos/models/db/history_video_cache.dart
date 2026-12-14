@@ -90,6 +90,7 @@ class HistoryVideoCache {
   PlaybackHistoryOrigin? origin;
   WatchVideoAccount? _watchSource;
   bool _publicRecording = false;
+  bool _isShort = false;
 
   String videoId;
   DateTime created = DateTime.now();
@@ -106,6 +107,7 @@ class HistoryVideoCache {
   factory HistoryVideoCache.fromJson(Map<String, dynamic> json) =>
       _$HistoryVideoCacheFromJson(json)
         .._watchSource = WatchVideoAccount.tryParse(json['watchSource'])
+        .._isShort = json['isShort'] == true
         .._publicRecording =
             json['publicRecording'] == true && !json.containsKey('watchSource');
 
@@ -117,6 +119,7 @@ class HistoryVideoCache {
     }
     if (_watchSource case final source?) row['watchSource'] = source.toJson();
     if (_publicRecording) row['publicRecording'] = true;
+    if (_isShort) row['isShort'] = true;
     return row;
   }
 
@@ -128,6 +131,7 @@ class HistoryVideoCache {
     final route = video.playbackConnection ?? video.backendPlayback;
     final account = route?.preferredServer;
     _publicRecording = video.canRoutePublicly;
+    _isShort = video.isShort;
     _watchSource = bound != null
         ? (bound.profileId == profileId ? bound : null)
         : account != null && account.profileId == profileId && !_publicRecording
@@ -159,6 +163,7 @@ class HistoryVideoCache {
         author: author,
         authorId: authorId,
         lengthSeconds: lengthSeconds,
+        isShort: _isShort,
         musicMetadata: musicMetadata,
         isListed: _publicRecording ? true : null,
         watchSource: _watchSource,

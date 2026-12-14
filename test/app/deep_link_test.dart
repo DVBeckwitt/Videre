@@ -812,6 +812,8 @@ void main() {
           appRouter.current.argsAs<TvVideoRouteArgs>().videoId, 'dQw4w9WgXcQ');
       expect(appRouter.current.argsAs<TvVideoRouteArgs>().startAt,
           ContentLink.parseAddress(link)!.startAt);
+      expect(appRouter.current.argsAs<TvVideoRouteArgs>().selection?.isShort,
+          link.contains('/shorts/') ? isTrue : isNull);
     });
   }
 

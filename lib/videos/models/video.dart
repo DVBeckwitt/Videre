@@ -71,6 +71,8 @@ List<AdaptiveFormat>? _parseAdaptiveFormats(Object? value) =>
 List<FormatStream>? _parseFormatStreams(Object? value) =>
     _parseStreams(value, FormatStream.fromJson);
 
+bool _parseIsShort(Object? value) => value == true;
+
 @freezed
 sealed class Video with _$Video implements ShareLinks, IdedVideo {
   @Implements<ShareLinks>()
@@ -119,6 +121,8 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       List<VideoChapter> chapters,
       @Default([]) List<Video> recommendedVideos,
       String? title,
+      // Positive evidence from a Shorts listing, link or explicit API flag.
+      @JsonKey(fromJson: _parseIsShort) @Default(false) bool isShort,
       int? lengthSeconds,
       String? author,
       String? authorId,
@@ -419,6 +423,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       captions: source.captions,
       storyboards: source.storyboards,
       lengthSeconds: source.lengthSeconds ?? lengthSeconds,
+      isShort: isShort || source.isShort,
       liveNow: source.liveNow ?? liveNow,
       isUpcoming: source.isUpcoming ?? isUpcoming,
       premiereTimestamp: source.premiereTimestamp ?? premiereTimestamp,
@@ -447,8 +452,8 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
         : copyWith(playbackConnection: connection, backendPlayback: backend);
   }
 
-  /// Playback responses describe the upload; retain its queue occurrence and
-  /// the song's catalog identity and known visibility when fetching streams.
+  /// Retain the queue occurrence, known Watch provenance, and any song catalog
+  /// identity when fetching playback streams for the same upload.
   Video preservingMusicMetadataFrom(Video source) {
     final music = source.musicMetadata;
     if (source.videoId != videoId) return this;
@@ -462,12 +467,14 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
             title == privatePlaceholderTitle
         ? false
         : isListed ?? source.isListed;
+    final short = isShort || source.isShort;
     final keepPaid = source.paid == true ? true : paid;
     final keepPremium = source.premium == true ? true : premium;
     if (music == null) {
       return queueEntryId == source.queueEntryId &&
               account == watchSource &&
               listed == isListed &&
+              short == isShort &&
               keepPaid == paid &&
               keepPremium == premium
           ? this
@@ -475,6 +482,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
               queueEntryId: source.queueEntryId,
               watchSource: account,
               isListed: listed,
+              isShort: short,
               paid: keepPaid,
               premium: keepPremium);
     }
@@ -501,6 +509,7 @@ sealed class Video with _$Video implements ShareLinks, IdedVideo {
       queueEntryId: source.queueEntryId,
       watchSource: account,
       isListed: listed,
+      isShort: short,
       paid: keepPaid,
       premium: keepPremium,
       musicMetadata: labels,

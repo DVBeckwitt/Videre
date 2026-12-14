@@ -1,9 +1,15 @@
 import 'dart:convert';
 
 import 'package:clipious/globals.dart';
+import 'package:clipious/player/models/playback_session.dart';
+import 'package:clipious/recommendations/candidate_sources.dart';
+import 'package:clipious/recommendations/recommendation_models.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
+import 'package:clipious/videos/models/db/history_video_cache.dart';
+import 'package:clipious/videos/models/video.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
@@ -23,12 +29,15 @@ void main() {
   };
   late Object body;
   late Service api;
+  late Uri requested;
 
   setUp(() async {
     db = await SembastSqfDb.createInMemory();
     await db.upsertServer(account);
-    final client =
-        MockClient((_) async => http.Response(jsonEncode(body), 200));
+    final client = MockClient((request) async {
+      requested = request.url;
+      return http.Response(jsonEncode(body), 200);
+    });
     api = Service(httpClient: client);
     addTearDown(client.close);
   });
@@ -81,6 +90,64 @@ void main() {
       expect(page.videos.single.title, 'Usable');
       expect(page.continuation, 'next');
     }
+  });
+
+  test('Shorts provenance survives details and local Watch ranking', () async {
+    const row = {
+      'videoId': 'aaaaaaaaaaa',
+      'title': 'Telescope mirror grinding',
+      'genre': 'Education',
+      'authorId': 'UCaaaaaaaaaaaaaaaaaaaaaa',
+      'lengthSeconds': 40,
+    };
+    body = {
+      'videos': [row],
+      'continuation': 'next',
+    };
+    final page = await api.getChannelShorts('channel', 'first');
+    expect(requested.path, '/api/v1/channels/channel/shorts');
+    expect(requested.queryParameters['continuation'], 'first');
+    final listing = page.videos.single;
+    expect(RecommendationCandidate.video(listing).data['isShort'], isTrue);
+    final stream = (await api.getChannelStreams('channel', null)).videos.single;
+    expect(
+        RecommendationCandidate.video(stream).data, isNot(contains('isShort')));
+
+    final details = Video.fromJson(row);
+    expect(details.isShort, isFalse);
+    expect(details.preservingMusicMetadataFrom(listing).isShort, isTrue);
+    expect(listing.withPlaybackSourceFrom(details).isShort, isTrue);
+    expect(
+        details
+            .copyWith(videoId: 'bbbbbbbbbbb')
+            .preservingMusicMetadataFrom(listing)
+            .isShort,
+        isFalse);
+    final selected = WatchVideoSelection.fromVideo(listing).applyTo(details);
+    expect(selected.isShort, isTrue);
+    final restored = PlaybackSession.decode(PlaybackSession(
+            videos: [selected], currentId: selected.videoId, seconds: 15)
+        .encode())!;
+    expect(restored.videos.single.isShort, isTrue);
+
+    final history =
+        HistoryVideoCache(selected.videoId, selected.title!, null, '')
+          ..rememberPlaybackSource(selected, profileId: db.profileId);
+    await db.recordPlaybackHistory(PlaybackHistoryOrigin.video, history);
+    final rankedInput =
+        RecommendationCandidates(db, api: api).localVideos().single;
+    expect(rankedInput.isShort, isTrue);
+    expect(RecommendationCandidate.video(rankedInput).data['isShort'], isTrue);
+  });
+
+  test('only a boolean true response flag identifies a Short', () {
+    for (final flag in [null, false, 'true', 1]) {
+      expect(
+          Video.fromJson({...good, 'isShort': flag, 'lengthSeconds': 40})
+              .isShort,
+          isFalse);
+    }
+    expect(Video.fromJson({...good, 'isShort': true}).isShort, isTrue);
   });
 
   test(

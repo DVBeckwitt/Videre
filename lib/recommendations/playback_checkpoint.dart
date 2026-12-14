@@ -44,6 +44,7 @@ class PlaybackCheckpoint {
           if (candidate[key] case final String text)
             key: text.replaceAll(_address, '').trim(),
         'durationSeconds': durationMs ~/ 1000,
+        if (candidate['isShort'] == true) 'isShort': true,
       });
 
   static PlaybackCheckpoint? tryParse(Object? value) {
@@ -89,6 +90,7 @@ class PlaybackCheckpoint {
     for (final field in candidate.entries) {
       final key = field.key;
       if (key == 'id' || key == 'durationSeconds') continue;
+      if (key == 'isShort' && field.value is bool) continue;
       final limit = _textFields[key];
       final text = field.value;
       if (limit == null ||
@@ -108,6 +110,7 @@ class PlaybackCheckpoint {
       author: candidate['author'] as String?,
       authorId: candidate['authorId'] as String?,
       lengthSeconds: durationMs ~/ 1000,
+      isShort: candidate['isShort'] == true,
       genre: candidate['category'] as String?);
 
   Map<String, Object?> get event => {

@@ -39,6 +39,7 @@ class RecommendationCandidate {
       'category': _text(video.genre, 100),
       // Stock Music search can return ordinary uploads with catalog labels.
       'isMusic': video.musicMetadata?.isArtTrack == true,
+      if (video.isShort) 'isShort': true,
       'publishedMs': video.published == null ? null : video.published! * 1000,
       'isLive': video.liveNow == true,
       'isUpcoming': video.isUpcoming == true,

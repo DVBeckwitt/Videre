@@ -538,6 +538,7 @@ class RecommendationCandidates {
         authorId: video.authorId,
         authorUrl: video.authorUrl,
         lengthSeconds: video.lengthSeconds,
+        isShort: video.isShort,
         published: video.published,
         publishedText: video.publishedText,
         viewCount: video.viewCount,

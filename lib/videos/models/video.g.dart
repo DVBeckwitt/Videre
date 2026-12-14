@@ -60,6 +60,7 @@ _Video _$VideoFromJson(Map<String, dynamic> json) => _Video(
               .toList() ??
           const [],
       title: json['title'] as String?,
+      isShort: json['isShort'] == null ? false : _parseIsShort(json['isShort']),
       lengthSeconds: (json['lengthSeconds'] as num?)?.toInt(),
       author: json['author'] as String?,
       authorId: json['authorId'] as String?,
@@ -110,6 +111,7 @@ Map<String, dynamic> _$VideoToJson(_Video instance) => <String, dynamic>{
       'chapters': VideoChapter.writeList(instance.chapters),
       'recommendedVideos': instance.recommendedVideos,
       'title': instance.title,
+      'isShort': instance.isShort,
       'lengthSeconds': instance.lengthSeconds,
       'author': instance.author,
       'authorId': instance.authorId,

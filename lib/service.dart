@@ -3567,6 +3567,7 @@ class Service {
             captions: loaded.captions,
             storyboards: loaded.storyboards,
             lengthSeconds: loaded.lengthSeconds ?? video.lengthSeconds,
+            isShort: loaded.isShort || video.isShort,
             playbackConnection: connection,
             playbackSourceId: Object())
         .withFreshPlaybackMedia();
@@ -6298,7 +6299,8 @@ class Service {
         VideosWithContinuation.fromInstance(handleResponse(response));
     videosWithContinuation.videos = (await postProcessVideos(
             videosWithContinuation.videos
-                .map(WatchVideoSelection.fromPublicListing)
+                .map((video) => WatchVideoSelection.fromPublicListing(
+                    video.copyWith(isShort: true)))
                 .toList()))
         .cast();
     return videosWithContinuation;

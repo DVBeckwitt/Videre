@@ -80,13 +80,18 @@ class WatchVideoAccount {
 class WatchVideoSelection {
   final bool publicContent;
   final WatchVideoAccount? source;
+  final bool isShort;
 
-  const WatchVideoSelection._(this.publicContent, this.source);
+  const WatchVideoSelection._(this.publicContent, this.source,
+      {this.isShort = false});
+
+  const WatchVideoSelection.fromShortLink()
+      : this._(false, null, isShort: true);
 
   factory WatchVideoSelection.fromVideo(Video video,
       {Server? originatingAccount}) {
     if (video.canRoutePublicly) {
-      return const WatchVideoSelection._(true, null);
+      return WatchVideoSelection._(true, null, isShort: video.isShort);
     }
     final account =
         (video.playbackConnection ?? video.backendPlayback)?.server ??
@@ -94,7 +99,8 @@ class WatchVideoSelection {
     return WatchVideoSelection._(
         false,
         video.watchSourceForStorage ??
-            (account == null ? null : WatchVideoAccount.fromServer(account)));
+            (account == null ? null : WatchVideoAccount.fromServer(account)),
+        isShort: video.isShort);
   }
 
   /// Only call for a public, non-account API listing.
@@ -120,11 +126,13 @@ class WatchVideoSelection {
             isProvisionalPlaylistOrigin: true));
   }
 
-  Video applyTo(Video video) => source != null
-      ? video.copyWith(
+  Video applyTo(Video video) {
+    if (isShort && !video.isShort) video = video.copyWith(isShort: true);
+    if (source != null) {
+      return video.copyWith(
           watchSource:
-              video.hasRestrictedWatchVisibility ? source!.asBound() : source)
-      : publicContent
-          ? fromPublicListing(video)
-          : video;
+              video.hasRestrictedWatchVisibility ? source!.asBound() : source);
+    }
+    return publicContent ? fromPublicListing(video) : video;
+  }
 }
