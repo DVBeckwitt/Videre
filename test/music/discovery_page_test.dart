@@ -350,7 +350,9 @@ class _Catalog extends MusicCatalogService {
     interestResponses.add(response);
     return response.future.then((tracks) {
       onNextPage?.call(tracks.isEmpty ? 1 : page + 1);
-      return tracks;
+      return tracks
+          .where((track) => !excludeVideoIds.contains(track.videoId))
+          .toList();
     });
   }
 
@@ -4677,6 +4679,8 @@ void main() {
       (tester) async {
     const next = MusicTrack(
         videoId: 'discover002', title: 'Second page of jazz recordings');
+    const third = MusicTrack(
+        videoId: 'discover003', title: 'Third page of jazz recordings');
     final engine = RecommendationService.forProfile(db, db.profileId);
     await tester.runAsync(() => engine
         .setInterests(RecommendationDomain.music, explicitInterests: ['jazz']));
@@ -4706,22 +4710,89 @@ void main() {
     await tester.pump();
     expect(catalog.interestPages, [1, 2, 2]);
     expect(catalog.interestExclusions.last, contains(_discovered.videoId));
-    catalog.interestResponses.last.complete([next]);
+    catalog.interestResponses.last.complete([_discovered, next]);
     await tester.pumpAndSettle();
     expect(find.text(next.title), findsOneWidget);
     expect(find.text(_discovered.title), findsNothing);
 
     await tapRefresh();
     expect(catalog.interestPages, [1, 2, 2, 3]);
+    expect(catalog.interestExclusions.last,
+        containsAll([_discovered.videoId, next.videoId]));
+    catalog.interestResponses.last.complete([_discovered, next, third]);
+    await tester.pumpAndSettle();
+    expect(find.text(third.title), findsOneWidget);
+    expect(find.text(next.title), findsNothing);
+    expect(find.text(_discovered.title), findsNothing);
+
+    await tapRefresh();
+    expect(catalog.interestPages, [1, 2, 2, 3, 4]);
+    catalog.interestResponses.last.complete([_discovered, next, third]);
+    await tester.pumpAndSettle();
+    expect(find.text(third.title), findsOneWidget);
+    await tapRefresh();
+    expect(catalog.interestPages, [1, 2, 2, 3, 4, 5]);
     catalog.interestResponses.last.complete([]);
     await tester.pumpAndSettle();
-    expect(find.text(next.title), findsOneWidget);
+    expect(find.text(third.title), findsOneWidget);
     await tapRefresh();
-    expect(catalog.interestPages, [1, 2, 2, 3, 1]);
+    expect(catalog.interestPages, [1, 2, 2, 3, 4, 5, 1]);
     catalog.interestResponses.last.complete([_discovered]);
     await tester.pumpAndSettle();
     expect(find.text(_discovered.title), findsOneWidget);
+
+    await tapRefresh();
+    expect(catalog.interestPages, [1, 2, 2, 3, 4, 5, 1, 2]);
+    catalog.interestResponses.last.complete([_discovered, next, third]);
+    await tester.pumpAndSettle();
+    expect(find.text(next.title), findsOneWidget);
+    expect(find.text(third.title), findsOneWidget);
+    expect(find.text(_discovered.title), findsNothing);
     expect(catalog.discoveryCalls, 0);
+  });
+
+  testWidgets('Music interest pages only deduplicate their own earlier results',
+      (tester) async {
+    const rock = MusicTrack(videoId: 'discover002', title: 'Rock recording');
+    const jazz =
+        MusicTrack(videoId: 'discover003', title: 'New jazz recording');
+    final engine = RecommendationService.forProfile(db, db.profileId);
+    await tester.runAsync(() => engine.setInterests(RecommendationDomain.music,
+        explicitInterests: ['jazz', 'rock']));
+    await show(tester, settle: false);
+    await tester.pump();
+    expect(catalog.interestQueries, ['jazz']);
+    catalog.interestResponses.single.complete([_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
+
+    final refresh = find.byKey(const ValueKey('music-discovery-refresh'));
+    await tester.ensureVisible(refresh);
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.interestQueries, ['jazz', 'rock']);
+    catalog.interestResponses.last.complete([rock]);
+    await tester.pumpAndSettle();
+    expect(find.text(rock.title), findsOneWidget);
+
+    await tester.tap(refresh);
+    await tester.pump();
+    expect(catalog.interestQueries, ['jazz', 'rock', 'jazz']);
+    expect(catalog.interestPages, [1, 1, 2]);
+    catalog.interestResponses.last.complete([_discovered, rock, jazz]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsNothing);
+    expect(find.text(rock.title), findsOneWidget);
+    expect(find.text(jazz.title), findsOneWidget);
+
+    await tester.runAsync(() => engine
+        .setInterests(RecommendationDomain.music, explicitInterests: ['jazz']));
+    await tester.pump();
+    expect(catalog.interestQueries, ['jazz', 'rock', 'jazz', 'jazz']);
+    expect(catalog.interestPages, [1, 1, 2, 1]);
+    catalog.interestResponses.last.complete([_discovered]);
+    await tester.pumpAndSettle();
+    expect(find.text(_discovered.title), findsOneWidget);
   });
 
   testWidgets('changing Music routes discards an outstanding interest page',

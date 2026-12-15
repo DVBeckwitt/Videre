@@ -629,6 +629,12 @@ typedef _DiscoveryBatch = ({
   Map<String, String> reasons
 });
 
+class _InterestPageCursor {
+  int requested = 1;
+  int next = 1;
+  final admittedIdsByPage = <int, Set<String>>{};
+}
+
 class _DiscoverySongs extends StatefulWidget {
   final _DiscoverFilter? filter;
   final Set<String> displayedIds;
@@ -682,7 +688,7 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
   (int, int)? _interestScope;
   List<String> _interestQueries = const [];
   int _nextInterest = 0;
-  final _interestPages = <String, ({int requested, int next})>{};
+  final _interestPages = <String, _InterestPageCursor>{};
 
   @override
   void initState() {
@@ -963,16 +969,17 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
             attempt++) {
           final interest =
               interestQueries[_nextInterest % interestQueries.length];
-          final cursor = _interestPages[interest] ?? (requested: 1, next: 1);
+          final cursor =
+              _interestPages.putIfAbsent(interest, _InterestPageCursor.new);
           final page = refresh ? cursor.next : cursor.requested;
           // Passive rechecks and retries use the requested page. Only a
           // completed search on this session advances the next explicit pull.
-          _interestPages[interest] = (requested: page, next: cursor.next);
+          cursor.requested = page;
           var nextPage = page;
           final excluded = {
             ...exclusions,
-            if (page > 1 && page == cursor.next)
-              ...?_batches[artist]?.songs.map((track) => track.videoId),
+            for (final earlier in cursor.admittedIdsByPage.entries)
+              if (earlier.key < page) ...earlier.value,
           };
           final songs = await loadWithPreviews((progress) =>
               musicCatalogService.getInterestSongs(interest,
@@ -990,14 +997,20 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
           final playable =
               _playableSongs(session, artist, batch.songs).isNotEmpty;
           final previous = _batches[artist];
-          if (playable ||
+          final admitted = playable ||
               previous == null ||
               (batch.songs.isNotEmpty &&
-                  _playableSongs(session, artist, previous.songs).isEmpty)) {
-            _batches[artist] = batch;
-          }
+                  _playableSongs(session, artist, previous.songs).isEmpty);
+          if (admitted) _batches[artist] = batch;
           if (_paused || _deferredProof.contains(artist)) return;
-          _interestPages[interest] = (requested: page, next: nextPage);
+          // A completed first page starts a new cycle after the catalog wraps.
+          if (page == 1 && cursor.next == 1) cursor.admittedIdsByPage.clear();
+          if (admitted && batch.songs.isNotEmpty) {
+            cursor.admittedIdsByPage
+                .putIfAbsent(page, () => <String>{})
+                .addAll(batch.songs.map((track) => track.videoId));
+          }
+          cursor.next = nextPage;
           _nextInterest++;
           if (playable) return;
         }
