@@ -29,10 +29,14 @@ import 'package:clipious/l10n/generated/app_localizations.dart';
 import '../../../../utils.dart';
 import '../../../../utils/models/paginated_list.dart';
 import '../../../states/player.dart';
+import '../../../states/video_player.dart';
 import '../../components/playback_instance_control.dart';
+import '../../components/watch_caption_clearance.dart';
 
 class TvPlayerControls extends StatefulWidget {
-  const TvPlayerControls({super.key});
+  final VideoPlayerCubit? videoPlayer;
+
+  const TvPlayerControls({super.key, this.videoPlayer});
 
   @override
   State<TvPlayerControls> createState() => _TvPlayerControlsState();
@@ -279,7 +283,21 @@ class _TvPlayerControlsState extends State<TvPlayerControls> {
                     child: AnimatedOpacity(
                       opacity: playerState.controlsOpacity,
                       duration: AppMotion.fadeDuration(context),
-                      child: TvOverscan(
+                      child: WatchCaptionClearance(
+                        controller: widget.videoPlayer?.videoController,
+                        reserveChildHeight: playerState.displayControls,
+                        padding: const EdgeInsets.symmetric(
+                          vertical: TvOverscan.vertical,
+                          horizontal: TvOverscan.horizontal,
+                        ),
+                        safeInsets: EdgeInsets.only(
+                          left: TvOverscan.horizontal,
+                          right: TvOverscan.horizontal,
+                          bottom: 8 +
+                              (playerState.displayControls
+                                  ? 0
+                                  : TvOverscan.vertical),
+                        ),
                         child: Column(
                           mainAxisAlignment: MainAxisAlignment.end,
                           children: [

@@ -26,6 +26,85 @@ class _PausedController extends ValueNotifier<VideoPlayerValue>
 }
 
 void main() {
+  testWidgets('a visible caption lets a touch reach the control behind it',
+      (tester) async {
+    final controller =
+        BetterPlayerController(const BetterPlayerConfiguration());
+    final native = _PausedController();
+    controller.videoPlayerController = native;
+    final visible = StreamController<bool>();
+    var taps = 0;
+    await controller.setupSubtitleSource(BetterPlayerSubtitlesSource(
+      type: BetterPlayerSubtitlesSourceType.memory,
+      content: 'WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n'
+          'A visible caption overlaps the button\n\n',
+    ));
+    try {
+      await tester.pumpWidget(MaterialApp(
+        home: Scaffold(
+          body: Center(
+            child: SizedBox(
+              width: 390,
+              height: 220,
+              child: Stack(
+                fit: StackFit.expand,
+                children: [
+                  Align(
+                    alignment: Alignment.bottomCenter,
+                    child: Padding(
+                      padding: const EdgeInsets.only(bottom: 8),
+                      child: IconButton(
+                        onPressed: () => taps++,
+                        icon: const Icon(Icons.fullscreen),
+                      ),
+                    ),
+                  ),
+                  BetterPlayerSubtitlesDrawer(
+                    subtitles: controller.subtitlesLines,
+                    betterPlayerController: controller,
+                    playerVisibilityStream: visible.stream,
+                    betterPlayerSubtitlesConfiguration:
+                        const BetterPlayerSubtitlesConfiguration(
+                            backgroundColor: Colors.black54),
+                  ),
+                ],
+              ),
+            ),
+          ),
+        ),
+      ));
+      final caption = tester.getRect(find.byType(HtmlWidget).last);
+      final control = tester.getRect(find.byType(IconButton));
+      final overlap = caption.intersect(control);
+      expect(overlap.isEmpty, isFalse);
+      await tester.tapAt(overlap.center);
+      expect(taps, 1);
+
+      controller
+          .setSubtitleControlInsets(const EdgeInsets.fromLTRB(24, 0, 32, 100));
+      await tester.pump();
+      final raised = tester.getRect(find.byType(HtmlWidget).last);
+      expect(raised.bottom, closeTo(caption.bottom - 80, 0.01));
+      expect(raised.bottom, lessThan(control.top));
+
+      controller.setSubtitleControlInsets(EdgeInsets.zero);
+      await tester.pump();
+      expect(tester.getRect(find.byType(HtmlWidget).last), caption);
+
+      controller.setSubtitleFontSize(32);
+      controller.setSubtitleControlInsets(const EdgeInsets.only(bottom: 220));
+      await tester.pump();
+      expect(controller.renderedSubtitle, isNotNull);
+      expect(tester.takeException(), isNull);
+    } finally {
+      await tester.pumpWidget(const SizedBox());
+      controller.videoPlayerController = null;
+      controller.dispose();
+      unawaited(visible.close());
+      native.release();
+    }
+  });
+
   testWidgets('adjacent captions change at their shared boundary',
       (tester) async {
     final controller =

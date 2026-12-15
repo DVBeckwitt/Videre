@@ -40,12 +40,14 @@ Future<void> savePlayerVideoDisplayMode(
 class VideoDisplayModeCycleButton extends StatelessWidget {
   final SettingsCubit settings;
   final bool tv;
+  final bool compact;
   final VoidCallback onInteract;
 
   const VideoDisplayModeCycleButton({
     super.key,
     required this.settings,
     this.tv = false,
+    this.compact = false,
     required this.onInteract,
   });
 
@@ -104,8 +106,10 @@ class VideoDisplayModeCycleButton extends StatelessWidget {
                   onPressed: cycle,
                   style: TextButton.styleFrom(
                     foregroundColor: Colors.white,
-                    minimumSize: const Size(56, 48),
-                    fixedSize: const Size(56, 48),
+                    minimumSize: Size(56, compact ? 40 : 48),
+                    fixedSize: Size(56, compact ? 40 : 48),
+                    tapTargetSize:
+                        compact ? MaterialTapTargetSize.shrinkWrap : null,
                     padding: const EdgeInsets.symmetric(horizontal: 4),
                   ),
                   child: ExcludeSemantics(

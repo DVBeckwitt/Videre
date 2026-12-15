@@ -151,14 +151,14 @@ class _BetterPlayerWithControlsState extends State<BetterPlayerWithControls> {
                 surfaceBuilder: widget.videoSurfaceBuilder,
               ),
             ),
-          betterPlayerController.betterPlayerConfiguration.overlay ??
-              Container(),
           BetterPlayerSubtitlesDrawer(
             betterPlayerController: betterPlayerController,
             betterPlayerSubtitlesConfiguration: subtitlesConfiguration,
             subtitles: betterPlayerController.subtitlesLines,
             playerVisibilityStream: playerVisibilityStreamController.stream,
           ),
+          betterPlayerController.betterPlayerConfiguration.overlay ??
+              Container(),
           if (!placeholderOnTop) _buildPlaceholder(betterPlayerController),
           _buildControls(context, betterPlayerController),
         ],

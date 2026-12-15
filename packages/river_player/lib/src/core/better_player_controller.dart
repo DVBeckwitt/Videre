@@ -91,6 +91,11 @@ class BetterPlayerController {
   BetterPlayerSubtitlesSource? get betterPlayerSubtitlesSource =>
       _betterPlayerSubtitlesSource;
 
+  final _hasActiveSubtitleTrack = ValueNotifier(false);
+
+  ///Changes when a subtitle track is enabled or disabled, independent of cues.
+  ValueListenable<bool> get hasActiveSubtitleTrack => _hasActiveSubtitleTrack;
+
   final _subtitleFontSize = ValueNotifier<double?>(null);
 
   ValueListenable<double?> get subtitleFontSize => _subtitleFontSize;
@@ -100,6 +105,17 @@ class BetterPlayerController {
     if (!_disposed && size.isFinite && size > 0) {
       _subtitleFontSize.value = size;
     }
+  }
+
+  final _subtitleControlInsets = ValueNotifier<EdgeInsets?>(null);
+
+  ///The safe edges and occupied bottom area of a custom controls overlay.
+  ValueListenable<EdgeInsets?> get subtitleControlInsets =>
+      _subtitleControlInsets;
+
+  ///Lets custom controls keep captions out of the area they actually occupy.
+  void setSubtitleControlInsets(EdgeInsets? insets) {
+    if (!_disposed) _subtitleControlInsets.value = insets;
   }
 
   final _subtitleOffset = ValueNotifier<Duration>(Duration.zero);
@@ -278,6 +294,7 @@ class BetterPlayerController {
         : null;
     ++_subtitleLoadGeneration;
     _betterPlayerSubtitlesSource = null;
+    _hasActiveSubtitleTrack.value = false;
     subtitlesLines.clear();
     _asmsSegmentsLoaded.clear();
     _asmsSegmentsLoading = false;
@@ -478,6 +495,8 @@ class BetterPlayerController {
     _asmsSegmentsLoaded.clear();
     _asmsSegmentsLoading = false;
 
+    _hasActiveSubtitleTrack.value =
+        subtitlesSource.type != BetterPlayerSubtitlesSourceType.none;
     _postEvent(BetterPlayerEvent(BetterPlayerEventType.changedSubtitles));
     if (!sourceInitialize) {
       _postControllerEvent(BetterPlayerControllerEvent.changeSubtitles);
@@ -1524,6 +1543,8 @@ class BetterPlayerController {
       _videoEventStreamSubscription?.cancel();
       _disposed = true;
       _subtitleFontSize.dispose();
+      _hasActiveSubtitleTrack.dispose();
+      _subtitleControlInsets.dispose();
       _subtitleOffset.dispose();
       _controllerEventStreamController.close();
 

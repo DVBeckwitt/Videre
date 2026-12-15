@@ -22,7 +22,6 @@ class SubtitleFailureOverlay extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final locals = AppLocalizations.of(context)!;
     final fullscreen = context.select((PlayerCubit? cubit) =>
         cubit?.state.fullScreenState == FullScreenState.fullScreen);
     return LayoutBuilder(builder: (context, constraints) {
@@ -34,72 +33,108 @@ class SubtitleFailureOverlay extends StatelessWidget {
         fit: StackFit.expand,
         children: [
           child,
-          BlocBuilder<VideoPlayerCubit, VideoPlayerState>(
-            bloc: player,
-            buildWhen: (previous, current) =>
-                previous.subtitleFailed != current.subtitleFailed,
-            builder: (context, state) {
-              if (!showNotice || !state.subtitleFailed) {
-                return const SizedBox.shrink();
-              }
-              // The fullscreen and TV controls use the bottom of the viewport
-              // for seeking and playback buttons.
+          if (showNotice)
+            Builder(builder: (context) {
               final bottomClearance = isTv ? 120.0 : (fullscreen ? 64.0 : 0.0);
-              final notice = FocusScope(
-                autofocus: autofocus,
-                child: Align(
-                  alignment: Alignment.bottomCenter,
-                  child: Padding(
-                    padding: EdgeInsets.fromLTRB(8, 8, 8, 8 + bottomClearance),
-                    child: Material(
-                      color: Colors.black.withValues(alpha: 0.9),
-                      borderRadius: BorderRadius.circular(8),
-                      child: ConstrainedBox(
-                        constraints: const BoxConstraints(maxWidth: 600),
-                        child: Row(
-                          children: [
-                            Expanded(
-                              child: Padding(
-                                padding: const EdgeInsets.all(8),
-                                child: Semantics(
-                                  liveRegion: true,
-                                  child: Text(
-                                    locals.subtitlesUnavailable,
-                                    style: const TextStyle(
-                                        color: Colors.white, fontSize: 12),
-                                  ),
-                                ),
-                              ),
-                            ),
-                            TextButton(
-                              key: const ValueKey('subtitle-retry'),
-                              autofocus: autofocus,
-                              onPressed: player.retrySubtitles,
-                              style: TextButton.styleFrom(
-                                  foregroundColor: Colors.white),
-                              child: Text(locals.retry),
-                            ),
-                            IconButton(
-                              key: const ValueKey('subtitle-dismiss'),
-                              tooltip: MaterialLocalizations.of(context)
-                                  .closeButtonTooltip,
-                              onPressed: player.dismissSubtitleFailure,
-                              icon:
-                                  const Icon(Icons.close, color: Colors.white),
-                            ),
-                          ],
-                        ),
-                      ),
-                    ),
-                  ),
+              final notice = Align(
+                alignment: Alignment.bottomCenter,
+                child: Padding(
+                  padding: EdgeInsets.only(bottom: bottomClearance),
+                  child: SubtitleFailureNotice(
+                      player: player, autofocus: autofocus),
                 ),
               );
               if (isTv) return SafeArea(child: TvOverscan(child: notice));
               return fullscreen ? SafeArea(child: notice) : notice;
-            },
-          ),
+            }),
         ],
       );
     });
+  }
+}
+
+/// The interactive notice can be laid out above the transport as a normal row.
+class SubtitleFailureNotice extends StatelessWidget {
+  final VideoPlayerCubit player;
+  final bool autofocus;
+  final bool compact;
+
+  const SubtitleFailureNotice({
+    super.key,
+    required this.player,
+    this.autofocus = false,
+    this.compact = false,
+  });
+
+  @override
+  Widget build(BuildContext context) {
+    final locals = AppLocalizations.of(context)!;
+    return BlocSelector<VideoPlayerCubit, VideoPlayerState, bool>(
+      bloc: player,
+      selector: (state) => state.subtitleFailed,
+      builder: (context, failed) {
+        if (!failed) return const SizedBox.shrink();
+        return Center(
+          heightFactor: 1,
+          child: Padding(
+            padding:
+                EdgeInsets.symmetric(horizontal: 8, vertical: compact ? 4 : 8),
+            child: FocusScope(
+              autofocus: autofocus,
+              child: ConstrainedBox(
+                constraints: const BoxConstraints(maxWidth: 600),
+                child: Material(
+                  color: Colors.black.withValues(alpha: 0.9),
+                  borderRadius: BorderRadius.circular(8),
+                  child: Row(
+                    children: [
+                      Expanded(
+                        child: Padding(
+                          padding: const EdgeInsets.all(8),
+                          child: Semantics(
+                            liveRegion: true,
+                            label: compact ? locals.subtitlesUnavailable : null,
+                            excludeSemantics: compact,
+                            child: Text(
+                              compact
+                                  ? locals.subtitlesUnavailableCompact
+                                  : locals.subtitlesUnavailable,
+                              maxLines: compact ? 1 : null,
+                              overflow: compact ? TextOverflow.ellipsis : null,
+                              style: const TextStyle(
+                                  color: Colors.white, fontSize: 12),
+                            ),
+                          ),
+                        ),
+                      ),
+                      TextButton(
+                        key: const ValueKey('subtitle-retry'),
+                        autofocus: autofocus,
+                        onPressed: player.retrySubtitles,
+                        style: TextButton.styleFrom(
+                          foregroundColor: Colors.white,
+                          visualDensity: compact ? VisualDensity.compact : null,
+                          tapTargetSize:
+                              compact ? MaterialTapTargetSize.shrinkWrap : null,
+                        ),
+                        child: Text(locals.retry),
+                      ),
+                      IconButton(
+                        key: const ValueKey('subtitle-dismiss'),
+                        visualDensity: compact ? VisualDensity.compact : null,
+                        tooltip: MaterialLocalizations.of(context)
+                            .closeButtonTooltip,
+                        onPressed: player.dismissSubtitleFailure,
+                        icon: const Icon(Icons.close, color: Colors.white),
+                      ),
+                    ],
+                  ),
+                ),
+              ),
+            ),
+          ),
+        );
+      },
+    );
   }
 }

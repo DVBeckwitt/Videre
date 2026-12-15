@@ -33,6 +33,7 @@ import 'package:clipious/player/views/components/subtitle_failure_notice.dart';
 import 'package:clipious/player/views/components/subtitle_size_picker.dart';
 import 'package:clipious/player/views/components/subtitle_timing_picker.dart';
 import 'package:clipious/player/views/components/video_display_mode_controls.dart';
+import 'package:clipious/player/views/components/watch_caption_clearance.dart';
 import 'package:clipious/player/views/components/video_display_mode_picker.dart';
 import 'package:clipious/player/views/components/watch_local_subtitle_actions.dart';
 import 'package:clipious/settings/models/video_left_hold.dart';
@@ -45,6 +46,7 @@ import 'package:flutter/gestures.dart';
 import 'package:flutter_animate/flutter_animate.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
+import 'package:river_player/river_player.dart';
 
 import '../../../utils.dart';
 import '../../../videos/models/video.dart';
@@ -537,10 +539,26 @@ class _PlayerControlsState extends State<PlayerControls> {
 
   @override
   Widget build(BuildContext context) {
+    final video = mediaPlayerCubit;
     return BlocListener<PlayerCubit, PlayerState>(
       listenWhen: (_, current) => _touchLocked && !_inFullscreenVideo(current),
       listener: (context, state) => setState(() => _touchLocked = false),
-      child: _buildControls(context),
+      child: video is VideoPlayerCubit
+          ? BlocBuilder<VideoPlayerCubit, VideoPlayerState>(
+              bloc: video,
+              buildWhen: (previous, current) =>
+                  previous.subtitleFailed != current.subtitleFailed,
+              builder: (context, _) {
+                final controller = video.videoController;
+                return controller == null
+                    ? _buildControls(context)
+                    : ListenableBuilder(
+                        listenable: controller.hasActiveSubtitleTrack,
+                        builder: (context, _) => _buildControls(context),
+                      );
+              },
+            )
+          : _buildControls(context),
     );
   }
 
@@ -702,6 +720,27 @@ class _PlayerControlsState extends State<PlayerControls> {
                 playerState.fullScreenState != FullScreenState.fullScreen &&
                     !playerState.displayControls &&
                     (!scopedMinimize || isDragging);
+            final watchVideo =
+                videoPlayer is VideoPlayerCubit ? videoPlayer : null;
+            final showLegacyActions =
+                !flowWatch && !isMini && !isPip && playerState.displayControls;
+            final showLegacyTimeline = !flowWatch &&
+                (playerState.displayControls ||
+                    playerState.justDoubleTappedSkip) &&
+                !(currentlyPlaying?.liveNow ?? false);
+            final captionInsets = fullscreenVideo
+                ? MediaQuery.paddingOf(context)
+                : EdgeInsets.zero;
+            final captionController = watchVideo?.videoController;
+            final captionFont = context
+                .select((SettingsCubit cubit) => cubit.state.subtitleSize);
+            final captionLineHeight =
+                captionController?.hasActiveSubtitleTrack.value == true
+                    ? MediaQuery.textScalerOf(context).scale(captionFont) * 1.4
+                    : 0.0;
+            final compactCaptionControls = constraints.maxHeight < 240 &&
+                (captionLineHeight > 0 ||
+                    watchVideo?.state.subtitleFailed == true);
 
             return MultiBlocListener(
               listeners: [
@@ -723,26 +762,31 @@ class _PlayerControlsState extends State<PlayerControls> {
                 ),
               ],
               child: _PlayerSurface(
-                videoPlayer:
-                    videoPlayer is VideoPlayerCubit ? videoPlayer : null,
                 lockedChild: touchLocked
-                    ? Listener(
-                        behavior: HitTestBehavior.opaque,
-                        child: SafeArea(
-                          child: Align(
-                            alignment: AlignmentDirectional.topEnd,
-                            child: Padding(
-                              padding: const EdgeInsets.all(8),
-                              child: FilledButton.tonalIcon(
-                                autofocus: true,
-                                onPressed: () {
-                                  setState(() => _touchLocked = false);
-                                  cubit.showControls();
-                                },
-                                icon: const Icon(Icons.lock_open),
-                                label: Semantics(
-                                  liveRegion: true,
-                                  child: Text(locals.playerUnlockTouchControls),
+                    ? WatchCaptionClearance(
+                        controller: watchVideo?.videoController,
+                        safeInsets: captionInsets.copyWith(
+                            bottom: captionInsets.bottom + 8),
+                        reserveChildHeight: false,
+                        child: Listener(
+                          behavior: HitTestBehavior.opaque,
+                          child: SafeArea(
+                            child: Align(
+                              alignment: AlignmentDirectional.topEnd,
+                              child: Padding(
+                                padding: const EdgeInsets.all(8),
+                                child: FilledButton.tonalIcon(
+                                  autofocus: true,
+                                  onPressed: () {
+                                    setState(() => _touchLocked = false);
+                                    cubit.showControls();
+                                  },
+                                  icon: const Icon(Icons.lock_open),
+                                  label: Semantics(
+                                    liveRegion: true,
+                                    child:
+                                        Text(locals.playerUnlockTouchControls),
+                                  ),
                                 ),
                               ),
                             ),
@@ -966,143 +1010,283 @@ class _PlayerControlsState extends State<PlayerControls> {
                                             )
                                           : const BoxDecoration(
                                               color: Color(0x66000000)),
-                                      child: Column(
-                                        children: [
-                                          LayoutBuilder(
-                                            builder: (_, header) => Row(
-                                              mainAxisAlignment:
-                                                  MainAxisAlignment.end,
-                                              crossAxisAlignment:
-                                                  CrossAxisAlignment.start,
-                                              children: [
-                                                if (flowWatch) ...[
-                                                  IconButton(
-                                                    key: const ValueKey(
-                                                        'watch-minimize'),
-                                                    tooltip:
-                                                        MaterialLocalizations
-                                                                .of(context)
-                                                            .backButtonTooltip,
-                                                    onPressed:
-                                                        player.showMiniPlayer,
-                                                    icon: const Icon(Icons
-                                                        .keyboard_arrow_down_rounded),
-                                                  ),
-                                                  const Spacer(),
-                                                ],
-                                                if (playerState
-                                                        .fullScreenState ==
-                                                    FullScreenState.fullScreen)
-                                                  Expanded(
-                                                      child: Container(
-                                                    height:
-                                                        kMinInteractiveDimension,
-                                                    alignment:
-                                                        AlignmentDirectional
-                                                            .centerStart,
-                                                    padding:
-                                                        const EdgeInsetsDirectional
-                                                            .only(start: 8.0),
-                                                    child: Text(
-                                                      videoTitle,
-                                                      maxLines: 1,
-                                                      overflow:
-                                                          TextOverflow.ellipsis,
-                                                      style: textTheme
-                                                          .bodyMedium
-                                                          ?.copyWith(
-                                                              color: Colors
-                                                                  .white
-                                                                  .withValues(
-                                                                      alpha:
-                                                                          0.8)),
-                                                    ),
-                                                  )),
-                                                ConstrainedBox(
-                                                  constraints: BoxConstraints(
-                                                    maxWidth: max(
-                                                        0,
-                                                        header.maxWidth -
-                                                            (flowWatch
-                                                                ? kMinInteractiveDimension
-                                                                : 0)),
-                                                  ),
-                                                  child: Wrap(
-                                                    alignment:
-                                                        WrapAlignment.end,
-                                                    crossAxisAlignment:
-                                                        WrapCrossAlignment
-                                                            .center,
-                                                    children: [
-                                                      if (canCycleVideoDisplay)
-                                                        VideoDisplayModeCycleButton(
-                                                          key: const ValueKey(
-                                                              'player-video-display-cycle'),
-                                                          settings:
-                                                              player.settings,
-                                                          onInteract: cubit
-                                                              .hideControlsDebounce,
-                                                        ),
-                                                      if (canLockTouch)
-                                                        IconButton(
-                                                          tooltip: locals
-                                                              .playerLockTouchControls,
-                                                          onPressed: playerState
-                                                                  .draggingPositionSlider
-                                                              ? null
-                                                              : () =>
-                                                                  _lockTouchControls(
-                                                                      player,
-                                                                      cubit),
-                                                          icon: const Icon(
-                                                              Icons.lock),
-                                                        ),
-                                                      RemoteControlButton(
-                                                          watchOutput: true,
-                                                          player: player),
-                                                      if (zoom != null)
-                                                        ListenableBuilder(
-                                                          listenable: zoom,
-                                                          builder: (context,
-                                                                  child) =>
-                                                              zoom.scale > 1
-                                                                  ? IconButton(
-                                                                      tooltip:
-                                                                          locals
-                                                                              .resetVideoZoom,
-                                                                      onPressed:
-                                                                          zoom.reset,
-                                                                      icon: const Icon(
-                                                                          Icons
-                                                                              .zoom_out_map),
-                                                                    )
-                                                                  : const SizedBox
-                                                                      .shrink(),
-                                                        ),
-                                                      IconButton(
-                                                          onPressed: () =>
-                                                              player.enterPip(),
-                                                          icon: const Icon(Icons
-                                                              .picture_in_picture)),
-                                                      IconButton(
-                                                          tooltip: MaterialLocalizations
-                                                                  .of(context)
-                                                              .showMenuTooltip,
-                                                          onPressed: () =>
-                                                              showOptionMenu(
-                                                                  context,
-                                                                  playerState),
-                                                          icon: const Icon(
-                                                              Icons.more_vert)),
-                                                    ],
-                                                  ),
-                                                ),
-                                              ],
-                                            ),
+                                    ),
+                                  )
+                                : const SizedBox.expand(),
+                      ),
+                      Positioned.fill(
+                        child: CustomMultiChildLayout(
+                          delegate: _WatchTransportLayout(
+                            controller: captionController,
+                            safeInsets: captionInsets,
+                            lineHeight: captionLineHeight,
+                            compact: compactCaptionControls,
+                          ),
+                          children: [
+                            if (!isMini &&
+                                !isPip &&
+                                playerState.displayControls)
+                              LayoutId(
+                                id: _WatchTransportSlot.header,
+                                child: Theme(
+                                  data: Theme.of(context).copyWith(
+                                    materialTapTargetSize:
+                                        compactCaptionControls
+                                            ? MaterialTapTargetSize.shrinkWrap
+                                            : Theme.of(context)
+                                                .materialTapTargetSize,
+                                    iconButtonTheme: compactCaptionControls
+                                        ? IconButtonThemeData(
+                                            style: IconButton.styleFrom(
+                                                visualDensity:
+                                                    VisualDensity.compact),
+                                          )
+                                        : Theme.of(context).iconButtonTheme,
+                                  ),
+                                  child: LayoutBuilder(
+                                    builder: (_, header) => Row(
+                                      mainAxisAlignment: MainAxisAlignment.end,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
+                                      children: [
+                                        if (flowWatch) ...[
+                                          IconButton(
+                                            key: const ValueKey(
+                                                'watch-minimize'),
+                                            tooltip: MaterialLocalizations.of(
+                                                    context)
+                                                .backButtonTooltip,
+                                            onPressed: player.showMiniPlayer,
+                                            icon: const Icon(Icons
+                                                .keyboard_arrow_down_rounded),
                                           ),
-                                          Expanded(child: Container()),
-                                          if (!flowWatch) ...[
-                                            Row(
+                                          const Spacer(),
+                                        ],
+                                        if (playerState.fullScreenState ==
+                                            FullScreenState.fullScreen)
+                                          Expanded(
+                                              child: Container(
+                                            height: kMinInteractiveDimension,
+                                            alignment: AlignmentDirectional
+                                                .centerStart,
+                                            padding: const EdgeInsetsDirectional
+                                                .only(start: 8.0),
+                                            child: Text(
+                                              videoTitle,
+                                              maxLines: 1,
+                                              overflow: TextOverflow.ellipsis,
+                                              style: textTheme.bodyMedium
+                                                  ?.copyWith(
+                                                      color: Colors.white
+                                                          .withValues(
+                                                              alpha: 0.8)),
+                                            ),
+                                          )),
+                                        ConstrainedBox(
+                                          constraints: BoxConstraints(
+                                            maxWidth: max(
+                                                0,
+                                                header.maxWidth -
+                                                    (flowWatch
+                                                        ? kMinInteractiveDimension
+                                                        : 0)),
+                                          ),
+                                          child: Wrap(
+                                            alignment: WrapAlignment.end,
+                                            crossAxisAlignment:
+                                                WrapCrossAlignment.center,
+                                            children: [
+                                              if (canCycleVideoDisplay)
+                                                VideoDisplayModeCycleButton(
+                                                  key: const ValueKey(
+                                                      'player-video-display-cycle'),
+                                                  settings: player.settings,
+                                                  compact:
+                                                      compactCaptionControls,
+                                                  onInteract: cubit
+                                                      .hideControlsDebounce,
+                                                ),
+                                              if (canLockTouch)
+                                                IconButton(
+                                                  tooltip: locals
+                                                      .playerLockTouchControls,
+                                                  onPressed: playerState
+                                                          .draggingPositionSlider
+                                                      ? null
+                                                      : () =>
+                                                          _lockTouchControls(
+                                                              player, cubit),
+                                                  icon: const Icon(Icons.lock),
+                                                ),
+                                              RemoteControlButton(
+                                                  watchOutput: true,
+                                                  player: player),
+                                              if (zoom != null)
+                                                ListenableBuilder(
+                                                  listenable: zoom,
+                                                  builder: (context, child) =>
+                                                      zoom.scale > 1
+                                                          ? IconButton(
+                                                              tooltip: locals
+                                                                  .resetVideoZoom,
+                                                              onPressed:
+                                                                  zoom.reset,
+                                                              icon: const Icon(Icons
+                                                                  .zoom_out_map),
+                                                            )
+                                                          : const SizedBox
+                                                              .shrink(),
+                                                ),
+                                              IconButton(
+                                                  onPressed: () =>
+                                                      player.enterPip(),
+                                                  icon: const Icon(Icons
+                                                      .picture_in_picture)),
+                                              IconButton(
+                                                  tooltip:
+                                                      MaterialLocalizations.of(
+                                                              context)
+                                                          .showMenuTooltip,
+                                                  onPressed: () =>
+                                                      showOptionMenu(
+                                                          context, playerState),
+                                                  icon: const Icon(
+                                                      Icons.more_vert)),
+                                            ],
+                                          ),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            if (!isMini &&
+                                !isPip &&
+                                playerState.displayControls &&
+                                !playerState.draggingPositionSlider)
+                              LayoutId(
+                                id: _WatchTransportSlot.center,
+                                child: Row(
+                                  mainAxisAlignment:
+                                      MainAxisAlignment.spaceEvenly,
+                                  crossAxisAlignment: CrossAxisAlignment.center,
+                                  children: [
+                                    if (hasQueue)
+                                      IconButton(
+                                          onPressed: () {
+                                            player.playPrevious();
+                                            cubit.removeError();
+                                            cubit.hideControlsDebounce();
+                                          },
+                                          icon: const Icon(
+                                            Icons.skip_previous,
+                                            size: 20,
+                                          )),
+                                    IconButton(
+                                        onPressed: () => player.rewind(),
+                                        icon: const Icon(
+                                          Icons.fast_rewind,
+                                          size: 30,
+                                        )),
+                                    IconButton(
+                                      style: flowWatch
+                                          ? IconButton.styleFrom(
+                                              backgroundColor: Colors.black45,
+                                              foregroundColor: Colors.white,
+                                              minimumSize: Size.square(
+                                                  compactCaptionControls
+                                                      ? 48
+                                                      : 60),
+                                            )
+                                          : null,
+                                      onPressed: () {
+                                        if (isPlaying) {
+                                          player.pause();
+                                        } else if (isPausedAndDone) {
+                                          player.seek(Duration.zero);
+                                          player.play();
+                                        } else {
+                                          player.play();
+                                        }
+                                      },
+                                      icon: Icon(
+                                          isPlaying
+                                              ? Icons.pause
+                                              : isPausedAndDone
+                                                  ? Icons.refresh
+                                                  : Icons.play_arrow,
+                                          size: compactCaptionControls
+                                              ? 32
+                                              : flowWatch
+                                                  ? 38
+                                                  : 55),
+                                    ),
+                                    IconButton(
+                                        onPressed: () => player.fastForward(),
+                                        icon: const Icon(
+                                          Icons.fast_forward,
+                                          size: 30,
+                                        )),
+                                    if (hasQueue)
+                                      IconButton(
+                                          onPressed: () {
+                                            player.playNext();
+                                            cubit.removeError();
+                                            cubit.hideControlsDebounce();
+                                          },
+                                          icon: const Icon(
+                                            Icons.skip_next,
+                                            size: 20,
+                                          )),
+                                  ],
+                                ),
+                              ),
+                            LayoutId(
+                              id: _WatchTransportSlot.bottom,
+                              child: Column(
+                                mainAxisSize: MainAxisSize.min,
+                                children: [
+                                  if (watchVideo != null &&
+                                      !isPip &&
+                                      constraints.maxWidth >= 280 &&
+                                      constraints.maxHeight >= 100)
+                                    SubtitleFailureNotice(
+                                        player: watchVideo,
+                                        compact: compactCaptionControls),
+                                  if (flowWatch && !isMini && !isPip)
+                                    FlowWatchTransport(
+                                      position: playerState.position,
+                                      duration: playerState.duration,
+                                      buffer: playerState.buffer,
+                                      sponsorIntervals: context.select(
+                                        (PlayerCubit cubit) =>
+                                            cubit.state.sponsorSegments,
+                                      ),
+                                      showActions: playerState.displayControls,
+                                      showTime: playerState
+                                              .justDoubleTappedSkip ||
+                                          playerState.draggingPositionSlider,
+                                      isLive: currentlyPlaying.liveNow == true,
+                                      muted: playerState.muted,
+                                      onToggleMute: () {
+                                        player.setMuted(!playerState.muted);
+                                        cubit.hideControlsDebounce();
+                                      },
+                                      onFullscreen: () => player.setFullScreen(
+                                          FullScreenState.fullScreen),
+                                      onInteract: cubit.hideControlsDebounce,
+                                      onScrub: cubit.onScrubDrag,
+                                      onScrubFinished: cubit.onScrubbed,
+                                    ),
+                                  if (showLegacyActions || showLegacyTimeline)
+                                    Stack(
+                                      alignment: Alignment.bottomCenter,
+                                      children: [
+                                        if (showLegacyActions)
+                                          Padding(
+                                            padding: const EdgeInsets.only(
+                                                bottom: 15),
+                                            child: Row(
                                               mainAxisAlignment:
                                                   MainAxisAlignment.end,
                                               children: [
@@ -1183,110 +1367,82 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                 }
                                               ],
                                             ),
-                                            const SizedBox(
-                                              height: 15,
-                                            )
-                                          ],
-                                        ],
-                                      ),
-                                    ),
-                                  )
-                                : const SizedBox.expand(),
-                      ),
-                      if (flowWatch && !isMini && !isPip)
-                        Positioned(
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: FlowWatchTransport(
-                            position: playerState.position,
-                            duration: playerState.duration,
-                            buffer: playerState.buffer,
-                            sponsorIntervals: context.select(
-                              (PlayerCubit cubit) =>
-                                  cubit.state.sponsorSegments,
-                            ),
-                            showActions: playerState.displayControls,
-                            showTime: playerState.justDoubleTappedSkip ||
-                                playerState.draggingPositionSlider,
-                            isLive: currentlyPlaying.liveNow == true,
-                            muted: playerState.muted,
-                            onToggleMute: () {
-                              player.setMuted(!playerState.muted);
-                              cubit.hideControlsDebounce();
-                            },
-                            onFullscreen: () => player
-                                .setFullScreen(FullScreenState.fullScreen),
-                            onInteract: cubit.hideControlsDebounce,
-                            onScrub: cubit.onScrubDrag,
-                            onScrubFinished: cubit.onScrubbed,
-                          ),
-                        ),
-                      if (!flowWatch &&
-                          (playerState.displayControls ||
-                              playerState.justDoubleTappedSkip) &&
-                          !(currentlyPlaying?.liveNow ?? false))
-                        Positioned(
-                          bottom: 0,
-                          left: 0,
-                          right: 0,
-                          child: Stack(
-                            children: [
-                              Container(
-                                decoration: playerState.justDoubleTappedSkip
-                                    ? BoxDecoration(
-                                        gradient: LinearGradient(
-                                            begin: Alignment.bottomCenter,
-                                            end: Alignment.topCenter,
-                                            colors: [
-                                            Colors.black.withValues(alpha: 1),
-                                            Colors.black.withValues(alpha: 0)
-                                          ]))
-                                    : null,
-                                child: Padding(
-                                    padding: const EdgeInsets.only(
-                                        top: 16.0, right: 8),
-                                    child: Row(
-                                      children: [
-                                        Expanded(
-                                          child: SizedBox(
-                                              height: 25,
-                                              child: Slider(
-                                                min: 0,
-                                                value: min(
-                                                    playerState
-                                                        .position.inMilliseconds
-                                                        .toDouble(),
-                                                    playerState
-                                                        .duration.inMilliseconds
-                                                        .toDouble()),
-                                                max: playerState
-                                                    .duration.inMilliseconds
-                                                    .toDouble(),
-                                                secondaryTrackValue: min(
-                                                    playerState
-                                                        .buffer.inMilliseconds
-                                                        .toDouble(),
-                                                    playerState
-                                                        .duration.inMilliseconds
-                                                        .toDouble()),
-                                                onChangeStart:
-                                                    cubit.onScrubDrag,
-                                                onChangeEnd: cubit.onScrubbed,
-                                                onChanged: cubit.onScrubDrag,
-                                              )),
-                                        ),
-                                        Text(
-                                          '${prettyDurationCustom(playerState.position)} / ${prettyDurationCustom(playerState.duration)}',
-                                          style: textTheme.bodySmall
-                                              ?.copyWith(color: Colors.white),
-                                        ),
+                                          ),
+                                        if (showLegacyTimeline)
+                                          Container(
+                                            decoration: playerState
+                                                    .justDoubleTappedSkip
+                                                ? BoxDecoration(
+                                                    gradient: LinearGradient(
+                                                        begin: Alignment
+                                                            .bottomCenter,
+                                                        end:
+                                                            Alignment.topCenter,
+                                                        colors: [
+                                                        Colors.black.withValues(
+                                                            alpha: 1),
+                                                        Colors.black.withValues(
+                                                            alpha: 0)
+                                                      ]))
+                                                : null,
+                                            child: Padding(
+                                                padding: const EdgeInsets.only(
+                                                    top: 16.0, right: 8),
+                                                child: Row(
+                                                  children: [
+                                                    Expanded(
+                                                      child: SizedBox(
+                                                          height: 25,
+                                                          child: Slider(
+                                                            min: 0,
+                                                            value: min(
+                                                                playerState
+                                                                    .position
+                                                                    .inMilliseconds
+                                                                    .toDouble(),
+                                                                playerState
+                                                                    .duration
+                                                                    .inMilliseconds
+                                                                    .toDouble()),
+                                                            max: playerState
+                                                                .duration
+                                                                .inMilliseconds
+                                                                .toDouble(),
+                                                            secondaryTrackValue: min(
+                                                                playerState
+                                                                    .buffer
+                                                                    .inMilliseconds
+                                                                    .toDouble(),
+                                                                playerState
+                                                                    .duration
+                                                                    .inMilliseconds
+                                                                    .toDouble()),
+                                                            onChangeStart: cubit
+                                                                .onScrubDrag,
+                                                            onChangeEnd: cubit
+                                                                .onScrubbed,
+                                                            onChanged: cubit
+                                                                .onScrubDrag,
+                                                          )),
+                                                    ),
+                                                    Text(
+                                                      '${prettyDurationCustom(playerState.position)} / ${prettyDurationCustom(playerState.duration)}',
+                                                      style: textTheme.bodySmall
+                                                          ?.copyWith(
+                                                              color:
+                                                                  Colors.white),
+                                                    ),
+                                                  ],
+                                                )),
+                                          ),
                                       ],
-                                    )),
+                                    ),
+                                ],
                               ),
-                            ],
-                          ),
+                            ),
+                          ],
                         ),
+                      ),
                       if (!isMini &&
                           !isPip &&
                           playerState.draggingPositionSlider &&
@@ -1302,82 +1458,6 @@ class _PlayerControlsState extends State<PlayerControls> {
                             duration: playerState.duration,
                             width: min(320, constraints.maxWidth * 0.8),
                           )),
-                        ),
-                      if (!isMini &&
-                          !isPip &&
-                          playerState.displayControls &&
-                          !playerState.draggingPositionSlider)
-                        Positioned(
-                          top: 0,
-                          left: 0,
-                          right: 0,
-                          bottom: 0,
-                          child: Row(
-                            mainAxisAlignment: MainAxisAlignment.spaceEvenly,
-                            crossAxisAlignment: CrossAxisAlignment.center,
-                            children: [
-                              if (hasQueue)
-                                IconButton(
-                                    onPressed: () {
-                                      player.playPrevious();
-                                      cubit.removeError();
-                                      cubit.hideControlsDebounce();
-                                    },
-                                    icon: const Icon(
-                                      Icons.skip_previous,
-                                      size: 20,
-                                    )),
-                              IconButton(
-                                  onPressed: () => player.rewind(),
-                                  icon: const Icon(
-                                    Icons.fast_rewind,
-                                    size: 30,
-                                  )),
-                              IconButton(
-                                style: flowWatch
-                                    ? IconButton.styleFrom(
-                                        backgroundColor: Colors.black45,
-                                        foregroundColor: Colors.white,
-                                        minimumSize: const Size.square(60),
-                                      )
-                                    : null,
-                                onPressed: () {
-                                  if (isPlaying) {
-                                    player.pause();
-                                  } else if (isPausedAndDone) {
-                                    player.seek(Duration.zero);
-                                    player.play();
-                                  } else {
-                                    player.play();
-                                  }
-                                },
-                                icon: Icon(
-                                    isPlaying
-                                        ? Icons.pause
-                                        : isPausedAndDone
-                                            ? Icons.refresh
-                                            : Icons.play_arrow,
-                                    size: flowWatch ? 38 : 55),
-                              ),
-                              IconButton(
-                                  onPressed: () => player.fastForward(),
-                                  icon: const Icon(
-                                    Icons.fast_forward,
-                                    size: 30,
-                                  )),
-                              if (hasQueue)
-                                IconButton(
-                                    onPressed: () {
-                                      player.playNext();
-                                      cubit.removeError();
-                                      cubit.hideControlsDebounce();
-                                    },
-                                    icon: const Icon(
-                                      Icons.skip_next,
-                                      size: 20,
-                                    )),
-                            ],
-                          ),
                         ),
                       if (playerState.buffering &&
                           recovery == null &&
@@ -1645,9 +1725,74 @@ class _PlayerControlsState extends State<PlayerControls> {
   }
 }
 
+enum _WatchTransportSlot { header, center, bottom }
+
+class _WatchTransportLayout extends MultiChildLayoutDelegate {
+  _WatchTransportLayout({
+    required this.controller,
+    required this.safeInsets,
+    required this.lineHeight,
+    required this.compact,
+  });
+
+  final BetterPlayerController? controller;
+  final EdgeInsets safeInsets;
+  final double lineHeight;
+  final bool compact;
+
+  @override
+  void performLayout(Size size) {
+    final width = BoxConstraints.tightFor(width: size.width);
+    final bottom = layoutChild(
+        _WatchTransportSlot.bottom, width.copyWith(maxHeight: size.height));
+    final bottomTop = size.height - bottom.height;
+    positionChild(_WatchTransportSlot.bottom, Offset(0, bottomTop));
+    var headerBottom = 0.0;
+    if (hasChild(_WatchTransportSlot.header)) {
+      final header = layoutChild(
+          _WatchTransportSlot.header, width.copyWith(maxHeight: bottomTop));
+      positionChild(_WatchTransportSlot.header, Offset.zero);
+      headerBottom = header.height;
+    }
+    final gap = compact ? 4.0 : 8.0;
+    var captionTop = headerBottom;
+    if (hasChild(_WatchTransportSlot.center)) {
+      final available = max(0.0, bottomTop - headerBottom);
+      // Reserve two caption lines without changing positions from cue to cue.
+      final captionRoom = lineHeight == 0
+          ? 0.0
+          : min(2 * lineHeight + gap, max(0.0, available - 44));
+      final center = layoutChild(_WatchTransportSlot.center,
+          width.copyWith(maxHeight: available - captionRoom));
+      final top = max(
+          headerBottom,
+          min((size.height - center.height) / 2,
+              bottomTop - captionRoom - center.height));
+      positionChild(_WatchTransportSlot.center, Offset(0, top));
+      captionTop = top + center.height;
+    }
+    final player = controller;
+    final insets = safeInsets.copyWith(
+        top: safeInsets.top + captionTop,
+        bottom: safeInsets.bottom + bottom.height + gap);
+    if (player != null && player.subtitleControlInsets.value != insets) {
+      // The caption drawer is a sibling and may only rebuild after layout.
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        player.setSubtitleControlInsets(insets);
+      });
+    }
+  }
+
+  @override
+  bool shouldRelayout(_WatchTransportLayout oldDelegate) =>
+      controller != oldDelegate.controller ||
+      safeInsets != oldDelegate.safeInsets ||
+      lineHeight != oldDelegate.lineHeight ||
+      compact != oldDelegate.compact;
+}
+
 class _PlayerSurface extends StatefulWidget {
   const _PlayerSurface({
-    required this.videoPlayer,
     required this.lockedChild,
     required this.wrapVideoGestures,
     required this.holdPlayer,
@@ -1659,7 +1804,6 @@ class _PlayerSurface extends StatefulWidget {
     required this.child,
   });
 
-  final VideoPlayerCubit? videoPlayer;
   final Widget? lockedChild;
   final Widget Function(Widget)? wrapVideoGestures;
   final VideoPlayerCubit? holdPlayer;
@@ -1760,7 +1904,7 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
     final canHold = widget.holdPlayer != null;
     final hold = _hold;
     final rewindRate = hold?.rewindRate;
-    final controls = RawGestureDetector(
+    return RawGestureDetector(
       behavior: HitTestBehavior.translucent,
       gestures: {
         if (canHold)
@@ -1842,10 +1986,6 @@ class _PlayerSurfaceState extends State<_PlayerSurface> {
         ),
       ),
     );
-    final videoPlayer = widget.videoPlayer;
-    return videoPlayer == null
-        ? controls
-        : SubtitleFailureOverlay(player: videoPlayer, child: controls);
   }
 }
 

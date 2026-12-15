@@ -2126,7 +2126,7 @@ class VideoPlayerCubit extends MediaPlayerCubit<VideoPlayerState> {
                 ? SubtitleFailureOverlay(
                     player: this,
                     autofocus: true,
-                    child: const TvPlayerControls(),
+                    child: TvPlayerControls(videoPlayer: this),
                   )
                 : PlayerControls(mediaPlayerCubit: this),
             deviceOrientationsOnFullScreen: [

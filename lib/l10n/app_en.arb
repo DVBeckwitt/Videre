@@ -2158,6 +2158,7 @@
   "nerdVpnKeySetupSteps": "Open NerdVPN in your browser, sign in, and enable API access in preferences once approved. Paste the key here.",
   "nerdVpnKeySetupHelp": "Videre tests the key before saving it for browsing and playback. To sync your library later, choose Sign in to NerdVPN in this account’s settings. Your browser uses its own network and privacy settings.",
   "subtitlesUnavailable": "Subtitles unavailable. Retry or choose another track or instance.",
+  "subtitlesUnavailableCompact": "Subtitles unavailable",
   "music": "Music",
   "musicSongs": "Songs",
   "musicCollectionDetailsPane": "Collection details",

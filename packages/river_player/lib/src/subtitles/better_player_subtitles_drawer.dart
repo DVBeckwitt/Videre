@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter_widget_from_html_core/flutter_widget_from_html_core.dart';
@@ -53,6 +54,8 @@ class _BetterPlayerSubtitlesDrawerState
     widget.betterPlayerController.addEventsListener(_onPlayerEvent);
     widget.betterPlayerController.subtitleFontSize
         .addListener(_onFontSizeChanged);
+    widget.betterPlayerController.subtitleControlInsets
+        .addListener(_updateState);
     widget.betterPlayerController.subtitleOffset.addListener(_updateState);
 
     _updateTextStyles();
@@ -89,6 +92,8 @@ class _BetterPlayerSubtitlesDrawerState
       oldWidget.betterPlayerController.removeEventsListener(_onPlayerEvent);
       oldWidget.betterPlayerController.subtitleFontSize
           .removeListener(_onFontSizeChanged);
+      oldWidget.betterPlayerController.subtitleControlInsets
+          .removeListener(_updateState);
       oldWidget.betterPlayerController.subtitleOffset
           .removeListener(_updateState);
       widget.betterPlayerController.videoPlayerController
@@ -96,6 +101,8 @@ class _BetterPlayerSubtitlesDrawerState
       widget.betterPlayerController.addEventsListener(_onPlayerEvent);
       widget.betterPlayerController.subtitleFontSize
           .addListener(_onFontSizeChanged);
+      widget.betterPlayerController.subtitleControlInsets
+          .addListener(_updateState);
       widget.betterPlayerController.subtitleOffset.addListener(_updateState);
     }
     if (oldWidget.betterPlayerController != widget.betterPlayerController ||
@@ -112,6 +119,8 @@ class _BetterPlayerSubtitlesDrawerState
     widget.betterPlayerController.removeEventsListener(_onPlayerEvent);
     widget.betterPlayerController.subtitleFontSize
         .removeListener(_onFontSizeChanged);
+    widget.betterPlayerController.subtitleControlInsets
+        .removeListener(_updateState);
     widget.betterPlayerController.subtitleOffset.removeListener(_updateState);
     _visibilityStreamSubscription.cancel();
     super.dispose();
@@ -134,25 +143,44 @@ class _BetterPlayerSubtitlesDrawerState
   Widget build(BuildContext context) {
     final BetterPlayerSubtitle? subtitle = _getSubtitleAtCurrentPosition();
     widget.betterPlayerController.renderedSubtitle = subtitle;
-    final List<String> subtitles = subtitle?.texts ?? [];
-    final List<Widget> textWidgets =
-        subtitles.map((text) => _buildSubtitleTextWidget(text)).toList();
+    final subtitles = subtitle?.texts ?? const <String>[];
+    if (subtitles.isEmpty) return const SizedBox.shrink();
 
-    return Container(
-      height: double.infinity,
-      width: double.infinity,
-      child: Padding(
-        padding: EdgeInsets.only(
-            bottom: _playerVisible
-                ? _configuration.bottomPadding + 30
-                : _configuration.bottomPadding,
-            left: _configuration.leftPadding,
-            right: _configuration.rightPadding),
-        child: Column(
-          mainAxisAlignment: MainAxisAlignment.end,
-          children: textWidgets,
-        ),
-      ),
+    final insets = widget.betterPlayerController.subtitleControlInsets.value;
+    final bottom = insets == null
+        ? _configuration.bottomPadding + (_playerVisible ? 30 : 0)
+        : math.max(_configuration.bottomPadding, insets.bottom);
+    return IgnorePointer(
+      // A cue is display-only, including HTML content and transparent fills.
+      child: LayoutBuilder(builder: (context, constraints) {
+        final lineHeight =
+            MediaQuery.textScalerOf(context).scale(_innerTextStyle.fontSize!) *
+                1.5;
+        final top = insets?.top ?? 0.0;
+        // Keep one line available even when a compact player cannot fit the
+        // whole cue above the controls. Tall cues clip from their upper edge.
+        final roomForInsets = math.max(0.0, constraints.maxHeight - lineHeight);
+        final bottomPadding = math.min(bottom, roomForInsets);
+        return Padding(
+          padding: EdgeInsets.only(
+            top: math.min(top, roomForInsets - bottomPadding),
+            bottom: bottomPadding,
+            left: _configuration.leftPadding + (insets?.left ?? 0),
+            right: _configuration.rightPadding + (insets?.right ?? 0),
+          ),
+          child: ClipRect(
+            child: OverflowBox(
+              alignment: Alignment.bottomCenter,
+              minHeight: 0,
+              maxHeight: double.infinity,
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: subtitles.map(_buildSubtitleTextWidget).toList(),
+              ),
+            ),
+          ),
+        );
+      }),
     );
   }
 
@@ -192,7 +220,8 @@ class _BetterPlayerSubtitlesDrawerState
       child: Stack(
         children: [
           if (_configuration.outlineEnabled)
-            _buildHtmlWidget(subtitleText, _outerTextStyle)
+            ExcludeSemantics(
+                child: _buildHtmlWidget(subtitleText, _outerTextStyle))
           else
             const SizedBox(),
           _buildHtmlWidget(subtitleText, _innerTextStyle)

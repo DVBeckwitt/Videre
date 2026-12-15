@@ -444,9 +444,14 @@ void main() {
     final retry = find.byKey(const ValueKey('subtitle-retry'));
     final dismiss = find.byKey(const ValueKey('subtitle-dismiss'));
     final seekBar = find.byType(Slider);
+    final exitFullscreen =
+        find.widgetWithIcon(IconButton, Icons.fullscreen_exit);
     expect(
         tester.getRect(dismiss).bottom, lessThan(tester.getRect(seekBar).top));
+    expect(tester.getRect(dismiss).bottom,
+        lessThan(tester.getRect(exitFullscreen).top));
     expect(seekBar.hitTestable(), findsOneWidget);
+    expect(exitFullscreen.hitTestable(), findsOneWidget);
     expect(retry.hitTestable(), findsOneWidget);
     expect(dismiss.hitTestable(), findsOneWidget);
 
@@ -463,6 +468,87 @@ void main() {
     await tester.pumpAndSettle();
     expect(retry, findsNothing);
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('caption failure keeps inline fullscreen and mute reachable',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 844);
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+    app_main.darkColorScheme = const ColorScheme.dark();
+    final videoState = video.state;
+    controller.removeEventsListener(video.onVideoListener);
+    await tester.runAsync(() async {
+      await video.close();
+      await player.close();
+    });
+    final playing = videoState.video!;
+    player = TestPlayerCubit(
+        PlayerState.init(null).copyWith(
+          isMini: false,
+          isHidden: false,
+          currentlyPlaying: playing,
+        ),
+        settings);
+    video = _VideoWithoutNative(videoState, player, settings);
+    video.videoController = controller;
+    controller.addEventsListener(video.onVideoListener);
+    await controller.setupSubtitleSource(japanese);
+    await tester.pumpWidget(MultiBlocProvider(
+      providers: [
+        BlocProvider<PlayerCubit>.value(value: player),
+        BlocProvider<SettingsCubit>.value(value: settings),
+      ],
+      child: host(
+          width: 360,
+          height: 203,
+          child: PlayerControls(mediaPlayerCubit: video)),
+    ));
+    player.setEvent(const MediaEvent<Duration>(
+      state: MediaState.pause,
+      type: MediaEventType.durationChanged,
+      value: Duration(seconds: 60),
+    ));
+    await tester.pumpAndSettle();
+
+    final retry = find.byKey(const ValueKey('subtitle-retry'));
+    final dismiss = find.byKey(const ValueKey('subtitle-dismiss'));
+    final mute = find.widgetWithIcon(IconButton, Icons.volume_up_rounded);
+    final fullscreen =
+        find.widgetWithIcon(IconButton, Icons.fullscreen_rounded);
+    final forward = find.widgetWithIcon(IconButton, Icons.fast_forward);
+    final fit = find.byKey(const ValueKey('player-video-display-cycle'));
+    expect(tester.getRect(dismiss).bottom,
+        lessThan(tester.getRect(fullscreen).top));
+    expect(forward.hitTestable(), findsOneWidget,
+        reason:
+            'Forward ${tester.getRect(forward)} remains accessible between the header and subtitle notice.');
+    expect(fit.hitTestable(), findsOneWidget);
+    expect(retry.hitTestable(), findsOneWidget);
+    expect(dismiss.hitTestable(), findsOneWidget);
+    expect(mute.hitTestable(), findsOneWidget);
+
+    await controller.setupSubtitleSource(english);
+    await tester.pumpAndSettle();
+    final viewport = tester.getRect(find.byType(PlayerControls));
+    final play = find.widgetWithIcon(IconButton, Icons.play_arrow);
+    final primary = tester.getRect(play);
+    final insets = controller.subtitleControlInsets.value!;
+    expect(primary.top, greaterThanOrEqualTo(tester.getRect(fit).bottom));
+    expect(primary.bottom, closeTo(viewport.top + insets.top, 0.01));
+    expect(primary.height, greaterThanOrEqualTo(44));
+    expect(viewport.bottom - insets.bottom - primary.bottom,
+        greaterThanOrEqualTo(32));
+    await controller.setupSubtitleSource(BetterPlayerSubtitlesSource(
+      type: BetterPlayerSubtitlesSourceType.memory,
+      content: 'WEBVTT\n\n00:00:00.000 --> 00:00:05.000\n'
+          'A new line while the player remains paused\n\n',
+    ));
+    await tester.pumpAndSettle();
+    expect(tester.getRect(play), primary);
+    await tester.tap(fullscreen);
+    expect(player.state.fullScreenState, FullScreenState.fullScreen);
   });
 
   for (final scenario in [
