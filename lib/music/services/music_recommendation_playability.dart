@@ -260,6 +260,29 @@ final class MusicRecommendationPlayability {
         : supplied;
   }
 
+  /// A visible, played copy can stand for a weaker upload of the recording.
+  /// Compare only current public evidence and the same exact identity used
+  /// when choosing a representative within a shelf.
+  bool hasStrongerPlayedCopy(Video candidate, Iterable<Video> visible) {
+    final primary = _primary;
+    if (primary == null || !_routeIsCurrent(primary)) return false;
+    final scope = _scope(primary);
+    if (_preference((scope, candidate.videoId)) ==
+        MusicPlayabilityPreference.played) {
+      return false;
+    }
+    final recording = _versionIdentity(candidate, primary);
+    if (recording == null) return false;
+    return visible.any((copy) {
+      if (_preference((scope, copy.videoId)) !=
+          MusicPlayabilityPreference.played) {
+        return false;
+      }
+      final other = _versionIdentity(copy, primary);
+      return other != null && _sameRecording(candidate, recording, copy, other);
+    });
+  }
+
   bool? _known(Video candidate) {
     final primary = _primary;
     if (primary == null ||
@@ -501,6 +524,24 @@ final class MusicRecommendationPlayability {
     ];
   }
 
+  MusicVideoRecording? _versionIdentity(Video video, Server server) =>
+      video.canRoutePublicly &&
+              video.musicMetadata?.versionOrigin?.manual != true &&
+              _admitted(video, server)
+          ? MusicVideoRecording.fromSong(video)
+          : null;
+
+  (String, String) _recordingKey(MusicVideoRecording recording) =>
+      (recording.title.toLowerCase(), recording.artist.toLowerCase());
+
+  bool _sameRecording(Video first, MusicVideoRecording firstRecording,
+          Video second, MusicVideoRecording secondRecording) =>
+      _recordingKey(firstRecording) == _recordingKey(secondRecording) &&
+      firstRecording.matchAudio(second, fullMetadata: true) ==
+          AudioUploadMatch.preferred &&
+      secondRecording.matchAudio(first, fullMetadata: true) ==
+          AudioUploadMatch.preferred;
+
   // A representative occupies the group's first slot. Every pair must match
   // so an unknown edition or a nearby duration cannot join distinct releases.
   List<T> _preferredVersions<T>(
@@ -519,23 +560,13 @@ final class MusicRecommendationPlayability {
     final recordings = <int, MusicVideoRecording>{};
     final buckets = <(String, String), List<List<int>>>{};
     for (final (index, video) in videos.indexed) {
-      if (!video.canRoutePublicly ||
-          video.musicMetadata?.versionOrigin?.manual == true ||
-          !_admitted(video, server)) {
-        continue;
-      }
-      final recording = MusicVideoRecording.fromSong(video);
+      final recording = _versionIdentity(video, server);
       if (recording == null) continue;
       recordings[index] = recording;
-      final versions = buckets.putIfAbsent(
-          (recording.title.toLowerCase(), recording.artist.toLowerCase()),
-          () => []);
+      final versions = buckets.putIfAbsent(_recordingKey(recording), () => []);
       final group = versions.firstWhereOrNull((indices) => indices.every(
-          (other) =>
-              recording.matchAudio(videos[other], fullMetadata: true) ==
-                  AudioUploadMatch.preferred &&
-              recordings[other]!.matchAudio(video, fullMetadata: true) ==
-                  AudioUploadMatch.preferred));
+          (other) => _sameRecording(
+              video, recording, videos[other], recordings[other]!)));
       if (group == null) {
         versions.add([index]);
       } else {

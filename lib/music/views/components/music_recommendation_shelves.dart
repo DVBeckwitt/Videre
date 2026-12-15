@@ -50,8 +50,12 @@ typedef MusicHomeTracks = ({
   List<MusicHomeSong> listenNow,
   List<MusicHomeSong> discover
 });
-typedef MusicHomeRecommendationsBuilder = Widget Function(BuildContext context,
-    Widget listenNow, Widget discover, Set<String> displayedIds);
+typedef MusicHomeRecommendationsBuilder = Widget Function(
+    BuildContext context,
+    Widget listenNow,
+    Widget discover,
+    Set<String> displayedIds,
+    List<MusicTrack> familiarTracks);
 
 /// Merge history, repeats and ranked local songs in recording order. The remote
 /// candidate pool can contain the same recording as a saved song or a playlist.
@@ -142,8 +146,8 @@ class MusicRecommendationShelves extends StatelessWidget {
     if (session.globalLoading ||
         session.sessionRecoveryRequired ||
         session.profileId != db.profileId) {
-      return builder(
-          context, const SizedBox.shrink(), const SizedBox.shrink(), const {});
+      return builder(context, const SizedBox.shrink(), const SizedBox.shrink(),
+          const {}, const []);
     }
     final filters = jsonEncode([
       for (final filter in db.getAllFilters()) [filter.uuid, filter.toJson()]
@@ -946,7 +950,10 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         for (final song in tracks.listenNow) song.track.videoId,
       if (widget.options.discoverVisible)
         for (final song in tracks.discover) song.track.videoId,
-    });
+    }, [
+      if (widget.options.listenNowVisible)
+        for (final song in tracks.listenNow) song.track,
+    ]);
   }
 }
 

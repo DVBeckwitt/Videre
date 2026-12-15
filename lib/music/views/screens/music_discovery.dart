@@ -154,10 +154,11 @@ class MusicHomePageState extends State<MusicHomePage> {
     final hasDiscover =
         layout.homeSections.contains(const MusicHomeSection.discover());
     Widget content(BuildContext context, Widget familiar, Widget picks,
-            Set<String> displayedIds) =>
+            Set<String> displayedIds, List<MusicTrack> familiarTracks) =>
         _DiscoverySongs(
           key: _songs,
           displayedIds: displayedIds,
+          familiarTracks: familiarTracks,
           listenNowVisible: hasListenNow,
           chartProviders: widget.chartProviders,
           filter: hasDiscover ? _filter : null,
@@ -272,7 +273,7 @@ class MusicHomePageState extends State<MusicHomePage> {
                 builder: content,
               )
             : content(context, const SizedBox.shrink(), const SizedBox.shrink(),
-                const {}),
+                const {}, const []),
       ),
     );
     final contentWithStatus = _DiscoveryLoadingScope(
@@ -629,6 +630,7 @@ typedef _DiscoveryBatch = ({
 class _DiscoverySongs extends StatefulWidget {
   final _DiscoverFilter? filter;
   final Set<String> displayedIds;
+  final List<MusicTrack> familiarTracks;
   final bool listenNowVisible;
   final MusicChartProviders? chartProviders;
   final Future<void> Function() refreshGenres;
@@ -637,6 +639,7 @@ class _DiscoverySongs extends StatefulWidget {
     super.key,
     required this.filter,
     required this.displayedIds,
+    required this.familiarTracks,
     required this.listenNowVisible,
     this.chartProviders,
     required this.refreshGenres,
@@ -812,10 +815,16 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                   session.database, session.app.profileId))
               .contains(artist));
 
+  bool _hasPlayedCopy(_DiscoverySession session, MusicTrack track) =>
+      widget.familiarTracks.isNotEmpty &&
+      session.playability.hasStrongerPlayedCopy(
+          track.toVideo(), widget.familiarTracks.map((song) => song.toVideo()));
+
   bool _availableHere(_DiscoverySession session, MusicVisibility visibility,
           MusicTrack song) =>
       !widget.displayedIds.contains(song.videoId) &&
       session.playability.isKnownPlayable(song.toVideo()) &&
+      !_hasPlayedCopy(session, song) &&
       session.cache?.availability.recentlyMissing(song.videoId) != true &&
       !visibility.isSnoozed(song.videoId) &&
       (song.isListed != null ||
@@ -876,9 +885,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       }
 
       void deferProof(List<MusicTrack> candidates, _DiscoveryBatch batch) {
-        if (candidates.isNotEmpty &&
-            batch.songs.isEmpty &&
-            session.playability.waitingForSelectedPlayback) {
+        if (batch.songs.isEmpty &&
+            session.playability.waitingForSelectedPlayback &&
+            candidates.any((track) => !_hasPlayedCopy(session, track))) {
           _deferredProof.add(artist);
         }
       }
@@ -919,8 +928,10 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       if (cached != null) {
         // Persisted Music metadata may be portable across connections. Admit
         // it only with evidence for this session before displaying any rows.
-        await session.playability.filter(cached.songs,
-            toVideo: (track) => track.toVideo(), isCurrent: current);
+        await session.playability.filter(
+            cached.songs.where((track) => !_hasPlayedCopy(session, track)),
+            toVideo: (track) => track.toVideo(),
+            isCurrent: current);
         if (!current()) return;
       }
       final showPartialResults = cached == null ||
@@ -936,7 +947,9 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
                   partial = partial.then((_) async {
                     if (!current()) return;
                     final admitted = await session.playability.filter(
-                        recommendations.eligibleMusic(verified,
+                        recommendations.eligibleMusic(
+                            verified.where(
+                                (track) => !_hasPlayedCopy(session, track)),
                             includeCommunityHidden: true),
                         toVideo: (track) => track.toVideo(),
                         isCurrent: current);
@@ -1037,7 +1050,8 @@ class _DiscoverySongsState extends State<_DiscoverySongs>
       bool Function() current) async {
     final ranked = await recommendations.rankMusic(songs, surface: 'discover');
     final playable = await session.playability.filter(
-        _rankedSelection(recommendations, songs, ranked),
+        _rankedSelection(recommendations, songs, ranked)
+            .where((track) => !_hasPlayedCopy(session, track)),
         toVideo: (track) => track.toVideo(),
         isCurrent: current);
     return (

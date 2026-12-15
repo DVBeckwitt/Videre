@@ -5798,6 +5798,89 @@ void main() {
         findsOneWidget);
   });
 
+  testWidgets('For You leaves the stronger copy in Listen Now until hidden',
+      (tester) async {
+    const artist = 'Maple Circuit';
+    const channel = 'UC0123456789012345678901';
+    MusicTrack song(String id, String title, {String creditId = channel}) =>
+        MusicTrack(
+            videoId: id,
+            title: title,
+            artists: const [artist],
+            artistCredits: [MusicArtistCredit(name: artist, id: creditId)],
+            uploaderName: '$artist - Topic',
+            uploaderChannelId: creditId,
+            albumTitle: 'Sessions',
+            durationSeconds: 40,
+            isListed: true);
+    final original = song('fixture0001', 'Modal Jazz Harbor');
+    final played = song('fixture0005', original.title);
+    final unclear = song('fixture0008', original.title,
+        creditId: 'UC1123456789012345678901');
+    final live = song('fixture0006', 'Modal Jazz Harbor (Live)');
+    final witness = song('fixture0009', 'Modal Jazz Beacon');
+    final probed = <String>{};
+    usePlayableMusicFixtures(db, verify: (candidate) async {
+      probed.add(candidate.videoId);
+      return true;
+    });
+    await tester.runAsync(() async {
+      await db.useServer(app.state.server!);
+      final primary = await db.getCurrentlySelectedServer();
+      final video = played.toVideo();
+      final history = HistoryVideoCache(
+          video.videoId, played.title, video.author, '',
+          authorId: video.authorId,
+          lengthSeconds: video.lengthSeconds,
+          musicMetadata: video.musicMetadata)
+        ..rememberPlaybackSource(video, profileId: db.profileId);
+      await db.recordPlaybackHistory(PlaybackHistoryOrigin.music, history);
+      final playability =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      await playability.filter([video], toVideo: (song) => song);
+      playability.recordPlayback(
+          video, BackendPlayback(primary), MusicPlayabilityOutcome.played);
+    });
+    catalog.holdDiscovery = true;
+    final settings = TestSettingsCubit(SettingsState.init(), app);
+    addTearDown(settings.close);
+    await show(tester, settings: settings, settle: false);
+    await tester.pumpAndSettle();
+    expect(catalog.discoveryExclusions, [
+      {played.videoId}
+    ]);
+    await finishDiscovery(tester, [original, unclear, live, witness]);
+    await tester.pumpAndSettle();
+    final familiar = find.byKey(ValueKey('music-listen-now-${played.videoId}'));
+    Finder discover(MusicTrack track) =>
+        find.byKey(ValueKey('music-discovery-${track.videoId}'));
+    expect(familiar, findsOneWidget);
+    expect(discover(original), findsNothing);
+    expect(discover(unclear), findsOneWidget);
+    expect(discover(live), findsOneWidget);
+    expect(discover(witness), findsOneWidget);
+    expect(probed, isNot(contains(original.videoId)));
+
+    await tester.runAsync(() => settings.setMusicLayout(settings
+        .state.musicLayout
+        .copyWith(homeSections: const [MusicHomeSection.discover()])));
+    await tester.pumpAndSettle();
+    expect(catalog.discoveryExclusions, [
+      {played.videoId},
+      <String>{}
+    ]);
+    await finishDiscovery(tester, [original, played, unclear, live, witness]);
+    await tester.pumpAndSettle();
+    expect(familiar, findsNothing);
+    expect(discover(original), findsNothing);
+    expect(discover(played), findsOneWidget);
+    expect(discover(unclear), findsOneWidget);
+    expect(discover(witness), findsOneWidget);
+    await tester.ensureVisible(discover(played));
+    await tester.tap(discover(played));
+    expectSongQueue([played.videoId], 0);
+  });
+
   testWidgets('section order and visibility follow the profile layout',
       (tester) async {
     final settings = TestSettingsCubit(SettingsState.init(), app);
