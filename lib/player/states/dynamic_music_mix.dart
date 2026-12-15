@@ -37,6 +37,8 @@ class _DynamicMusicMix extends _RollingMusicQueue {
     required int limit,
     required Set<String> excluded,
     required bool Function() isCurrent,
+    required void Function(List<Video>) onPartialResults,
+    required VoidCallback onProgress,
   }) async {
     final tail =
         _tail ?? initialEntries.reversed.where(admits).firstOrNull?.videoId;

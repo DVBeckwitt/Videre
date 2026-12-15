@@ -50,6 +50,8 @@ class _MusicSongRadio extends _RollingMusicQueue {
     required int limit,
     required Set<String> excluded,
     required bool Function() isCurrent,
+    required void Function(List<Video>) onPartialResults,
+    required VoidCallback onProgress,
   }) async {
     final anchor = _nextAnchor;
     if (anchor == null) return const _RollingMusicPage([], hasMore: false);
@@ -59,6 +61,8 @@ class _MusicSongRadio extends _RollingMusicQueue {
         isCurrent: isCurrent,
         eligible: _recommendations.eligibleMusic,
         catalog: catalog,
+        onPartialResults: onPartialResults,
+        onProgress: onProgress,
         onInstanceFailure: () => rejection ??= const MusicCatalogException(
             'The selected instance declined the radio request.'),
         onInstanceError: (error) => rejection = error);

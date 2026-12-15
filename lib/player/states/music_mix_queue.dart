@@ -98,6 +98,8 @@ class _RollingMusicMix extends _RollingMusicQueue {
     required int limit,
     required Set<String> excluded,
     required bool Function() isCurrent,
+    required void Function(List<Video>) onPartialResults,
+    required VoidCallback onProgress,
   }) async {
     final recommendations = player._musicMixRecommendations;
     final generation = recommendations.generation(RecommendationDomain.music);

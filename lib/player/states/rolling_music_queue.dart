@@ -40,7 +40,8 @@ abstract class _RollingMusicQueue {
   static const _pagesPerRefill = 3;
   static const _refillBreather = Duration(milliseconds: 350);
   static const _connectionBackoff = Duration(seconds: 1);
-  static const _pageTimeout = Duration(seconds: 20);
+  static const _pageInactivity = Duration(seconds: 20);
+  static const _pageCeiling = Duration(seconds: 60);
   final PlayerCubit player;
   final Object scope;
   final IDbClient _database;
@@ -103,6 +104,8 @@ abstract class _RollingMusicQueue {
     required int limit,
     required Set<String> excluded,
     required bool Function() isCurrent,
+    required void Function(List<Video>) onPartialResults,
+    required VoidCallback onProgress,
   });
 
   static bool canAdmit(Video video, IDbClient database) =>
@@ -263,11 +266,40 @@ abstract class _RollingMusicQueue {
         additions.add(video);
       }
     }
-    if (additions.isNotEmpty) {
-      _generatedRecordings.addAll(additions.map((video) => video.videoId));
-      append(additions);
-      player._onQueuePageChanged(complete: complete, error: error);
+    _appendReady(additions);
+  }
+
+  void _appendReady(List<Video> additions) {
+    if (additions.isEmpty) return;
+    _generatedRecordings.addAll(additions.map((video) => video.videoId));
+    append(additions);
+    player._onQueuePageChanged(complete: complete, error: error);
+  }
+
+  // Partial results already have current-route audio evidence. Publish those
+  // without waiting behind expired evidence in the older buffered window.
+  void _publishAvailable() {
+    if (playability.waitingForSelectedPlayback) return;
+    final room = _deficit(player.state);
+    final candidates = math.min(room + 8, _buffer.length);
+    final deferred = <Video>[];
+    final additions = <Video>[];
+    for (var index = 0;
+        index < candidates && additions.length < room;
+        index++) {
+      final video = _buffer.removeFirst();
+      if (_seen.contains(video.videoId) || !admits(video)) continue;
+      if (!playability.isKnownPlayable(video)) {
+        deferred.add(video);
+        continue;
+      }
+      _seen.add(video.videoId);
+      additions.add(video);
     }
+    for (final video in deferred.reversed) {
+      _buffer.addFirst(video);
+    }
+    _appendReady(additions);
   }
 
   void _recordFailure(Object failure) {
@@ -290,45 +322,105 @@ abstract class _RollingMusicQueue {
     final request = _request = HttpRequestCancellation();
     final stopped = Completer<_RollingMusicPage>();
     final foreground = MusicStartupPriority.active;
-    final elapsed = Stopwatch();
-    Timer? timer;
+    final queueZone = Zone.current;
+    final idle = Stopwatch();
+    final reported = <String>{};
+    var finished = false;
+    bool current() => !finished && _current && !request.isCancelled;
+    Timer? inactivity;
+    void timeout(Duration duration) {
+      if (stopped.isCompleted) return;
+      stopped.completeError(
+          TimeoutException('Loading more music timed out.', duration));
+      request.cancel();
+    }
+
+    final ceiling = Timer(_pageCeiling, () => timeout(_pageCeiling));
     void updateDeadline() {
-      timer?.cancel();
+      inactivity?.cancel();
       if (foreground.value) {
-        elapsed.stop();
+        idle.stop();
         return;
       }
-      elapsed.start();
-      timer = Timer(_pageTimeout - elapsed.elapsed, () {
-        if (stopped.isCompleted) return;
-        stopped.completeError(
-            TimeoutException('Loading more music timed out.', _pageTimeout));
-        request.cancel();
+      idle.start();
+      inactivity =
+          Timer(_pageInactivity - idle.elapsed, () => timeout(_pageInactivity));
+    }
+
+    void progress() {
+      if (!current()) return;
+      idle.reset();
+      updateDeadline();
+    }
+
+    void foregroundChanged() {
+      updateDeadline();
+      if (current() && reported.isNotEmpty) {
+        queueZone.run(_publishAvailable);
+      }
+    }
+
+    void partial(List<Video> videos) {
+      // Publication may wake a selected track at EOF. Its startup must
+      // remain outside the page's speculative budget and cancellation zone.
+      queueZone.run(() {
+        if (!current()) return;
+        _buffer.addAll(videos.where((video) =>
+            !_seen.contains(video.videoId) &&
+            admits(video) &&
+            playability.isKnownPlayable(video) &&
+            reported.add(video.videoId)));
+        _publishAvailable();
       });
     }
 
-    bool current() => _current && !request.isCancelled;
+    final scopeChanges = [
+      NetworkProxy.instance.changes,
+      InstanceActivityPreferences.revision
+    ];
+    void scopeChanged() {
+      if (!_current) request.cancel();
+    }
+
     final detach = request.onCancel(() {
       if (!stopped.isCompleted) {
         stopped.completeError(const HttpRequestCancelled());
       }
     });
     try {
-      foreground.addListener(updateDeadline);
+      foreground.addListener(foregroundChanged);
+      for (final changes in scopeChanges) {
+        changes.addListener(scopeChanged);
+      }
       updateDeadline();
-      return await Future.any<_RollingMusicPage>([
+      final page = await Future.any<_RollingMusicPage>([
         stopped.future,
-        // Production catalog reads yield to a foreground startup inside the
-        // transport. Neither that wait nor its work consumes this deadline or
-        // the selected song's request budget.
+        // Foreground startup pauses inactivity, while the page keeps its
+        // separate hard ceiling and never borrows the selected song's budget.
         MusicStartupBudget.speculate(() => MusicStartupPriority.runUnselected(
             () => request.run(() async => loadPage(
-                limit: limit, excluded: Set.of(_seen), isCurrent: current)))),
+                limit: limit,
+                excluded: Set.of(_seen),
+                isCurrent: current,
+                onPartialResults: partial,
+                onProgress: progress)))),
       ]);
+      return _RollingMusicPage(
+          page.videos
+              .where((video) => !reported.contains(video.videoId))
+              .toList(),
+          hasMore: page.hasMore,
+          error: page.error);
     } finally {
+      finished = true;
       detach();
-      foreground.removeListener(updateDeadline);
-      timer?.cancel();
+      request.cancel();
+      foreground.removeListener(foregroundChanged);
+      for (final changes in scopeChanges) {
+        changes.removeListener(scopeChanged);
+      }
+      ceiling.cancel();
+      inactivity?.cancel();
       _request = null;
     }
   }
