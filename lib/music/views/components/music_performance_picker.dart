@@ -19,8 +19,9 @@ import 'music_duration_label.dart';
 Future<void> showMusicPerformances(
     BuildContext context, PlayerCubit player, Video original) async {
   final occurrence = player.state.currentQueueId;
-  if (occurrence == null || !player.canBrowseMusicPerformances(original))
+  if (occurrence == null || !player.canBrowseMusicPerformances(original)) {
     return;
+  }
   final soundingId = musicTimelineId(original);
   final database = db;
   final profile = database.profileId;
