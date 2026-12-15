@@ -30,32 +30,45 @@ extension _MusicUploadRecovery on PlayerCubit {
       MusicLearningRecording.of(original)
           .matches(MusicLearningRecording.of(choice));
 
+  Video _requestedMusicPerformance(Video original) =>
+      switch (original.playbackSourceId) {
+        MusicAlternateUpload(original: final requested?) => requested,
+        _ => original,
+      };
+
+  bool _canBrowseMusicPerformances(Video original) {
+    if (!state.isAudio ||
+        state.currentQueueId == null ||
+        _sessionTransitionPending ||
+        _playlistKeepsPlaybackOnOrigin(state.currentQueueId) ||
+        !_currentPlaybackSource(original) ||
+        _profileDatabase.profileId != db.profileId ||
+        NetworkProxy.instance.isChanging) {
+      return false;
+    }
+    final active = state.currentlyPlaying!;
+    final route = active.backendPlayback ?? active.playbackConnection;
+    final requested = _requestedMusicPerformance(active);
+    return canFindMusicVersions(active) &&
+        route?.isAdmitted(db) != false &&
+        isKnownPublicRecording(requested) &&
+        musicVideoAllowed(active) &&
+        (identical(active, requested) || musicVideoAllowed(requested));
+  }
+
   Future<bool> _playMusicPerformance(
       Video original, Video performance, String occurrenceId) async {
     final route = performance.playbackConnection;
-    final prior = original.playbackSourceId;
-    final requested =
-        prior is MusicAlternateUpload ? prior.original ?? original : original;
     bool admissible() =>
-        state.isAudio &&
         state.currentQueueId == occurrenceId &&
-        !_sessionTransitionPending &&
-        !_playlistKeepsPlaybackOnOrigin(occurrenceId) &&
-        _currentPlaybackSource(original) &&
-        _profileDatabase.profileId == db.profileId &&
-        !NetworkProxy.instance.isChanging &&
-        route != null &&
-        route.isAdmitted(db) &&
-        isKnownPublicRecording(requested) &&
-        isKnownPublicRecording(performance) &&
-        musicVideoAllowed(requested) &&
-        musicVideoAllowed(performance);
+        _canBrowseMusicPerformances(original) &&
+        canSelectMusicVersion(performance, db);
     if (!admissible() ||
         route == null ||
-        original.musicMetadata == null ||
         musicTimelineId(original) == performance.videoId) {
       return false;
     }
+    final requested = _requestedMusicPerformance(state.currentlyPlaying!);
     _cancelMusicSelection();
     final selection = _musicSelectionRequestRevision;
     final proxy = NetworkProxy.instance.revision;

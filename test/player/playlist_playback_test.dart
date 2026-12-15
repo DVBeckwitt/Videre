@@ -477,6 +477,46 @@ void main() {
         WatchVideoAccount.fromServer(origin));
   });
 
+  test(
+      'Other versions expires immediately when the playlist becomes restricted',
+      () async {
+    final origin = await db.getCurrentlySelectedServer();
+    const song = Video(
+        videoId: 'original001',
+        title: 'Song',
+        isListed: true,
+        lengthSeconds: 100,
+        musicMetadata: MusicMetadata(title: 'Song', artist: 'Performer'));
+    final loader = _Pages(
+        Playlist(
+            playlistId: reference.playlistId,
+            title: 'Playlist',
+            author: '',
+            videoCount: 1,
+            videos: [song]),
+        reference);
+    addTearDown(loader.controller.close);
+    await player.playPlaylist([song],
+        reference: reference,
+        playlistLoader: loader,
+        fromMusic: true,
+        audio: true);
+    final current = player.state.currentlyPlaying!;
+    expect(current.canRoutePublicly, isTrue);
+    expect(player.canBrowseMusicPerformances(current), isTrue);
+
+    // A policy change must stop the picker before the displayed row is rebound.
+    loader.restrictedOrigin = origin;
+    expect(player.canBrowseMusicPerformances(current), isFalse);
+    final version = song.copyWith(
+        videoId: 'version0001', playbackConnection: BackendPlayback(origin));
+    expect(
+        await player.playMusicPerformance(current, version,
+            occurrenceId: player.state.currentQueueId!),
+        isFalse);
+    expect(player.state.currentlyPlaying, current);
+  });
+
   for (final audio in [false, true]) {
     test(
         'a confirmed playlist member uses its activity primary and backup '

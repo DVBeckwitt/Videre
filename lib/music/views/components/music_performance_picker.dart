@@ -16,13 +16,11 @@ import '../../models/music_alternate_upload.dart';
 import '../../services/music_catalog_service.dart';
 import 'music_duration_label.dart';
 
-bool canBrowseMusicPerformances(Video? song) =>
-    song != null && canFindMusicVersions(song);
-
 Future<void> showMusicPerformances(
     BuildContext context, PlayerCubit player, Video original) async {
   final occurrence = player.state.currentQueueId;
-  if (occurrence == null || !canBrowseMusicPerformances(original)) return;
+  if (occurrence == null || !player.canBrowseMusicPerformances(original))
+    return;
   final soundingId = musicTimelineId(original);
   final database = db;
   final profile = database.profileId;
@@ -54,7 +52,8 @@ Future<void> showMusicPerformances(
         player.state.currentQueueId == occurrence &&
         active != null &&
         active.videoId == original.videoId &&
-        musicTimelineId(active) == soundingId;
+        musicTimelineId(active) == soundingId &&
+        player.canBrowseMusicPerformances(active);
   }
 
   if (!current()) return;
@@ -227,7 +226,8 @@ class _MusicPerformanceDialogState extends State<_MusicPerformanceDialog>
     Widget body() => ListenableBuilder(
         listenable: Listenable.merge([
           NetworkProxy.instance.changes,
-          InstanceActivityPreferences.revision
+          InstanceActivityPreferences.revision,
+          widget.player.playlistLoadingRevision,
         ]),
         builder: (context, _) => BlocBuilder<PlayerCubit, PlayerState>(
             bloc: widget.player,

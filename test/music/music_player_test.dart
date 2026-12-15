@@ -107,6 +107,7 @@ import 'package:clipious/videos/models/sponsor_segment.dart';
 import 'package:clipious/videos/models/sponsor_segment_types.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/video_transcript.dart';
+import 'package:clipious/videos/models/watch_video_selection.dart';
 import 'package:clipious/videos/views/components/info.dart';
 import 'package:clipious/videos/views/components/video_share_button.dart';
 import 'package:flutter/foundation.dart' show ValueListenable, ValueNotifier;
@@ -1328,6 +1329,35 @@ void main() {
     await tester.pumpAndSettle();
     expect(find.text('No matching version was found.'), findsOneWidget);
     expect(find.text('Finding music…'), findsNothing);
+  });
+
+  testWidgets('Other versions is hidden for private, bound and unknown songs',
+      (tester) async {
+    final catalog = await openPerformances(tester);
+    final server = (await tester.runAsync(() async {
+      await db.upsertServer(
+          const Server(url: 'https://instance.example', inUse: true));
+      return db.getCurrentlySelectedServer();
+    }))!;
+    for (final unavailable in [
+      originalPerformance.copyWith(isListed: false),
+      originalPerformance.copyWith(title: Video.privatePlaceholderTitle),
+      originalPerformance.copyWith(
+          watchSource: WatchVideoAccount.fromServer(server)),
+      originalPerformance.copyWith(
+          isListed: null, playbackConnection: BackendPlayback(server)),
+    ]) {
+      await player.seed(player.state.copyWith(currentlyPlaying: unavailable));
+      await tester.pumpAndSettle();
+      expect(catalog.current(), isFalse);
+      expect(find.text('This source is no longer available.'), findsOneWidget);
+    }
+    catalog.searches.single.complete([coverPerformance]);
+    await tester.pumpAndSettle();
+    expect(find.textContaining('Jeff Buckley'), findsNothing);
+    await tester.tap(find.widgetWithText(SimpleDialogOption, 'Cancel'));
+    await tester.pumpAndSettle();
+    expect(find.byKey(const ValueKey('music-player-versions')), findsNothing);
   });
 
   testWidgets(

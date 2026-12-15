@@ -15,9 +15,11 @@ import 'package:clipious/music/services/cached_music.dart';
 import 'package:clipious/music/services/music_video_match.dart';
 import 'package:clipious/network/gateway_session_bridge.dart';
 import 'package:clipious/network/nerdvpn_access.dart';
+import 'package:clipious/player/models/playback_recovery.dart';
 import 'package:clipious/service.dart' show VideoLoadObserver;
 import 'package:clipious/settings/models/db/server.dart';
 import 'package:clipious/settings/models/errors/invidious_service_error.dart';
+import 'package:clipious/utils/interfaces/db.dart';
 import 'package:clipious/videos/models/video.dart';
 import 'package:clipious/videos/models/watch_video_selection.dart';
 
@@ -31,15 +33,16 @@ const musicPlaylistOverlapCandidateLimit = 6;
 final _versionRecordingId = RegExp(r'^[A-Za-z0-9_-]{11}$');
 
 bool canFindMusicVersions(Video original) =>
-    !original.downloadPlaybackOnly &&
-    original.explicitMusicDownload == null &&
+    isKnownPublicRecording(original) &&
     CachedMusicPlayback.of(original) == null &&
     _versionRecordingId.hasMatch(original.videoId) &&
-    (original.canRoutePublicly ||
-        original.watchSource != null ||
-        original.playbackConnection != null ||
-        original.backendPlayback != null) &&
     MusicVideoRecording.fromSong(original, allowMissingDuration: true) != null;
+
+bool canSelectMusicVersion(Video version, IDbClient owner) =>
+    _versionRecordingId.hasMatch(version.videoId) &&
+    isKnownPublicRecording(version) &&
+    version.playbackConnection?.isAdmitted(owner) == true &&
+    musicVideoAllowed(version);
 
 final _publicMusicPlaylistId = RegExp(r'^PL[A-Za-z0-9_-]{1,126}$');
 

@@ -13,15 +13,10 @@ extension on InvidiousMusicCatalogService {
     final recording =
         MusicVideoRecording.fromSong(original, allowMissingDuration: true)!;
     final connection = original.backendPlayback ?? original.playbackConnection;
-    final source = original.watchSource;
-    final account = source?.resolve(db);
-    if (source != null && account == null) return const [];
     return _inSession((api, selected, checkSession) async {
       final activity = connection == null
           ? await ActivityInstanceRoute.resolve(db, InstanceActivity.music,
-              publicContent: original.canRoutePublicly,
-              originatingAccount: account,
-              allowSharedBackups: false)
+              publicContent: true, allowSharedBackups: false)
           : null;
       await checkSession();
       final route = connection ??
@@ -34,8 +29,7 @@ extension on InvidiousMusicCatalogService {
           !const {'http', 'https'}.contains(origin.scheme) ||
           origin.host.isEmpty ||
           origin.userInfo.isNotEmpty ||
-          isOfficialYoutubeUrl(origin) ||
-          account != null && !route.matchesConnection(account)) {
+          isOfficialYoutubeUrl(origin)) {
         return const <Video>[];
       }
       final playability =
@@ -48,7 +42,6 @@ extension on InvidiousMusicCatalogService {
           !stopped &&
           isCurrent() &&
           musicVideoAllowed(original) &&
-          (source == null || source.resolve(db) != null) &&
           route.isAdmitted(db);
 
       Future<void> check() async {
@@ -101,8 +94,8 @@ extension on InvidiousMusicCatalogService {
             recording.title);
       }
 
-      List<Video> snapshot() =>
-          List.unmodifiable(choices.nonNulls.where(musicVideoAllowed));
+      List<Video> snapshot() => List.unmodifiable(choices.nonNulls
+          .where((version) => canSelectMusicVersion(version, db)));
 
       try {
         for (final query in [
@@ -118,6 +111,7 @@ extension on InvidiousMusicCatalogService {
               .where((row) =>
                   InvidiousMusicCatalogService._videoId.hasMatch(row.videoId) &&
                   !seen.contains(row.videoId) &&
+                  row.hasPublicWatchOrigin(fromPublicListing: true) &&
                   matches(row, detail: false) &&
                   seen.add(row.videoId))
               .take(6)
@@ -145,15 +139,18 @@ extension on InvidiousMusicCatalogService {
                   continue;
                 }
                 await check();
-                if (detail.videoId != id || !matches(detail, detail: true)) {
+                // The matching public search row supplies listing evidence.
+                // An explicit restriction on the fresh detail takes precedence.
+                if (detail.videoId != id ||
+                    !detail.hasPublicWatchOrigin(fromPublicListing: true) ||
+                    !matches(detail, detail: true)) {
                   continue;
                 }
                 final prepared =
                     prepareAlternateMusicRenditions(detail, server);
                 if (prepared == null) continue;
-                final track = _track(detail, const {}, server,
-                    knownPublic: rows[index].canRoutePublicly,
-                    sourceBound: detail.watchSource != null);
+                final track =
+                    _track(detail, const {}, server, knownPublic: true);
                 final upload = prepared.copyWith(
                     isListed: track.isListed,
                     watchSource: track.watchSource,
@@ -161,8 +158,11 @@ extension on InvidiousMusicCatalogService {
                         detail.musicMetadata ?? track.musicMetadata),
                     playbackConnection: route,
                     backendPlayback: original.backendPlayback);
-                if (!await playability.verifyPreparedOpening(upload, route,
-                    isCurrent: () => current() && musicVideoAllowed(upload))) {
+                bool eligible() =>
+                    current() && canSelectMusicVersion(upload, db);
+                if (!eligible() ||
+                    !await playability.verifyPreparedOpening(upload, route,
+                        isCurrent: eligible)) {
                   continue;
                 }
                 await check();
@@ -188,9 +188,6 @@ extension on InvidiousMusicCatalogService {
         }
         rethrow;
       }
-    },
-        playbackSource: connection,
-        sourceBound: !original.canRoutePublicly,
-        originatingAccount: account);
+    }, playbackSource: connection);
   }
 }

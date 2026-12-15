@@ -1240,6 +1240,9 @@ class PlayerCubit extends Cubit<PlayerState> with WidgetsBindingObserver {
       _playAlternateMusicUpload(choice);
 
   /// Select a performance from the current song's versions picker.
+  bool canBrowseMusicPerformances(Video? original) =>
+      original != null && _canBrowseMusicPerformances(original);
+
   Future<bool> playMusicPerformance(Video original, Video performance,
           {required String occurrenceId}) =>
       _playMusicPerformance(original, performance, occurrenceId);

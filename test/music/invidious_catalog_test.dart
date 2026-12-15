@@ -34,6 +34,8 @@ import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/recommendations/candidate_sources.dart';
 import 'package:clipious/recommendations/recommendation_models.dart';
+import 'package:clipious/search/models/search_results.dart';
+import 'package:clipious/search/models/search_type.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -61,6 +63,32 @@ const _songId = 'dQw4w9WgXcQ';
 const _channelId = 'UC0123456789012345678901';
 const _playlistId = 'PLtest_music';
 const _albumId = 'OLAK5uy_same_name';
+
+class _VersionCatalogApi extends Service {
+  final List<Video> listings;
+  final Map<String, Video> details;
+  final detailRequests = <String>[];
+
+  _VersionCatalogApi(this.listings, this.details);
+
+  @override
+  Future<SearchResults> searchMusic(String query, SearchType type,
+      Server server, Future<void> Function() beforeRequest) async {
+    await beforeRequest();
+    return SearchResults()..videos = listings;
+  }
+
+  @override
+  Future<Video> getCatalogSongVideo(
+      String videoId,
+      Server server,
+      VideoLoadObserver? observer,
+      Future<void> Function() beforeRequest) async {
+    await beforeRequest();
+    detailRequests.add(videoId);
+    return details[videoId]!;
+  }
+}
 
 Map<String, Object?> _song({int index = 0, String id = _songId}) => {
       'type': 'video',
@@ -1443,12 +1471,64 @@ void main() {
       expect(versions.single.adaptiveFormats ?? [], isEmpty);
     });
 
+    test('Other versions carries public search evidence through fresh detail',
+        () async {
+      final original = (await _playingSong()).copyWith(isListed: true);
+      final server = await db.getCurrentlySelectedServer();
+      final listed =
+          Video.fromJson(candidate(_discoveryId(1))).copyWith(isListed: null);
+      final private = listed.copyWith(videoId: _discoveryId(2));
+      final bound = listed.copyWith(videoId: _discoveryId(3));
+      final unlisted =
+          listed.copyWith(videoId: _discoveryId(4), isListed: false);
+      final api = _VersionCatalogApi([
+        listed,
+        private,
+        bound,
+        unlisted
+      ], {
+        listed.videoId: listed,
+        private.videoId: private.copyWith(isListed: false),
+        bound.videoId:
+            bound.copyWith(watchSource: WatchVideoAccount.fromServer(server)),
+      });
+      catalog = InvidiousMusicCatalogService(api: api);
+      final probes = <String>[];
+      MusicRecommendationPlayability.installForTesting(db,
+          primary: server, respectStartupPriority: false,
+          preflight: (item, admitted, current) async {
+        probes.add(item.videoId);
+        return true;
+      });
+      final updates = <List<Video>>[];
+      final versions = await catalog.findMusicVersions(original,
+          isCurrent: () => true, onPartialResults: updates.add);
+      final only = versions.single;
+      expect(only.videoId, listed.videoId);
+      expect(only.isListed, isTrue);
+      expect(only.watchSource, isNull);
+      expect(canSelectMusicVersion(only, db), isTrue);
+      expect(probes, [listed.videoId]);
+      expect(api.detailRequests,
+          unorderedEquals([listed.videoId, private.videoId, bound.videoId]));
+      expect(updates.single.map((item) => item.videoId), [listed.videoId]);
+    });
+
     test('Other versions ignores local selections and retires stale results',
         () async {
       final original = (await _playingSong()).copyWith(isListed: true);
-      final local = original.copyWith(downloadPlaybackOnly: true);
-      expect(await catalog.findMusicVersions(local, isCurrent: () => true),
-          isEmpty);
+      final server = await db.getCurrentlySelectedServer();
+      for (final unavailable in [
+        original.copyWith(downloadPlaybackOnly: true),
+        original.copyWith(isListed: false),
+        original.copyWith(
+            isListed: null, playbackConnection: BackendPlayback(server)),
+        original.copyWith(watchSource: WatchVideoAccount.fromServer(server)),
+      ]) {
+        expect(
+            await catalog.findMusicVersions(unavailable, isCurrent: () => true),
+            isEmpty);
+      }
       expect(requests, isEmpty);
       final started = Completer<void>();
       final resume = Completer<void>();

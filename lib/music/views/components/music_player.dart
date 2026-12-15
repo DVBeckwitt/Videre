@@ -2055,15 +2055,21 @@ class _MusicPlayerState extends State<MusicPlayer>
             ),
           action('sound', locals.musicSound, Icons.tune,
               () => showMusicSoundSheet(context, player)),
-          if (!opening &&
-              !onDevice &&
-              canBrowseMusicPerformances(state.currentlyPlaying))
-            action(
-                'versions',
-                locals.musicOtherPerformances,
-                Icons.library_music_outlined,
-                () => showMusicPerformances(
-                    context, player, state.currentlyPlaying!)),
+          if (!opening && !onDevice)
+            ListenableBuilder(
+                listenable: player.playlistLoadingRevision,
+                builder: (context, _) {
+                  final active = player.state.currentlyPlaying;
+                  if (active == null ||
+                      !player.canBrowseMusicPerformances(active)) {
+                    return const SizedBox.shrink();
+                  }
+                  return action(
+                      'versions',
+                      locals.musicOtherPerformances,
+                      Icons.library_music_outlined,
+                      () => showMusicPerformances(context, player, active));
+                }),
           if (portraitPhone && !onDevice && !opening)
             const MusicAudioQualityButton(),
           if (canUseRecoveryActions && player.canReloadCurrentVideo)
