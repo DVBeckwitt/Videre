@@ -2514,6 +2514,61 @@ void main() {
     expectSongQueue(['quickpick02'], 0);
   });
 
+  testWidgets('Listen Now shows the known working recording representative',
+      (tester) async {
+    const channel = 'UC0123456789012345678901';
+    const credit = [MusicArtistCredit(name: 'Artist', id: channel)];
+    MusicLibraryEntry recording(String id, String title) => MusicLibraryEntry(
+        kind: MusicLibraryKind.song,
+        id: id,
+        title: title,
+        subtitle: 'Artist',
+        artistCredits: credit,
+        uploaderChannelId: channel,
+        durationSeconds: 180,
+        isListed: true);
+    final first = recording('copyorig001', 'Original recording');
+    final other = recording('elsewhere01', 'Another song');
+    final played = recording('copybest001', 'Original recording');
+    final items = [first, other, played];
+    TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger
+        .setMockMethodCallHandler(
+            const MethodChannel('videre/recommendations'),
+            (_) async => {
+                  'summary': <String, Object?>{},
+                  'ranked': [
+                    for (final (index, entry) in items.indexed)
+                      {
+                        'id': entry.id,
+                        'score': 1.0 - index / 4,
+                        'reason': 'Saved song'
+                      }
+                  ],
+                });
+    await tester.runAsync(() async {
+      await db.useServer(app.state.server!);
+      final primary = (await db.getCurrentlySelectedServer())!;
+      final policy =
+          MusicRecommendationPlayability.forProfile(db, db.profileId);
+      for (final item in items) {
+        await library.save(item);
+      }
+      await policy.filter([first, other], toVideo: (entry) => entry.toVideo());
+      policy.recordPlayback(played.toVideo(), BackendPlayback(primary),
+          MusicPlayabilityOutcome.played);
+    });
+    await show(tester);
+    Finder row(MusicLibraryEntry entry) =>
+        find.byKey(ValueKey('music-listen-now-${entry.id}'));
+    expect(row(first), findsNothing);
+    expect(row(played), findsOneWidget);
+    expect(tester.getTopLeft(row(played)).dy,
+        lessThan(tester.getTopLeft(row(other)).dy));
+    await tester.ensureVisible(row(played));
+    await tester.tap(row(played));
+    expectSongQueue([played.id], 0);
+  });
+
   testWidgets('Discover withholds partial and final songs until media proof',
       (tester) async {
     const unavailable = MusicTrack(
@@ -3028,6 +3083,44 @@ void main() {
       }
     });
   }
+
+  testWidgets('Daily Mix starts with the proven copy in its ranked slot',
+      (tester) async {
+    const channel = 'UC0123456789012345678901';
+    const credits = [MusicArtistCredit(name: 'Artist', id: channel)];
+    MusicTrack copy(String id) => MusicTrack(
+        videoId: id,
+        title: 'One ranked recording',
+        artistCredits: credits,
+        uploaderChannelId: channel,
+        durationSeconds: 180,
+        isListed: true);
+    final first = copy('copyorig001');
+    final preferred = copy('copybest001');
+    stubMixRanking();
+    await saveLearnedTracks(tester);
+    await tester.runAsync(() async {
+      await db.useServer(app.state.server!);
+      final primary = (await db.getCurrentlySelectedServer())!;
+      MusicRecommendationPlayability.forProfile(db, db.profileId)
+          .recordPlayback(preferred.toVideo(), BackendPlayback(primary),
+              MusicPlayabilityOutcome.played);
+    });
+    await show(tester);
+    catalog.relatedResponses.single
+        .complete([...mixTracks.take(3), preferred, first]);
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(mix);
+    await tester.tap(mix);
+    await tester.pumpAndSettle();
+    final play = find.byKey(const ValueKey('music-collection-play'));
+    await tester.ensureVisible(play);
+    await tester.tap(play);
+    expect(player.plays.single.ids, [
+      preferred.videoId,
+      ...mixTracks.take(3).toList().reversed.map((t) => t.videoId)
+    ]);
+  });
 
   testWidgets('daily mix waits for visible Music and drops hidden results',
       (tester) async {

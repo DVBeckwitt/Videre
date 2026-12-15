@@ -6,13 +6,15 @@ Future<List<T>> _verifyMusicQueueCandidates<T>(
     {required Video Function(T) toVideo,
     required bool Function() isCurrent}) async {
   final admitted = await playability.filter(candidates,
-      toVideo: toVideo, isCurrent: isCurrent);
+      toVideo: toVideo, isCurrent: isCurrent, preferEquivalentVersions: true);
   if (!isCurrent() ||
-      admitted.length == candidates.length ||
+      candidates.every(
+          (candidate) => playability.isKnownPlayable(toVideo(candidate))) ||
       playability.waitingForSelectedPlayback) {
     return admitted;
   }
-  return playability.filter(candidates, toVideo: toVideo, isCurrent: isCurrent);
+  return playability.filter(candidates,
+      toVideo: toVideo, isCurrent: isCurrent, preferEquivalentVersions: true);
 }
 
 class _RollingMusicPage {
@@ -226,7 +228,10 @@ abstract class _RollingMusicQueue {
     if (limit <= 0 || _buffer.isEmpty) return;
     // A partial batch may sit behind a full queue until its evidence expires.
     // Recheck one bounded window before retiring those buffered entries.
-    final window = _buffer.take(limit + 8).where(admits).toList();
+    final windowSize = math.min(limit + 8, _buffer.length);
+    bool candidate(Video video) =>
+        !_seen.contains(video.videoId) && admits(video);
+    final window = _buffer.take(windowSize).where(candidate).toList();
     if (window.any((video) =>
         !playability.isKnownPlayable(video) &&
         !playability.isKnownUnplayable(video))) {
@@ -236,9 +241,19 @@ abstract class _RollingMusicQueue {
       if (playability.waitingForSelectedPlayback) return;
     }
     if (!_current) return;
+    final preferred = playability.preferKnownCopies(window.where(candidate),
+        toVideo: (video) => video);
+    // Keep unconsumed rows in the buffer for the next refill, including
+    // unrelated recordings whose evidence still needs checking.
+    for (var index = 0; index < windowSize; index++) {
+      _buffer.removeFirst();
+    }
+    for (final video in preferred.reversed) {
+      _buffer.addFirst(video);
+    }
     final additions = <Video>[];
     for (var checked = 0;
-        checked < limit + 8 && additions.length < limit && _buffer.isNotEmpty;
+        checked < preferred.length && additions.length < limit;
         checked++) {
       final video = _buffer.removeFirst();
       if (!_seen.contains(video.videoId) &&

@@ -60,16 +60,17 @@ MusicHomeTracks musicHomeTracks({
   required List<MusicTrack> onRepeat,
   required List<MusicTrack> local,
   required List<RecommendedItem<MusicTrack>> ranked,
+  Iterable<MusicTrack> Function(Iterable<MusicTrack>)? preferFamiliar,
 }) {
   final known = {
     for (final track in [...onRepeat, ...recent, ...local]) track.videoId: track
   };
   final reasons = {for (final pick in ranked) pick.item.videoId: pick.reason};
   final used = <String>{};
-  final listenNow = <MusicHomeSong>[];
+  final familiar = <MusicTrack>[];
   void add(MusicTrack track) {
-    if (listenNow.length < _maxQuickPicks && used.add(track.videoId)) {
-      listenNow.add((track: track, reason: reasons[track.videoId]));
+    if (used.add(track.videoId)) {
+      familiar.add(track);
     }
   }
 
@@ -83,6 +84,11 @@ MusicHomeTracks musicHomeTracks({
   for (final track in local) {
     add(track);
   }
+  final listenNow = [
+    for (final track
+        in (preferFamiliar?.call(familiar) ?? familiar).take(_maxQuickPicks))
+      (track: track, reason: reasons[track.videoId]),
+  ];
   final discover = <MusicHomeSong>[
     for (final pick in ranked)
       if (!known.containsKey(pick.item.videoId) && used.add(pick.item.videoId))
@@ -196,11 +202,15 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
         .map((track) => track.videoId)
         .toSet();
     return musicHomeTracks(
-      recent: showRecent ? _eligible(_history) : const [],
-      onRepeat: _eligible(_onRepeat),
-      local: _eligible(_localTracks),
+      recent: showRecent
+          ? _eligible(_history, requirePlayability: false)
+          : const [],
+      onRepeat: _eligible(_onRepeat, requirePlayability: false),
+      local: _eligible(_localTracks, requirePlayability: false),
       ranked:
           _picks.where((pick) => visible.contains(pick.item.videoId)).toList(),
+      preferFamiliar: (tracks) => _playability.knownPlayable(tracks,
+          toVideo: (track) => track.toVideo(), preferEquivalentVersions: true),
     );
   }
 
@@ -627,14 +637,15 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
   }
 
   List<MusicTrack> _eligible(Iterable<MusicTrack> tracks,
-          {bool applySnooze = true}) =>
+          {bool applySnooze = true, bool requirePlayability = true}) =>
       _current
           ? _recommendations
               .eligibleMusic(tracks)
               .where((track) =>
                   !_hiddenArtists.contains(
                       RecommendationCandidate.music(track).creatorKey) &&
-                  _playability.isKnownPlayable(track.toVideo()) &&
+                  (!requirePlayability ||
+                      _playability.isKnownPlayable(track.toVideo())) &&
                   (!applySnooze || !_visibility.isSnoozed(track.videoId)))
               .toList()
           : const [];
@@ -745,7 +756,7 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
     try {
       final related = await musicCatalogService.getRelatedToSongs(
           [for (final id in mix.seeds) _mixCovers[id]!.toVideo()],
-          isCurrent: current);
+          includePlaybackWindow: true, isCurrent: current);
       if (!current()) return;
       final ranked =
           await _recommendations.rankMusic(related, surface: 'discover');
@@ -758,15 +769,22 @@ class _ProfileMusicShelvesState extends State<_ProfileMusicShelves>
           .expand((tracks) => tracks)
           .map((track) => track.videoId)
           .toSet();
-      final candidates = ranked.items.map((item) => item.item).toList();
+      final candidates = _eligible(ranked.items.map((item) => item.item),
+              applySnooze: false, requirePlayability: false)
+          .where((track) => !used.contains(track.videoId))
+          .toList();
       var playable = await _playability.filter(candidates,
-          toVideo: (track) => track.toVideo(), isCurrent: current);
+          toVideo: (track) => track.toVideo(),
+          isCurrent: current,
+          preferEquivalentVersions: true);
       if (current() &&
           playable.length < 14 &&
           playable.length < candidates.length &&
           !_playability.waitingForSelectedPlayback) {
         playable = await _playability.filter(candidates,
-            toVideo: (track) => track.toVideo(), isCurrent: current);
+            toVideo: (track) => track.toVideo(),
+            isCurrent: current,
+            preferEquivalentVersions: true);
       }
       if (!current()) return;
       final tracks = _eligible(playable, applySnooze: false)

@@ -29,6 +29,7 @@ import 'package:clipious/music/services/music_library_service.dart';
 import 'package:clipious/music/services/music_catalog_service.dart';
 import 'package:clipious/music/services/music_prefetch_network_policy.dart';
 import 'package:clipious/music/services/music_queue_preparation.dart';
+import 'package:clipious/music/services/music_recommendation_playability.dart';
 import 'package:clipious/network/activity_instance_route.dart';
 import 'package:clipious/network/http_request_cancellation.dart';
 import 'package:clipious/settings/models/music_unavailable_song_action.dart';
@@ -2436,6 +2437,77 @@ void main() {
     expect(player.state.currentQueueId, verified.videoId);
     expect(player.state.playQueue, isEmpty);
   });
+
+  for (final artistStart in [true, false]) {
+    test(
+        'a proven recording copy opens the ${artistStart ? 'artist mix' : 'rolling mix slot'}',
+        () async {
+      const channel = 'UCabcdefghijklmnopqrstuv';
+      const artist = MusicArtist(id: channel, name: 'Artist');
+      const credits = [MusicArtistCredit(name: 'Artist', id: channel)];
+      const first = MusicTrack(
+          videoId: 'mixorig0001',
+          title: 'Recording',
+          artistCredits: credits,
+          uploaderChannelId: channel,
+          durationSeconds: 180,
+          isListed: true);
+      const preferred = MusicTrack(
+          videoId: 'mixbest0001',
+          title: 'Recording',
+          artistCredits: credits,
+          uploaderChannelId: channel,
+          durationSeconds: 181,
+          isListed: true);
+      const other = MusicTrack(videoId: 'mixelse0001', title: 'Other song');
+      const seed = Video(
+          videoId: 'MixSeed0001',
+          musicMetadata: MusicMetadata(title: 'Seed', artist: 'Artist'),
+          formatStreams: [],
+          adaptiveFormats: []);
+      final server = (await db.getCurrentlySelectedServer())!;
+      final requests = <String>[];
+      final playability = MusicRecommendationPlayability.installForTesting(db,
+          primary: server,
+          respectStartupPriority: false, preflight: (candidate, _, __) async {
+        requests.add(candidate.videoId);
+        return true;
+      });
+      playability.recordPlayback(preferred.toVideo(), BackendPlayback(server),
+          MusicPlayabilityOutcome.played);
+      final catalog = _MixRefillCatalog();
+      addTearDown(() {
+        if (!catalog.page.isCompleted) catalog.page.complete([]);
+      });
+      Future<List<MusicTrack>> candidates(bool Function() _) async =>
+          [first, other, preferred];
+      if (artistStart) {
+        expect(
+            await player.playArtistMusicMix([artist],
+                queueTitle: 'Artist mix',
+                catalog: catalog,
+                loadCandidates: candidates,
+                isCurrent: () => true),
+            isTrue);
+        expect(player.state.currentQueueId, preferred.videoId);
+        expect(player.state.playQueue, [other.videoId]);
+      } else {
+        final published = player.stream
+            .firstWhere((state) => state.playQueue.contains(preferred.videoId));
+        expect(
+            await player.playMusicMix(seed,
+                queueTitle: 'Song mix',
+                catalog: catalog,
+                loadCandidates: candidates,
+                isCurrent: () => true),
+            isTrue);
+        expect((await published.timeout(const Duration(seconds: 2))).playQueue,
+            [preferred.videoId, other.videoId]);
+        expect(player.state.currentQueueId, seed.videoId);
+      }
+      expect(requests, isNot(contains(first.videoId)));
+    });
+  }
 
   test('mix steering refills from an unheard displaced song', () async {
     const artistId = 'UCabcdefghijklmnopqrstuv';
