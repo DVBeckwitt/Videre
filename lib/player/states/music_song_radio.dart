@@ -163,7 +163,9 @@ class _MusicSongRadio extends _RollingMusicQueue {
             !video.canRoutePublicly ||
             !unavailable.add(video.videoId) ||
             _seen.contains(video.videoId) ||
-            !admits(video)) continue;
+            !admits(video)) {
+          continue;
+        }
         final decoded = await playability.prepareDecodedOpening(video, route,
             isCurrent: current);
         if (!current()) return;
@@ -183,7 +185,9 @@ class _MusicSongRadio extends _RollingMusicQueue {
         if (!current() ||
             !playability.isKnownPlayable(decoded) ||
             _seen.contains(video.videoId) ||
-            !admits(decoded)) continue;
+            !admits(decoded)) {
+          continue;
+        }
         _similarRevisions[video.videoId] = revision;
         final suggestion = decoded.copyWith(queueEntryId: null);
         accepted.add(suggestion);
