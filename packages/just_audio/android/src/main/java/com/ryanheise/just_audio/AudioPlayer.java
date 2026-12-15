@@ -88,6 +88,10 @@ import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Random;
+import java.util.concurrent.RejectedExecutionException;
+import java.util.concurrent.SynchronousQueue;
+import java.util.concurrent.ThreadPoolExecutor;
+import java.util.concurrent.TimeUnit;
 
 public class AudioPlayer implements MethodCallHandler, Player.Listener, MetadataOutput {
     public static final int ERROR_ABORT = 10000000;
@@ -106,6 +110,23 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     private long updateTime;
     private long bufferedPosition;
     private volatile long sourceRevision;
+    private int automaticTransitionIndex = -1;
+    private static final ThreadPoolExecutor albumSnapshotWorker = new ThreadPoolExecutor(
+            0, 1, 15, TimeUnit.SECONDS, new SynchronousQueue<>(),
+            work -> new Thread(work, "Videre album cache read"));
+    private AlbumSnapshot preparedAlbumSnapshot;
+
+    private static final class AlbumSnapshot {
+        final String uri;
+        final Object cache;
+        final DataSource.Factory factory;
+
+        AlbumSnapshot(String uri, Object cache, DataSource.Factory factory) {
+            this.uri = uri;
+            this.cache = cache;
+            this.factory = factory;
+        }
+    }
     private NetworkOpening opening;
     private Long seekPos;
     private Result prepareResult;
@@ -354,7 +375,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         updatePosition();
         switch (reason) {
         case Player.DISCONTINUITY_REASON_AUTO_TRANSITION:
+            automaticTransitionIndex = newPosition.mediaItemIndex;
+            updateCurrentIndex();
+            break;
         case Player.DISCONTINUITY_REASON_SEEK:
+            automaticTransitionIndex = -1;
             updateCurrentIndex();
             break;
         }
@@ -511,6 +536,100 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         // A diagnostic probe must not create or reactivate a decoder.
         if ("getPlaybackProgress".equals(call.method)) {
             result.success(player == null ? null : getPlaybackProgress());
+            return;
+        }
+        if ("getPlaylistItem".equals(call.method)) {
+            result.success(player == null ? null : getPlaylistItem());
+            return;
+        }
+        if ("prepareCachedAlbumSuccessor".equals(call.method)) {
+            final Long revision = getLong(call.argument("nativeRevision"));
+            final Map<?, ?> source = call.argument("source");
+            if (!canAppendAlbumItem(revision) || source == null
+                    || !"progressive".equals(source.get("type"))) {
+                result.success(false);
+                return;
+            }
+            final String uri = (String) source.get("uri");
+            final Map<?, ?> cache = mapGet(source, "playbackCache");
+            final Object selection = cache == null ? null : cache.get("cachedMusic");
+            if (uri == null || !"videre-cache".equals(Uri.parse(uri).getScheme())
+                    || selection == null) {
+                result.success(false);
+                return;
+            }
+            try {
+                albumSnapshotWorker.execute(() -> {
+                    DataSource.Factory factory = null;
+                    try {
+                        factory = PlaybackMediaCache.cachedAlbumSnapshotFactory(context, uri, selection);
+                    } catch (Exception ignored) {
+                        // Expired admission or an evicted span is a missed preparation.
+                    }
+                    final AlbumSnapshot snapshot = factory == null ? null : new AlbumSnapshot(uri, selection, factory);
+                    handler.post(() -> {
+                        if (disposed || snapshot == null || !canAppendAlbumItem(revision)) {
+                            result.success(false);
+                            return;
+                        }
+                        preparedAlbumSnapshot = snapshot;
+                        handler.postDelayed(() -> {
+                            if (preparedAlbumSnapshot == snapshot) preparedAlbumSnapshot = null;
+                        }, 2000);
+                        result.success(true);
+                    });
+                });
+            } catch (RejectedExecutionException busy) {
+                result.success(false);
+            }
+            return;
+        }
+        if ("appendLocalSuccessor".equals(call.method)) {
+            final Long revision = getLong(call.argument("nativeRevision"));
+            final Map<?, ?> source = call.argument("source");
+            final Object url = source == null ? null : source.get("uri");
+            final String scheme = url instanceof String ? Uri.parse((String) url).getScheme() : null;
+            if (!canAppendAlbumItem(revision) || source == null
+                    || !"progressive".equals(source.get("type"))) {
+                result.success(false);
+                return;
+            }
+            try {
+                final MediaSource successor;
+                if ("file".equals(scheme) || "content".equals(scheme)) {
+                    successor = getAudioSource(source);
+                } else {
+                    final AlbumSnapshot snapshot = preparedAlbumSnapshot;
+                    final Map<?, ?> cache = mapGet(source, "playbackCache");
+                    if (snapshot == null || !snapshot.uri.equals(url) || cache == null
+                            || !snapshot.cache.equals(cache.get("cachedMusic"))) {
+                        result.success(false);
+                        return;
+                    }
+                    preparedAlbumSnapshot = null;
+                    successor = new ProgressiveSource(source, (String) source.get("id"), snapshot.factory).create(null);
+                }
+                automaticTransitionIndex = -1;
+                player.addMediaSource(successor);
+                result.success(true);
+            } catch (RuntimeException e) {
+                result.error("local_successor_error", "Could not append local audio", null);
+            }
+            return;
+        }
+        if ("trimLocalSuccessor".equals(call.method)) {
+            final Long revision = getLong(call.argument("nativeRevision"));
+            final Integer index = call.argument("index");
+            if (player == null || revision == null || revision != sourceRevision
+                    || index == null || (index != 0 && index != 1)
+                    || player.getMediaItemCount() != 2
+                    || player.getCurrentMediaItemIndex() == index
+                    || player.getPlaybackState() == Player.STATE_ENDED) {
+                result.success(false);
+                return;
+            }
+            player.removeMediaItem(index);
+            result.success(true);
             return;
         }
         if ("getNetworkOpeningProgress".equals(call.method)
@@ -913,7 +1032,11 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         final MediaItem item;
 
         ProgressiveSource(Map<?, ?> source, String id) {
-            dataSource = buildDataSourceFactory(source, PlaybackCacheRequest.PROGRESSIVE);
+            this(source, id, buildDataSourceFactory(source, PlaybackCacheRequest.PROGRESSIVE));
+        }
+
+        ProgressiveSource(Map<?, ?> source, String id, DataSource.Factory factory) {
+            dataSource = factory;
             options = mapGet(source, "options");
             final Runnable confirmation = PlaybackMediaCache.musicConfirmation(dataSource);
             item = new MediaItem.Builder()
@@ -1029,6 +1152,8 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
                       NetworkOpening pendingOpening, final long initialPosition, final Integer initialIndex, final Result result) {
         completeSeek();
         sourceRevision++;
+        automaticTransitionIndex = -1;
+        preparedAlbumSnapshot = null;
         opening = pendingOpening;
         currentIndex = initialIndex != null ? initialIndex : 0;
         switch (processingState) {
@@ -1283,6 +1408,32 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
         progress.put("seekPending", seekResult != null || seekPos != null);
         progress.put("hasError", player.getPlayerError() != null || errorCode != null);
         return progress;
+    }
+
+    private Map<String, Object> getPlaylistItem() {
+        final Map<String, Object> item = new HashMap<>();
+        item.put("nativeRevision", sourceRevision);
+        item.put("index", player.getCurrentMediaItemIndex());
+        item.put("automaticIndex", automaticTransitionIndex);
+        item.put("seekable", player.isCurrentMediaItemSeekable());
+        final androidx.media3.common.Format format = player.getAudioFormat();
+        if (format != null) {
+            item.put("mime", format.sampleMimeType);
+            item.put("sampleRate", format.sampleRate);
+            item.put("channels", format.channelCount);
+            item.put("pcmEncoding", format.pcmEncoding);
+            item.put("encoderDelay", format.encoderDelay);
+            item.put("encoderPadding", format.encoderPadding);
+        }
+        return item;
+    }
+
+    private boolean canAppendAlbumItem(Long revision) {
+        return player != null && revision != null && revision == sourceRevision
+                && player.getPlaybackState() == Player.STATE_READY
+                && player.getPlayerError() == null && player.isPlaying()
+                && player.getMediaItemCount() == 1 && player.getCurrentMediaItemIndex() == 0
+                && player.getDuration() - player.getCurrentPosition() >= 500;
     }
 
     private Integer getCurrentFileAdvisory(String sourceId) {
@@ -1543,6 +1694,7 @@ public class AudioPlayer implements MethodCallHandler, Player.Listener, Metadata
     }
 
     public void dispose() {
+        preparedAlbumSnapshot = null;
         if (disposed) return;
         disposed = true;
         try {

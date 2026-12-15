@@ -1,10 +1,20 @@
 # Podcasts
 
-Open **Music → Library → Podcasts → Add podcast** and paste the publisher's RSS
-feed link. The subscription and episode list are saved in the current local
+Open **Music → Library → Podcasts → Add podcast**. Choose **Search shows** to
+search Apple Podcasts by name, then check the publisher and RSS address before
+adding a show. Videre sends the query through the configured network route when
+you submit it. Choose **Paste RSS link** when you already have the publisher's
+feed. The subscription and episode list are saved in the current local
 profile. Video episodes appear in **Subscriptions** alongside YouTube videos.
 Audio-only episodes appear in **Music**. When a publisher offers both formats
 for one episode, Videre uses the video enclosure.
+
+Choose **Import OPML** to open Android's document picker and preview the feeds
+in an OPML file, including feeds in nested folders. The preview combines
+duplicate RSS links and marks existing subscriptions. Uncheck any feeds you
+want to skip, then choose **Import selected**. Use **Retry feed** next to a failed
+feed to try it again. Imports accept UTF-8 OPML up to 1 MiB and 1,000 distinct
+links. Added feeds count toward the profile's existing library limits.
 
 Manage feeds in **Music → Library → Podcasts**. Open a feed and choose
 **Automatic updates** to set how often Videre checks that publisher for new
@@ -39,7 +49,9 @@ Changing profiles stops playback and active podcast downloads.
 Episodes remember your playback position in the current profile. Select the
 episode again to continue where you stopped, including after restarting Videre
 or switching between streaming and its downloaded copy. Finished episodes start
-from the beginning. Progress stays on this device and is not sent to publishers.
+from the beginning. By default, positions stay on this device. To continue a
+subscribed episode on another device, pair its profile using
+[Sync playback position](profiles-and-authentication.md#resume-videos-and-podcasts-across-devices).
 Videre keeps positions for the 2,000 most recently updated episodes. Audio
 progress saves on pause, seek, stop, and every five seconds during playback.
 Video progress saves when you leave the player.
@@ -79,7 +91,7 @@ Videre checks the actual HTTP transfer length before making the file available
 offline. The enclosure length reported by the feed is advisory.
 
 Subscriptions and update intervals are stored locally per profile. There is no
-automatic episode download, account sync, or OPML import/export in this version.
+automatic episode download, account sync, or OPML export in this version.
 Encrypted full backups preserve podcast subscriptions, update intervals, and
 playback positions. Restored feeds resume their saved automatic update schedule.
 Standard library backups omit podcast data. Backups do not include downloaded

@@ -7,6 +7,7 @@ import 'package:clipious/settings/views/screens/browsing.dart';
 import 'package:clipious/settings/views/screens/community_filter_settings.dart';
 import 'package:clipious/settings/views/screens/instances.dart';
 import 'package:clipious/settings/views/screens/network_proxy.dart';
+import 'package:clipious/settings/views/screens/playback_sync_settings.dart';
 import 'package:clipious/settings/views/screens/search_history_settings.dart';
 import 'package:clipious/settings/views/screens/sponsor_block_settings.dart';
 import 'package:clipious/settings/views/screens/video_left_hold.dart';
@@ -77,6 +78,18 @@ List<SettingsSearchEntry> generalSettingsSearchEntries(
         locals.playbackBackupInstanceBest,
       ],
       destination: (_, __) => InstancesScreen(television: television),
+    ),
+    SettingsSearchEntry(
+      id: 'sync-playback-position',
+      title: locals.playbackSyncTitle,
+      category: locals.profiles,
+      description: locals.playbackSyncSetupHelp,
+      keywords: [
+        locals.playbackSyncUrl,
+        locals.playbackSyncJoin,
+        locals.playbackSyncPairDevice
+      ],
+      destination: PlaybackSyncSettings.fromSearch,
     ),
     SettingsSearchEntry(
       id: 'instances-playback-recovery',

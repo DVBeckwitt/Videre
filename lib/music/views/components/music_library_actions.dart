@@ -259,6 +259,26 @@ class MusicLibrarySession {
     return true;
   }
 
+  /// A populated Music playlist is recognized from its song metadata.
+  Future<String?> importPlaylist(
+    String name,
+    List<Video> videos, {
+    required bool Function() canSave,
+  }) async {
+    _requireCurrent();
+    if (videos.isEmpty || videos.any((video) => video.musicMetadata == null)) {
+      throw ArgumentError('An imported Music playlist must contain songs');
+    }
+    final id = await _service.createLocalPlaylistWithEntries(
+      name,
+      videos,
+      database: _playlistOwner,
+      isCurrent: () => isCurrent && canSave(),
+    );
+    if (id != null) library.notifyChanged();
+    return id;
+  }
+
   Future<bool> renamePlaylist(PlaylistReference source, String name) async {
     _requireCurrent();
     final renamed = await _service.renameLocalPlaylist(source, name,
@@ -480,6 +500,45 @@ class MusicLibrarySession {
   }
 }
 
+String musicRecommendationLearningActionLabel(
+    BuildContext context, Video song) {
+  final locals = AppLocalizations.of(context)!;
+  return RecommendationService.forCurrentProfile().isMusicSongIgnored(song)
+      ? locals.musicRestoreRecommendationLearning
+      : locals.musicIgnoreForRecommendations;
+}
+
+Future<void> changeMusicSongLearning(
+    BuildContext context, Video song, RecommendationService recommendations,
+    {required bool Function() isCurrent}) async {
+  if (!isCurrent() || !recommendations.isCurrent) return;
+  final ignored = recommendations.ignoredMusicSong(song);
+  if (ignored != null) {
+    await recommendations.restoreMusicSongLearning(ignored);
+    return;
+  }
+  final undo = await recommendations.ignoreMusicSong(song);
+  if (undo == null || !context.mounted || !isCurrent()) return;
+  final locals = AppLocalizations.of(context)!;
+  final messenger = ScaffoldMessenger.of(context);
+  messenger
+    ..removeCurrentSnackBar()
+    ..showSnackBar(SnackBar(
+      content: Text(locals.musicSongIgnoredForRecommendations),
+      action: SnackBarAction(
+        label: locals.musicUndoIgnoreRecommendation,
+        onPressed: () async {
+          try {
+            await undo();
+          } on Object {
+            if (context.mounted && recommendations.isCurrent)
+              _showActionError(context);
+          }
+        },
+      ),
+    ));
+}
+
 enum _LibraryAction {
   selectSong,
   preview,
@@ -501,6 +560,7 @@ enum _LibraryAction {
   removeFromPlaylist,
   hideInPlaylist,
   replacePlaylistEntry,
+  ignoreForRecommendations,
   download,
   timeline,
   trackDetails,
@@ -1510,6 +1570,13 @@ class MusicLibraryActions extends StatefulWidget {
         PopupMenuItem(
             value: _LibraryAction.hideInPlaylist,
             child: Text(locals.musicHideSongInPlaylist)),
+      if (videos.singleOrNull case final video?
+          when video.musicMetadata != null)
+        PopupMenuItem(
+            key: const ValueKey('music-song-ignore-recommendations'),
+            value: _LibraryAction.ignoreForRecommendations,
+            child:
+                Text(musicRecommendationLearningActionLabel(context, video))),
       if (!isTv &&
           showDownload &&
           !cachedSong &&
@@ -1572,6 +1639,13 @@ class MusicLibraryActions extends StatefulWidget {
       PlaylistReference? replacementPlaylist,
       bool Function()? isCurrent}) async {
     if (!context.mounted || !session.isCurrent || isCurrent?.call() == false) {
+      return;
+    }
+    if (action == _LibraryAction.ignoreForRecommendations) {
+      if (videos.singleOrNull case final song?) {
+        await changeMusicSongLearning(context, song, session._recommendations,
+            isCurrent: () => session.isCurrent && isCurrent?.call() != false);
+      }
       return;
     }
     if (action == _LibraryAction.replacePlaylistEntry) {
@@ -1947,6 +2021,8 @@ class MusicLibraryActions extends StatefulWidget {
     final song = catalogMusicVideoForPlayback(entry);
     final downloads = file != null && !onDevice ? [file] : null;
     final track = onDevice ? localMusicTrackForPlayback(entry.videoId) : null;
+    final deviceLearningSong =
+        track == null ? null : devicePlaylistVideo(track);
     final localLibrary = LocalMusicLibrary.instance;
     final localSelection = onDevice ? localLibrary.selectionId : null;
     final playlistEntry = player.currentLocalPlaylistEntry;
@@ -1997,6 +2073,13 @@ class MusicLibraryActions extends StatefulWidget {
                 !video.downloadPlaybackOnly &&
                 video.explicitMusicDownload == null)
       else ...[
+        if (deviceLearningSong != null)
+          PopupMenuItem(
+            key: const ValueKey('music-song-ignore-recommendations'),
+            value: _LibraryAction.ignoreForRecommendations,
+            child: Text(musicRecommendationLearningActionLabel(
+                context, deviceLearningSong)),
+          ),
         if (canCopy) ...[
           PopupMenuItem(
               value: _LibraryAction.playNext, child: Text(locals.playNext)),
@@ -2142,6 +2225,11 @@ class MusicLibraryActions extends StatefulWidget {
             isCurrentEntry: () =>
                 current() &&
                 identical(player.currentLocalPlaylistEntry, playlistEntry));
+      } else if (action == _LibraryAction.ignoreForRecommendations &&
+          deviceLearningSong != null) {
+        await changeMusicSongLearning(
+            context, deviceLearningSong, session._recommendations,
+            isCurrent: current);
       } else if (action == _LibraryAction.timeline && onDevice) {
         await showMusicListeningTimeline(context,
             trackId: localMusicTrackId(entry.videoId),

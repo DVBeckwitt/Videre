@@ -57,6 +57,32 @@ DownloadedVideo? readyMusicDownload(IDbClient database, String id,
   return file?.musicMetadata?.title.trim().isNotEmpty == true ? file : null;
 }
 
+/// Native album transitions require the same completed unedited rendition
+/// represented by the queue entry and a verified digest of its published bytes.
+DownloadedVideo? verifiedAlbumDownload(
+    IDbClient database, DownloadedVideo entry) {
+  final album = entry.musicMetadata?.albumPlaylistId;
+  final proof = entry.playbackProvenance;
+  if (entry.profileId != database.profileId ||
+      album == null ||
+      proof == null ||
+      !proof.audioOnly ||
+      proof.profileId != entry.profileId ||
+      proof.accountId != entry.accountId ||
+      proof.contentId != entry.videoId ||
+      entry.sponsorSegmentsRemoved ||
+      entry.playbackSponsorSegments.isNotEmpty) {
+    return null;
+  }
+  final file = readyMusicDownload(database, entry.videoId,
+      fingerprint: musicDownloadFingerprint(entry));
+  return file != null &&
+          file.musicMetadata?.albumPlaylistId == album &&
+          file.playbackSponsorSegments.isEmpty
+      ? file
+      : null;
+}
+
 /// Watch audio can be downloaded without catalog metadata. It uses the same
 /// identity and completion rules when restoring its edited timeline.
 DownloadedVideo? readyAudioDownload(IDbClient database, String id,

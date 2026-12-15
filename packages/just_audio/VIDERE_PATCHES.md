@@ -35,3 +35,15 @@ invalidate the session's effect operations. Focused regressions in
 `test/backend_retryability_test.dart` cover lazy creation, unsupported effects,
 stale/inactive/disposed sessions, failed native writes, and effect reads/writes
 which overlap ordinary playback updates.
+
+Android Music can append one compatible album successor without replacing the
+active Media3 decoder. Videre opens the successor in isolation before admission.
+The native edit checks the source revision, active item and remaining play time.
+Videre only advances its queue after Media3 reports an automatic transition to
+that item. An inactive playlist item can be removed without seeking the active
+item.
+
+For a complete cache-only rendition, the native preparation can take a bounded
+snapshot of up to 8 MiB in memory. Snapshot reads retain the existing cache
+profile and gateway admission checks. A cache miss, timeout or unsupported
+audio format leaves the normal queue transition available.

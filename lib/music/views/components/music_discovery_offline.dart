@@ -5,6 +5,7 @@ import 'package:flutter_bloc/flutter_bloc.dart';
 import '../../../downloads/models/downloaded_video.dart';
 import '../../../downloads/services/download_storage.dart';
 import '../../../downloads/services/explicit_music_download.dart';
+import '../../../downloads/services/offline_discovery_refresh.dart';
 import '../../../downloads/states/download_manager.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../videos/models/video.dart';
@@ -40,7 +41,13 @@ class MusicDiscoveryOffline extends StatelessWidget {
           listenable: manager.discoveryOfflineChanges,
           builder: (context, _) {
             final ids = manager.offlineDiscoveryIds(profileId);
-            if (ids.isEmpty && selectedSongs == null) {
+            final refresh = manager.offlineDiscoveryStatus(profileId);
+            if (ids.isEmpty &&
+                selectedSongs == null &&
+                !refresh.automatic &&
+                !refresh.refreshing &&
+                refresh.lastRefresh == null &&
+                !refresh.failed) {
               return const SizedBox.shrink();
             }
             final rows = state.videos
@@ -58,16 +65,18 @@ class MusicDiscoveryOffline extends StatelessWidget {
               profileId: profileId,
               isCurrent: isCurrent,
               selectedSongs: selectedSongs,
+              refresh: refresh,
               ids: ids,
               completed: {
                 for (final file in rows)
                   if (file.downloadComplete && !needsAttention(file))
                     file.videoId: musicDownloadFingerprint(file),
               },
-              waitingForWifi: rows.any((file) =>
-                  !file.downloadComplete &&
-                  !needsAttention(file) &&
-                  state.waitingForWifiFor(file)),
+              waitingForWifi: refresh.waitingForWifi ||
+                  rows.any((file) =>
+                      !file.downloadComplete &&
+                      !needsAttention(file) &&
+                      state.waitingForWifiFor(file)),
               needsAttention:
                   ids.length - rows.length + rows.where(needsAttention).length,
             );
@@ -83,6 +92,7 @@ class _OfflineSelection extends StatefulWidget {
     required this.isCurrent,
     required this.selectedSongs,
     required this.ids,
+    required this.refresh,
     required this.completed,
     required this.waitingForWifi,
     required this.needsAttention,
@@ -93,6 +103,7 @@ class _OfflineSelection extends StatefulWidget {
   final bool Function() isCurrent;
   final List<Video> Function()? selectedSongs;
   final List<String> ids;
+  final OfflineDiscoveryStatus refresh;
   final Map<String, String> completed;
   final bool waitingForWifi;
   final int needsAttention;
@@ -104,6 +115,7 @@ class _OfflineSelection extends StatefulWidget {
 class _OfflineSelectionState extends State<_OfflineSelection>
     with WidgetsBindingObserver {
   Future<List<MusicFileProbe>>? _availability;
+  late Future<int?> _budget;
   bool _busy = false;
   bool _visible = false;
   late bool _foreground;
@@ -111,6 +123,7 @@ class _OfflineSelectionState extends State<_OfflineSelection>
   @override
   void initState() {
     super.initState();
+    _budget = widget.manager.offlineDiscoveryBudget();
     final lifecycle = WidgetsBinding.instance.lifecycleState;
     _foreground = lifecycle == null || lifecycle == AppLifecycleState.resumed;
     WidgetsBinding.instance.addObserver(this);
@@ -121,12 +134,18 @@ class _OfflineSelectionState extends State<_OfflineSelection>
     super.didChangeDependencies();
     final wasVisible = _visible;
     _visible = TickerMode.of(context);
-    if (_visible && !wasVisible) _refresh();
+    if (_visible && !wasVisible) {
+      _budget = widget.manager.offlineDiscoveryBudget();
+      _refresh();
+    }
   }
 
   @override
   void didUpdateWidget(_OfflineSelection oldWidget) {
     super.didUpdateWidget(oldWidget);
+    if (oldWidget.refresh != widget.refresh) {
+      _budget = widget.manager.offlineDiscoveryBudget();
+    }
     if (!listEquals(oldWidget.ids, widget.ids) ||
         !mapEquals(oldWidget.completed, widget.completed)) {
       _refresh();
@@ -138,7 +157,12 @@ class _OfflineSelectionState extends State<_OfflineSelection>
     final foreground = state == AppLifecycleState.resumed;
     if (foreground == _foreground) return;
     _foreground = foreground;
-    if (_visible && _foreground) setState(_refresh);
+    if (_visible && _foreground) {
+      setState(() {
+        _budget = widget.manager.offlineDiscoveryBudget();
+        _refresh();
+      });
+    }
   }
 
   @override
@@ -166,11 +190,30 @@ class _OfflineSelectionState extends State<_OfflineSelection>
     if (songs == null || (!remove && songs.isEmpty)) return;
     setState(() => _busy = true);
     try {
+      if (remove && widget.refresh.automatic) {
+        final disabled = await widget.manager
+            .setAutomaticOfflineDiscovery(widget.profileId, false);
+        if (!disabled || !_canAct) return;
+      }
       if (await widget.manager.setOfflineDiscovery(widget.profileId, songs) ||
           !_canAct) {
         return;
       }
       _showError();
+    } catch (_) {
+      if (_canAct) _showError();
+    } finally {
+      if (mounted) setState(() => _busy = false);
+    }
+  }
+
+  Future<void> _setAutomatic(bool enabled) async {
+    if (_busy || !_canAct) return;
+    setState(() => _busy = true);
+    try {
+      final updated = await widget.manager
+          .setAutomaticOfflineDiscovery(widget.profileId, enabled);
+      if (!updated && _canAct) _showError();
     } catch (_) {
       if (_canAct) _showError();
     } finally {
@@ -228,6 +271,21 @@ class _OfflineSelectionState extends State<_OfflineSelection>
   Widget build(BuildContext context) {
     final locals = AppLocalizations.of(context)!;
     final keeping = widget.ids.isNotEmpty;
+    final refresh = widget.refresh;
+    final refreshedAt = refresh.lastRefresh?.toLocal();
+    final material = MaterialLocalizations.of(context);
+    final lastRefresh = refreshedAt == null
+        ? locals.musicDiscoveryNeverRefreshed
+        : locals.musicDiscoveryLastRefresh(
+            material.formatShortDate(refreshedAt),
+            material.formatTimeOfDay(TimeOfDay.fromDateTime(refreshedAt)));
+    String mib(int bytes) {
+      const scale = 1024 * 1024;
+      return bytes >= scale
+          ? (bytes / scale).toStringAsFixed(bytes % scale == 0 ? 0 : 1)
+          : ((bytes * 100 / scale).ceil() / 100).toStringAsFixed(2);
+    }
+
     return Padding(
       padding: const EdgeInsets.only(top: 8),
       child: FutureBuilder<List<MusicFileProbe>>(
@@ -256,11 +314,18 @@ class _OfflineSelectionState extends State<_OfflineSelection>
                         : locals.musicDiscoveryOfflineAvailable(
                             available.length, widget.ids.length),
                     key: const ValueKey('music-discovery-offline-status')),
-                if (widget.waitingForWifi) Text(locals.downloadsWaitingForWifi),
                 if (!_busy && needsAttention > 0)
                   Text(locals.musicPlaylistOfflineAttention(needsAttention)),
               ] else
                 Text(locals.musicDiscoveryOfflineHint),
+              if (widget.waitingForWifi)
+                Text(locals.downloadsWaitingForWifi)
+              else if (refresh.refreshing)
+                Text(locals.musicDiscoveryRefreshing),
+              if (refresh.spaceNeededBytes case final bytes?)
+                Text(locals.musicDiscoveryRefreshSpaceNeeded(mib(bytes)))
+              else if (refresh.failed)
+                Text(locals.musicDiscoveryRefreshFailed),
               Wrap(
                 spacing: 8,
                 crossAxisAlignment: WrapCrossAlignment.center,
@@ -270,7 +335,7 @@ class _OfflineSelectionState extends State<_OfflineSelection>
                       key: const ValueKey('music-discovery-play-offline'),
                       icon: const Icon(Icons.play_arrow_rounded),
                       label: Text(locals.musicDiscoveryOfflinePlay),
-                      onPressed: _busy ? null : () => _play(available),
+                      onPressed: () => _play(available),
                     ),
                   if (widget.selectedSongs != null)
                     OutlinedButton.icon(
@@ -279,7 +344,9 @@ class _OfflineSelectionState extends State<_OfflineSelection>
                       label: Text(keeping
                           ? locals.musicDiscoveryOfflineUpdate
                           : locals.musicDiscoveryOfflineKeep),
-                      onPressed: _busy ? null : () => _update(remove: false),
+                      onPressed: _busy || refresh.refreshing
+                          ? null
+                          : () => _update(remove: false),
                     ),
                   if (keeping)
                     TextButton(
@@ -288,6 +355,28 @@ class _OfflineSelectionState extends State<_OfflineSelection>
                       child: Text(locals.musicPlaylistStopKeepingOffline),
                     ),
                 ],
+              ),
+              if (offlineDiscoverySchedulingAvailable)
+                SwitchListTile(
+                  key: const ValueKey('music-discovery-auto-refresh'),
+                  contentPadding: EdgeInsets.zero,
+                  title: Text(locals.musicDiscoveryAutomaticRefresh),
+                  value: refresh.automatic,
+                  onChanged: _busy ? null : _setAutomatic,
+                ),
+              FutureBuilder<int?>(
+                future: _budget,
+                builder: (context, snapshot) {
+                  final budget = snapshot.data;
+                  return Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      if (budget != null)
+                        Text(locals.musicDiscoveryStorageLimit(mib(budget))),
+                      Text(lastRefresh),
+                    ],
+                  );
+                },
               ),
               for (final file in available)
                 ListTile(
@@ -298,7 +387,7 @@ class _OfflineSelectionState extends State<_OfflineSelection>
                       child: const Icon(Icons.offline_pin_outlined)),
                   title: Text(file.download.title,
                       maxLines: 1, overflow: TextOverflow.ellipsis),
-                  onTap: _busy ? null : () => _play([file], songTap: true),
+                  onTap: () => _play([file], songTap: true),
                 ),
             ],
           );

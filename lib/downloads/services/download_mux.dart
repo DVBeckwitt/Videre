@@ -425,6 +425,7 @@ Future<void> runMusicDownloadMux({
   required CancelToken token,
   MusicDownloadFormat? inputFormat,
   String? sourceCodec,
+  int? maximumBytes,
 }) async {
   if (token.isCancelled) throw token.cancelError!;
   if (video.musicFormat == MusicDownloadFormat.opus &&
@@ -454,14 +455,16 @@ Future<void> runMusicDownloadMux({
       throw StateError('Could not identify the audio codec');
     }
   }
-  await runDownloadMux(
-      musicMuxArguments(
-          input: input,
-          output: output,
-          video: video,
-          inputFormat: inputFormat,
-          sourceCodec: sourceCodec),
-      token);
+  final args = musicMuxArguments(
+      input: input,
+      output: output,
+      video: video,
+      inputFormat: inputFormat,
+      sourceCodec: sourceCodec);
+  if (maximumBytes != null) {
+    args.insertAll(args.length - 1, ['-fs', maximumBytes.toString()]);
+  }
+  await runDownloadMux(args, token);
 }
 
 /// Joins native execution before the caller removes the input or output files.

@@ -6,6 +6,7 @@
         <exclude domain="root" path="app_webview/" />
         <exclude domain="sharedpref" path="videre_gateway_sessions.xml" />
         <exclude domain="sharedpref" path="videre_nerdvpn_access.xml" />
+        <exclude domain="sharedpref" path="videre_playback_sync.xml" />
         <exclude domain="sharedpref" path="videre_local_music.xml" />
         <exclude domain="file" path="community-music-covers-v1/" />
     </cloud-backup>
@@ -14,6 +15,7 @@
         <exclude domain="root" path="app_webview/" />
         <exclude domain="sharedpref" path="videre_gateway_sessions.xml" />
         <exclude domain="sharedpref" path="videre_nerdvpn_access.xml" />
+        <exclude domain="sharedpref" path="videre_playback_sync.xml" />
         <exclude domain="sharedpref" path="videre_local_music.xml" />
         <exclude domain="file" path="community-music-covers-v1/" />
     </device-transfer>

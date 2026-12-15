@@ -29,6 +29,7 @@ import 'package:sembast_sqflite/sembast_sqflite.dart';
 import 'package:sqflite/sqflite.dart' as sqflite;
 import 'package:uuid/uuid.dart';
 
+import '../playback_sync/playback_sync.dart';
 import '../settings/states/settings.dart';
 import '../music/models/deleted_music_playlist.dart';
 import '../music/models/music_layout.dart';
@@ -380,10 +381,17 @@ class SembastSqfDb extends IDbClient {
         ]) {
           await stringMapStoreFactory.store('$name:$id').delete(txn);
         }
+        final playbackSync = PlaybackSync.storeFor(id);
+        final removePlaybackSecrets =
+            await playbackSync.record('profile').exists(txn);
+        await playbackSync.delete(txn);
         await _profilesStore.record(id).delete(txn);
         // Native validates the whole profile edit before changing any reader.
-        // A refusal rolls the database transaction back with all grants intact.
+        // Preserve pairing credentials if the native reader refuses the edit.
         await setNativeMediaCompanionAccounts(revocations);
+        if (removePlaybackSecrets) {
+          await PlaybackSync.removeSecrets(id);
+        }
       });
 
   static Future<SembastSqfDb> _open({bool independent = false}) async {
@@ -1256,6 +1264,7 @@ class SembastSqfDb extends IDbClient {
       await _musicListeningStore.delete(txn,
           finder: Finder(filter: Filter.equals('trackId', videoId)));
       await progressStore.record(videoId).delete(txn);
+      await PlaybackSync.forDatabase(this)?.resetWatch(txn, videoId: videoId);
       await stringMapStoreFactory
           .store('watchState:$profileId')
           .record(videoId)
@@ -1288,6 +1297,7 @@ class SembastSqfDb extends IDbClient {
       }
       await _musicListeningStore.delete(txn);
       await progressStore.delete(txn);
+      await PlaybackSync.forDatabase(this)?.resetWatch(txn);
       for (final name in ['watchState', 'watchMembership', 'watchOutbox']) {
         await stringMapStoreFactory.store('$name:$profileId').delete(txn);
       }

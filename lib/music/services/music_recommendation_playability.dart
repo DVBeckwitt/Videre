@@ -321,6 +321,7 @@ final class MusicRecommendationPlayability {
     Iterable<T> candidates, {
     required Video Function(T) toVideo,
     required bool Function() isCurrent,
+    bool retryFailedProbes = false,
   }) async {
     if (!isCurrent() || !_active) return null;
     final primary = await _resolvePrimary();
@@ -334,7 +335,11 @@ final class MusicRecommendationPlayability {
     for (final candidate in candidates) {
       final video = toVideo(candidate);
       if (!_admitted(video, primary)) continue;
-      switch (_preference((scope, video.videoId))) {
+      final key = (scope, video.videoId);
+      if (retryFailedProbes && _evidence[key]?.playable != true) {
+        _evidence.remove(key);
+      }
+      switch (_preference(key)) {
         case MusicPlayabilityPreference.played:
           return candidate;
         case MusicPlayabilityPreference.verifiedOpening:

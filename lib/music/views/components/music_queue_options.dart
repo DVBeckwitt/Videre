@@ -21,6 +21,7 @@ import '../../services/music_offline_collection.dart';
 import '../../services/music_queue_preparation.dart';
 import 'music_library_actions.dart';
 import 'music_saved_queues.dart';
+import 'shared_music_queue_dialog.dart';
 
 List<IdedVideo> _upcoming(PlayerCubit player) {
   final state = player.state;
@@ -115,6 +116,7 @@ Future<void> showMusicQueueOptions(BuildContext context,
         showPrepare: showPrepare,
         isCurrent: isCurrent,
         savedQueues: () => showMusicSavedQueues(context),
+        shareQueue: () => showSharedMusicQueue(context, player, app),
         download: (entries, songs, owner) async {
           bool current() =>
               isCurrent() &&
@@ -136,6 +138,7 @@ class _QueueOptions extends StatefulWidget {
     required this.showPrepare,
     required this.isCurrent,
     required this.savedQueues,
+    required this.shareQueue,
     required this.download,
   });
 
@@ -143,6 +146,7 @@ class _QueueOptions extends StatefulWidget {
   final bool showPrepare;
   final bool Function() isCurrent;
   final Future<void> Function() savedQueues;
+  final Future<void> Function() shareQueue;
   final Future<void> Function(List<IdedVideo>, List<Video>, Server) download;
 
   @override
@@ -186,6 +190,7 @@ class _QueueOptionsState extends State<_QueueOptions>
     final session = app.state;
     final database = db;
     final player = context.read<PlayerCubit>();
+    final canShare = context.select(canShareMusicQueue);
     final entries = context.select((PlayerCubit player) => _upcoming(player));
     final manager = context.read<DownloadManagerCubit?>();
     final downloads = context
@@ -303,6 +308,15 @@ class _QueueOptionsState extends State<_QueueOptions>
             enabled: current,
             onTap: current
                 ? () => Navigator.pop(context, widget.savedQueues)
+                : null,
+          ),
+          ListTile(
+            key: const ValueKey('music-queue-share'),
+            leading: const Icon(Icons.group_add_outlined),
+            title: Text(labels.musicQueueShare),
+            enabled: current && canShare,
+            onTap: current && canShare
+                ? () => Navigator.pop(context, widget.shareQueue)
                 : null,
           ),
         ],

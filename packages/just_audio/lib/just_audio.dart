@@ -1301,6 +1301,114 @@ class AudioPlayer {
   Future<void> addAudioSource(AudioSource audioSource) =>
       _playlist.add(audioSource);
 
+  /// Reads the selected Android audio format and the last automatic boundary.
+  Future<Map<String, dynamic>?> getAndroidPlaylistItem() async {
+    final id = _id;
+    if (kIsWeb ||
+        defaultTargetPlatform != TargetPlatform.android ||
+        _disposed ||
+        !_active ||
+        id == null) {
+      return null;
+    }
+    final revision = _sourceLoadRevision;
+    final value = await MethodChannel('com.ryanheise.just_audio.methods.$id')
+        .invokeMapMethod<String, dynamic>('getPlaylistItem');
+    return !_disposed && _active && _id == id && revision == _sourceLoadRevision
+        ? value
+        : null;
+  }
+
+  /// Captures an exact cache-only rendition in bounded native memory.
+  Future<bool> prepareAndroidCachedAlbumSuccessor(ProgressiveAudioSource source,
+      {required int nativeRevision}) async {
+    final id = _id;
+    final revision = _sourceLoadRevision;
+    if (id == null ||
+        !_active ||
+        _disposed ||
+        source.uri.scheme != 'videre-cache' ||
+        source.playbackCache?['cachedMusic'] == null) {
+      return false;
+    }
+    final prepared = await MethodChannel('com.ryanheise.just_audio.methods.$id')
+        .invokeMethod<bool>('prepareCachedAlbumSuccessor', {
+      'nativeRevision': nativeRevision,
+      'source': source._toMessage().toMap(),
+    });
+    return prepared == true &&
+        !_disposed &&
+        _active &&
+        _id == id &&
+        revision == _sourceLoadRevision;
+  }
+
+  /// Appends a preflighted local item before EOF. An ended native player can
+  /// restart when its playlist changes, so the native side must arbitrate.
+  Future<bool> appendAndroidLocalSuccessor(ProgressiveAudioSource source,
+      {required int nativeRevision}) {
+    final revision = _sourceLoadRevision;
+    return _playlist._lock.synchronized(() async {
+      final id = _id;
+      if (kIsWeb ||
+          defaultTargetPlatform != TargetPlatform.android ||
+          _disposed ||
+          !_active ||
+          id == null ||
+          revision != _sourceLoadRevision ||
+          _playlist.children.length != 1) {
+        return false;
+      }
+      source._onAttach(this);
+      await source._onLoad();
+      if (_disposed ||
+          !_active ||
+          _id != id ||
+          revision != _sourceLoadRevision) {
+        return false;
+      }
+      final added = await MethodChannel('com.ryanheise.just_audio.methods.$id')
+          .invokeMethod<bool>('appendLocalSuccessor', {
+        'nativeRevision': nativeRevision,
+        'source': source._toMessage().toMap(),
+      });
+      if (added != true) return false;
+      _playlist.children.add(source);
+      _playlist._shuffleOrder.insert(1, 1);
+      await _broadcastSequence();
+      return !_disposed && _active && revision == _sourceLoadRevision;
+    });
+  }
+
+  /// Removes the inactive side of the two-item Android Music playlist.
+  Future<bool> trimAndroidLocalSuccessor(ProgressiveAudioSource successor,
+      {required int nativeRevision, required bool removePrevious}) {
+    final revision = _sourceLoadRevision;
+    return _playlist._lock.synchronized(() async {
+      final id = _id;
+      if (id == null ||
+          _disposed ||
+          !_active ||
+          revision != _sourceLoadRevision ||
+          _playlist.children.length != 2 ||
+          !identical(_playlist.children[1], successor)) {
+        return false;
+      }
+      final index = removePrevious ? 0 : 1;
+      final removed =
+          await MethodChannel('com.ryanheise.just_audio.methods.$id')
+              .invokeMethod<bool>('trimLocalSuccessor', {
+        'nativeRevision': nativeRevision,
+        'index': index,
+      });
+      if (removed != true) return false;
+      _playlist.children.removeAt(index);
+      _playlist._shuffleOrder.removeRange(index, index + 1);
+      await _broadcastSequence();
+      return true;
+    });
+  }
+
   /// Inserts [audioSource] into the playlist at [index].
   Future<void> insertAudioSource(int index, AudioSource audioSource) =>
       _playlist.insert(index, audioSource);

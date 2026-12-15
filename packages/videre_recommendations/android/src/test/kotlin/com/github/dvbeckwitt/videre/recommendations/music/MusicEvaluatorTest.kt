@@ -42,6 +42,38 @@ class MusicEvaluatorTest {
     private fun score(result: Map<String, Any?>, id: String): Double = ranked(result, id)["score"] as Double
 
     @Test
+    fun retainedMusicRequestsKeepNativeScoresAndSearchHashes() {
+        val first = track("first", "Alpha", "alpha")
+        val omitted = track("omitted", "Beta", "beta")
+        val last = track("last", "Gamma", "gamma")
+        val events = listOf(
+            event("first-listen", track = first),
+            event("beta-listen", track = omitted, at = now + 20_000),
+            mapOf("id" to "query", "type" to "search", "query" to "Gamma", "timeMs" to now + 22_000),
+            event("gamma-listen", track = last, at = now + 25_000),
+            event("beta-rating", type = "like", track = omitted, at = now + 40_000),
+        )
+        val queryResult = MusicEvaluator.evaluate(emptyMap(), emptyList(), listOf(events[2]), now + 22_000)
+        val queryKey = (queryResult["summary"] as Map<*, *>)["searchKey"] as String
+        assertTrue(queryKey.matches(Regex("[0-9a-f]{64}")))
+        val retained = events.map { if (it["id"] == "query") it - "query" + ("queryHash" to queryKey) else it }
+        fun play(sequence: List<Map<String, Any?>>): Map<String, Any?> {
+            val learned = sequence.fold(emptyMap<String, Any?>()) { prior, signal ->
+                state(MusicEvaluator.evaluate(prior, emptyList(), listOf(signal), (signal["timeMs"] as Long) + 1000))
+            }
+            return MusicEvaluator.evaluate(learned, listOf(first, omitted, last), emptyList(), now + 60_000)
+        }
+
+        val full = play(events)
+        assertEquals(full, play(retained))
+        val control = play(events.filterNot { it["id"] == "beta-listen" })
+        val rebuilt = play(retained.filterNot { it["id"] == "beta-listen" })
+        assertEquals(control, rebuilt)
+        assertNotEquals(score(full, "omitted"), score(rebuilt, "omitted"))
+        assertTrue(MusicStateCodec.decode(state(rebuilt)).artistAffinity["beta"]!!.liked)
+    }
+
+    @Test
     fun fullListenMatchesUpstreamMilestoneFixture() {
         val result = MusicEvaluator.evaluate(emptyMap(), listOf(track()), listOf(event()), now)
         val brain = MusicStateCodec.decode(state(result))

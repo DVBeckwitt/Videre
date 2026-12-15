@@ -237,6 +237,35 @@ void main() {
     }
   });
 
+  test('complete progressive MP3 can earn an exact Music cache rendition', () {
+    final format = _audio(type: 'audio/mpeg; codecs="mp3"');
+    final video = Video(
+        videoId: 'song',
+        lengthSeconds: 180,
+        musicMetadata: const MusicMetadata(title: 'Song', artist: 'Artist'),
+        adaptiveFormats: [format]);
+    final matching = playbackCacheIdentity(
+        video: video,
+        server: _server,
+        sourceUrl: _url,
+        sessionId: 'mp3-test',
+        progressiveMusicAudio: format);
+    expect(matching?['musicSong'], {
+      'title': 'Song',
+      'artist': 'Artist',
+      'lengthSeconds': 180,
+      'byteLength': 12345,
+    });
+    final unproven = _audio(type: 'audio/mpeg; codecs="mp3"', clen: '');
+    final withoutLength = playbackCacheIdentity(
+        video: video.copyWith(adaptiveFormats: [unproven]),
+        server: _server,
+        sourceUrl: _url,
+        sessionId: 'mp3-test',
+        progressiveMusicAudio: unproven);
+    expect(withoutLength?['musicSong'], isNull);
+  });
+
   test('path-addressed sections cannot share bytes with a full representation',
       () {
     const base = 'https://inv.example/videoplayback/itag/140';

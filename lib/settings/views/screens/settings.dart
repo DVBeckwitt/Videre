@@ -16,6 +16,7 @@ import '../../states/settings.dart';
 import 'instances.dart';
 import 'music_settings.dart';
 import 'network_proxy.dart';
+import 'playback_sync_settings.dart';
 import 'release_notes.dart';
 import 'settings_search.dart';
 
@@ -188,6 +189,11 @@ class SettingsScreen extends StatelessWidget {
                       overflow: TextOverflow.ellipsis,
                     ),
                     onPressed: openAppearanceSettings,
+                  ),
+                  SettingsTile.navigation(
+                    leading: const Icon(Icons.sync),
+                    title: Text(locals.playbackSyncTitle),
+                    onPressed: openPlaybackSyncSettings,
                   ),
                 ]),
                 SettingsSection(tiles: [

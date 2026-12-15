@@ -1085,6 +1085,18 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('compact Watch details opens the playback output picker',
+      (tester) async {
+    await pumpWatch(tester, width: 320, textScale: 2);
+    final picker = watchAction('output-picker');
+    expect(picker.hitTestable(), findsOneWidget);
+    await tester.tap(picker);
+    await tester.pumpAndSettle();
+    expect(find.text('This device'), findsOneWidget);
+    expect(find.text('Videre TV'), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
   testWidgets('watch live media cannot switch decoder modes', (tester) async {
     await pumpWatch(tester, live: true);
     expect(tester.widget<FilledButton>(watchAction('mode-toggle')).onPressed,

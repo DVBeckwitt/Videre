@@ -1,6 +1,7 @@
 import 'dart:convert';
 
 import '../settings/models/db/settings.dart';
+import 'music_learning_replay.dart';
 import 'playback_checkpoint.dart';
 import 'recommendation_models.dart';
 
@@ -29,6 +30,8 @@ class RecommendationSnapshot {
   final List<PlaybackCheckpoint> pendingPlayback;
   final List<String> explicitInterests;
   final List<String> subscriptionInterests;
+  final MusicLearningReplay? musicReplay;
+  final List<IgnoredMusicSong> ignoredMusicSongs;
 
   const RecommendationSnapshot({
     this.enabled = true,
@@ -43,6 +46,8 @@ class RecommendationSnapshot {
     this.pendingPlayback = const [],
     this.explicitInterests = const [],
     this.subscriptionInterests = const [],
+    this.musicReplay,
+    this.ignoredMusicSongs = const [],
   });
 
   RecommendationSnapshot copyWith({
@@ -58,6 +63,8 @@ class RecommendationSnapshot {
     List<PlaybackCheckpoint>? pendingPlayback,
     List<String>? explicitInterests,
     List<String>? subscriptionInterests,
+    MusicLearningReplay? musicReplay,
+    List<IgnoredMusicSong>? ignoredMusicSongs,
   }) =>
       RecommendationSnapshot(
         enabled: enabled ?? this.enabled,
@@ -74,6 +81,8 @@ class RecommendationSnapshot {
         explicitInterests: explicitInterests ?? this.explicitInterests,
         subscriptionInterests:
             subscriptionInterests ?? this.subscriptionInterests,
+        musicReplay: musicReplay ?? this.musicReplay,
+        ignoredMusicSongs: ignoredMusicSongs ?? this.ignoredMusicSongs,
       );
 
   Map<String, Object?> toJson() => {
@@ -88,6 +97,10 @@ class RecommendationSnapshot {
           'explicitInterests': explicitInterests,
         if (subscriptionInterests.isNotEmpty)
           'subscriptionInterests': subscriptionInterests,
+        if (musicReplay != null) 'musicReplay': musicReplay!.toJson(),
+        if (ignoredMusicSongs.isNotEmpty)
+          'ignoredMusicSongs':
+              ignoredMusicSongs.map((song) => song.toJson()).toList(),
         if (blockedCreatorLabels.isNotEmpty)
           'blockedCreatorLabels': blockedCreatorLabels,
         if (blockedMusicRecordings.isNotEmpty)
@@ -124,6 +137,8 @@ class RecommendationSnapshot {
                 'pendingPlayback',
                 'explicitInterests',
                 'subscriptionInterests',
+                'musicReplay',
+                'ignoredMusicSongs',
               }.contains(key)) ||
           data['version'] != 1 ||
           data['enabled'] is! bool ||
@@ -135,6 +150,23 @@ class RecommendationSnapshot {
         return null;
       }
       final state = data['state'] as Map<String, dynamic>;
+      final musicReplay = MusicLearningReplay.tryParse(data['musicReplay']);
+      final rawIgnored = data['ignoredMusicSongs'] ?? const [];
+      if ((domain == RecommendationDomain.video &&
+              (data.containsKey('musicReplay') ||
+                  data.containsKey('ignoredMusicSongs'))) ||
+          (data.containsKey('musicReplay') && musicReplay == null) ||
+          rawIgnored is! List ||
+          rawIgnored.length > maximumIgnoredSongs) {
+        return null;
+      }
+      final ignoredMusicSongs = <IgnoredMusicSong>[];
+      final ignoredIds = <String>{};
+      for (final raw in rawIgnored) {
+        final song = IgnoredMusicSong.tryParse(raw);
+        if (song == null || !ignoredIds.add(song.recording.id)) return null;
+        ignoredMusicSongs.add(song);
+      }
       if (domain != null &&
           state.isNotEmpty &&
           state['domain'] != domain.name) {
@@ -227,6 +259,8 @@ class RecommendationSnapshot {
         pendingPlayback: pending,
         explicitInterests: explicitInterests,
         subscriptionInterests: subscriptionInterests,
+        musicReplay: musicReplay,
+        ignoredMusicSongs: ignoredMusicSongs,
       );
     } on FormatException {
       return null;

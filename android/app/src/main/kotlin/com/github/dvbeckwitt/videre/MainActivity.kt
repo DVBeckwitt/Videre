@@ -58,6 +58,8 @@ class MainActivity : AudioServiceActivity() {
     private class FileRequest(val result: MethodChannel.Result, val bytes: ByteArray?, val method: String) {
         val image get() = method == "openPlaylistCover"
         val takeout get() = method == "openTakeout"
+        val opml get() = method == "openOpml"
+        val playlistExport get() = method == "openPlaylistExport"
         val m3u get() = method == "openM3u" || method == "createM3u"
     }
     private data class M3uOutput(val token: String, val uri: Uri)
@@ -147,7 +149,8 @@ class MainActivity : AudioServiceActivity() {
             finishM3uOutput(call, result)
             return
         }
-        if (call.method !in setOf("save", "open", "openTakeout", "openPlaylistCover", "openM3u", "createM3u")) {
+        if (call.method !in setOf("save", "open", "openTakeout", "openPlaylistCover", "openM3u", "createM3u",
+                "openOpml", "openPlaylistExport")) {
             result.notImplemented()
             return
         }
@@ -208,6 +211,14 @@ class MainActivity : AudioServiceActivity() {
                 putExtra(Intent.EXTRA_MIME_TYPES, arrayOf("text/csv", "text/comma-separated-values",
                     "text/plain", "application/csv", "application/zip", "application/x-zip-compressed",
                     "application/octet-stream"))
+            }
+            else if (request.opml || request.playlistExport) {
+                addFlags(Intent.FLAG_ACTIVITY_NO_USER_ACTION)
+                val types = arrayOf("application/xml", "text/xml", "text/plain", "application/octet-stream")
+                val extraTypes = if (request.opml) {
+                    arrayOf("text/x-opml", "application/x-opml", "application/opml+xml", "text/opml")
+                } else arrayOf("application/json")
+                putExtra(Intent.EXTRA_MIME_TYPES, types + extraTypes)
             }
             else if (!saving) putExtra(Intent.EXTRA_MIME_TYPES,
                 arrayOf("application/json", "text/plain", "application/octet-stream"))
@@ -290,15 +301,21 @@ class MainActivity : AudioServiceActivity() {
                     }
                     mapOf("name" to name.take(1024), "text" to text, "location" to location)
                 } else if (request.image) readDocument(uri)
-                else decodeUtf8(readDocument(uri))
+                else decodeUtf8(readDocument(uri, if (request.opml) 1024 * 1024 else MAX_FILE_BYTES))
                 mainHandler.post { finishFile(request, value) }
             } catch (error: TakeoutFiles.ReadError) {
                 mainHandler.post { finishFile(request, error = error.code, message = error.message) }
             } catch (_: FileTooLarge) {
-                mainHandler.post { finishFile(request, error = "FILE_TOO_LARGE", message = "Files must be no larger than 10 MiB.") }
+                mainHandler.post { finishFile(request, error = "FILE_TOO_LARGE", message =
+                    if (request.opml) "OPML files must be no larger than 1 MiB." else "Files must be no larger than 10 MiB.") }
             } catch (_: CharacterCodingException) {
                 mainHandler.post { finishFile(request, error = "INVALID_UTF8", message =
-                    if (request.m3u) "Choose an M3U8 file encoded in UTF-8." else "Choose a UTF-8 JSON file.") }
+                    when {
+                        request.m3u -> "Choose an M3U8 file encoded in UTF-8."
+                        request.opml -> "Choose an OPML file encoded in UTF-8."
+                        request.playlistExport -> "Choose a playlist export file encoded in UTF-8."
+                        else -> "Choose a UTF-8 JSON file."
+                    }) }
             } catch (_: Exception) {
                 if (creatingM3u) discardM3uOutput(uri)
                 mainHandler.post {
@@ -316,14 +333,14 @@ class MainActivity : AudioServiceActivity() {
             }
         }
 
-    private fun readDocument(uri: Uri): ByteArray =
+    private fun readDocument(uri: Uri, maxBytes: Int = MAX_FILE_BYTES): ByteArray =
         (contentResolver.openInputStream(uri) ?: throw IOException()).use { input ->
             val output = ByteArrayOutputStream()
             val buffer = ByteArray(8192)
             while (true) {
                 val count = input.read(buffer)
                 if (count == -1) break
-                if (output.size() + count > MAX_FILE_BYTES) throw FileTooLarge()
+                if (output.size() + count > maxBytes) throw FileTooLarge()
                 output.write(buffer, 0, count)
             }
             output.toByteArray()
@@ -467,6 +484,9 @@ internal fun prepareMediaFlutterEngine(engine: FlutterEngine) {
     if (!engine.plugins.has(VidereNetworkPlugin::class.java)) {
         engine.plugins.add(VidereNetworkPlugin())
     }
+    if (!engine.plugins.has(OfflineDiscoveryPlugin::class.java)) {
+        engine.plugins.add(OfflineDiscoveryPlugin())
+    }
     if (!engine.plugins.has(DownloadStoragePlugin::class.java)) {
         engine.plugins.add(DownloadStoragePlugin())
     }
@@ -490,6 +510,9 @@ internal fun prepareMediaFlutterEngine(engine: FlutterEngine) {
     }
     if (!engine.plugins.has(LocalMusicVideoPairingPlugin::class.java)) {
         engine.plugins.add(LocalMusicVideoPairingPlugin())
+    }
+    if (!engine.plugins.has(WatchCastPlugin::class.java)) {
+        engine.plugins.add(WatchCastPlugin())
     }
     if (!engine.plugins.has(MusicOutputPlugin::class.java)) {
         engine.plugins.add(MusicOutputPlugin())

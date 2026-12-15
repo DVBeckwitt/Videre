@@ -145,6 +145,7 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
     private var channel: MethodChannel? = null
     private var gatewayChannel: MethodChannel? = null
     private var accessChannel: MethodChannel? = null
+    private var playbackSyncChannel: MethodChannel? = null
     private val mainHandler = Handler(Looper.getMainLooper())
     private val pendingLock = Any()
     private val pending = mutableMapOf<Call, Long?>()
@@ -224,6 +225,11 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
                 }
             }
         }
+        val playbackSync = PlaybackSyncSecrets(binding.applicationContext)
+        playbackSyncChannel = MethodChannel(binding.binaryMessenger, "videre/playback_sync",
+            StandardMethodCodec.INSTANCE, binding.binaryMessenger.makeBackgroundTaskQueue()).also {
+            it.setMethodCallHandler { call, result -> playbackSync.handle(call, result) }
+        }
         accessChannel = MethodChannel(binding.binaryMessenger, "videre/nerdvpn_access",
             StandardMethodCodec.INSTANCE, binding.binaryMessenger.makeBackgroundTaskQueue()).also {
             it.setMethodCallHandler { call, result ->
@@ -272,6 +278,8 @@ class VidereProxyPlugin : FlutterPlugin, MethodChannel.MethodCallHandler {
         gatewayChannel?.setMethodCallHandler(null)
         accessChannel?.setMethodCallHandler(null)
         accessChannel = null
+        playbackSyncChannel?.setMethodCallHandler(null)
+        playbackSyncChannel = null
         gatewayChannel = null
         channel = null
     }

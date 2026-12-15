@@ -17,15 +17,19 @@ import '../settings/models/db/video_filter.dart';
 import '../utils/interfaces/db.dart';
 import '../videos/models/db/progress.dart' show musicHistoryPrivacyRevision;
 import '../videos/models/video.dart';
+import 'music_learning_replay.dart';
 import 'music_playlist_recommendation_exclusions.dart';
 import 'playback_checkpoint.dart';
 import 'recommendation_models.dart';
 import 'recommendation_snapshot.dart';
 
 export 'playback_checkpoint.dart' show MusicPlaybackSource;
+export 'music_learning_replay.dart'
+    show IgnoredMusicSong, MusicLearningRecording;
 export 'recommendation_models.dart';
 
 part 'music_dismissal.dart';
+part 'music_recommendation_learning.dart';
 
 typedef RecommendationBridge = Future<Map<String, dynamic>> Function(
     Map<String, Object?> request);
@@ -111,6 +115,11 @@ class RecommendationService extends ChangeNotifier {
   int interestsRevision(RecommendationDomain domain) =>
       _interestsRevisions[domain] ?? 0;
 
+  void _musicLearningChanged() {
+    _interestsRevisions[_music] = interestsRevision(_music) + 1;
+    notifyListeners();
+  }
+
   /// Call after finalizing the outgoing playback session. Already-running
   /// native calls may finish, but their old result can no longer be committed.
   static void invalidateSession() {
@@ -154,16 +163,13 @@ class RecommendationService extends ChangeNotifier {
           final snapshot = RecommendationSnapshot.tryParse(
               _database.getSettings(name)?.value,
               domain: domain);
-          if (snapshot == null ||
-              !snapshot.state.containsKey(musicSearchEvidenceField)) {
-            return;
-          }
+          if (snapshot == null) return;
           final state = {...snapshot.state}..remove(musicSearchEvidenceField);
+          final replay = snapshot.musicReplay?.withoutSearchEvidence();
+          final next = snapshot.copyWith(state: state, musicReplay: replay);
+          if (next.encode() == snapshot.encode()) return;
           await _database.saveSetting(SettingsValue(
-              name,
-              snapshot
-                  .copyWith(state: state, revision: snapshot.revision + 1)
-                  .encode()));
+              name, next.copyWith(revision: snapshot.revision + 1).encode()));
           if (_current) {
             _interestsRevisions[domain] = interestsRevision(domain) + 1;
             notifyListeners();
@@ -355,7 +361,7 @@ class RecommendationService extends ChangeNotifier {
       final removedLocal = local.remove(creatorKey);
       final removedNative = native.remove(creatorKey);
       if (!removedLocal && !removedNative) return;
-      final next = snapshot.copyWith(
+      var next = snapshot.copyWith(
           state: {
             ...snapshot.state,
             if (removedNative) _nativeBlockField(domain): native.toList(),
@@ -366,6 +372,20 @@ class RecommendationService extends ChangeNotifier {
           blockedMusicRecordings: {...snapshot.blockedMusicRecordings}
             ..removeWhere((_, owner) => owner == creatorKey),
           revision: snapshot.revision + 1);
+      if (domain == RecommendationDomain.music && removedNative) {
+        next = await _addMusicReplayStep(
+            snapshot,
+            next,
+            MusicLearningStep(
+                _clock().millisecondsSinceEpoch,
+                _sessionContexts.containsKey(domain),
+                {'type': 'unblockArtist', 'artistKey': creatorKey}),
+            token);
+        if (!_valid(domain, token) ||
+            _read(domain).encode() != snapshot.encode()) {
+          return;
+        }
+      }
       await _write(domain, next, token);
       if (_valid(domain, token)) {
         if (domain == RecommendationDomain.video) _videoFeedbackRevision++;
@@ -722,6 +742,7 @@ class RecommendationService extends ChangeNotifier {
       bool skipped = false,
       bool completed = false,
       MusicPlaybackSource? musicSource,
+      String? playlistKey,
       int? expectedGeneration}) {
     final event =
         _playbackEvent(video, domain, played, duration, sessionId, musicSource);
@@ -747,6 +768,7 @@ class RecommendationService extends ChangeNotifier {
           'completed': completed,
         },
         playbackVideo: video,
+        playlistKey: playlistKey,
         relatedVideos: domain == RecommendationDomain.video
             ? video.recommendedVideos
             : const [],
@@ -792,6 +814,7 @@ class RecommendationService extends ChangeNotifier {
       required Duration duration,
       required String sessionId,
       MusicPlaybackSource? musicSource,
+      String? playlistKey,
       required int expectedGeneration}) {
     final event =
         _playbackEvent(video, domain, played, duration, sessionId, musicSource);
@@ -803,10 +826,17 @@ class RecommendationService extends ChangeNotifier {
           (domain == RecommendationDomain.music &&
               !canDiscoverInterests(domain)) ||
           snapshot.eventIds.contains(event['id']) ||
+          (domain == RecommendationDomain.music &&
+              _matchesIgnored(snapshot.ignoredMusicSongs,
+                  MusicLearningRecording.of(video))) ||
           !_admittedPlayback(domain, snapshot, video, event)) {
         return;
       }
-      await _storeCheckpoint(domain, snapshot, event, expectedGeneration);
+      await _storeCheckpoint(domain, snapshot, event, expectedGeneration,
+          recording: domain == RecommendationDomain.music
+              ? MusicLearningRecording.of(video)
+              : null,
+          playlistKey: playlistKey);
     });
   }
 
@@ -839,17 +869,17 @@ class RecommendationService extends ChangeNotifier {
     await _write(domain, snapshot.copyWith(pendingPlayback: pending), token);
   }
 
-  Future<RecommendationSnapshot> _storeCheckpoint(
-      RecommendationDomain domain,
-      RecommendationSnapshot snapshot,
-      Map<String, Object?> event,
-      int token) async {
+  Future<RecommendationSnapshot> _storeCheckpoint(RecommendationDomain domain,
+      RecommendationSnapshot snapshot, Map<String, Object?> event, int token,
+      {MusicLearningRecording? recording, String? playlistKey}) async {
     final checkpoint = PlaybackCheckpoint.create(
         id: event['id'] as String,
         epoch: snapshot.learningEpoch,
         playedMs: event['playedMs'] as int,
         durationMs: event['durationMs'] as int,
         timeMs: event['timeMs'] as int,
+        recording: recording,
+        playlistKey: playlistKey,
         source: MusicPlaybackSource.values
             .where((item) => item.name == event['source'])
             .firstOrNull,
@@ -987,7 +1017,9 @@ class RecommendationService extends ChangeNotifier {
       required MusicPlaybackSource? source,
       required String sessionId,
       required int expectedGeneration,
-      required int historyPrivacyRevision}) {
+      required int historyPrivacyRevision,
+      String? recordingId,
+      String? playlistKey}) {
     const domain = RecommendationDomain.music;
     if (!musicExploreGenres.contains(genre) ||
         duration.inMilliseconds <= 0 ||
@@ -1009,6 +1041,9 @@ class RecommendationService extends ChangeNotifier {
           'durationMs': duration.inMilliseconds,
           'timeMs': _clock().millisecondsSinceEpoch,
         },
+        deviceRecording:
+            recordingId == null ? null : MusicLearningRecording(recordingId),
+        playlistKey: playlistKey,
         expectedGeneration: expectedGeneration,
         canLearn: () =>
             historyPrivacyRevision == musicHistoryPrivacyRevision.value &&
@@ -1137,11 +1172,44 @@ class RecommendationService extends ChangeNotifier {
               return false;
             }
             final snapshot = _read(domain);
-            final restored = dismissal.restore(snapshot);
+            var restored = dismissal.restore(snapshot);
             if (restored == null) return false;
+            Map<String, Object?>? session;
+            final replay = snapshot.musicReplay;
+            if (replay != null) {
+              final steps = replay.steps
+                  .where((step) => step.event['id'] != dismissal.eventId)
+                  .toList();
+              if (steps.length != replay.steps.length) {
+                final state = await _replayMusic(
+                    replay.baseline, steps, snapshot.ignoredMusicSongs, token);
+                final anchor = state.remove('sessionAnchor');
+                if (restored.state['blockedArtists'] is List &&
+                    !state.containsKey('blockedArtists')) {
+                  state['blockedArtists'] = <String>[];
+                }
+                if (_sessionContexts.containsKey(domain)) {
+                  session = {if (anchor != null) 'sessionAnchor': anchor};
+                }
+                restored = restored.copyWith(
+                    state: state,
+                    musicReplay: MusicLearningReplay(
+                        replay.earliestMs, replay.baseline, steps));
+              } else if (dismissal.before.state != dismissal.after.state) {
+                restored = _rebaseMusicReplay(
+                    restored, _clock().millisecondsSinceEpoch);
+              }
+            }
+            if (!_valid(domain, token) ||
+                _read(domain).encode() != snapshot.encode()) {
+              return false;
+            }
             await _write(domain, restored, token);
             if (!_valid(domain, token)) return false;
             _latestMusicDismissal = null;
+            if (session != null) {
+              _sessionContexts[domain] = Map<String, dynamic>.from(session);
+            }
             _musicDismissalRevision++;
             notifyListeners();
             return true;
@@ -1185,6 +1253,8 @@ class RecommendationService extends ChangeNotifier {
       Video? passiveVideo,
       Video? playbackVideo,
       PlaybackCheckpoint? recovery,
+      MusicLearningRecording? deviceRecording,
+      String? playlistKey,
       List<Video> relatedVideos = const [],
       bool Function()? canLearn,
       ValueChanged<_MusicDismissal>? onDismissed}) {
@@ -1235,7 +1305,13 @@ class RecommendationService extends ChangeNotifier {
         return;
       }
       final playback = playbackVideo ?? recovery?.video;
+      final recording = domain != RecommendationDomain.music
+          ? null
+          : playback != null
+              ? recovery?.recording ?? MusicLearningRecording.of(playback)
+              : deviceRecording;
       if (snapshot.eventIds.contains(eventId) ||
+          _matchesIgnored(snapshot.ignoredMusicSongs, recording) ||
           (playback != null &&
               !_admittedPlayback(domain, snapshot, playback, event))) {
         if (playback != null) {
@@ -1245,7 +1321,8 @@ class RecommendationService extends ChangeNotifier {
       }
       if (playbackVideo != null) {
         try {
-          snapshot = await _storeCheckpoint(domain, snapshot, event, token);
+          snapshot = await _storeCheckpoint(domain, snapshot, event, token,
+              recording: recording, playlistKey: playlistKey);
         } on FormatException {
           // A large model can still accept an event without extra journal data.
         }
@@ -1337,16 +1414,34 @@ class RecommendationService extends ChangeNotifier {
       Map<String, dynamic>? nextSession;
       if (!videoDismissal || snapshot.enabled) {
         try {
-          final result = await _evaluateLearning(domain, snapshot, [
-            {
-              ...event,
-              if (relatedChannels.isNotEmpty)
-                'relatedChannels': relatedChannels.toList(),
-            },
-          ]);
+          final nowMs = _clock().millisecondsSinceEpoch;
+          final continueSession = _sessionContexts.containsKey(domain);
+          final result = await _evaluateLearning(
+              domain,
+              snapshot,
+              [
+                {
+                  ...event,
+                  if (relatedChannels.isNotEmpty)
+                    'relatedChannels': relatedChannels.toList(),
+                },
+              ],
+              nowMs: nowMs);
           if (!_valid(domain, token)) return;
           nextSession = result.session;
           next = next.copyWith(state: result.state);
+          if (domain == RecommendationDomain.music) {
+            final replayEvent = {...event}..remove('query');
+            if (result.searchKey case final key?) {
+              replayEvent['queryHash'] = key;
+            }
+            final step = MusicLearningStep(nowMs, continueSession, replayEvent,
+                recording: recording,
+                playlistKey: recovery?.playlistKey ?? playlistKey);
+            next = MusicLearningStep.tryParse(step.toJson()) == null
+                ? _rebaseMusicReplay(next, nowMs)
+                : await _addMusicReplayStep(snapshot, next, step, token);
+          }
         } on MissingPluginException {
           if (!exclusionsChanged) {
             if (explicit) rethrow;
@@ -1409,17 +1504,17 @@ class RecommendationService extends ChangeNotifier {
             Map<String, dynamic> state,
             Map<String, dynamic> session,
             int? applied,
+            String? searchKey,
           })>
-      _evaluateLearning(
-          RecommendationDomain domain,
-          RecommendationSnapshot snapshot,
-          List<Map<String, Object?>> events) async {
+      _evaluateLearning(RecommendationDomain domain,
+          RecommendationSnapshot snapshot, List<Map<String, Object?>> events,
+          {int? nowMs, Map<String, dynamic>? replayState}) async {
     final response = await _bridge({
       'domain': domain.name,
-      'state': _nativeState(domain, snapshot),
+      'state': replayState ?? _nativeState(domain, snapshot),
       'candidates': <Object?>[],
       'events': events,
-      'nowMs': _clock().millisecondsSinceEpoch,
+      'nowMs': nowMs ?? _clock().millisecondsSinceEpoch,
       'seed': 0,
     });
     final state = response['state'];
@@ -1434,10 +1529,12 @@ class RecommendationService extends ChangeNotifier {
     final ephemeral = durable.remove(key);
     final summary = response['summary'];
     final applied = summary is Map ? summary['appliedEvents'] : null;
+    final searchKey = summary is Map ? summary['searchKey'] : null;
     return (
       state: durable,
       session: {if (ephemeral != null) key: ephemeral},
       applied: applied is int ? applied : null,
+      searchKey: searchKey is String ? searchKey : null,
     );
   }
 

@@ -703,6 +703,30 @@ class PlaybackCacheDeviceTest {
     }
 
     @Test(timeout = 15000)
+    fun albumSnapshotUsesCompleteBytesAndStillRevokesProfileReads() {
+        val owner = songDescriptor()
+        val upstream = CountingFactory(mapOf("/videoplayback" to payload))
+        val remote = factory(upstream, owner)
+        assertArrayEquals(payload, read(remote).bytes)
+        PlaybackMediaCache.confirmDecodedMusic(remote)
+        val row = PlaybackMediaCache.cachedMusicSongs(owner).single()
+        val selection = cachedSongSelection(owner, row)
+        val uri = "videre-cache://music/${row["rendition"]}"
+        val snapshot = checkNotNull(PlaybackMediaCache.cachedAlbumSnapshotFactory(context, uri, selection))
+        val requests = upstream.opens.get()
+
+        assertNull(PlaybackMediaCache.cachedAlbumSnapshotFactory(context, uri,
+            selection + ("profileId" to "different-profile")))
+        assertEquals("removed", PlaybackMediaCache.removeCachedMusicSong(selection))
+        assertNull(PlaybackMediaCache.cachedAlbumSnapshotFactory(context, uri, selection))
+        assertArrayEquals(payload.copyOfRange(100, 2100),
+            read(snapshot, uri, offset = 100, length = 2000).bytes)
+        assertEquals(requests, upstream.opens.get())
+        PlaybackMediaCache.removeProfile(owner["profileId"] as String)
+        assertThrows(IOException::class.java) { read(snapshot, uri) }
+    }
+
+    @Test(timeout = 15000)
     fun removingCachedSongDeletesOnlyTheSelectedRendition() {
         val upstream = CountingFactory(mapOf("/videoplayback" to payload))
         val values = songDescriptor()

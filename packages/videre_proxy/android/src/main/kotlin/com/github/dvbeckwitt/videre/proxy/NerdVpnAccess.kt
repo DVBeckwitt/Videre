@@ -25,27 +25,14 @@ internal class EncryptedNerdVpnStore(context: Context) : NerdVpnStore {
     private val preferences = context.applicationContext.getSharedPreferences(NERDVPN_PREFERENCES, Context.MODE_PRIVATE)
     private val keyAlias = "videre_nerdvpn_access_v1"
 
-    private fun secretKey(): SecretKey = synchronized(EncryptedNerdVpnStore::class.java) {
-        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        (keys.getKey(keyAlias, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
-            init(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-                .setRandomizedEncryptionRequired(true).build())
-        }.generateKey()
-    }
+    private val encryption = AndroidRecordEncryption(keyAlias)
 
     private fun aad(context: GatewayContext) = "${context.key}|${context.origin}".toByteArray(Charsets.UTF_8)
 
     override fun read(context: GatewayContext): NerdVpnRecord? {
         val stored = preferences.getString("account_${context.key}", null) ?: return null
         try {
-            val bytes = Base64.decode(stored, Base64.NO_WRAP)
-            require(bytes.size > 28 && bytes[0] == 1.toByte())
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
-            cipher.updateAAD(aad(context))
-            val json = JSONObject(String(cipher.doFinal(bytes.copyOfRange(13, bytes.size)), Charsets.UTF_8))
+            val json = JSONObject(encryption.open(stored, aad(context)))
             // Old retryAt values combined 429 and outages. An existing key can
             // be checked by the next real request, including a manual key saved
             // alongside a login token. Only a confirmed rejection invalidates it.
@@ -74,14 +61,40 @@ internal class EncryptedNerdVpnStore(context: Context) : NerdVpnStore {
                 .put("credentialIntent", record.credentialIntent)
                 .put("token", record.token).put("key", record.key)
                 .put("availableAt", record.availableAt).put("outageRetryAt", record.retryAt)
-            val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, secretKey())
-            cipher.updateAAD(aad(context))
-            val encrypted = byteArrayOf(1) + cipher.iv + cipher.doFinal(json.toString().toByteArray(Charsets.UTF_8))
-            check(preferences.edit().putString("account_${context.key}", Base64.encodeToString(encrypted, Base64.NO_WRAP)).commit())
+            check(preferences.edit().putString("account_${context.key}",
+                encryption.seal(json.toString(), aad(context))).commit())
         } catch (_: Exception) {
             throw IOException("NerdVPN API access could not be saved.")
         }
+    }
+}
+
+internal class AndroidRecordEncryption(private val keyAlias: String) {
+    private fun secretKey(): SecretKey = synchronized(AndroidRecordEncryption::class.java) {
+        val keys = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (keys.getKey(keyAlias, null) as? SecretKey) ?: KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").apply {
+            init(KeyGenParameterSpec.Builder(keyAlias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+                .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+                .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+                .setRandomizedEncryptionRequired(true).build())
+        }.generateKey()
+    }
+
+    fun open(stored: String, aad: ByteArray): String {
+        val bytes = Base64.decode(stored, Base64.NO_WRAP)
+        require(bytes.size > 28 && bytes[0] == 1.toByte())
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, bytes.copyOfRange(1, 13)))
+        cipher.updateAAD(aad)
+        return String(cipher.doFinal(bytes.copyOfRange(13, bytes.size)), Charsets.UTF_8)
+    }
+
+    fun seal(value: String, aad: ByteArray): String {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        cipher.updateAAD(aad)
+        val encrypted = byteArrayOf(1) + cipher.iv + cipher.doFinal(value.toByteArray(Charsets.UTF_8))
+        return Base64.encodeToString(encrypted, Base64.NO_WRAP)
     }
 }
 

@@ -5,6 +5,7 @@ import 'package:clipious/globals.dart' as globals;
 import 'package:clipious/music/models/music_artist.dart';
 import 'package:clipious/music/services/music_playability_probe.dart';
 import 'package:clipious/music/services/music_recommendation_playability.dart';
+import 'package:clipious/music/services/shared_music_queue_catalog.dart';
 import 'package:clipious/network/network_proxy.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_audio_quality.dart';
@@ -146,6 +147,45 @@ void main() {
         await _probe([adaptive.first, _audio('unassessed', 'audio/unknown')],
             (_) async => http.Response('gone', 404)),
         isNull);
+  });
+
+  test('guest admission requires actual bytes for the selected recording',
+      () async {
+    final database = await SembastSqfDb.createInMemory();
+    globals.db = database;
+    addTearDown(database.close);
+    const playable =
+        Video(videoId: 'mnopqrstuvw', title: 'Confirmed', isListed: true);
+    final probes = <String>[];
+    final outcomes = {
+      _song.videoId: http.Response('missing', 404),
+      _other.videoId: http.Response('<html>Login required</html>', 200,
+          headers: {'content-type': 'text/html'}),
+      _third.videoId: http.Response('<html>Unknown opening</html>', 200,
+          headers: {'content-type': 'audio/mp4'}),
+      playable.videoId: opened(aac, 'audio/mp4'),
+    };
+    final policy = MusicRecommendationPlayability.installForTesting(database,
+        respectStartupPriority: false, preflight: (song, _, current) {
+      probes.add(song.videoId);
+      // Metadata advertises a valid AAC rendition for every candidate.
+      // Only the actual Range response establishes a usable opening.
+      return _probe([_audio('about-to-open', 'audio/mp4')], (request) async {
+        expect(request.headers['range'], 'bytes=0-65535');
+        return outcomes[song.videoId]!;
+      }, current: current);
+    });
+    var active = true;
+    Future<Video?> resolve(Video song) => resolveSharedMusicQueueCandidate(song,
+        playability: policy, isCurrent: () => active);
+    expect(await resolve(_song), isNull);
+    expect(await resolve(_other), isNull);
+    expect(await resolve(_third), isNull);
+    expect(await resolve(playable), same(playable));
+    expect(await resolve(playable), same(playable));
+    expect(probes, outcomes.keys);
+    active = false;
+    expect(await resolve(playable), isNull);
   });
 
   test('follows approved media redirects without sending instance headers',

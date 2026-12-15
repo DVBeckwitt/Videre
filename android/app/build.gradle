@@ -98,6 +98,10 @@ dependencies {
     // Keep this in step with the pinned audio_service Android dependency.
     implementation 'androidx.media:media:1.7.0'
     implementation 'androidx.webkit:webkit:1.12.1'
+    // Match the WorkManager version used by workmanager_android.
+    implementation 'androidx.work:work-runtime:2.10.2'
+    implementation 'androidx.concurrent:concurrent-futures:1.1.0'
+    implementation 'com.google.android.gms:play-services-cast-framework:22.1.0'
     testImplementation 'junit:junit:4.13.2'
     androidTestImplementation 'androidx.test:runner:1.6.2'
     androidTestImplementation 'androidx.test.ext:junit:1.2.1'

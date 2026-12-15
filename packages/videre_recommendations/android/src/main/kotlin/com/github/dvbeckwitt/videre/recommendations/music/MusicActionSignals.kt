@@ -30,8 +30,12 @@ internal class MusicActionSignals {
 
     fun recordSearch(query: String, at: Long): Boolean {
         val key = queryKey(query) ?: return false
-        return recordRepeat(searches, key, at, SEARCH_LIFETIME, 60_000)
+        return recordSearchKey(key, at)
     }
+
+    fun recordSearchKey(key: String, at: Long): Boolean =
+        searchHash.matches(key) &&
+            recordRepeat(searches, key, at, SEARCH_LIFETIME, 60_000)
 
     fun recordSkip(trackId: String, at: Long): Boolean =
         recordRepeat(earlySkips, trackId, at, SKIP_LIFETIME, 1)
@@ -146,7 +150,9 @@ internal class MusicActionSignals {
         val exploreGenres = setOf("pop", "jazz", "classical", "electronic")
         private const val HEX = "0123456789abcdef"
 
-        private fun queryKey(label: String): String? {
+        private val searchHash = Regex("[0-9a-f]{64}")
+
+        internal fun queryKey(label: String): String? {
             val normalized = Normalizer.normalize(label, Normalizer.Form.NFKC).lowercase().trim().replace(whitespace, " ")
             if (normalized.length !in 2..400 || normalized.none(Char::isLetterOrDigit)) return null
             val bytes = MessageDigest.getInstance("SHA-256").digest(normalized.toByteArray(Charsets.UTF_8))

@@ -3,6 +3,7 @@ import 'package:clipious/globals.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:clipious/player/states/player.dart';
 import 'package:clipious/podcasts/models/podcast.dart';
+import 'package:clipious/podcasts/services/podcast_directory.dart';
 import 'package:clipious/podcasts/services/podcast_downloads.dart';
 import 'package:clipious/podcasts/services/podcast_library_service.dart';
 import 'package:clipious/utils.dart' show selectKeys;
@@ -11,6 +12,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter_bloc/flutter_bloc.dart';
 import 'package:intl/intl.dart';
 
+import 'add_podcast_dialog.dart';
 import 'play_podcast_episode.dart';
 import 'podcast_transcript_action.dart';
 
@@ -18,8 +20,10 @@ import 'podcast_transcript_action.dart';
 class PodcastLibraryPage extends StatefulWidget {
   final PodcastLibraryService? library;
   final PodcastDownloads? downloads;
+  final PodcastDirectory? directory;
 
-  const PodcastLibraryPage({super.key, this.library, this.downloads});
+  const PodcastLibraryPage(
+      {super.key, this.library, this.downloads, this.directory});
 
   @override
   State<PodcastLibraryPage> createState() => _PodcastLibraryPageState();
@@ -60,8 +64,11 @@ class _PodcastLibraryPageState extends State<PodcastLibraryPage> {
     if (!_current) return;
     final added = await showDialog<PodcastFeed>(
         context: context,
-        builder: (_) =>
-            _AddPodcastDialog(library: _library, isCurrent: () => _current));
+        builder: (_) => AddPodcastDialog(
+              library: _library,
+              isCurrent: () => _current,
+              directory: widget.directory,
+            ));
     if (_current && added != null) {
       setState(() {
         _feedId = added.id;
@@ -534,117 +541,4 @@ class _PodcastDescriptionDialogState extends State<_PodcastDescriptionDialog> {
           ),
         ),
       );
-}
-
-class _AddPodcastDialog extends StatefulWidget {
-  final PodcastLibraryService library;
-  final bool Function() isCurrent;
-  const _AddPodcastDialog({required this.library, required this.isCurrent});
-
-  @override
-  State<_AddPodcastDialog> createState() => _AddPodcastDialogState();
-}
-
-class _AddPodcastDialogState extends State<_AddPodcastDialog> {
-  final _url = TextEditingController();
-  bool _loading = false;
-  bool _cancelled = false;
-  String? _error;
-
-  bool get _active =>
-      mounted && !_cancelled && ModalRoute.of(context)?.isActive == true;
-
-  bool get _current => _active && widget.isCurrent();
-
-  void _close([PodcastFeed? feed]) {
-    if (!_active) return;
-    final route = ModalRoute.of<PodcastFeed>(context)!;
-    final navigator = Navigator.of(context);
-    _cancelled = true;
-    if (route.isCurrent) {
-      navigator.pop(feed);
-    } else {
-      navigator.removeRoute(route, feed);
-    }
-  }
-
-  void _cancel() {
-    _close();
-  }
-
-  @override
-  void dispose() {
-    _url.dispose();
-    super.dispose();
-  }
-
-  Future<void> _submit() async {
-    if (_loading || !_current) return;
-    final locals = AppLocalizations.of(context)!;
-    setState(() {
-      _loading = true;
-      _error = null;
-    });
-    try {
-      final feed = await widget.library
-          .subscribe(_url.text.trim(), isCurrent: () => _current);
-      if (_current) _close(feed);
-    } catch (_) {
-      if (_active) {
-        setState(() {
-          _loading = false;
-          _error = widget.isCurrent()
-              ? locals.podcastAddFailed
-              : locals.podcastProfileChanged;
-        });
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final locals = AppLocalizations.of(context)!;
-    return PopScope<PodcastFeed>(
-      onPopInvokedWithResult: (didPop, _) {
-        if (didPop) _cancelled = true;
-      },
-      child: AlertDialog(
-        scrollable: true,
-        title: Text(locals.podcastAdd),
-        content: SizedBox(
-          width: 440,
-          child: Column(mainAxisSize: MainAxisSize.min, children: [
-            Text(locals.podcastPrivacy),
-            const SizedBox(height: 16),
-            TextField(
-              controller: _url,
-              autofocus: true,
-              enabled: !_loading,
-              autocorrect: false,
-              enableSuggestions: false,
-              keyboardType: TextInputType.url,
-              textInputAction: TextInputAction.done,
-              maxLength: 4096,
-              decoration: InputDecoration(
-                  labelText: locals.podcastFeedUrl,
-                  hintText: 'https://example.com/feed.xml',
-                  counterText: '',
-                  errorText: _error,
-                  errorMaxLines: 4),
-              onSubmitted: (_) => _submit(),
-            ),
-            if (_loading) ...[
-              const SizedBox(height: 12),
-              const LinearProgressIndicator(),
-            ],
-          ]),
-        ),
-        actions: [
-          TextButton(onPressed: _cancel, child: Text(locals.cancel)),
-          FilledButton(
-              onPressed: _loading ? null : _submit, child: Text(locals.add)),
-        ],
-      ),
-    );
-  }
 }

@@ -7,6 +7,7 @@ import 'package:clipious/downloads/models/download_playback_provenance.dart';
 import 'package:clipious/downloads/models/downloaded_video.dart';
 import 'package:clipious/downloads/services/download_playback_source.dart';
 import 'package:clipious/downloads/services/download_storage.dart';
+import 'package:clipious/downloads/services/explicit_music_download.dart';
 import 'package:clipious/home/services/offline_video_downloads.dart';
 import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/settings/models/db/app_logs.dart';
@@ -170,6 +171,30 @@ class _Database extends Fake implements IDbClient {
 }
 
 void main() {
+  test('album admission rejects old, changed, edited, and cross-profile files',
+      () {
+    final file = _saved().copyWith(
+        musicMetadata: const MusicMetadata(
+            title: 'Song', artist: 'Artist', albumPlaylistId: 'OLAK5uy_album'),
+        sponsorSegments: const []);
+    final database = _Database()..download = file;
+    expect(verifiedAlbumDownload(database, file), same(file));
+    for (final changed in [
+      file.copyWith(playbackProvenance: null),
+      file.copyWith(quality: 'new-encode'),
+      file.copyWith(downloadComplete: false),
+      file.copyWith(sponsorEditSignature: 'edit'),
+      file.copyWith(musicMetadata: _saved().musicMetadata),
+      file.copyWith(sponsorSegments: _saved().sponsorSegments),
+    ]) {
+      database.download = changed;
+      expect(verifiedAlbumDownload(database, file), isNull);
+    }
+    database
+      ..download = file
+      ..activeProfile = 'person-b';
+    expect(verifiedAlbumDownload(database, file), isNull);
+  });
   TestWidgetsFlutterBinding.ensureInitialized();
   const pathProvider = MethodChannel('plugins.flutter.io/path_provider');
   const storageChannel = MethodChannel('videre/download_storage');

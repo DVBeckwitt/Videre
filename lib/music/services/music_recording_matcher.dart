@@ -1,0 +1,162 @@
+import 'package:unorm_dart/unorm_dart.dart' as unicode;
+
+import '../models/music_track.dart';
+
+final _spaces = RegExp(r'\s+');
+final _uploadSuffix = RegExp(
+    r'\s*[\[(]\s*(?:official (?:music )?(?:video|audio)|(?:official )?lyric video|official visuali[sz]er|music video)\s*[\])]\s*$',
+    caseSensitive: false);
+final _artistSeparator = RegExp(r'\s+[-–—]\s+');
+final _topic = RegExp(r'\s+[-–—]\s+Topic$', caseSensitive: false);
+final _vevo = RegExp(r'vevo$', caseSensitive: false);
+final _officialAudio = RegExp(r'\bofficial audio\b', caseSensitive: false);
+final _terminalPunctuation = RegExp(r'[.!]+$');
+final _editionSuffix = RegExp(
+    r'\s*(?:[-\u2013\u2014]\s*|[\[(])(?:live|remix|remaster(?:ed)?|cover|instrumental|karaoke|acoustic|re-?recorded|sped up|slowed|radio edit|single version)\b.*$',
+    caseSensitive: false);
+final _edition = RegExp(
+    r'\b(?:live|remix|remaster(?:ed)?|instrumental|karaoke|acoustic|re-?recorded|sped up|slowed|radio edit|single version)\b',
+    caseSensitive: false);
+
+String _label(String text) => unicode.nfc(
+    text.trim().replaceAll(_spaces, ' ').replaceAll('’', "'").toLowerCase());
+
+String _uploaderKey(String text) => _label(text
+        .trim()
+        .replaceFirst(_topic, '')
+        .replaceFirst(_vevo, '')
+        .trim()
+        .replaceFirst(_terminalPunctuation, ''))
+    .replaceAll(_spaces, '');
+
+String _title(String text) => text.replaceFirst(_uploadSuffix, '').trim();
+
+/// Stock music videos may include an artist credit before an upload label.
+/// Keep the row's title and uploader unchanged. Only use the alias when the
+/// prefix is corroborated by the uploader or by explicit video packaging.
+(String, String) musicRecordingIdentity(
+    String sourceTitle, String sourceArtist) {
+  final artist = sourceArtist.replaceFirst(_topic, '').trim();
+  final title = _title(sourceTitle);
+  final separator = _artistSeparator.firstMatch(title);
+  if (separator != null) {
+    final prefix = title.substring(0, separator.start).trim();
+    final recording = title.substring(separator.end).trim();
+    if (prefix.isNotEmpty &&
+        recording.isNotEmpty &&
+        (_uploaderKey(prefix) == _uploaderKey(artist) ||
+            _uploadSuffix.hasMatch(sourceTitle))) {
+      return (recording, prefix);
+    }
+  }
+  return (title, artist);
+}
+
+bool _sameCredits(List<String> artists, String expected) {
+  final credit = _label(expected);
+  return const [', ', ' & ', ' and ', ' x ']
+      .any((separator) => _label(artists.join(separator)) == credit);
+}
+
+String musicRecordingLabel(String value) => _label(value);
+
+bool plausibleMusicRecordingTitle(MusicTrack track, String expected) {
+  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
+  final (title, _) = musicRecordingIdentity(track.title, uploader);
+  return _label(title) == _label(_title(expected));
+}
+
+/// Include a clearly labeled edition in review without accepting it as the
+/// requested recording.
+bool plausibleMusicRecordingAlternate(MusicTrack track, String expected) {
+  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
+  final (title, _) = musicRecordingIdentity(track.title, uploader);
+  String baseTitle(String value) =>
+      _label(value.replaceFirst(_editionSuffix, ''));
+  return baseTitle(title) == baseTitle(_title(expected));
+}
+
+bool matchesMusicRecording(
+  MusicTrack track, {
+  required String title,
+  required String artist,
+  String? album,
+  int? durationSeconds,
+  bool requireAlbumEditionProof = false,
+}) {
+  final uploader = track.uploaderName ?? track.artists.singleOrNull ?? '';
+  final (uploadTitle, prefix) = musicRecordingIdentity(track.title, uploader);
+  final duration = track.durationSeconds;
+  final expectedDuration = durationSeconds;
+  final durationMatches = duration != null &&
+      expectedDuration != null &&
+      (duration - expectedDuration).abs() <= 3;
+  if (_label(uploadTitle) != _label(_title(title)) ||
+      (duration != null && expectedDuration != null && !durationMatches)) {
+    return false;
+  }
+  final expectedAlbum = album;
+  final uploadAlbum = track.albumTitle;
+  if (requireAlbumEditionProof &&
+      expectedAlbum == null &&
+      uploadAlbum != null &&
+      _edition.hasMatch(uploadAlbum) &&
+      !_edition.hasMatch(title)) {
+    return false;
+  }
+  if (requireAlbumEditionProof &&
+      expectedAlbum != null &&
+      _edition.hasMatch(expectedAlbum) &&
+      !_edition.hasMatch(title) &&
+      (uploadAlbum == null || _label(uploadAlbum) != _label(expectedAlbum))) {
+    return false;
+  }
+  if (expectedAlbum != null &&
+      uploadAlbum != null &&
+      _label(uploadAlbum) != _label(expectedAlbum) &&
+      (!durationMatches ||
+          _edition.hasMatch(uploadAlbum) ||
+          _edition.hasMatch(expectedAlbum))) {
+    return false;
+  }
+
+  if (track.isArtTrack) {
+    return _sameCredits(track.artists, artist);
+  }
+  // A verified uploader can establish the artist on instances that omit
+  // the Music category. Video editions still need corroborating duration.
+  final artistKey = _uploaderKey(artist);
+  final audio =
+      _topic.hasMatch(uploader) || _officialAudio.hasMatch(track.title);
+  return track.verifiedRecordingPublisher &&
+      artistKey.isNotEmpty &&
+      _uploaderKey(uploader) == artistKey &&
+      _uploaderKey(prefix) == artistKey &&
+      (audio || durationMatches && _uploadSuffix.hasMatch(track.title));
+}
+
+bool sameMusicRecordingRelease(MusicTrack first, MusicTrack second) {
+  if (first.videoId == second.videoId) return true;
+  final firstDuration = first.durationSeconds;
+  final secondDuration = second.durationSeconds;
+  if (firstDuration == null ||
+      secondDuration == null ||
+      (firstDuration - secondDuration).abs() > 3) {
+    return false;
+  }
+  final firstRelease = first.albumPlaylistId;
+  final secondRelease = second.albumPlaylistId;
+  if (firstRelease != null && secondRelease != null) {
+    return firstRelease == secondRelease;
+  }
+
+  // A distributor's Art Track tags can identify one release even when the
+  // instance has no album ID. An ordinary uploader/title cannot supply that
+  // proof on its own.
+  final firstAlbum = _label(first.albumTitle ?? '');
+  final secondAlbum = _label(second.albumTitle ?? '');
+  return first.isArtTrack &&
+      second.isArtTrack &&
+      firstAlbum.isNotEmpty &&
+      firstAlbum == secondAlbum;
+}

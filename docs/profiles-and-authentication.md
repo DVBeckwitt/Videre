@@ -194,6 +194,19 @@ unseen entries as deleted. Exact cross-device last-writer ordering is unavailabl
 because the server API does not supply a comparable mutation timestamp.
 See the [Invidious authenticated API contract](https://docs.invidious.io/api/authenticated-endpoints/).
 
+### Resume videos and podcasts across devices
+
+Open **Settings → Sync playback position** in the profile you want to pair.
+Enter an existing HTTPS WebDAV folder and its login details, then test the
+connection. Once enabled, **Pair another device** displays the folder and
+private pairing key. Enter those on the second device in the matching Videre
+profile. The WebDAV server must support ETags and conditional writes.
+
+When you open the same video or subscribed podcast episode, Videre checks
+for a matching saved position. If devices played independently, open the sync
+settings to choose which position to use. Changes apply on the next open.
+**Disconnect this device** ends sync for that profile on the device.
+
 ## Authentik and other browser gateways
 
 Protected sign-in uses an HTTPS browser flow and then Invidious token

@@ -7289,6 +7289,14 @@ void main() {
     await tester.tap(prepare);
     await tester.pumpAndSettle();
     expect(player.prepareRequests, 1);
+
+    await tap(tester, 'music-queue-options');
+    await tester.pumpAndSettle();
+    final share = find.byKey(const ValueKey('music-queue-share'));
+    await tester.ensureVisible(share);
+    await tester.pumpAndSettle();
+    expect(share.hitTestable(), findsOneWidget);
+    expect(tester.widget<ListTile>(share).enabled, isTrue);
     expect(tester.takeException(), isNull);
   });
 

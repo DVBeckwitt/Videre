@@ -70,6 +70,7 @@ import 'package:clipious/music/views/components/music_song_hold.dart';
 import 'package:clipious/music/views/components/music_status_title.dart';
 import 'package:clipious/music/views/components/music_tab_header.dart';
 import 'package:clipious/music/views/components/music_voice_filter.dart';
+import 'package:clipious/music/views/components/playlist_export_import.dart';
 import 'package:clipious/music/views/components/takeout_import_dialog.dart';
 import 'package:clipious/music/views/screens/music.dart';
 import 'package:clipious/music/views/screens/music_history.dart';
@@ -3926,6 +3927,16 @@ class MusicLibraryPageState extends State<MusicLibraryPage> {
             () => Navigator.of(context).push<void>(MaterialPageRoute(
                 builder: (_) => const MusicScreenPrivacySurface(
                     child: MusicListeningStatisticsPage())))),
+        _libraryMenuItem(
+            'music-library-playlist-export-import', locals.playlistExportImport,
+            () async {
+          final id = await showPlaylistExportImport(context);
+          if (!mounted || !session.isCurrent || id == null) return;
+          setState(() {
+            _resetPlaylistSearch();
+            _playlistId = id;
+          });
+        }),
         _libraryMenuItem('music-library-takeout', locals.takeoutImport,
             () async {
           final imported = await showTakeoutImport(context);

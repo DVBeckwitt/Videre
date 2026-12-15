@@ -155,6 +155,89 @@ void main() {
     expect(native.loadPayload, isNotNull);
   });
 
+  test('publishes an album playlist edit only after native acceptance',
+      () async {
+    final first = ProgressiveAudioSource(Uri.file('/music/first.flac'));
+    final second = ProgressiveAudioSource(Uri.file('/music/second.flac'));
+    await player.setAudioSource(first);
+    final native = platform.player!;
+    final channel =
+        MethodChannel('com.ryanheise.just_audio.methods.${native.id}');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    late bool applyEdit;
+    final edits = <MethodCall>[];
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      edits.add(call);
+      return applyEdit;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+
+    applyEdit = false;
+    expect(await player.appendAndroidLocalSuccessor(second, nativeRevision: 7),
+        isFalse);
+    expect(player.sequence, [first]);
+    applyEdit = true;
+    expect(await player.appendAndroidLocalSuccessor(second, nativeRevision: 7),
+        isTrue);
+    expect(player.sequence, [first, second]);
+    expect(edits.last.method, 'appendLocalSuccessor');
+    expect(edits.last.arguments['nativeRevision'], 7);
+    expect(edits.last.arguments['source']['uri'], second.uri.toString());
+
+    applyEdit = false;
+    expect(
+        await player.trimAndroidLocalSuccessor(second,
+            nativeRevision: 7, removePrevious: false),
+        isFalse);
+    expect(player.sequence, [first, second]);
+    applyEdit = true;
+    expect(
+        await player.trimAndroidLocalSuccessor(second,
+            nativeRevision: 7, removePrevious: true),
+        isTrue);
+    expect(edits.last.method, 'trimLocalSuccessor');
+    expect(edits.last.arguments['index'], 0);
+    expect(player.sequence, [second]);
+    expect(platform.initializations, 1);
+    expect(platform.player, same(native));
+  });
+
+  test('cache-only album preparation loses authority when the source changes',
+      () async {
+    await player.setUrl('file:///music/first.mp3');
+    final native = platform.player!;
+    final channel =
+        MethodChannel('com.ryanheise.just_audio.methods.${native.id}');
+    final messenger =
+        TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+    final started = Completer<void>();
+    final acknowledge = Completer<bool>();
+    messenger.setMockMethodCallHandler(channel, (call) async {
+      expect(call.method, 'prepareCachedAlbumSuccessor');
+      expect(call.arguments['nativeRevision'], 7);
+      started.complete();
+      return acknowledge.future;
+    });
+    addTearDown(() => messenger.setMockMethodCallHandler(channel, null));
+    final cacheUri = Uri.parse('videre-cache://music/prepared');
+    expect(
+        await player.prepareAndroidCachedAlbumSuccessor(
+            ProgressiveAudioSource(cacheUri),
+            nativeRevision: 7),
+        isFalse);
+    final prepared = player.prepareAndroidCachedAlbumSuccessor(
+        ProgressiveAudioSource(cacheUri, playbackCache: {
+          'cachedMusic': {'rendition': 'prepared'},
+        }),
+        nativeRevision: 7);
+    await started.future;
+    await player.setUrl('file:///music/different.mp3');
+    acknowledge.complete(true);
+    expect(await prepared, isFalse);
+    expect(player.sequence.length, 1);
+  });
+
   test('disposing before initialization finishes releases the empty player',
       () async {
     final gate = platform.holdInitialization = Completer<void>();

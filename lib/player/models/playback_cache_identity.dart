@@ -189,7 +189,7 @@ Map<String, Object?>? playbackCacheIdentity({
           seconds > 0 &&
           byteLength != null &&
           byteLength > 0 &&
-          (mime == 'audio/mp4' || mime == 'audio/webm') &&
+          const {'audio/mp4', 'audio/webm', 'audio/mpeg'}.contains(mime) &&
           resources[admittedSource]?['persistent'] == true
       ? {
           'title': music.title,

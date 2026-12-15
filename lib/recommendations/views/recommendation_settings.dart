@@ -4,6 +4,7 @@ import '../../globals.dart';
 import '../../l10n/generated/app_localizations.dart';
 import '../../utils/motion.dart';
 import '../recommendation_service.dart';
+import 'ignored_music_songs.dart';
 import 'recommendation_interests_editor.dart';
 
 String _blockedCreatorsTitle(
@@ -162,6 +163,19 @@ class _RecommendationSettingsState extends State<_RecommendationSettings> {
                   if (_blockedCreatorsEntry(locals, domain)
                       case final Widget row)
                     row,
+                  if (domain == RecommendationDomain.music)
+                    ListTile(
+                      key: const ValueKey('recommendation-ignored-music'),
+                      contentPadding: EdgeInsets.zero,
+                      leading: const Icon(Icons.hearing_disabled),
+                      title: Text(locals.musicIgnoredSongs),
+                      trailing: Text(MaterialLocalizations.of(context)
+                          .formatDecimal(
+                              widget.service.ignoredMusicSongs.length)),
+                      enabled: !_busy && widget.service.isCurrent,
+                      onTap: () =>
+                          showIgnoredMusicSongs(context, widget.service),
+                    ),
                   const SizedBox(height: 12),
                 ],
                 if (_busy) const LinearProgressIndicator(),

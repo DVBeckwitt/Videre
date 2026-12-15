@@ -7,6 +7,9 @@ import 'package:clipious/player/states/player.dart';
 import 'package:clipious/l10n/generated/app_localizations.dart';
 import 'package:flutter/material.dart';
 
+import '../../services/watch_cast_session.dart';
+import 'watch_output_picker.dart';
+
 final _session = _RemoteSession();
 
 // Keep the opt-in session alive when the dialog closes so the TV stays watchable.
@@ -141,7 +144,10 @@ class _RemoteSession extends ChangeNotifier with WidgetsBindingObserver {
 class RemoteControlButton extends StatelessWidget {
   final PlayerCubit player;
 
-  const RemoteControlButton({super.key, required this.player});
+  final bool watchOutput;
+
+  const RemoteControlButton(
+      {super.key, required this.player, this.watchOutput = false});
 
   static Future<void> show(BuildContext context, PlayerCubit player,
           {bool startReceiving = false}) =>
@@ -154,11 +160,23 @@ class RemoteControlButton extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: _session,
+        listenable: Listenable.merge([_session, watchCastSession]),
         builder: (context, _) => IconButton(
-          tooltip: AppLocalizations.of(context)!.remoteControlTitle,
-          icon: Icon(_session.active ? Icons.cast_connected : Icons.cast),
-          onPressed: () => show(context, player),
+          tooltip: watchOutput
+              ? AppLocalizations.of(context)!.watchOutputPicker
+              : AppLocalizations.of(context)!.remoteControlTitle,
+          icon: Icon(_session.active || watchCastSession.active
+              ? Icons.cast_connected
+              : Icons.cast),
+          onPressed: watchOutput
+              ? () => showWatchOutputPicker(
+                    context,
+                    player,
+                    openVidereTv: () => show(context, player),
+                    disconnectVidereTv: _session.disconnect,
+                    videreConnected: _session.client != null,
+                  )
+              : () => show(context, player),
         ),
       );
 }

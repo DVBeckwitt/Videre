@@ -26,6 +26,7 @@ import '../../screens/community_filter_settings.dart';
 import '../../screens/instances.dart';
 import '../../screens/music_settings.dart';
 import '../../screens/network_proxy.dart';
+import '../../screens/playback_sync_settings.dart';
 import '../../screens/release_notes.dart';
 import '../../screens/settings_search.dart';
 import '../../../../utils/motion.dart';
@@ -342,6 +343,11 @@ class TVSettingsScreen extends StatelessWidget {
                   description: locals.profileLibraryHelp,
                   leading: const Icon(Icons.account_circle_outlined),
                   onSelected: showProfilePicker,
+                ),
+                SettingsTile(
+                  leading: const Icon(Icons.sync),
+                  title: locals.playbackSyncTitle,
+                  onSelected: openPlaybackSyncSettings,
                 ),
                 BlocBuilder<AppCubit, AppState>(
                     buildWhen: (previous, current) =>

@@ -24,6 +24,7 @@ String? buildAdaptiveDashManifest({
   required Iterable<AdaptiveFormat> formats,
   required Duration duration,
   required String? Function(String) resolveMediaUrl,
+  bool requireConsecutiveRanges = false,
 }) {
   if (duration <= Duration.zero) return null;
 
@@ -48,6 +49,7 @@ String? buildAdaptiveDashManifest({
         index == null ||
         init.start != 0 ||
         init.end >= index.start ||
+        (requireConsecutiveRanges && index.start - init.end != 1) ||
         index.end >= length) {
       continue;
     }

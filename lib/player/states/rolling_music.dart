@@ -117,6 +117,17 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     _publish();
   }
 
+  String? _exactMusicRendition(ProgressiveAudioSource source) {
+    final resources = source.playbackCache?['resources'];
+    final descriptor = resources is List ? resources.firstOrNull : null;
+    final key = descriptor is Map &&
+            descriptor['persistent'] == true &&
+            descriptor['url'] == source.sourceUrl
+        ? descriptor['key']
+        : null;
+    return key is String ? sha256.convert(utf8.encode(key)).toString() : null;
+  }
+
   bool _adjacent(IdedVideo entry) => _neighbors.contains(entry);
 
   Future<String?> _downloadProof(_AdjacentSong song, DownloadedVideo saved,
@@ -309,20 +320,13 @@ extension _RollingMusic on _AdjacentMusicPreparation {
             return MusicPreparationStatus.buffered;
           }
           if (exact == MusicOpeningState.complete) {
-            final resources = first.playbackCache?['resources'];
-            final descriptor = resources is List ? resources.firstOrNull : null;
-            final representation = descriptor is Map &&
-                    descriptor['persistent'] == true &&
-                    descriptor['url'] == first.sourceUrl
-                ? descriptor['key']
-                : null;
-            if (representation is String && ownerId != null) {
+            final rendition = _exactMusicRendition(first);
+            if (rendition != null && ownerId != null) {
               _admitCached(
                   song,
                   entry,
                   selected,
-                  CachedMusicPlayback(ownerId,
-                      sha256.convert(utf8.encode(representation)).toString(),
+                  CachedMusicPlayback(ownerId, rendition,
                       currentRangesOnly: true));
             }
           }
@@ -400,7 +404,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         if (resolved is! Video || resolved.downloadPlaybackOnly)
           return MusicPreparationStatus.failed;
         opening = resolved;
-        return await _warmSource(song, resolved, token);
+        return await _warmSource(song, resolved, token, activity);
       } catch (error) {
         final missing = classifyMusicAlternateFailure(error) ==
             MusicAlternateUploadStatus.exhausted;
@@ -444,7 +448,7 @@ extension _RollingMusic on _AdjacentMusicPreparation {
             .playbackFor(entry);
         song.preparedOpening = null;
         song.source = replacement;
-        return await _warmSource(song, replacement, token);
+        return await _warmSource(song, replacement, token, activity);
       }
     } on NerdVpnAccessRequired catch (error) {
       if (error.state != 'rateLimited') rethrow;
@@ -482,8 +486,8 @@ extension _RollingMusic on _AdjacentMusicPreparation {
     }
   }
 
-  Future<MusicPreparationStatus> _warmSource(
-      _AdjacentSong song, Video resolved, MusicPreparationToken token) async {
+  Future<MusicPreparationStatus> _warmSource(_AdjacentSong song, Video resolved,
+      MusicPreparationToken token, ActivityInstanceRoute activity) async {
     bool current() => _mayWarm(token) && player.admitsMusicStandby(song.entry);
     MusicPreparationStatus failedOpening(
         [MusicPreparationStatus status =
@@ -540,8 +544,42 @@ extension _RollingMusic on _AdjacentMusicPreparation {
         // playback enforces the source origin on every redirect.
         final ready = await _stageOpening(song, resolved, token);
         if (!current()) return _waiting;
-        if (ready) song.preparedOpening = first.sourceUrl;
-        return ready ? MusicPreparationStatus.buffered : failedOpening();
+        if (!ready) return failedOpening();
+        song.preparedOpening = first.sourceUrl;
+        final entry = song.entry;
+        final owner = cachedMusicOwner(activity.primary);
+        final rendition = _exactMusicRendition(first);
+        final cache = first.playbackCache;
+        if (!isAlternate &&
+            entry is Video &&
+            entry.videoId == resolved.videoId &&
+            owner != null &&
+            rendition != null &&
+            cache?['musicSong'] is Map &&
+            route.matches(activity.primary) &&
+            activity.isCurrentPrimary()) {
+          // Standby may have read this entire short file while opening.
+          // Check its exact persistent rendition without another media request.
+          final proof = await PlaybackCache.warmMusicOpening(
+                  uri: first.sourceUrl,
+                  playbackCache: cache!,
+                  headers: first.headers,
+                  requestId: PlaybackCache.nextMusicOpeningRequestId(),
+                  cacheOnly: true)
+              .timeout(const Duration(milliseconds: 350),
+                  onTimeout: () => MusicOpeningState.unavailable)
+              .catchError((Object _) => MusicOpeningState.unavailable);
+          if (!current()) return _waiting;
+          if (proof == MusicOpeningState.complete &&
+              identical(_songs[playbackQueueId(entry)], song) &&
+              audioPlaybackRouteIsCurrent(route) &&
+              activity.isCurrentPrimary()) {
+            _admitCached(song, entry, activity.primary,
+                CachedMusicPlayback(owner, rendition, currentRangesOnly: true));
+            return MusicPreparationStatus.offline;
+          }
+        }
+        return MusicPreparationStatus.buffered;
       }
       final identity = first.playbackCache;
       if (identity == null) return MusicPreparationStatus.deferred;

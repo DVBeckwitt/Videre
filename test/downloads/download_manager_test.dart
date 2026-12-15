@@ -1137,6 +1137,7 @@ void main() {
             await File(output).writeAsBytes([7, ...bytes]);
           });
       await manager.addDownloads([]);
+      await manager.setWifiOnly(true);
     }
 
     Future<File> completeSong(Video track) async {
@@ -1166,6 +1167,7 @@ void main() {
       expect(await manager.setOfflineDiscovery(profile, [discovered]), isTrue);
       final pinnedFile = await completeSong(pinned);
       final discoveredFile = await completeSong(discovered);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
       expect(manager.state.videos.map((job) => job.videoId),
           unorderedEquals([video.videoId, pinned.videoId, discovered.videoId]));
 
@@ -1223,24 +1225,27 @@ void main() {
             discoveryOnly,
           ]),
           isTrue);
-      expect(manager.offlineDiscoveryIds(profileId), [
-        discoveryOnly.videoId,
-        playlistFirst.videoId,
-        discoveryFirst.videoId,
-        promoted.videoId,
-        legacy.videoId,
-      ]);
+      expect(manager.offlineDiscoveryIds(profileId), isEmpty);
+      expect(manager.offlineDiscoveryStatus(profileId).refreshing, isTrue);
       final queued = db.getDownloadByVideoId(discoveryOnly.videoId)!;
       expect(manager.state.waitingForWifiFor(queued), isTrue);
       expect(queued.musicPolicy?.quality, MusicOfflineQuality.dataSaver);
       expect(queued.folderUri, isNull);
-      expect(await availableIds(profileId), [legacy.videoId]);
+      expect(await availableIds(profileId), isEmpty);
 
       expect(await manager.setPlaylistKeptOffline(secondPin, true), isTrue);
       final discoveryOnlyFile = await completeSong(discoveryOnly);
       final playlistFirstFile = await completeSong(playlistFirst);
       final discoveryFirstFile = await completeSong(discoveryFirst);
       final promotedFile = await completeSong(promoted);
+      expect(await manager.waitForOfflineDiscovery(profileId), isTrue);
+      expect(await availableIds(profileId), [
+        discoveryOnly.videoId,
+        playlistFirst.videoId,
+        discoveryFirst.videoId,
+        promoted.videoId,
+        legacy.videoId,
+      ]);
       expect(
           await manager.addDownload(promoted.videoId,
               audioOnly: true,
@@ -1271,7 +1276,7 @@ void main() {
     test('applies the byte limit to source transfer and encoded output',
         () async {
       await db.deleteDownload(video);
-      var budget = 16;
+      var budget = 23;
       await reopenDiscoveryManager(budget: () async => budget);
       final fit = song('quota_song1');
       final outputTooLarge = song('quota_song2');
@@ -1279,7 +1284,7 @@ void main() {
       final media = {
         fit.videoId: List.filled(7, 1),
         outputTooLarge.videoId: List.filled(8, 2),
-        inputTooLarge.videoId: List.filled(9, 3),
+        inputTooLarge.videoId: List.filled(16, 3),
       };
       final requests = <String>[];
       mediaServer!.listen((request) async {
@@ -1303,10 +1308,7 @@ void main() {
           isTrue);
       expect(requests, isEmpty);
       await manager.setWifiOnly(false);
-      await waitFor((state) =>
-          state.videos.length == 3 &&
-          state.videos
-              .every((row) => row.downloadComplete || row.downloadFailed));
+      expect(await manager.waitForOfflineDiscovery(db.profileId), isTrue);
 
       expect(requests, [fit.videoId, outputTooLarge.videoId]);
       expect(await availableIds(db.profileId), [fit.videoId]);
@@ -1314,18 +1316,14 @@ void main() {
       expect(completed.completedAt!.isUtc, isTrue);
       expect(await File(await completed.effectivePath).length(), 8);
       for (final track in [outputTooLarge, inputTooLarge]) {
-        final row = db.getDownloadByVideoId(track.videoId)!;
-        expect(row.downloadFailed, isTrue);
-        expect(row.completedAt, isNull);
-        expect(await File(await row.downloadPath).exists(), isFalse);
-        expect(await File('${await row.stagingPath}.audio.part').exists(),
-            isFalse);
+        expect(db.getDownloadByVideoId(track.videoId), isNull);
       }
 
+      await manager.usePrivateFolder(audioOnly: true);
       expect(
           await manager.addDownload(inputTooLarge.videoId,
-              quality: highestAudioDownloadQuality,
               audioOnly: true,
+              quality: highestAudioDownloadQuality,
               video: inputTooLarge),
           isTrue);
       await waitFor((state) => state.videos.any((row) =>
@@ -1333,10 +1331,226 @@ void main() {
 
       budget = 7;
       await manager.reconcileOfflineDiscoveryBudget();
-      expect(await availableIds(db.profileId), [inputTooLarge.videoId]);
+      expect(await availableIds(db.profileId), isEmpty);
       expect(await File(await completed.effectivePath).exists(), isFalse);
-      expect(manager.offlineDiscoveryIds(db.profileId),
-          [fit.videoId, outputTooLarge.videoId, inputTooLarge.videoId]);
+      expect(manager.offlineDiscoveryIds(db.profileId), [fit.videoId]);
+    });
+
+    test('retains the old mix across restart and coalesces competing refreshes',
+        () async {
+      await db.deleteDownload(video);
+      await reopenDiscoveryManager();
+      final profile = db.profileId;
+      final kept = song('retained001');
+      final old = song('retained002');
+      final replacement = song('staging0001');
+      final outstanding = song('staging0002');
+      final duplicate = song('staging0003');
+      final playlist = (await service.createPlayList('Shared', 'local'))!;
+      await service.addVideoToPlaylist(playlist, kept.videoId, video: kept);
+      await manager.usePrivateFolder(audioOnly: true);
+      expect(await manager.setPlaylistKeptOffline(playlist, true), isTrue);
+      expect(await manager.setOfflineDiscovery(profile, [old, kept]), isTrue);
+      final oldFile = await completeSong(old);
+      final keptFile = await completeSong(kept);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      final firstRefresh = manager.offlineDiscoveryStatus(profile).lastRefresh;
+      expect(firstRefresh, isNotNull);
+
+      expect(
+          await manager
+              .setOfflineDiscovery(profile, [replacement, outstanding]),
+          isTrue);
+      expect(await manager.setOfflineDiscovery(profile, [duplicate]), isTrue);
+      expect(db.getDownloadByVideoId(duplicate.videoId), isNull);
+      final stagedFile = await completeSong(replacement);
+      expect(await availableIds(profile), [old.videoId, kept.videoId]);
+
+      // Changing engines must recover the journal before any unused-file sweep.
+      await reopenDiscoveryManager();
+      expect(manager.offlineDiscoveryStatus(profile).refreshing, isTrue);
+      expect(manager.offlineDiscoveryStatus(profile).lastRefresh, firstRefresh);
+      expect(await availableIds(profile), [old.videoId, kept.videoId]);
+      expect(await stagedFile.readAsString(), replacement.videoId);
+      final finished = await completeSong(outstanding);
+
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      expect(await availableIds(profile),
+          [replacement.videoId, outstanding.videoId]);
+      expect(await oldFile.exists(), isFalse);
+      expect(await keptFile.readAsString(), kept.videoId);
+      expect(await finished.readAsString(), outstanding.videoId);
+    });
+
+    test('discards a discovery journal interrupted before admission completed',
+        () async {
+      await db.deleteDownload(video);
+      await reopenDiscoveryManager();
+      final profile = db.profileId;
+      final old = song('old_mix0001');
+      final admitted = song('admit000001');
+      final interrupted = song('admit000002');
+      expect(await manager.setOfflineDiscovery(profile, [old]), isTrue);
+      final retained = await completeSong(old);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      final before = manager.offlineDiscoveryStatus(profile).lastRefresh;
+
+      expect(await manager.setOfflineDiscovery(profile, [admitted]), isTrue);
+      await manager.close();
+      final row = db.getDownloadByVideoId(admitted.videoId)!;
+      final staged = File(await row.effectivePath);
+      await staged.writeAsString(admitted.videoId);
+      await db.upsertDownload(row.copyWith(downloadComplete: true));
+      // A kill after writing the plan and one row leaves the other absent.
+      // A file that happened to be readable cannot seal the missing plan.
+      await db.saveSetting(SettingsValue(
+          'music-offline-discovery',
+          jsonEncode({
+            'ids': [old.videoId],
+            'pending': [admitted.videoId, interrupted.videoId],
+            'lastRefresh': before!.toIso8601String(),
+          })));
+      // This opens a new manager after the simulated process death without
+      // allowing the old one to observe or settle the injected journal.
+      manager = DownloadManagerCubit(const DownloadManagerState(), _Player(),
+          storage: _PrivateMusicProbeStorage(),
+          wifiConnected: () async => false);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      expect(await availableIds(profile), [old.videoId]);
+      expect(await retained.readAsString(), old.videoId);
+      expect(await staged.exists(), isFalse);
+      expect(db.getDownloadByVideoId(admitted.videoId), isNull);
+      expect(manager.offlineDiscoveryStatus(profile).lastRefresh, before);
+    });
+
+    test('a partial replacement fills its missing slot from the old mix',
+        () async {
+      await db.deleteDownload(video);
+      await reopenDiscoveryManager();
+      final profile = db.profileId;
+      final old = song('last_mix001');
+      final other = song('last_mix002');
+      final usable = song('next_mix001');
+      final failed = song('next_mix002');
+
+      expect(await manager.setOfflineDiscovery(profile, [old, other]), isTrue);
+      final retained = await completeSong(old);
+      final obsolete = await completeSong(other);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+
+      expect(
+          await manager.setOfflineDiscovery(profile, [usable, failed]), isTrue);
+      final saved = await completeSong(usable);
+      await db.upsertDownload(db
+          .getDownloadByVideoId(failed.videoId)!
+          .copyWith(downloadFailed: true));
+      manager.setVideos();
+
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      expect(await availableIds(profile), [usable.videoId, old.videoId]);
+      expect(await saved.readAsString(), usable.videoId);
+      expect(await retained.readAsString(), old.videoId);
+      expect(await obsolete.exists(), isFalse);
+      expect(db.getDownloadByVideoId(failed.videoId), isNull);
+    });
+
+    test('discovery cleanup resumes after a crash between commit and deletion',
+        () async {
+      await db.deleteDownload(video);
+      await reopenDiscoveryManager();
+      final profile = db.profileId;
+      final current = song('journal0001');
+      final retired = song('journal0002');
+      expect(await manager.setOfflineDiscovery(profile, [current, retired]),
+          isTrue);
+      await completeSong(current);
+      final released = await completeSong(retired);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+
+      await db.saveSetting(SettingsValue(
+          'music-offline-discovery',
+          jsonEncode({
+            'ids': [current.videoId],
+            'retired': [retired.videoId],
+            'lastRefresh': DateTime.utc(2026).toIso8601String(),
+          })));
+      await reopenDiscoveryManager();
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      expect(await availableIds(profile), [current.videoId]);
+      expect(manager.offlineDiscoveryStatus(profile).lastRefresh,
+          DateTime.utc(2026));
+      expect(await released.exists(), isFalse);
+      expect(db.getDownloadByVideoId(retired.videoId), isNull);
+    });
+
+    test('keeps a full shelf and reports required staging space', () async {
+      await db.deleteDownload(video);
+      final kept = song('cap_full001');
+      final replacement = song('cap_full002').copyWith(lengthSeconds: 1);
+      await reopenDiscoveryManager(budget: () async => kept.videoId.length);
+      final profile = db.profileId;
+      expect(await manager.setOfflineDiscovery(profile, [kept]), isTrue);
+      final old = await completeSong(kept);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      final before = manager.offlineDiscoveryStatus(profile).lastRefresh;
+
+      expect(await manager.setAutomaticOfflineDiscovery(profile, true), isTrue);
+      expect(await manager.setOfflineDiscovery(profile, [replacement]), isTrue);
+      await manager.setWifiOnly(false);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      expect(await availableIds(profile), [kept.videoId]);
+      expect(await old.readAsString(), kept.videoId);
+      expect(db.getDownloadByVideoId(replacement.videoId), isNull);
+      final state = manager.offlineDiscoveryStatus(profile);
+      expect(state.lastRefresh, before);
+      expect(state.spaceNeededBytes, greaterThan(0));
+      expect(state.automatic, isTrue);
+      expect(state.refreshing, isFalse);
+    });
+
+    test('Opting out cancels a scheduled replacement and keeps the shelf',
+        () async {
+      await db.deleteDownload(video);
+      await reopenDiscoveryManager();
+      final profile = db.profileId;
+      final old = song('kept_auto01');
+      final incoming = song('next_auto01');
+      expect(await manager.setOfflineDiscovery(profile, [old]), isTrue);
+      final local = await completeSong(old);
+      expect(await manager.waitForOfflineDiscovery(profile), isTrue);
+      final last = manager.offlineDiscoveryStatus(profile).lastRefresh;
+
+      await manager.close();
+      manager = DownloadManagerCubit(const DownloadManagerState(), _Player(),
+          storage: _PrivateMusicProbeStorage(),
+          wifiConnected: () async => true,
+          discoveryBudgetBytes: () async => 1024 * 1024);
+      final requested = Completer<void>();
+      final response = Completer<Video>();
+      service = _DownloadService((id) {
+        expect(id, incoming.videoId);
+        requested.complete();
+        return response.future;
+      });
+
+      expect(await manager.setAutomaticOfflineDiscovery(profile, true), isTrue);
+      expect(
+          await manager.setOfflineDiscovery(profile, [incoming],
+              automatic: true),
+          isTrue);
+      await requested.future.timeout(const Duration(seconds: 2));
+      expect(await availableIds(profile), [old.videoId]);
+
+      expect(
+          await manager.setAutomaticOfflineDiscovery(profile, false), isTrue);
+      expect(manager.offlineDiscoveryStatus(profile).automatic, isFalse);
+      expect(manager.offlineDiscoveryStatus(profile).refreshing, isFalse);
+      expect(manager.offlineDiscoveryStatus(profile).lastRefresh, last);
+      expect(db.getDownloadByVideoId(incoming.videoId), isNull);
+      expect(await local.readAsString(), old.videoId);
+      await reopenDiscoveryManager();
+      expect(manager.offlineDiscoveryStatus(profile).automatic, isFalse);
+      expect(await availableIds(profile), [old.videoId]);
     });
 
     test('reload scopes selection and readable files to the active profile',
@@ -1347,6 +1561,7 @@ void main() {
       final track = song('discovery06');
       expect(await manager.setOfflineDiscovery(originalId, [track]), isTrue);
       final original = await completeSong(track);
+      expect(await manager.waitForOfflineDiscovery(originalId), isTrue);
       expect(await availableIds(originalId), [track.videoId]);
       await original.delete();
       expect(db.getDownloadByVideoId(track.videoId)?.downloadComplete, isTrue);

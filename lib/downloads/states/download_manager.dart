@@ -77,6 +77,17 @@ const _wifiSetting = 'downloads-wifi-only';
 const _pausedSetting = 'downloads-paused';
 const _keptOfflineSetting = 'music-playlists-kept-offline';
 const _offlineDiscoverySetting = 'music-offline-discovery';
+const offlineDiscoveryAutomaticSetting = 'music-offline-discovery-automatic';
+
+typedef OfflineDiscoveryStatus = ({
+  bool automatic,
+  bool refreshing,
+  bool waitingForWifi,
+  DateTime? lastRefresh,
+  int? spaceNeededBytes,
+  bool failed,
+});
+
 const _discoveryPolicy = MusicOfflinePolicy(
     quality: MusicOfflineQuality.dataSaver, removeSponsorSegments: false);
 
@@ -184,6 +195,17 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   final _discoveryOfflineChanges = ValueNotifier(0);
   Map<String, MusicOfflinePolicy>? _keptOfflinePlaylists;
   List<String>? _offlineDiscovery;
+  List<String> _pendingDiscovery = const [];
+  List<String> _retiredDiscovery = const [];
+  bool _pendingDiscoverySealed = false;
+  bool _pendingDiscoveryWifi = false;
+  bool _automaticDiscoverySuspended = false;
+  bool _automaticDiscovery = false;
+  bool _checkingDiscovery = false;
+  bool _discoveryRefreshFailed = false;
+  DateTime? _lastDiscoveryRefresh;
+  int? _discoverySpaceNeeded;
+  Future<void> Function()? onDiscoveryScheduleChanged;
   String? _playlistSource;
   List<Playlist>? _localPlaylistSnapshot;
   Map<String, MusicOfflinePolicy>? _lastPlaylistPins;
@@ -247,6 +269,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       }
     });
     _ready = onReady();
+    unawaited(_ready
+        .then((_) => _recoverOfflineDiscovery())
+        .catchError(_logPlaylistOfflineError));
     NetworkProxy.instance.addBeforeApply(_proxyChanging);
   }
 
@@ -348,7 +373,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     final paused = {
       ...state.pausedVideoIds,
       for (final video in _library.getAllDownloads())
-        if (!video.downloadComplete) video.videoId,
+        if (!video.downloadComplete &&
+            !_pendingDiscovery.contains(video.videoId))
+          video.videoId,
     };
     await _library.saveSetting(
         SettingsValue(_pausedSetting, jsonEncode(paused.toList())));
@@ -374,6 +401,8 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     _discoveryOfflineChanges.value++;
     _watchPlaylistMembership();
     _networkChanged(_connectivity);
+    await _recoverOfflineDiscovery();
+    await onDiscoveryScheduleChanged?.call();
   }
 
   Future<void> _proxyChanging() async {
@@ -460,14 +489,33 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       // An invalid owner list cannot authorize automatic removal.
       _keptOfflinePlaylists = null;
     }
+    _pendingDiscovery = const [];
+    _retiredDiscovery = const [];
+    _pendingDiscoverySealed = false;
+    _pendingDiscoveryWifi = false;
+    _lastDiscoveryRefresh = null;
+    _discoverySpaceNeeded = null;
+    _discoveryRefreshFailed = false;
+    _automaticDiscovery =
+        _library.getSettings(offlineDiscoveryAutomaticSetting)?.value == 'true';
     try {
-      final ids = jsonDecode(
+      final saved = jsonDecode(
           _library.getSettings(_offlineDiscoverySetting)?.value ?? '[]');
-      _offlineDiscovery = ids is List &&
-              ids.every(
-                  (id) => id is String && DownloadedVideo.isSafeFileId(id))
-          ? List.unmodifiable(ids.cast<String>().toSet())
-          : null;
+      _offlineDiscovery =
+          _readDiscoveryIds(saved is Map ? saved['ids'] : saved);
+      if (saved is Map && _offlineDiscovery != null) {
+        _pendingDiscovery = _readDiscoveryIds(saved['pending']) ?? const [];
+        _retiredDiscovery = _readDiscoveryIds(saved['retired']) ?? const [];
+        _pendingDiscoverySealed = saved['sealed'] == true;
+        _pendingDiscoveryWifi = saved['wifi'] == true;
+        if (saved['lastRefresh'] case final String value) {
+          _lastDiscoveryRefresh = DateTime.tryParse(value)?.toUtc();
+        }
+        if (saved['spaceNeeded'] case final int value when value > 0) {
+          _discoverySpaceNeeded = value;
+        }
+        _discoveryRefreshFailed = saved['failed'] == true;
+      }
     } on FormatException {
       _offlineDiscovery = null;
     }
@@ -482,6 +530,11 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   }
 
   void _networkChanged(DownloadConnectivity connectivity) {
+    if (connectivity.wifi &&
+        connectivity.online &&
+        (!_connectivity.wifi || !_connectivity.online)) {
+      _automaticDiscoverySuspended = false;
+    }
     _connectivity = connectivity;
     _networkReady = true;
     if (!_current || _switchingProfile) return;
@@ -494,6 +547,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       final active = _library.getDownloadByVideoId(id);
       if (!connectivity.online ||
           state.waitingForWifi ||
+          (_pendingDiscoveryWifi &&
+              _pendingDiscovery.contains(id) &&
+              !connectivity.wifi) ||
           (active != null && state.waitingForWifiFor(active))) {
         _activeArtworkToken?.cancel();
         if (_activeNeedsNetwork) {
@@ -502,6 +558,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
       }
     }
     unawaited(_drain());
+    _scheduleDiscoverySettlement();
   }
 
   Future<void> setWifiOnly(bool value) => _mutate(() async {
@@ -648,11 +705,14 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
 
   void setVideos() {
     if (_current) emit(state.copyWith(videos: _library.getAllDownloads()));
+    _scheduleDiscoverySettlement();
   }
 
   Listenable get playlistOfflineChanges => _playlistOfflineChanges;
 
   Listenable get discoveryOfflineChanges => _discoveryOfflineChanges;
+
+  int get offlineDiscoveryRevision => _generation;
 
   bool _isDiscoveryProfile(String profileId) =>
       _canUpdateOfflineMusic && _library.profileId == profileId;
@@ -901,48 +961,385 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         }
       });
 
-  /// Saves a snapshot of the current ranked shelf. Only another user action
-  /// can replace it or enable new downloads for this selection.
-  Future<bool> setOfflineDiscovery(String profileId, Iterable<Video> selected) {
+  static List<String>? _readDiscoveryIds(Object? value) => value is List &&
+          value.every((id) => id is String && DownloadedVideo.isSafeFileId(id))
+      ? List<String>.unmodifiable(value.cast<String>().toSet())
+      : null;
+
+  OfflineDiscoveryStatus offlineDiscoveryStatus(String profileId) {
+    final current = _isDiscoveryProfile(profileId);
+    return (
+      automatic: current && _automaticDiscovery,
+      refreshing: current && _pendingDiscovery.isNotEmpty,
+      waitingForWifi: current &&
+          _pendingDiscovery.isNotEmpty &&
+          (_pendingDiscoveryWifi || state.wifiOnly) &&
+          !state.wifiConnected,
+      lastRefresh: current ? _lastDiscoveryRefresh : null,
+      spaceNeededBytes: current ? _discoverySpaceNeeded : null,
+      failed: current && _discoveryRefreshFailed,
+    );
+  }
+
+  Future<int?> offlineDiscoveryBudget() => _readDiscoveryBudget();
+
+  Future<void> allowScheduledOfflineRefresh() async {
+    await _ready;
+    _automaticDiscoverySuspended = false;
+    await _refreshConnectivity();
+  }
+
+  void pauseScheduledOfflineRefresh() {
+    _automaticDiscoverySuspended = true;
+    if (_pendingDiscoveryWifi && _pendingDiscovery.contains(_activeId)) {
+      state.downloadProgresses[_activeId]?.cancelToken.cancel();
+    }
+  }
+
+  /// Wait for the admitted journal to settle, or leave it for a Wi-Fi retry.
+  Future<bool> waitForOfflineDiscovery(String profileId) async {
+    await _ready;
+    await _offlineMusicWork;
+    if (!_isDiscoveryProfile(profileId)) return true;
+    if (_pendingDiscovery.isEmpty) return true;
+    final finished = Completer<bool>();
+    void changed() {
+      if (finished.isCompleted) return;
+      if (!_isDiscoveryProfile(profileId) || _pendingDiscovery.isEmpty) {
+        finished.complete(true);
+      } else if (!_connectivity.online ||
+          (_pendingDiscoveryWifi && !_connectivity.wifi)) {
+        finished.complete(false);
+      }
+    }
+
+    final activity = stream.listen((_) => changed());
+    _discoveryOfflineChanges.addListener(changed);
+    try {
+      changed();
+      final result = await finished.future
+          .timeout(const Duration(minutes: 6), onTimeout: () => false);
+      if (result) await _offlineMusicWork;
+      return result;
+    } finally {
+      _discoveryOfflineChanges.removeListener(changed);
+      await activity.cancel();
+    }
+  }
+
+  Future<void> _saveDiscovery({
+    required List<String> ids,
+    required List<String> pending,
+    List<String>? retired,
+    bool sealed = false,
+    bool wifi = false,
+    DateTime? lastRefresh,
+    int? spaceNeeded,
+    bool failed = false,
+  }) async {
+    final releasing = retired ?? _retiredDiscovery;
+    await _library.saveSetting(SettingsValue(
+        _offlineDiscoverySetting,
+        jsonEncode({
+          'ids': ids,
+          if (pending.isNotEmpty) 'pending': pending,
+          if (sealed) 'sealed': true,
+          if (releasing.isNotEmpty) 'retired': releasing,
+          if (wifi) 'wifi': true,
+          if (lastRefresh != null) 'lastRefresh': lastRefresh.toIso8601String(),
+          if (spaceNeeded != null) 'spaceNeeded': spaceNeeded,
+          if (failed) 'failed': true,
+        })));
+    _offlineDiscovery = ids;
+    _pendingDiscovery = pending;
+    _retiredDiscovery = releasing;
+    _pendingDiscoverySealed = sealed;
+    _pendingDiscoveryWifi = wifi;
+    _lastDiscoveryRefresh = lastRefresh;
+    _discoverySpaceNeeded = spaceNeeded;
+    _discoveryRefreshFailed = failed;
+    if (!_closing) _discoveryOfflineChanges.value++;
+  }
+
+  Future<bool> setAutomaticOfflineDiscovery(
+      String profileId, bool enabled) async {
+    final generation = _generation;
+    final updated = await _queueOfflineMusicWork(() async {
+      await _ready;
+      if (!_isDiscoveryProfile(profileId) || generation != _generation) {
+        return false;
+      }
+      if (_automaticDiscovery == enabled) return true;
+      await _library.saveSetting(
+          SettingsValue(offlineDiscoveryAutomaticSetting, enabled.toString()));
+      _automaticDiscovery = enabled;
+      if (!enabled && _pendingDiscoveryWifi) {
+        await _abandonPendingDiscovery();
+      }
+      if (!_closing) _discoveryOfflineChanges.value++;
+      return true;
+    });
+    if (updated) await onDiscoveryScheduleChanged?.call();
+    return updated;
+  }
+
+  /// Manual and scheduled refreshes share a journal. The previous shelf
+  /// remains authoritative until the replacement files have been opened.
+  Future<bool> setOfflineDiscovery(String profileId, Iterable<Video> selected,
+      {bool automatic = false}) {
     final songs = eligibleOfflineMusicSongs(selected);
-    if (songs.isEmpty && selected.isNotEmpty) return Future.value(false);
+    if (songs.isEmpty && (selected.isNotEmpty || automatic)) {
+      return Future.value(false);
+    }
     final generation = _generation;
     bool current() =>
         _isDiscoveryProfile(profileId) && generation == _generation;
     return _queueOfflineMusicWork(() async {
       await _ready;
-      if (!current()) return false;
-      final ids = List<String>.unmodifiable(songs.keys);
-      await _library.saveSetting(
-          SettingsValue(_offlineDiscoverySetting, jsonEncode(ids)));
-      _offlineDiscovery = ids;
-      _discoveryOfflineChanges.value++;
-      await _cleanupUnusedOfflineMusic();
-      for (final song in songs.values) {
-        if (!current()) return false;
-        final existing = _library.getDownloadByVideoId(song.videoId);
-        if (existing == null) {
-          await _addDownload(song.videoId,
-              quality: highestAudioDownloadQuality,
-              audioOnly: true,
-              musicPolicy: _discoveryPolicy,
-              video: song,
-              managedOffline: true,
-              privateStorage: true);
-        } else if (_isDiscoveryManaged(song.videoId) &&
-            (existing.downloadFailed ||
-                existing.storageFailed ||
-                existing.authenticationRequired ||
-                state.pausedVideoIds.contains(song.videoId))) {
-          await _retryDownload(existing.profileId, existing.videoId);
+      if (!current() || _offlineDiscovery == null) return false;
+      if (automatic &&
+          (!_automaticDiscovery || !await _hasDiscoveryWifi() || !current())) {
+        return false;
+      }
+      if (songs.isEmpty) {
+        await _saveDiscovery(
+            ids: const [],
+            pending: const [],
+            retired: {
+              ..._retiredDiscovery,
+              ..._offlineDiscovery!,
+              ..._pendingDiscovery,
+            }.toList(),
+            lastRefresh: _lastDiscoveryRefresh);
+        await _cleanupRetiredDiscovery();
+        return current();
+      }
+      // Coalesce duplicate pulls and scheduled/manual overlap. Never revoke
+      // ownership of a staged file while the admitted batch is in progress.
+      if (_pendingDiscovery.isNotEmpty) return true;
+      final previous = _offlineDiscovery!;
+      await _saveDiscovery(
+          ids: previous,
+          pending: List.unmodifiable(songs.keys),
+          wifi: automatic,
+          lastRefresh: _lastDiscoveryRefresh);
+      try {
+        for (final song in songs.values) {
+          if (!current()) return false;
+          final existing = _library.getDownloadByVideoId(song.videoId);
+          if (existing == null) {
+            await _addDownload(song.videoId,
+                quality: highestAudioDownloadQuality,
+                audioOnly: true,
+                musicPolicy: _discoveryPolicy.copyWith(wifiOnly: automatic),
+                video: song,
+                managedOffline: true,
+                privateStorage: true);
+          } else if (!existing.downloadComplete &&
+              _isDiscoveryManaged(song.videoId) &&
+              (existing.downloadFailed ||
+                  existing.storageFailed ||
+                  existing.authenticationRequired)) {
+            await _retryDownload(existing.profileId, existing.videoId);
+          }
         }
+        if (!current()) return false;
+        // Only a fully admitted batch may publish. A kill while resolving
+        // account ownership leaves an unsealed journal that startup discards.
+        await _saveDiscovery(
+            ids: previous,
+            pending: _pendingDiscovery,
+            sealed: true,
+            wifi: automatic,
+            lastRefresh: _lastDiscoveryRefresh);
+        unawaited(_drain());
+      } catch (_) {
+        if (current()) await _abandonPendingDiscovery();
+        rethrow;
+      } finally {
+        _scheduleDiscoverySettlement();
       }
       return current();
     });
   }
 
+  Future<bool> _hasDiscoveryWifi() async {
+    try {
+      final connection = await _readConnectivity();
+      return connection.wifi && connection.online;
+    } on Exception {
+      return false;
+    }
+  }
+
+  Future<void> _abandonPendingDiscovery() async {
+    if (_pendingDiscovery.isEmpty || _offlineDiscovery == null) return;
+    await _saveDiscovery(
+        ids: _offlineDiscovery!,
+        pending: const [],
+        retired: {..._retiredDiscovery, ..._pendingDiscovery}.toList(),
+        lastRefresh: _lastDiscoveryRefresh);
+    await _cleanupRetiredDiscovery();
+  }
+
+  Future<void> _recoverOfflineDiscovery() => _queueOfflineMusicWork(() async {
+        await _ready;
+        if (!_canUpdateOfflineMusic) return;
+        if (_pendingDiscovery.isNotEmpty &&
+            (!_pendingDiscoverySealed ||
+                (!_automaticDiscovery && _pendingDiscoveryWifi))) {
+          await _abandonPendingDiscovery();
+        } else {
+          await _cleanupRetiredDiscovery();
+        }
+        _scheduleDiscoverySettlement();
+      });
+
+  void _scheduleDiscoverySettlement() {
+    if (_checkingDiscovery ||
+        !_pendingDiscoverySealed ||
+        _pendingDiscovery.isEmpty ||
+        !_canUpdateOfflineMusic) {
+      return;
+    }
+    final generation = _generation;
+    _checkingDiscovery = true;
+    unawaited(_queueOfflineMusicWork<void>(() async {
+      _checkingDiscovery = false;
+      await _ready;
+      if (generation != _generation || !_canUpdateOfflineMusic) return;
+      await _settleOfflineDiscovery();
+    }).catchError(_logPlaylistOfflineError));
+  }
+
+  Future<void> _settleOfflineDiscovery() async {
+    final pending = _pendingDiscovery;
+    if (!_pendingDiscoverySealed ||
+        pending.isEmpty ||
+        pending.contains(_activeId)) {
+      return;
+    }
+    if (_pendingDiscoveryWifi &&
+        (_automaticDiscoverySuspended || !await _hasDiscoveryWifi())) {
+      return;
+    }
+    if (!_canUpdateOfflineMusic) return;
+    final jobs = pending
+        .map(_library.getDownloadByVideoId)
+        .whereType<DownloadedVideo>()
+        .where((job) => job.audioOnly)
+        .toList();
+    if (jobs.any((job) =>
+        !job.downloadComplete &&
+        !job.downloadFailed &&
+        !job.authenticationRequired &&
+        !job.storageFailed &&
+        !state.pausedVideoIds.contains(job.videoId) &&
+        !state.spaceBlockedVideoIds.contains(job.videoId))) {
+      return;
+    }
+    final previous = _offlineDiscovery!;
+    final files = await storage.probeMusicFiles(
+        _library.profileId,
+        {...pending, ...previous}
+            .map(_library.getDownloadByVideoId)
+            .whereType<DownloadedVideo>()
+            .where((job) => job.audioOnly && job.downloadComplete));
+    bool active() =>
+        _canUpdateOfflineMusic &&
+        (!_pendingDiscoveryWifi || !_automaticDiscoverySuspended);
+    if (!active() ||
+        (_pendingDiscoveryWifi && !await _hasDiscoveryWifi()) ||
+        !active()) {
+      return;
+    }
+    Set<String> verify() => {
+          for (final file in files)
+            if (readyMusicDownload(_library, file.download.videoId,
+                    fingerprint: musicDownloadFingerprint(file.download)) !=
+                null)
+              file.download.videoId,
+        };
+    final verified = verify();
+    final resolved = pending.where(verified.contains).toList();
+    final replaces = resolved.any((id) => !previous.contains(id));
+    final sameMix = resolved.isNotEmpty &&
+        pending.every(previous.contains) &&
+        resolved.length == pending.length;
+    final successful = replaces || sameMix;
+    if (successful && replaces) {
+      final slots = _pendingDiscoveryWifi
+          ? math.max(previous.length, pending.length)
+          : pending.length;
+      // A partial refresh retains verified older tracks up to the planned
+      // mix size. Leave the same staging allowance available next time.
+      if (resolved.length < slots) {
+        final budget = await _readDiscoveryBudget();
+        final byId = {for (final file in files) file.download.videoId: file};
+        final limit = _automaticDiscovery ? (budget ?? 0) ~/ 2 : budget ?? 0;
+        int charge(String id) =>
+            _isDiscoveryManaged(id) ? byId[id]?.byteLength ?? limit : 0;
+        var remaining = resolved.fold(limit, (space, id) => space - charge(id));
+        for (final id in previous) {
+          if (resolved.length == slots) break;
+          if (!verified.contains(id) || resolved.contains(id)) continue;
+          final required = charge(id);
+          if (required > remaining) continue;
+          resolved.add(id);
+          remaining -= required;
+        }
+      }
+    }
+    if (!active() ||
+        (_pendingDiscoveryWifi && !await _hasDiscoveryWifi()) ||
+        !active()) {
+      return;
+    }
+    final stillReadable = verify();
+    final current = successful && resolved.every(stillReadable.contains)
+        ? List<String>.unmodifiable(resolved)
+        : previous;
+    final changed = !identical(current, previous);
+    await _saveDiscovery(
+        ids: current,
+        pending: const [],
+        retired: {..._retiredDiscovery, ...previous, ...pending}
+            .difference(current.toSet())
+            .toList(),
+        lastRefresh: changed ? DateTime.now().toUtc() : _lastDiscoveryRefresh,
+        spaceNeeded: changed ? null : _discoverySpaceNeeded,
+        failed: !changed);
+    await _cleanupRetiredDiscovery();
+  }
+
+  Future<void> _cleanupRetiredDiscovery() async {
+    final retiring = _retiredDiscovery;
+    if (retiring.isEmpty || _offlineDiscovery == null) return;
+    await _cleanupUnusedOfflineMusic(only: retiring.toSet());
+    if (!_canUpdateOfflineMusic) return;
+    final playlists = _playlistSongsInUse();
+    if (playlists == null) return;
+    final remaining = retiring
+        .where((id) =>
+            !_discoveryWants(id) &&
+            !playlists.containsKey(id) &&
+            _library.isPlaylistOwnedMusicDownload(id))
+        .toList();
+    if (remaining.length == retiring.length) return;
+    await _saveDiscovery(
+        ids: _offlineDiscovery!,
+        pending: _pendingDiscovery,
+        retired: remaining,
+        sealed: _pendingDiscoverySealed,
+        wifi: _pendingDiscoveryWifi,
+        lastRefresh: _lastDiscoveryRefresh,
+        spaceNeeded: _discoverySpaceNeeded,
+        failed: _discoveryRefreshFailed);
+  }
+
   bool _discoveryWants(String videoId) =>
-      _offlineDiscovery?.contains(videoId) == true;
+      _offlineDiscovery?.contains(videoId) == true ||
+      _pendingDiscovery.contains(videoId);
 
   bool _isDiscoveryManaged(String videoId) =>
       _discoveryWants(videoId) &&
@@ -964,11 +1361,29 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     if (budget == null || budget <= 0) return 0;
     final usage = await measureMusicDownloadStorage(
         profile.getAllDownloads().where((file) =>
-            file.videoId != videoId && _isDiscoveryManaged(file.videoId)),
+            file.videoId != videoId &&
+            (_isDiscoveryManaged(file.videoId) ||
+                (_retiredDiscovery.contains(file.videoId) &&
+                    _library.isPlaylistOwnedMusicDownload(file.videoId) &&
+                    _playlistSongsInUse()?.containsKey(file.videoId) ==
+                        false))),
         profileId: profile.profileId,
         storage: storage);
     if (!_isDiscoveryManaged(videoId)) return null;
-    return usage.incomplete ? 0 : (budget - usage.bytes).clamp(0, budget);
+    if (usage.incomplete) return 0;
+    final room = (budget - usage.bytes).clamp(0, budget);
+    if (!_automaticDiscovery || !_pendingDiscovery.contains(videoId)) {
+      return room;
+    }
+    final retained = await measureMusicDownloadStorage(
+        profile.getAllDownloads().where((file) =>
+            file.videoId != videoId &&
+            _pendingDiscovery.contains(file.videoId) &&
+            _isDiscoveryManaged(file.videoId)),
+        profileId: profile.profileId,
+        storage: storage);
+    if (retained.incomplete) return 0;
+    return math.min(room, math.max(0, budget ~/ 2 - retained.bytes));
   }
 
   Future<void> reconcileOfflineDiscoveryBudget() {
@@ -1008,12 +1423,16 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     await _trimDiscoveryOverflow();
   }
 
-  Future<void> _cleanupUnusedOfflineMusic() async {
+  Future<void> _cleanupUnusedOfflineMusic({Set<String>? only}) async {
     final playlists = _playlistSongsInUse();
     if (playlists == null || _offlineDiscovery == null) return;
     for (final id in _library.getPlaylistOwnedMusicDownloadIds()) {
       if (!_canUpdateOfflineMusic) return;
-      if (playlists.containsKey(id) || _discoveryWants(id)) continue;
+      if ((only != null && !only.contains(id)) ||
+          playlists.containsKey(id) ||
+          _discoveryWants(id)) {
+        continue;
+      }
       final video = _library.getDownloadByVideoId(id);
       if (video == null) continue;
       try {
@@ -1029,7 +1448,10 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
   /// within its budget. The saved shelf order determines which files fit.
   Future<void> _trimDiscoveryOverflow() async {
     final candidates = _offlineDiscovery?.where(_isDiscoveryManaged).toList();
-    if (!_canUpdateOfflineMusic || candidates == null || candidates.isEmpty) {
+    if (!_canUpdateOfflineMusic ||
+        _pendingDiscovery.isNotEmpty ||
+        candidates == null ||
+        candidates.isEmpty) {
       return;
     }
     final budget = await _readDiscoveryBudget();
@@ -1472,6 +1894,14 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     try {
       while (_canDrain) {
         final eligible = _library.getAllDownloads().where((v) =>
+            (!_pendingDiscovery.contains(v.videoId) ||
+                _pendingDiscoverySealed ||
+                !_isDiscoveryManaged(v.videoId)) &&
+            (!(_pendingDiscoveryWifi &&
+                    _pendingDiscovery.contains(v.videoId)) ||
+                (_automaticDiscovery &&
+                    _connectivity.wifi &&
+                    !_automaticDiscoverySuspended)) &&
             !v.downloadComplete &&
             !v.downloadFailed &&
             !v.authenticationRequired &&
@@ -1497,6 +1927,7 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         }
         _activeId = null;
         _activeJob = null;
+        _scheduleDiscoverySettlement();
         if (_canUpdateOfflineMusic &&
             _library.getDownloadByVideoId(next.videoId)?.downloadComplete ==
                 true &&
@@ -1607,9 +2038,27 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
         throw StateError('The download instance has changed');
       }
       if (token.isCancelled) throw token.cancelError!;
+      final pendingDiscovery = _pendingDiscovery.contains(video.videoId);
+      if (pendingDiscovery &&
+          _pendingDiscoveryWifi &&
+          !await _hasDiscoveryWifi()) {
+        token.cancel();
+        await _refreshConnectivity();
+        return;
+      }
       final maximumBytes = await _remainingDiscoveryBytes(video.videoId);
       if (token.isCancelled) throw token.cancelError!;
-      if (maximumBytes == 0) throw const DownloadSizeLimitExceeded();
+      void noteSpaceNeeded(int shortage) {
+        if (!pendingDiscovery) return;
+        _discoverySpaceNeeded =
+            math.min(_discoverySpaceNeeded ?? shortage, shortage);
+      }
+
+      if (maximumBytes == 0) {
+        final minimum = math.max(1, video.lengthSeconds * 8000);
+        noteSpaceNeeded(minimum);
+        throw const DownloadSizeLimitExceeded();
+      }
       if (video.downloadAttemptsUsed >= DownloadRecovery.maximumAttempts) {
         throw StateError('The download attempt limit was reached.');
       }
@@ -2000,6 +2449,11 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
                 beforeRequest: checkCurrent,
                 expectedSize: part.size,
                 checkCapacity: (transfer) async {
+                  if (maximumBytes != null &&
+                      (transfer.totalBytes ?? 0) > maximumBytes) {
+                    noteSpaceNeeded(transfer.totalBytes! - maximumBytes);
+                    throw const DownloadSizeLimitExceeded();
+                  }
                   final writes = transfer.minimumWriteBytes;
                   if (writes == null) return;
                   final reclaimed =
@@ -2144,13 +2598,56 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
               : null;
           if (edit == null) {
             if (video.storeAsMusic) {
-              await encodeMusic(
-                  input: audioPath,
-                  output: output,
-                  video: outputVideo,
-                  token: token,
-                  sourceCodec: audio?.encoding ??
-                      (container == DownloadContainer.mp4 ? 'aac' : null));
+              final codec = audio?.encoding ??
+                  (container == DownloadContainer.mp4 ? 'aac' : null);
+              if (pendingDiscovery &&
+                  maximumBytes != null &&
+                  encodeMusic == runMusicDownloadMux) {
+                final sourceBytes = await downloadFileBytes(audioPath);
+                final room = await _remainingDiscoveryBytes(video.videoId) ??
+                    maximumBytes;
+                // FFmpeg checks its file-size limit before writing packets.
+                // Reserve space for the final packet and the container index.
+                final overhead = (64 * 1024) + outputVideo.lengthSeconds * 400;
+                final limit = room - sourceBytes - overhead;
+                if (limit <= 0) {
+                  noteSpaceNeeded(1 - limit);
+                  throw const DownloadSizeLimitExceeded();
+                }
+                final sourceAudio = await _probeAudioExport(
+                    audioPath, outputVideo.copyWith(musicFormat: null), token);
+                final outputEstimate =
+                    sourceAudio.duration.inMilliseconds * 8 + overhead;
+                await checkDownloadSpace(storage, {
+                  staging: math.min(room - sourceBytes, outputEstimate),
+                });
+                await runMusicDownloadMux(
+                    input: audioPath,
+                    output: output,
+                    video: outputVideo,
+                    token: token,
+                    sourceCodec: codec,
+                    maximumBytes: limit);
+                final encoded =
+                    await _probeAudioExport(output, outputVideo, token);
+                // A size-limited mux can succeed with an abbreviated file.
+                if (encoded.streamCount != 1 ||
+                    (sourceAudio.duration - encoded.duration).abs() >
+                        const Duration(milliseconds: 250)) {
+                  noteSpaceNeeded(math.max(
+                      1,
+                      (sourceAudio.duration - encoded.duration).inMilliseconds *
+                          8));
+                  throw const DownloadSizeLimitExceeded();
+                }
+              } else {
+                await encodeMusic(
+                    input: audioPath,
+                    output: output,
+                    video: outputVideo,
+                    token: token,
+                    sourceCodec: codec);
+              }
             } else if (combinedAudio != null) {
               await runDownloadMux([
                 '-y',
@@ -2200,12 +2697,16 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           recovery.checkCurrent();
           failureStage = DownloadFailureReason.save;
           final remainingBytes = await _remainingDiscoveryBytes(video.videoId);
-          if (remainingBytes != null &&
-              await File(output).length() > remainingBytes) {
+          final outputBytes = await File(output).length();
+          final stagedBytes = outputBytes +
+              (pendingDiscovery && remainingBytes != null
+                  ? await downloadFileBytes(audioPath)
+                  : 0);
+          if (remainingBytes != null && stagedBytes > remainingBytes) {
+            noteSpaceNeeded(stagedBytes - remainingBytes);
             throw const DownloadSizeLimitExceeded();
           }
           recovery.checkCurrent();
-          final outputBytes = await File(output).length();
           await checkDownloadSpace(storage, {
             if (subtitlePath != null) subtitlePath: subtitleGrowth,
             if (destination != null)
@@ -2355,6 +2856,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
     } catch (error) {
       if (!token.isCancelled && !_closing) {
         if (isDownloadOutOfSpace(error)) {
+          if (_pendingDiscovery.contains(video.videoId)) {
+            _discoverySpaceNeeded ??= 1;
+          }
           if (currentMux case final output?) await _deleteStagedMux(output);
           if (_current && !token.isCancelled) {
             emit(state.copyWith(spaceBlockedVideoIds: {
@@ -2365,6 +2869,9 @@ class DownloadManagerCubit extends Cubit<DownloadManagerState> {
           return;
         }
         if (error is DownloadSizeLimitExceeded) {
+          if (_pendingDiscovery.contains(video.videoId)) {
+            _discoverySpaceNeeded ??= 1;
+          }
           try {
             await _deleteParts(video);
           } on FileSystemException catch (cleanupError) {

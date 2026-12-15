@@ -177,6 +177,8 @@ class UserBackup {
                         snapshot
                             .copyWith(
                                 state: portable,
+                                musicReplay: snapshot.musicReplay
+                                    ?.withoutSearchEvidence(),
                                 pendingPlayback: const [],
                                 learningEpoch: 0)
                             .encode())

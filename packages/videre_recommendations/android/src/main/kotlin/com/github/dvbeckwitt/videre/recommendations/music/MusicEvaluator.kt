@@ -38,6 +38,7 @@ object MusicEvaluator {
         if (nowMs < previousAt || nowMs - previousAt >= MusicBrainParams.SESSION_GAP_MS) previousArtist = null
         var applied = 0
         var ignored = 0
+        var searchKey: String? = null
 
         events.sortedBy { MusicStateCodec.timestamp(it["timeMs"], nowMs) }.forEach { event ->
             val eventId = MusicStateCodec.string(event["id"], 512)
@@ -50,7 +51,10 @@ object MusicEvaluator {
             val autoplay = event["source"] == "autoplay"
             if (type == "search" || type == "genreListen") {
                 val learned = if (type == "search") {
-                    brain.actions.recordSearch(MusicStateCodec.string(event["query"], 400), at)
+                    val queryHash = event["queryHash"] as? String
+                        ?: MusicActionSignals.queryKey(MusicStateCodec.string(event["query"], 400))
+                    searchKey = queryHash
+                    queryHash != null && brain.actions.recordSearchKey(queryHash, at)
                 } else {
                     val (played, duration) = playbackTime(event)
                     val genre = MusicStateCodec.string(event["genre"], 80).trim().lowercase()
@@ -200,6 +204,7 @@ object MusicEvaluator {
                 "discoveryAppetite" to brain.discoveryAppetite,
                 "appliedEvents" to applied,
                 "ignoredEvents" to ignored,
+                "searchKey" to searchKey,
                 "scoresArePreDiversity" to true,
                 "topArtists" to brain.topArtists(12).map { (key, score) ->
                     linkedMapOf("key" to key, "name" to (brain.artistAffinity[key]?.display ?: ""), "score" to score)

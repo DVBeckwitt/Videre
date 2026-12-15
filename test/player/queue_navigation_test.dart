@@ -3823,6 +3823,89 @@ void main() {
       });
     }
 
+    for (final proof in ['complete', 'buffered']) {
+      test('adjacent standby only pins the proven complete rendition ($proof)',
+          () async {
+        final platform = debugDefaultTargetPlatformOverride;
+        debugDefaultTargetPlatformOverride = TargetPlatform.android;
+        await settings.setMusicQueuePrefetchCount(1);
+        final server = await db.getCurrentlySelectedServer();
+        service = catalog = _RefreshOpeningService((id) => Video(
+              videoId: id,
+              title: id,
+              musicMetadata: MusicMetadata(title: id, artist: 'Artist'),
+              isListed: true,
+              lengthSeconds: 8,
+              adaptiveFormats: [
+                AdaptiveFormat.fromJson({
+                  'url': '${server.url}/videoplayback?id=$id&itag=140',
+                  'itag': '140',
+                  'type': 'audio/mp4',
+                  'bitrate': '128000',
+                  'clen': '1048576',
+                  'lmt': '1',
+                  'projectionType': 'RECTANGULAR',
+                }),
+              ],
+              formatStreams: const [],
+              playbackConnection: BackendPlayback(server),
+            ));
+        const channel = MethodChannel('videre/proxy');
+        final messenger =
+            TestDefaultBinaryMessengerBinding.instance.defaultBinaryMessenger;
+        final proofs = <MethodCall>[];
+        final remote = <String>[];
+        player.awaitMusicStandby = (entry) async {
+          remote.add(entry.videoId);
+          return true;
+        };
+        messenger.setMockMethodCallHandler(channel, (call) async {
+          switch (call.method) {
+            case 'musicOpening':
+              return 'missing';
+            case 'warmMusicOpening':
+              proofs.add(call);
+              return proof;
+            case 'playbackCacheStatus':
+              return {'enabled': true, 'supported': true};
+            default:
+              throw MissingPluginException();
+          }
+        });
+        try {
+          const next = 'abcdefghijk';
+          await open(['first', next], publicIds: {next});
+          player.setMusicOpeningPlaybackReady(true);
+          final statuses = player.musicQueuePreparationStatuses;
+          final expected = proof == 'complete'
+              ? MusicPreparationStatus.offline
+              : MusicPreparationStatus.buffered;
+          await until(() => statuses.value[next] == expected);
+          expect(remote, [next]);
+          final probe = proofs.single.arguments as Map;
+          expect(probe['cacheOnly'], isTrue);
+          final selected = probe['playbackCache'] as Map;
+          expect(selected['contentId'], next);
+          expect(selected['accountId'], server.accountId);
+          final staged = ready
+              .whereType<Video>()
+              .singleWhere((song) => song.videoId == next);
+          final pin = CachedMusicPlayback.of(staged);
+          if (proof == 'complete') {
+            expect(pin?.owner, cachedMusicOwner(server));
+            expect(pin?.currentRangesOnly, isTrue);
+          } else {
+            expect(pin, isNull);
+          }
+        } finally {
+          player.setMusicOpeningPlaybackReady(false);
+          player.awaitMusicStandby = null;
+          messenger.setMockMethodCallHandler(channel, null);
+          debugDefaultTargetPlatformOverride = platform;
+        }
+      });
+    }
+
     test('blocked network still probes unresolved songs and sees eviction',
         () async {
       final oldPlatform = debugDefaultTargetPlatformOverride;

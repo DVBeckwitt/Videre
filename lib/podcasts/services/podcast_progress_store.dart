@@ -1,8 +1,13 @@
 import 'dart:convert';
 
+import 'package:crypto/crypto.dart';
 import 'package:flutter/foundation.dart';
 
+import '../../playback_sync/checkpoint.dart';
+import '../../playback_sync/playback_sync.dart';
 import '../../settings/models/db/settings.dart';
+import '../models/podcast.dart';
+import 'podcast_library_service.dart';
 import '../../utils/interfaces/db.dart';
 import '../../videos/models/db/progress.dart' show watchedProgressThreshold;
 
@@ -106,7 +111,36 @@ class PodcastProgressStore {
         _database.getSettings(podcastProgressSettingName)?.value)[episodeId];
   }
 
-  Future<void> save(String episodeId, PodcastProgress progress) {
+  static String syncTimelineId(PodcastEpisode episode) => sha256
+      .convert(utf8.encode('${episode.id}\n${episode.mediaUrl}'))
+      .toString();
+
+  bool canSync(PodcastEpisode episode) {
+    final sync = PlaybackSync.forDatabase(_database);
+    return sync != null &&
+        sync.enabled &&
+        PodcastLibraryService.forProfile(_database, _database.profileId)
+            .feeds
+            .any((feed) => feed.episodes.any((candidate) =>
+                candidate.id == episode.id &&
+                candidate.mediaUrl == episode.mediaUrl));
+  }
+
+  Future<PodcastProgress?> readSynced(
+      PodcastEpisode episode, Duration duration) async {
+    if (!canSync(episode)) return null;
+    final sync = PlaybackSync.forDatabase(_database);
+    final point = await sync?.open(
+        'podcast:${syncTimelineId(episode)}', duration.inMilliseconds);
+    if (point == null) return null;
+    return PodcastProgress(
+        position: Duration(milliseconds: point.positionMs),
+        duration: duration,
+        completed: point.intent == PlaybackIntent.completed);
+  }
+
+  Future<void> save(String episodeId, PodcastProgress progress,
+      {PodcastEpisode? episode}) {
     if (!_validId(episodeId) ||
         progress.position.isNegative ||
         progress.duration.isNegative ||
@@ -132,6 +166,13 @@ class PodcastProgressStore {
       await _database
           .saveSetting(SettingsValue(podcastProgressSettingName, value));
       _writes.updateWatched(value, entries, afterWrite: true);
+      if (episode != null && episode.id == episodeId && canSync(episode)) {
+        await PlaybackSync.forDatabase(_database)?.recordPodcast(
+            syncTimelineId(episode),
+            progress.position.inMilliseconds,
+            progress.duration.inMilliseconds,
+            progress.completed);
+      }
     });
   }
 

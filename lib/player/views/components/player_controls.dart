@@ -1045,6 +1045,7 @@ class _PlayerControlsState extends State<PlayerControls> {
                                                               Icons.lock),
                                                         ),
                                                       RemoteControlButton(
+                                                          watchOutput: true,
                                                           player: player),
                                                       if (zoom != null)
                                                         ListenableBuilder(

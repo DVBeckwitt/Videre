@@ -120,6 +120,12 @@ Search-based recommendations depend on the shared Search History setting.
 Turning off Search History or clearing it also removes its recommendation
 influence.
 
+Choose **Ignore for recommendations** in a song's actions to keep listening
+without those plays shaping Discover. **Ignored songs** in recommendation
+settings lets you undo a choice. Earlier plays can be removed back to the
+history shown there. Older versions stored combined scores, so the app cannot
+identify every contribution made before the upgrade.
+
 When Videre finds several uploads of the same release for Discover, Music
 recommendations, radio, mixes, or an Android Auto voice request, it can favor one
 that recently played through the current Music instance and account at your
@@ -217,8 +223,10 @@ On phones and tablets, **Keep selection offline** saves the displayed Discover
 shelf for the active profile. The app downloads discovery audio privately in
 Data Saver quality and follows the profile's Wi-Fi setting. Discovery storage
 uses the configured playback-cache limit as its own ceiling. **Play offline**
-plays the files the device can read. Refreshing Discover leaves the saved
-selection in place until you choose **Update offline selection**. Choosing
+plays the files the device can read. Use **Update offline selection** for a
+manual refresh, or enable **Refresh automatically on Wi-Fi** to let Android
+schedule updates. Videre checks replacement files before publishing them.
+You can see the last successful refresh in the offline selection controls. Choosing
 **Stop keeping offline** releases discovery files while preserving explicit
 downloads and files still needed by a playlist set to Keep offline.
 
@@ -363,6 +371,10 @@ Play. You can assign **Next**, **Repeat**, or **Shuffle** to the shortcut.
 **More** keeps extra actions available on narrow displays.
 Tap **Queue** at the bottom of Now Playing or swipe up on the same strip.
 Swipe down on the queue header or press Back to return to Now Playing.
+Choose **Share queue** to invite guests on the same local network. A guest can
+scan the QR code or open the displayed address in a browser and enter the
+code. Their selections go to the end of the playing queue. The host can remove
+a guest or end sharing from the same menu.
 Swipe down on the Now Playing header to return to the mini player.
 On wide touch layouts, the queue stays beside Now Playing.
 The queue shows its source when available, the song count and the combined
@@ -540,6 +552,17 @@ first fades out and the next fades in. For any timed mode, **Transition duration
 can be set from 1 to 10 seconds and defaults to 3 seconds. Fades shorten for
 very short songs. Crossfade begins once the next song has buffered. Tapping
 Next or swiping still skips immediately.
+
+On Android, **Seamless** can join album tracks on the same player timeline.
+This works with compatible device-library files and verified Music downloads.
+A fully cached MP3 can also join when Videre confirms the exact recording
+and finds its encoder trim information. Tracks must use matching audio output
+settings, including sample rate and channel count. Other combinations use
+the ordinary song transition.
+
+AAC and WebM/Opus use the ordinary transition. In Android tests the AAC
+decoder retained some final padding, and the WebM/Opus decoder did not report
+enough information to trim the end reliably. [Android album measurements](verification/android-gapless-albums.md)
 
 When you choose another song yourself, two settings under **Playback and sound**
 let you choose the overlap. Set **Crossfade when the song you choose is ready**
@@ -783,6 +806,15 @@ you can drag tracks above or below the playing song, or choose **Move up** or
 a queued download is missing, its row shows **File unavailable**. You can still
 remove that row. For audio stored on this device, the queue, speed and pitch
 controls work offline.
+
+## Import a Spotify or Apple Music playlist
+
+Open **Music → Library → More → Import playlist** and choose your Spotify
+account-data playlist JSON or Apple Music playlist XML. If the file contains
+several playlists, choose one. Videre searches for playable recordings and
+shows the results before saving. Review alternate editions and unavailable
+rows, then choose a match, retry, or skip each unresolved row. The saved
+playlist preserves the order and repeated songs you accepted.
 
 ## Import Spotify listening history
 
@@ -1114,6 +1146,3 @@ in command-line defines. To exercise a running SOCKS listener, add
 `--dart-define=VIDERE_LIVE_MUSIC_VERIFY_TOR=true` additionally checks Tor's API
 without printing an IP address. Live checks remain disabled without the explicit
 opt-in, and reject official YouTube addresses or off-origin redirects.
-
-Gapless playback and Google-account synchronization are outside this Music
-implementation.

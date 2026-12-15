@@ -5,7 +5,9 @@ import '../../../globals.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../main.dart' show isTv;
 import '../../../player/states/player.dart';
+import '../../../recommendations/recommendation_service.dart';
 import '../../../utils.dart' show selectKeys;
+import '../../models/music_library_entry.dart';
 import '../../models/device_playlist_track.dart';
 import '../../models/local_music_track.dart';
 import '../../models/on_device_music_entry.dart';
@@ -60,6 +62,12 @@ Future<void> showOnDeviceSongMenu(
           isCurrent: currentSource);
   ({PlayerCubit player, int generation, String profile})? requestTarget;
   final download = entry.download;
+  final recommendationSong = track != null
+      ? devicePlaylistVideo(track)
+      : download == null
+          ? null
+          : catalogMusicVideoForPlayback(download);
+  final recommendations = RecommendationService.forCurrentProfile();
   final canSaveDevice = track != null && devicePlaylistVideo(track) != null;
   MusicRingtoneSource? ringtoneSource() {
     if (track != null) {
@@ -157,6 +165,12 @@ Future<void> showOnDeviceSongMenu(
           }
         case _TrackAction.setRingtone:
           await ringtoneSource()?.set(context);
+        case _TrackAction.ignoreForRecommendations:
+          if (recommendationSong != null) {
+            await changeMusicSongLearning(
+                context, recommendationSong, recommendations,
+                isCurrent: currentSource);
+          }
         case _TrackAction.hide:
           if (track != null) await onHide?.call(track);
         case _TrackAction.removeKeep:
@@ -184,6 +198,11 @@ Future<void> showOnDeviceSongMenu(
         )
       : null;
   final items = <PopupMenuEntry<_TrackAction>>[
+    if (recommendationSong != null)
+      PopupMenuItem(
+          value: _TrackAction.ignoreForRecommendations,
+          child: Text(musicRecommendationLearningActionLabel(
+              context, recommendationSong))),
     if (onPlay != null)
       PopupMenuItem(
           value: _TrackAction.play,
@@ -320,6 +339,7 @@ Future<void> enqueueDeviceSong(
 }
 
 enum _TrackAction {
+  ignoreForRecommendations,
   play,
   select,
   playNext,

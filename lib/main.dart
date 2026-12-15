@@ -9,6 +9,7 @@ import 'music/services/music_prefetch_network_policy.dart';
 import 'music/views/screens/music.dart';
 import 'content_filter/community_filter.dart';
 import 'network/network_proxy.dart';
+import 'playback_sync/playback_sync.dart';
 import 'package:videre_recommendations/videre_recommendations.dart';
 import 'package:clipious/utils/upstream_licenses.dart';
 
@@ -41,6 +42,7 @@ import 'package:clipious/settings/states/settings.dart';
 import 'package:clipious/utils.dart';
 import 'package:clipious/utils/sembast_sqflite_database.dart';
 import 'package:clipious/workmanager.dart';
+import 'package:clipious/downloads/services/offline_discovery_refresh.dart';
 import 'package:logging/logging.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 
@@ -95,6 +97,7 @@ Future<void> main() async {
     selectServer: () => db.getCurrentlySelectedServer(),
     detectTelevision: isDeviceTv,
   );
+  PlaybackSync.start(db);
   unawaited(communityFilters.reloadForProfile());
 
   final selectedServer = startup.server;
@@ -141,6 +144,7 @@ Future<void> main() async {
     }
     return showDownloadHostApproval(context, origin, cancelled: cancelled);
   });
+  unawaited(startOfflineDiscoveryRefresh(downloads));
   final downloadNotifications =
       !kIsWeb && defaultTargetPlatform == TargetPlatform.android
           ? DownloadNotifications.android(notificationLocale)

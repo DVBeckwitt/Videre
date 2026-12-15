@@ -4,6 +4,8 @@ import 'dart:math';
 
 import 'package:sembast/sembast.dart';
 
+import '../../playback_sync/checkpoint.dart';
+import '../../playback_sync/playback_sync.dart';
 import '../../player/models/playback_session.dart';
 import '../../player/models/playback_queue.dart';
 import '../../playlists/services/playlist_progress.dart';
@@ -181,6 +183,8 @@ class WatchRepository {
                   revision: old.revision + (watched ? 0 : 1))
               .toJson());
       if (!watched) {
+        await PlaybackSync.forDatabase(database)
+            ?.resetWatch(txn, videoId: videoId);
         await database.progressStore
             .record(videoId)
             .put(txn, Progress.named(progress: 0, videoId: videoId).toJson());
@@ -216,6 +220,25 @@ class WatchRepository {
       }
     });
     playbackHistoryRevision.value++;
+  }
+
+  Future<void> syncCheckpoint(
+      String videoId, int revision, int positionMs, int durationMs,
+      {bool completed = false}) async {
+    final sync = PlaybackSync.forDatabase(database);
+    if (sync == null || !sync.enabled) return;
+    final saved = await database.db.transaction((txn) async {
+      await database.ensureProfileExists(txn);
+      final current =
+          WatchStatus.fromJson(await states.record(videoId).get(txn));
+      if (current.revision != revision) return false;
+      return sync.recordInTransaction(txn, 'watch:$videoId',
+          positionMs: positionMs,
+          durationMs: durationMs,
+          intent:
+              completed ? PlaybackIntent.completed : PlaybackIntent.position);
+    });
+    if (saved) sync.schedule();
   }
 
   /// The revision rejects late events after a manual change or another session.

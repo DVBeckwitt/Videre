@@ -10,6 +10,7 @@ import '../../../comments/states/comments.dart';
 import '../../../l10n/generated/app_localizations.dart';
 import '../../../player/states/player.dart';
 import '../../../player/views/components/playback_instance_control.dart';
+import '../../../player/views/components/remote_control.dart';
 import '../../../player/views/components/watch_playback_actions.dart';
 import '../../../player/views/components/player_modal_back_handler.dart';
 import '../../../player/views/components/video_queue.dart';
@@ -316,12 +317,30 @@ class FlowWatchBody extends StatelessWidget {
                       authorId: channelId, authorUrl: video.authorUrl),
                   titleLink,
                   if (inPlayer)
-                    const Align(
-                      alignment: AlignmentDirectional.centerStart,
-                      child: PlaybackInstanceButton(
-                        key: ValueKey('watch-instance-quick'),
+                    Row(children: [
+                      const Expanded(
+                        child: Align(
+                          alignment: AlignmentDirectional.centerStart,
+                          child: PlaybackInstanceButton(
+                            key: ValueKey('watch-instance-quick'),
+                          ),
+                        ),
                       ),
-                    )
+                      BlocSelector<PlayerCubit, PlayerState, bool>(
+                        selector: (state) =>
+                            !state.isAudio &&
+                            !state.isClosing &&
+                            !state.isHidden &&
+                            state.currentlyPlaying?.videoId == video.videoId,
+                        builder: (context, available) => available
+                            ? RemoteControlButton(
+                                key: const ValueKey('watch-output-picker'),
+                                player: context.read<PlayerCubit>(),
+                                watchOutput: true,
+                              )
+                            : const SizedBox.shrink(),
+                      ),
+                    ])
                   else
                     Align(
                       alignment: AlignmentDirectional.centerStart,

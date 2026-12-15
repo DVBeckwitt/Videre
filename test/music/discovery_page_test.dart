@@ -505,6 +505,7 @@ class _Downloads extends Cubit<DownloadManagerState>
   Listenable get discoveryOfflineChanges => _changes;
 
   final selections = <String, List<String>>{};
+  final automatic = <String>{};
   final requests = <({String profileId, List<String> ids})>[];
   List<MusicFileProbe> readable = [];
 
@@ -513,14 +514,39 @@ class _Downloads extends Cubit<DownloadManagerState>
       selections[profileId] ?? const [];
 
   @override
-  Future<bool> setOfflineDiscovery(
-      String profileId, Iterable<Video> songs) async {
+  Future<bool> setOfflineDiscovery(String profileId, Iterable<Video> songs,
+      {bool automatic = false}) async {
     final ids = songs.map((song) => song.videoId).toList();
     requests.add((profileId: profileId, ids: ids));
     selections[profileId] = ids;
     _changes.value++;
     return true;
   }
+
+  @override
+  OfflineDiscoveryStatus offlineDiscoveryStatus(String profileId) => (
+        automatic: automatic.contains(profileId),
+        refreshing: false,
+        waitingForWifi: false,
+        lastRefresh: null,
+        spaceNeededBytes: null,
+        failed: false,
+      );
+
+  @override
+  Future<bool> setAutomaticOfflineDiscovery(
+      String profileId, bool enabled) async {
+    if (enabled) {
+      automatic.add(profileId);
+    } else {
+      automatic.remove(profileId);
+    }
+    _changes.value++;
+    return true;
+  }
+
+  @override
+  Future<int?> offlineDiscoveryBudget() async => 128 * 1024 * 1024;
 
   @override
   Future<List<MusicFileProbe>> probeOfflineDiscovery(String profileId) async =>
@@ -3689,6 +3715,14 @@ void main() {
     expect(downloads.requests, isEmpty);
 
     final profileId = app.state.profileId;
+    final automatic =
+        find.byKey(const ValueKey('music-discovery-auto-refresh'));
+    expect(find.text('Storage limit: 128 MiB'), findsOneWidget);
+    expect(find.text('Last successful refresh: never'), findsOneWidget);
+    await tester.ensureVisible(automatic);
+    await tester.tap(automatic);
+    await tester.pumpAndSettle();
+    expect(downloads.automatic, {profileId});
     final keep = find.byKey(const ValueKey('music-discovery-keep-offline'));
     await tester.ensureVisible(keep);
     await tester.tap(keep);
@@ -3766,6 +3800,7 @@ void main() {
     await tester.pumpAndSettle();
     expect(downloads.requests.last.profileId, profileId);
     expect(downloads.requests.last.ids, isEmpty);
+    expect(downloads.automatic, isEmpty);
     expect(play, findsNothing);
     expect(stop, findsNothing);
   });

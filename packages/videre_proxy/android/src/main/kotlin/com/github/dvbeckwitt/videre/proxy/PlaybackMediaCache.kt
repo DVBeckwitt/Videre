@@ -2,9 +2,11 @@ package com.github.dvbeckwitt.videre.proxy
 
 import android.content.Context
 import android.net.Uri
+import android.os.SystemClock
 import androidx.media3.common.C
 import androidx.media3.database.StandaloneDatabaseProvider
 import androidx.media3.datasource.DataSource
+import androidx.media3.datasource.ByteArrayDataSource
 import androidx.media3.datasource.DataSpec
 import androidx.media3.datasource.TransferListener
 import androidx.media3.datasource.cache.Cache
@@ -147,6 +149,53 @@ object PlaybackMediaCache {
             GuardedSource(null, null, admission, selection.uri, PlaybackCacheRequest.PROGRESSIVE, null, null,
                 cachedMusic = selection)
         }
+
+    /** A short, complete verified rendition survives eviction without retaining a file path. */
+    @JvmStatic
+    fun cachedAlbumSnapshotFactory(context: Context, sourceUri: String, value: Any?): DataSource.Factory? {
+        initialize(context)
+        val selection = CachedMusicSelection.parse(value as? Map<*, *> ?: return null, sourceUri)
+        val admission = ReaderAdmission(selection.owner.profileKey, selection.owner.gateway)
+        admission.requireCurrent()
+        val length = synchronized(lock) {
+            admission.requireEpochLocked()
+            if (!enabled) return null
+            selection.completeIn(cacheLocked())?.byteLength
+        } ?: return null
+        if (length !in 1L..(8L * 1024 * 1024)) return null
+        val deadline = SystemClock.elapsedRealtime() + 1000
+        val data = ByteArray(length.toInt())
+        val source = cachedMusicFactory(selection, admission).createDataSource()
+        try {
+            val request = DataSpec.Builder().setUri(selection.uri).setLength(length).build()
+            if (source.open(request) != length) return null
+            var offset = 0
+            while (offset < data.size) {
+                if (SystemClock.elapsedRealtime() >= deadline) return null
+                val count = source.read(data, offset, minOf(64 * 1024, data.size - offset))
+                if (count <= 0) return null
+                offset += count
+            }
+        } finally {
+            source.close()
+        }
+        admission.requireCurrent()
+        return DataSource.Factory {
+            val bytes = ByteArrayDataSource(data)
+            object : DataSource by bytes {
+                override fun open(dataSpec: DataSpec): Long {
+                    admission.requireCurrent()
+                    if (dataSpec.uri.toString() != selection.uri) throw CachedMusicUnavailable()
+                    return bytes.open(dataSpec)
+                }
+
+                override fun read(buffer: ByteArray, offset: Int, length: Int): Int {
+                    admission.requireCurrent()
+                    return bytes.read(buffer, offset, length)
+                }
+            }
+        }
+    }
 
     internal fun cachedMusicSongs(values: Map<*, *>): List<Map<String, Any>> {
         val owner = PlaybackCacheOwner.parse(values)

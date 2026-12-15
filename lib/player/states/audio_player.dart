@@ -57,6 +57,7 @@ part 'music_ab_repeat_playback.dart';
 part 'song_transition_playback.dart';
 part 'manual_music_playback.dart';
 part 'manual_song_crossfade.dart';
+part 'gapless_album_playback.dart';
 
 Logger log = Logger('AudioPlayerController');
 
@@ -430,6 +431,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   List<IdedVideo>? _replayGainQueue;
   Set<String> _albumGainOccurrences = const {};
   final _playerSubscriptions = <StreamSubscription<dynamic>>[];
+  late final _gapless = _GaplessAlbumPlayback(this);
 
   AudioPlayerCubit(super.initialState, super.player, this.settings,
       {AudioPlayer? initializedDecoder}) {
@@ -481,6 +483,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
 
   @override
   Future<void> close() async {
+    _gapless.close();
     PlaybackInstanceFallback.revision.removeListener(_fallbackConsentChanged);
     if (identical(player.manualMusicPreparer, this)) {
       player.setMusicOpeningPlaybackReady(false);
@@ -514,6 +517,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     initPlayer();
     playVideo(state.offlineVideo != null, startAt: player.state.startAt);
     player.addAdjacentMusicListener(_updateAdjacents);
+    _gapless.listen();
     player.sleepTimerGain.addListener(_refreshSleepVolume);
     player.musicSound.addListener(_refreshMusicGain);
     if (player.musicSound.replayGainSupported) {
@@ -527,6 +531,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     var previousVolume = settings.state.musicPlaybackVolume;
     var previousSkipSilence = _skipSilenceRequested(settings.state);
     _settingsChanges = settings.stream.listen((state) {
+      _gapless.refresh();
       final volume = state.musicPlaybackVolume;
       if (volume != previousVolume) {
         previousVolume = volume;
@@ -616,6 +621,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
 
   @override
   Future<void> stopForProxyChange() {
+    _gapless.invalidate();
     _adjacentEntries = const {};
     cancelMusicSelection();
     _abRepeat.detach();
@@ -776,6 +782,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       _StandbyAudio? standby,
       bool foreground = false,
       bool recoveringStalledSong = false}) async {
+    if (foreground && identical(audioPlayer, decoder)) _gapless.invalidate();
     final music = entry is Video && entry.musicMetadata != null ||
         entry is DownloadedVideo && entry.musicMetadata != null;
     if (!music) {
@@ -1124,18 +1131,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         db.profileId != _musicGainProfile) {
       return;
     }
-    final sound = player.musicSound;
-    final mode = sound.replayGainMode;
-    final source = _localMusicSources[decoder];
-    final factor = musicGainFactor(
-      mode,
-      source?.replayGain,
-      taggedPreampDb: sound.musicTaggedPreampDb,
-      untaggedPreampDb: sound.musicUntaggedPreampDb,
-      albumContext: mode == ReplayGainMode.contextual &&
-          source != null &&
-          _usesAlbumGain(source.occurrenceId),
-    );
+    final factor = _musicGainFor(_localMusicSources[decoder]);
     if (decoder.androidMusicGain == factor) return;
     try {
       await decoder.setAndroidMusicGain(factor);
@@ -1144,7 +1140,22 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     }
   }
 
+  double _musicGainFor(LocalMusicSourceTag? source) {
+    final sound = player.musicSound;
+    final mode = sound.replayGainMode;
+    return musicGainFactor(
+      mode,
+      source?.replayGain,
+      taggedPreampDb: sound.musicTaggedPreampDb,
+      untaggedPreampDb: sound.musicUntaggedPreampDb,
+      albumContext: mode == ReplayGainMode.contextual &&
+          source != null &&
+          _usesAlbumGain(source.occurrenceId),
+    );
+  }
+
   void _refreshMusicGain() {
+    _gapless.refresh();
     if (isClosed || !_ownsParentPlayback) return;
     final decoders = {
       if (audioPlayer case final current?) current,
@@ -1312,6 +1323,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
       }
       _stage(item.value);
     }
+    _gapless.refresh();
   }
 
   void _stage(IdedVideo entry) {
@@ -1446,8 +1458,13 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         _ownsParentPlayback &&
         identical(audioPlayer, current);
     _playerSubscriptions.addAll([
+      current.playbackEventStream.listen((value) {
+        if (active()) _gapless.observe(current, value);
+      }),
       current.playerStateStream.listen((value) {
-        if (active()) onStateStreamChange(value);
+        if (active() && !_gapless.awaitingBoundary(current)) {
+          onStateStreamChange(value);
+        }
       }, onError: (Object error, StackTrace stack) {
         if (active()) onPlaybackError(error);
       }),
@@ -1455,10 +1472,14 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
         if (active()) onPlaybackError(error);
       }),
       current.positionStream.listen((value) {
-        if (active()) onPositionChanged(value);
+        if (active() && !_gapless.awaitingBoundary(current)) {
+          onPositionChanged(value);
+        }
       }),
       current.durationStream.listen((value) {
-        if (active()) onDurationChanged(value);
+        if (active() && !_gapless.awaitingBoundary(current)) {
+          onDurationChanged(value);
+        }
       }),
       current.bufferedPositionStream.listen((value) {
         if (active()) onBufferChanged(value);
@@ -1830,6 +1851,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
                 : null));
         break;
       case ProcessingState.ready:
+        _gapless.refresh();
         final video = this.state.video;
         if (_sourceAdmitted &&
             _loadingGeneration == null &&
@@ -3544,6 +3566,25 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
     _playbackPitchSemitones = tuning.pitch;
     _playbackSpeed = tuning.speed;
     final id = playbackQueueId(entry);
+    if (_gapless.adopt(entry, startAt)) {
+      final decoder = audioPlayer!;
+      emit(state.copyWith(
+          audioLength: decoder.duration ?? Duration.zero,
+          audioPosition: decoder.position,
+          loading: false,
+          error: null));
+      onDurationChanged(decoder.duration);
+      onBufferChanged(decoder.bufferedPosition);
+      player.setEvent(MediaEvent<Duration>(
+          state: MediaState.playing,
+          type: MediaEventType.progress,
+          value: decoder.position));
+      super.playVideo(offline);
+      onStateStreamChange(
+          PlayerState(decoder.playing, decoder.processingState));
+      return;
+    }
+    _gapless.invalidate();
     final provider = providerMusicTrackForPlayback(videoId);
     if (provider != null) {
       player.reportProviderSeekability(
@@ -3891,6 +3932,7 @@ class AudioPlayerCubit extends MediaPlayerCubit<AudioPlayerState>
   void pause() {
     _transition.suspend(interrupted: true, keepPausedDecoder: true);
     _wantsToPlay = false;
+    _gapless.refresh();
     _resumeAfterFocus = false;
     _deferredFocusResume = false;
     _stopStallWatch();

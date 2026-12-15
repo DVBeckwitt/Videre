@@ -131,6 +131,7 @@ class PodcastPlayer extends ChangeNotifier {
       if (!_current(generation)) return;
       // The previous controller's Stop must finish before reading this episode:
       // TV route players and the home player can take over the same local item.
+      final useSyncedPosition = startAt == null;
       final saved = await progressStore?.read(episode.id);
       if (!_current(generation)) return;
       startAt ??= saved?.completed == true
@@ -226,6 +227,17 @@ class PodcastPlayer extends ChangeNotifier {
       // RSS duration can be stale. Only the loaded decoder may shorten a saved
       // offset; an offset already past its actual EOF starts over safely.
       final actualDuration = current.duration;
+      if (actualDuration != null) {
+        final synced = await progressStore
+            ?.readSynced(episode, actualDuration)
+            .catchError((Object _) => null);
+        if (!ownsAudio()) return;
+        if (useSyncedPosition && _pendingSeek == null && synced != null) {
+          startAt = synced.position;
+          await current.seek(_boundedPosition(startAt, actualDuration));
+          if (!ownsAudio()) return;
+        }
+      }
       if (_pendingSeek == null &&
           actualDuration != null &&
           actualDuration > Duration.zero &&
@@ -409,8 +421,9 @@ class PodcastPlayer extends ChangeNotifier {
         duration: _duration,
         completed: _completed);
     _lastCheckpoint = _clock();
-    return _checkpointWrite =
-        store.save(currentEpisode.id, progress).catchError((Object error) {
+    return _checkpointWrite = store
+        .save(currentEpisode.id, progress, episode: currentEpisode)
+        .catchError((Object error) {
       Logger('PodcastPlayer')
           .warning('Could not save podcast position (${error.runtimeType}).');
     });
