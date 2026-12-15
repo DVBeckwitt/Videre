@@ -546,7 +546,11 @@ Future<void> _pumpHomepage(
       ),
       BlocProvider<DownloadManagerCubit>(
         create: (context) => DownloadManagerCubit(
-            const DownloadManagerState(), context.read<PlayerCubit>()),
+          const DownloadManagerState(),
+          context.read<PlayerCubit>(),
+          // Homepage tests have no native playback-cache service.
+          discoveryBudgetBytes: () async => 1024 * 1024 * 1024,
+        ),
       ),
     ],
     child: MaterialApp.router(
