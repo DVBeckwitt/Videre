@@ -440,11 +440,13 @@ final class MusicRecommendationPlayability {
 
   /// A small verification window for online candidates in caller order.
   /// Duplicates share the same current probe, including across surfaces.
+  /// [onProbeConsidered] reports IDs whose probe starts or is already running.
   Future<List<T>> filter<T>(
     Iterable<T> candidates, {
     required Video Function(T) toVideo,
     bool Function()? isCurrent,
     bool preferEquivalentVersions = false,
+    void Function(String)? onProbeConsidered,
   }) async {
     bool active() => isCurrent?.call() != false && _active;
     if (!active()) return const [];
@@ -499,10 +501,12 @@ final class MusicRecommendationPlayability {
         if (!needsProbe(video)) continue;
         if (_inFlight.containsKey(key)) {
           attempted.add(video.videoId);
+          onProbeConsidered?.call(video.videoId);
         } else if (_inFlight.length < _maximumConcurrent) {
           attempted.add(video.videoId);
           _start(video, connection, key,
               () => elapsed.elapsed < _deadline && current());
+          onProbeConsidered?.call(video.videoId);
         } else {
           needsSlot = true;
         }

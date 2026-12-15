@@ -140,22 +140,27 @@ Future<List<Video>> loadMusicSongRadioCandidates(
       final fresh =
           candidates.where((song) => !checked.contains(song.videoId)).toList();
       if (fresh.isNotEmpty) {
+        final attempted = <String>{};
         await playability.filter(
             candidates.where((song) =>
                 !checked.contains(song.videoId) ||
                 playability.isKnownPlayable(song)),
             toVideo: (song) => song,
             isCurrent: inScope,
-            preferEquivalentVersions: true);
+            preferEquivalentVersions: true,
+            onProbeConsidered: attempted.add);
+        if (!inScope()) return;
+        final newlySettled = [
+          for (final song in fresh)
+            if (playability.isKnownPlayable(song) ||
+                playability.isKnownUnplayable(song))
+              song.videoId,
+        ];
+        checked.addAll(newlySettled);
         if (!playability.waitingForSelectedPlayback) {
-          checked.addAll(fresh.map((song) => song.videoId));
+          checked.addAll(attempted);
         }
-        if (inScope() &&
-            fresh.any((song) =>
-                playability.isKnownPlayable(song) ||
-                playability.isKnownUnplayable(song))) {
-          progress();
-        }
+        if (newlySettled.isNotEmpty) progress();
       }
       if (inScope()) publish(tracks);
     });
