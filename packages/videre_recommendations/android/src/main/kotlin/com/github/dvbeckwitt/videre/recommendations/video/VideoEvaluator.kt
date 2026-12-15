@@ -214,9 +214,12 @@ object VideoEvaluator {
                 (brain.channelScores[it.video.channelId] ?: 0.0) < NeuroScoring.KNOWN_CHANNEL_SCORE &&
                 NeuroVectorMath.topicSimilarity(viewer, it.vector, tokenizer::specificity) < NeuroScoring.UNRELATED_SIMILARITY
         }
-        val diverse = NeuroScoring.applySmartDiversity(scored, tokenizer, if (brain.consecutiveSkips >= NeuroScoring.BOREDOM_SKIPS) 1 else 0, unrelated)
+        // Existing cards supply spacing context. The diversity quota applies to
+        // the new batch so already visible cards cannot use up its slots.
+        val batch = if (prefixIds.isEmpty()) scored else scored.filterNotTo(mutableListOf()) { it.video.id in prefixIds }
+        val diverse = NeuroScoring.applySmartDiversity(batch, tokenizer, if (brain.consecutiveSkips >= NeuroScoring.BOREDOM_SKIPS) 1 else 0, unrelated)
         val byId = scored.associateBy { it.video.id }
-        val ordered = if (surface == "home" && scored.size > 1) {
+        val ordered = if (surface == "home" && (scored.size > 1 || prefixIds.isNotEmpty())) {
             val keys = uniqueCandidates.associate { row ->
                 val id = row["id"] as String
                 val primary = byId[id]?.vector?.topics?.maxByOrNull { it.value }?.key
@@ -224,7 +227,7 @@ object VideoEvaluator {
                     primary?.let(NeuroScoring::stripDomainTag))
             }
             val prefix = homePrefixIds.mapNotNull { byId[it]?.video }
-            prefix + spaceHomeSubjects(diverse.filterNot { it.id in prefixIds }, keys, prefix)
+            prefix + spaceHomeSubjects(diverse, keys, prefix)
         } else diverse
         val ranked = ordered.map { video ->
             val item = byId.getValue(video.id)

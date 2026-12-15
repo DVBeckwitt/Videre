@@ -102,6 +102,25 @@ class HomeSubjectSpacingTest {
         assertFalse(retained in hidden)
     }
 
+    @Test fun displayedCardsDoNotConsumeTheDiversityQuotaForNewCards() {
+        val rows = listOf("Astronomy", "Astronomy galaxies", "Sculpture", "Swimming", "Parrots", "Satellites")
+            .mapIndexed { index, title -> mapOf("id" to "v${index + 1}", "title" to title, "authorId" to "shared") }
+        fun rank(candidates: List<Map<String, String>>, prefix: List<String> = emptyList()): List<String> {
+            val result = RecommendationEvaluator.evaluate(mapOf(
+                "domain" to "video", "surface" to "home", "nowMs" to 1_800_000_000_000L,
+                "candidates" to candidates, "homePrefixIds" to prefix, "explicitInterests" to listOf("astronomy"),
+            ))
+            return (result["ranked"] as List<*>).map { VideoStateCodec.map(it)["id"] as String }
+        }
+        val prefix = rank(rows.take(2))
+        assertEquals(listOf("v1", "v2"), prefix)
+        assertEquals(prefix.take(1), rank(rows.take(1), prefix.take(1)))
+        val appended = rank(rows, prefix)
+        assertEquals(prefix, appended.take(prefix.size))
+        assertEquals(2, appended.drop(prefix.size).size)
+        assertEquals(appended, appended.distinct())
+    }
+
     @Test fun viewportImpressionsRetainTheCurrentPrefixOnlyWhileAppending() {
         val now = 1_800_000_000_000L
         val seen = mapOf("lastShown" to now, "showCount" to 1)
