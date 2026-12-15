@@ -73,7 +73,7 @@ class _Endpoint {
   final _Case scenario;
   int requests = 0;
   int selectedDetails = 0;
-  int searchPages = 0;
+  final searchQueries = <String>[];
 
   Map<String, dynamic> detail(String id, {String origin = _origin}) => {
         'type': 'video',
@@ -116,7 +116,7 @@ class _Endpoint {
     int status = 200;
     final headers = {'content-type': 'application/json'};
     if (request.url.path == '/api/v1/search') {
-      searchPages++;
+      searchQueries.add(request.url.queryParameters['q']!);
       body = [
         if (backup) detail(_id, origin: _backup.url),
         if (scenario == _Case.nextCandidate ||
@@ -418,7 +418,7 @@ void main() {
           selected = (page.hits.single as MusicCatalogSongHit).track.toVideo();
         }
         final before = fixture.requests;
-        final searchesBefore = fixture.searchPages;
+        final searchesBefore = fixture.searchQueries.length;
         final loadsBefore = platform.loads.length;
         final elapsed = Stopwatch()..start();
         final firstProgress = platform.selectedProgress.future
@@ -455,7 +455,7 @@ void main() {
             'expected': scenario.expected,
             'keptPrior': kept,
             'requests': fixture.requests - before,
-            'searches': fixture.searchPages - searchesBefore,
+            'searches': fixture.searchQueries.length - searchesBefore,
             'sourceOpens': platform.loads.length - loadsBefore,
           };
           // ignore: avoid_print
@@ -463,7 +463,15 @@ void main() {
         }
         expect(result?.id, scenario.expected);
         expect(kept, scenario.expected == null);
-        expect(fixture.searchPages - searchesBefore, lessThanOrEqualTo(1));
+        final queries = fixture.searchQueries.skip(searchesBefore);
+        if (scenario == _Case.conflictingCredit) {
+          // Reject the mismatched distributor credit on the first page and
+          // check for an explicitly credited cover before keeping prior audio.
+          expect(queries, ['Artist First light', 'Artist First light cover']);
+          expect(platform.loads.length, loadsBefore);
+        } else {
+          expect(queries.length, lessThanOrEqualTo(1));
+        }
         expect(fixture.requests - before,
             lessThanOrEqualTo(scenario.requestLimit));
       });
