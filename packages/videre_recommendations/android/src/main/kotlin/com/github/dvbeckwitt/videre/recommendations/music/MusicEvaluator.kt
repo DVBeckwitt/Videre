@@ -178,8 +178,14 @@ object MusicEvaluator {
         val hidden = MusicBrainLearn.hiddenArtistKeys(brain, nowMs)
         // The caller sends only followed channels with verified Music metadata.
         // Use Flow's favourite-artist affinity floor in a temporary ranking model.
-        val followed = subscriptionChannels.associate { "uploader:${it.id}" to it.name }
-            .filterKeys { it !in hidden }
+        val rankedArtists = tracks.map { it.artistKey }.toSet()
+        val followed = buildMap {
+            subscriptionChannels.forEach { channel ->
+                put("uploader:${channel.id}", channel.name)
+                val creditedKey = "artist:${channel.id}"
+                if (creditedKey in rankedArtists) put(creditedKey, channel.name)
+            }
+        }.filterKeys { it !in hidden }
         val rankingBrain = if (followed.isEmpty()) brain else MusicStateCodec.decode(next).also { copy ->
             followed.forEach { (key, name) -> MusicBrainLearn.setFavouriteArtist(copy, key, name, favourite = true) }
         }

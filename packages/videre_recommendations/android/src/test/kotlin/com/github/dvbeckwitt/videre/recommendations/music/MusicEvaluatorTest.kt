@@ -363,9 +363,11 @@ class MusicEvaluatorTest {
     @Test
     fun creditedPerformersRankIndependentlyOfTheirUploader() {
         val label = "UCaaaaaaaaaaaaaaaaaaaaaa"
-        val singer = "artist:UCbbbbbbbbbbbbbbbbbbbbbb"
+        val singerId = "UCbbbbbbbbbbbbbbbbbbbbbb"
+        val singer = "artist:$singerId"
         val cover = track("cover", "Cover Singer", singer) + mapOf("authorId" to label, "creditedArtist" to true)
         val sameSinger = cover + ("id" to "another-cover")
+        val creditedDirect = track("direct", "Cover Singer", singer) + mapOf("authorId" to singerId, "creditedArtist" to true)
         val labelMate = track("label-mate", "Other Singer", "artist:UCcccccccccccccccccccccc") +
             mapOf("authorId" to label, "creditedArtist" to true)
         val learned = MusicEvaluator.evaluate(emptyMap(), emptyList(), listOf(event(track = cover)), now)
@@ -375,17 +377,27 @@ class MusicEvaluatorTest {
         assertEquals("Cover Singer", brain.trackMeta["cover"]?.artist)
         assertEquals("uploader:$label", brain.trackMeta["cover"]?.uploaderKey)
 
-        val ranked = MusicEvaluator.evaluate(learnedState, listOf(labelMate, sameSinger), emptyList(), now)
+        val ranked = MusicEvaluator.evaluate(learnedState, listOf(labelMate, sameSinger, creditedDirect), emptyList(), now)
         assertTrue(score(ranked, "another-cover") > score(ranked, "label-mate"))
+        assertEquals(score(ranked, "another-cover"), score(ranked, "direct"), 0.0)
+
+        val second = MusicEvaluator.evaluate(
+            learnedState, emptyList(), listOf(event("direct-listen", track = creditedDirect)), now,
+        )
+        val twice = MusicStateCodec.decode(state(second))
+        assertEquals(setOf(singer), twice.artistAffinity.keys)
+        assertEquals(2, twice.artistAffinity[singer]?.plays)
+        assertEquals(singer, twice.trackMeta["cover"]?.artistKey)
+        assertEquals(singer, twice.trackMeta["direct"]?.artistKey)
         val blocked = MusicEvaluator.evaluate(
             learnedState + ("blockedArtists" to listOf("uploader:$label")),
             listOf(labelMate, sameSinger, cover - "authorId"), emptyList(), now,
         )
         assertTrue(ids(blocked).isEmpty())
-        val creditedDirect = track("direct", "Cover Singer", "uploader:UCbbbbbbbbbbbbbbbbbbbbbb") + ("creditedArtist" to true)
+        val legacyCredit = track("legacy", "Cover Singer", "uploader:$singerId") + ("creditedArtist" to true)
         val artistBlocked = MusicEvaluator.evaluate(
             learnedState + ("blockedArtists" to listOf(singer)),
-            listOf(creditedDirect, labelMate, sameSinger), emptyList(), now,
+            listOf(creditedDirect, legacyCredit, labelMate, sameSinger), emptyList(), now,
         )
         assertEquals(listOf("label-mate"), ids(artistBlocked))
     }

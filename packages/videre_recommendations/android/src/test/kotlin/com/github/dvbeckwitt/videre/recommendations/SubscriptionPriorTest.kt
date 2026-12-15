@@ -85,6 +85,24 @@ class SubscriptionPriorTest {
         assertEquals(listOf("recording02"), rows(blocked).map { it["id"] })
     }
 
+    @Test fun musicFollowAppliesToTheCreditedArtistOnAnotherUploadChannel() {
+        val key = "artist:$followed"
+        val candidates = listOf(
+            mapOf("id" to "credited", "artistKey" to key, "artist" to "Followed artist",
+                "creditedArtist" to true, "authorId" to other),
+            mapOf("id" to "label-mate", "artistKey" to "artist:$other", "artist" to "Other artist",
+                "creditedArtist" to true, "authorId" to other),
+        )
+        val empty = evaluate("music", "candidates" to candidates)
+        val seeded = evaluate("music", "candidates" to candidates, "subscriptionChannels" to listOf(channel))
+        assertTrue(score(seeded, "credited") > score(empty, "credited"))
+        assertEquals(score(empty, "label-mate"), score(seeded, "label-mate"), 0.0)
+        assertEquals(empty["state"], seeded["state"])
+        val blocked = evaluate("music", "candidates" to candidates, "subscriptionChannels" to listOf(channel),
+            "state" to mapOf("domain" to "music", "blockedArtists" to listOf(key)))
+        assertEquals(listOf("label-mate"), rows(blocked).map { it["id"] })
+    }
+
     @Test fun rejectsMalformedOrOversizedSubscriptionBatches() {
         for (value in listOf(listOf(mapOf("id" to "https://example.invalid/", "name" to "x")),
             listOf(channel + mapOf("name" to "x".repeat(301))), List(201) { channel })) {

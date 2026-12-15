@@ -33,6 +33,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/playlists/services/playlist_progress.dart';
 import 'package:clipious/recommendations/candidate_sources.dart';
+import 'package:clipious/recommendations/recommendation_models.dart';
 import 'package:clipious/service.dart';
 import 'package:clipious/settings/models/backend_selector.dart';
 import 'package:clipious/settings/models/db/server.dart';
@@ -3719,6 +3720,21 @@ void main() {
         tracks
             .map((track) => track.musicMetadata.artistCredits.firstOrNull?.id),
         [_channelId, _channelId, null]);
+    final restored =
+        MusicMetadata.fromJson(tracks.first.musicMetadata.toJson());
+    expect(restored.artistCredits.single.inferredFromUploader, isTrue);
+    expect(
+        RecommendationCandidate.fromMusicVideo(
+                tracks.first.toVideo().copyWith(musicMetadata: restored))
+            .creatorKey,
+        'uploader:$_channelId');
+    final bookmark = MusicLibraryEntry.song(tracks.first.toVideo());
+    expect(
+        MusicLibraryEntry.tryParse(bookmark.toJson())!
+            .artistCredits
+            .single
+            .inferredFromUploader,
+        isTrue);
     expect(requests.map((request) => request.url.path), ['/api/v1/search']);
   });
 

@@ -214,7 +214,7 @@ void main() {
     expect(candidates.map((candidate) => candidate['artistKey']), [
       'artist:$firstArtist',
       'artist:$secondArtist',
-      'uploader:$firstArtist',
+      'artist:$firstArtist',
       'artist:$secondArtist',
     ]);
     expect(candidates.map((candidate) => candidate['authorId']),

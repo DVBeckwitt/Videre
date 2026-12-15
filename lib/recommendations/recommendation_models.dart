@@ -64,6 +64,7 @@ class RecommendationCandidate {
     // MusicTrack can synthesize unlinked credits from ordinary display names.
     // A name without a channel link needs catalog or distributor evidence.
     final primary = catalogCredit != null &&
+            !catalogCredit.inferredFromUploader &&
             (normalizeChannelId(catalogCredit.id) != null ||
                 metadata?.isArtTrack == true)
         ? catalogCredit
@@ -74,14 +75,10 @@ class RecommendationCandidate {
     final artist = creditedArtist
         ? creditedName
         : _text(metadata?.artist ?? video.author, 300).trim();
-    // When the primary credit links to the uploader, keep the existing channel
-    // affinity. A different or unlinked credit uses the performing artist.
+    // The same linked recording artist can perform on multiple upload channels.
     final artistKey = switch (performerId) {
-      final id? when id != uploader => 'artist:$id',
-      _
-          when uploader.isNotEmpty &&
-              (!creditedArtist || performerId == uploader) =>
-        'uploader:$uploader',
+      final id? => 'artist:$id',
+      _ when uploader.isNotEmpty && !creditedArtist => 'uploader:$uploader',
       _ when artist.isNotEmpty => 'name:${artist.toLowerCase()}',
       _ => 'track:${video.videoId}',
     };

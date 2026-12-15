@@ -23,7 +23,11 @@ class MusicArtistCredit {
   final String name;
   final String? id;
 
-  const MusicArtistCredit({required this.name, this.id});
+  /// A navigation link taken from an upload's author without recording credit.
+  final bool inferredFromUploader;
+
+  const MusicArtistCredit(
+      {required this.name, this.id, this.inferredFromUploader = false});
 
   /// Catalog responses may supply fewer channel links than artist names.
   /// A link belongs to a single occurrence, even when names are repeated.
@@ -52,10 +56,14 @@ class MusicArtistCredit {
       String? author, String? authorId, String? authorUrl) {
     final id = musicUploaderChannelId(authorId, authorUrl);
     if (author == null || author.trim().isEmpty || id == null) return null;
-    return MusicArtistCredit(name: author, id: id);
+    return MusicArtistCredit(name: author, id: id, inferredFromUploader: true);
   }
 
-  Map<String, dynamic> toJson() => {'name': name, if (id != null) 'id': id};
+  Map<String, dynamic> toJson() => {
+        'name': name,
+        if (id != null) 'id': id,
+        if (inferredFromUploader) 'inferredFromUploader': true,
+      };
 
   static List<MusicArtistCredit> parseList(Object? json) {
     if (json is! List) return const [];
@@ -70,7 +78,9 @@ class MusicArtistCredit {
       }
       final id = row['id'];
       credits.add(MusicArtistCredit(
-          name: name, id: id is String ? normalizeChannelId(id) : null));
+          name: name,
+          id: id is String ? normalizeChannelId(id) : null,
+          inferredFromUploader: row['inferredFromUploader'] == true));
     }
     return credits;
   }

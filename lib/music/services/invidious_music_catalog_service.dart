@@ -261,15 +261,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       }
       watchSource ??= WatchVideoAccount.fromServer(server);
     }
+    final credits = video.stockArtTrackCredits;
+    final uploaderCredit =
+        MusicArtistCredit.forAuthor(author, uploaderId, video.authorUrl);
     return MusicTrack(
       videoId: video.videoId,
       title: video.title!,
       artists: author == null || author.isEmpty ? [] : [author],
-      artistLinks: [
-        if (author != null && author.trim().isNotEmpty && uploaderId != null)
-          MusicArtist(id: uploaderId, name: author),
-      ],
-      artistCredits: video.stockArtTrackCredits,
+      artistCredits: credits.isNotEmpty
+          ? credits
+          : [if (uploaderCredit != null) uploaderCredit],
       uploaderName: author,
       uploaderChannelId: uploaderId,
       uploaderChannelUrl: uploaderHandle == null
