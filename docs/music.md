@@ -377,9 +377,10 @@ If that song is already playing, it continues from the same position.
 
 Related radio and generated song and artist mixes aim to keep ten distinct
 eligible songs ahead as you listen. New songs join the end of the queue, and
-eligible songs you've added count toward the ten. If loading more songs fails,
-the songs already queued remain available. In **Queue**, choose **Retry** when
-it appears.
+eligible songs you've added count toward the ten. Related radio adds songs as
+their audio is verified and keeps them queued if a later lookup stalls.
+If loading more songs fails, the songs already queued remain available.
+In **Queue**, choose **Retry** when it appears.
 
 In **Queue**, use **Steer mix** to adjust artist variety. With recommendation
 learning enabled, you can also favor familiar songs or new discoveries.
