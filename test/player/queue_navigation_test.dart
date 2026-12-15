@@ -199,7 +199,9 @@ class _MixRefillCatalog extends MusicCatalogService {
       {required bool Function() isCurrent,
       bool includePlaybackWindow = false,
       Set<String> excludeVideoIds = const {},
-      void Function()? onInstanceFailure}) {
+      void Function()? onInstanceFailure,
+      void Function(List<MusicTrack>)? onPartialResults,
+      void Function()? onProgress}) {
     requested.complete(('', seed, excludeVideoIds));
     return page.future;
   }
@@ -209,7 +211,9 @@ class _MixRefillCatalog extends MusicCatalogService {
       {required Video seed,
       required Set<String> excludeVideoIds,
       required bool Function() isCurrent,
-      required void Function() onInstanceFailure}) {
+      required void Function() onInstanceFailure,
+      void Function(List<MusicTrack>)? onPartialResults,
+      void Function()? onProgress}) {
     requested.complete((artistId, seed, excludeVideoIds));
     return page.future;
   }

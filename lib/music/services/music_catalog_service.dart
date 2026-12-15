@@ -282,11 +282,16 @@ abstract class MusicCatalogService {
           required void Function() onInstanceFailure}) =>
       getRelatedSongs([seedId], isCurrent: isCurrent);
 
+  /// Catalogs can report a growing, metadata-verified prefix while reading
+  /// the related lane. Consumers still need their own media admission.
+  /// [onProgress] reports completed metadata work, even with no eligible row.
   Future<List<MusicTrack>> getRelatedToSong(Video seed,
           {required bool Function() isCurrent,
           bool includePlaybackWindow = false,
           Set<String> excludeVideoIds = const {},
-          void Function()? onInstanceFailure}) =>
+          void Function()? onInstanceFailure,
+          void Function(List<MusicTrack>)? onPartialResults,
+          void Function()? onProgress}) =>
       onInstanceFailure == null
           ? getRelatedSongs([seed.videoId], isCurrent: isCurrent)
           : getSongRadioRelatedSongs(seed.videoId,
@@ -349,12 +354,15 @@ abstract class MusicCatalogService {
       throw const MusicCatalogUnsupported();
 
   /// A radio refill keeps the seed's origin and skips queued recordings before
-  /// spending the adapter's metadata inspection budget.
+  /// spending the adapter's metadata inspection budget. Partial results grow
+  /// in catalog order as the direct and related lanes are verified.
   Future<List<MusicTrack>> getSongRadioArtistSongs(String artistId,
           {required Video seed,
           required Set<String> excludeVideoIds,
           required bool Function() isCurrent,
-          required void Function() onInstanceFailure}) =>
+          required void Function() onInstanceFailure,
+          void Function(List<MusicTrack>)? onPartialResults,
+          void Function()? onProgress}) =>
       getArtistMixSongs([artistId], isCurrent: isCurrent);
 
   Future<MusicArtistPage> getArtist(String id) async =>

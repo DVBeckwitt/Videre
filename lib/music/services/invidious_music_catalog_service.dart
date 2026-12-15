@@ -1214,12 +1214,16 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           {required bool Function() isCurrent,
           bool includePlaybackWindow = false,
           Set<String> excludeVideoIds = const {},
-          void Function()? onInstanceFailure}) =>
+          void Function()? onInstanceFailure,
+          void Function(List<MusicTrack>)? onPartialResults,
+          void Function()? onProgress}) =>
       _getRelatedSongs([seed],
           isCurrent: isCurrent,
           includePlaybackWindow: includePlaybackWindow,
           excludeVideoIds: excludeVideoIds,
-          onAccessRejection: onInstanceFailure);
+          onAccessRejection: onInstanceFailure,
+          onPartialResults: onPartialResults,
+          onProgress: onProgress);
 
   Server? _seedAccount(Video seed) {
     final source = seed.watchSource;
@@ -1234,7 +1238,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       {bool Function()? isCurrent,
       bool includePlaybackWindow = false,
       Set<String> excludeVideoIds = const {},
-      void Function()? onAccessRejection}) async {
+      void Function()? onAccessRejection,
+      void Function(List<MusicTrack>)? onPartialResults,
+      void Function()? onProgress}) async {
     final recordings = <String, Video>{};
     for (final seed in seeds) {
       if (_videoId.hasMatch(seed.videoId)) {
@@ -1273,6 +1279,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       var seedFailures = 0;
       for (final song in batch) {
         await check();
+        final laneCount = lanes.length;
         try {
           final video = await _discoveryVideo(
               api, server, song.videoId, isCurrent, check);
@@ -1290,6 +1297,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           seedFailures++;
         }
         await check();
+        if (lanes.length > laneCount) onProgress?.call();
       }
 
       return _inspectDiscoverySongs(
@@ -1299,7 +1307,9 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               : _discoverySongLimit,
           seedFailures: seedFailures,
           hasMusicEvidence: _queueMusicEvidence(server),
-          onAccessRejection: onAccessRejection);
+          onAccessRejection: onAccessRejection,
+          onPartialResults: onPartialResults,
+          onProgress: onProgress);
     },
         speculative: true,
         speculationCurrent: isCurrent,
@@ -1317,18 +1327,24 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
           {required Video seed,
           required Set<String> excludeVideoIds,
           required bool Function() isCurrent,
-          required void Function() onInstanceFailure}) =>
+          required void Function() onInstanceFailure,
+          void Function(List<MusicTrack>)? onPartialResults,
+          void Function()? onProgress}) =>
       _getArtistMixSongs([artistId],
           isCurrent: isCurrent,
           radioSeed: seed,
           excludeVideoIds: {seed.videoId, ...excludeVideoIds},
-          onAccessRejection: onInstanceFailure);
+          onAccessRejection: onInstanceFailure,
+          onPartialResults: onPartialResults,
+          onProgress: onProgress);
 
   Future<List<MusicTrack>> _getArtistMixSongs(Iterable<String> artistIds,
       {bool Function()? isCurrent,
       Video? radioSeed,
       Set<String> excludeVideoIds = const {},
-      void Function()? onAccessRejection}) async {
+      void Function()? onAccessRejection,
+      void Function(List<MusicTrack>)? onPartialResults,
+      void Function()? onProgress}) async {
     final seeds = <String>{};
     for (final artistId in artistIds) {
       final id = normalizeChannelId(artistId);
@@ -1354,6 +1370,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
               checkCurrent: check,
               read: () => api.getMusicChannelVideos(id, server, check));
           await check();
+          onProgress?.call();
           final lane = {
             for (final row in uploads.videos)
               if (_videoId.hasMatch(row.videoId) &&
@@ -1389,6 +1406,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
             instanceRejected = true;
             onAccessRejection?.call();
           },
+          onPartialResults: onPartialResults,
+          onProgress: onProgress,
           onVerified: (video) {
             if (video.authorId case final id?) {
               anchors.putIfAbsent(id, () => video);
@@ -1415,7 +1434,12 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
                 !seeds.contains(video.authorId) ||
                 anchors.containsKey(video.authorId),
             hasMusicEvidence: hasMusicEvidence,
-            onAccessRejection: onAccessRejection ?? () {});
+            onAccessRejection: onAccessRejection ?? () {},
+            onProgress: onProgress,
+            onPartialResults: onPartialResults == null
+                ? null
+                : (tracks) => onPartialResults(
+                    List<MusicTrack>.unmodifiable([...direct, ...tracks])));
         return [...direct, ...related];
       } catch (_) {
         await check();
@@ -1570,7 +1594,8 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
       bool allowIsolatedFailures = false,
       void Function(Video)? onVerified,
       bool knownPublic = false,
-      void Function(List<MusicTrack>)? onPartialResults}) async {
+      void Function(List<MusicTrack>)? onPartialResults,
+      void Function()? onProgress}) async {
     final covers = _savedCovers(server);
     final availability = MusicAvailabilityHistory.forConnection(db, server);
     candidates =
@@ -1694,6 +1719,7 @@ class InvidiousMusicCatalogService extends MusicCatalogService {
         }
         break;
       }
+      if (inspected.any((item) => !item.failed)) onProgress?.call();
       if (songs.length >= resultLimit) break;
     }
     if (songs.isEmpty && failures > 0) {

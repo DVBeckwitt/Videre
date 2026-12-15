@@ -86,7 +86,9 @@ class _RadioCatalog extends MusicCatalogService {
       {Set<String> excludeVideoIds = const {},
       required bool Function() isCurrent,
       bool includePlaybackWindow = false,
-      void Function()? onInstanceFailure}) {
+      void Function()? onInstanceFailure,
+      void Function(List<MusicTrack>)? onPartialResults,
+      void Function()? onProgress}) {
     final result = Completer<List<MusicTrack>>();
     refuse = onInstanceFailure;
     requests.add((

@@ -4197,6 +4197,8 @@ void main() {
       () async {
     await setMusicSource();
     final seed = Video(videoId: _discoveryId(0), isListed: true);
+    final lastDetailsStarted = Completer<void>();
+    final resumeDetails = Completer<void>();
     final lane = [
       for (var index = 1; index <= 9; index++) _discoveryVideo(index)
     ];
@@ -4209,14 +4211,38 @@ void main() {
       }
       final index = int.parse(id.substring(10));
       expect(index, inInclusiveRange(1, 8));
+      if (index == 7) {
+        lastDetailsStarted.complete();
+        await resumeDetails.future;
+      }
       return _json(_discoveryVideo(index), request);
     };
     final limited =
         await catalog.getRelatedToSongs([seed], isCurrent: () => true);
     expect(limited.map((song) => song.videoId),
         [for (var index = 1; index <= 6; index++) _discoveryId(index)]);
-    final expanded = await catalog.getRelatedToSong(seed,
-        includePlaybackWindow: true, isCurrent: () => true);
+    final partial = <List<String>>[];
+    var progress = 0;
+    final loading = catalog.getRelatedToSong(seed,
+        includePlaybackWindow: true,
+        isCurrent: () => true,
+        onProgress: () => progress++,
+        onPartialResults: (tracks) =>
+            partial.add(tracks.map((track) => track.videoId).toList()));
+    await lastDetailsStarted.future;
+    try {
+      expect(progress, 4); // The seed and three bounded detail batches.
+      expect(partial, [
+        for (final count in [2, 4, 6])
+          [for (var index = 1; index <= count; index++) _discoveryId(index)],
+      ]);
+    } finally {
+      resumeDetails.complete();
+    }
+    final expanded = await loading;
+    expect(progress, 5);
+    expect(partial.last,
+        [for (var index = 1; index <= 8; index++) _discoveryId(index)]);
     expect(expanded.map((song) => song.videoId),
         [for (var index = 1; index <= 8; index++) _discoveryId(index)]);
     expect(requests.map((request) => request.url.pathSegments.last), [
@@ -4291,6 +4317,8 @@ void main() {
   test(
       'catalog radio artist fallback reports access refusal after partial work',
       () async {
+    final fallbackStarted = Completer<void>();
+    final resumeFallback = Completer<void>();
     respond = (request) async {
       final path = request.url.path;
       if (path == '/api/v1/channels/$_channelId') {
@@ -4312,20 +4340,43 @@ void main() {
         }, request);
       }
       if (path.endsWith(_discoveryId(2))) {
+        fallbackStarted.complete();
+        await resumeFallback.future;
         return _json(_discoveryVideo(2), request);
       }
       expect(path, '/api/v1/videos/${_discoveryId(3)}');
       throw const NerdVpnAccessRequired('rateLimited');
     };
     var refusals = 0;
-    final tracks = await catalog.getSongRadioArtistSongs(_channelId,
+    var progress = 0;
+    final partial = <List<String>>[];
+    final loading = catalog.getSongRadioArtistSongs(_channelId,
         seed: Video(videoId: _discoveryId(0)),
         excludeVideoIds: const {},
         isCurrent: () => true,
-        onInstanceFailure: () => refusals++);
+        onInstanceFailure: () => refusals++,
+        onProgress: () => progress++,
+        onPartialResults: (tracks) =>
+            partial.add(tracks.map((track) => track.videoId).toList()));
+    await fallbackStarted.future;
+    try {
+      expect(progress, 2); // The upload list and direct details.
+      expect(partial, [
+        [_discoveryId(1)]
+      ]);
+    } finally {
+      resumeFallback.complete();
+    }
+    final tracks = await loading;
+    expect(partial, [
+      [_discoveryId(1)],
+      [_discoveryId(1), _discoveryId(2)],
+    ]);
     expect(tracks.map((track) => track.videoId),
         [_discoveryId(1), _discoveryId(2)]);
     expect(refusals, 1);
+    expect(
+        progress, 2); // A rejected batch does not renew the inactivity limit.
     expect(requests.last.url.path, '/api/v1/videos/${_discoveryId(3)}');
   });
 
