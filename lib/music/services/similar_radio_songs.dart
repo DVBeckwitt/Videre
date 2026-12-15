@@ -50,11 +50,17 @@ extension on InvidiousMusicCatalogService {
     return _inSession((api, server, checkSession) async {
       final activity = await ActivityInstanceRoute.resolve(
           owner, InstanceActivity.music,
-          publicContent: true, allowSharedBackups: false);
-      final route = connection ??
-          BackendPlayback(server,
-              activityRoute: activity.requiresScopedPlayback ? activity : null);
-      if (!route.matchesConnection(server)) return const <Video>[];
+          publicContent: true,
+          recentlyFailed: api.backendHealth.hasRecentInstanceStartupFailure);
+      final backendRetries = PlaybackInstanceFallback.backendRetries(owner);
+      BackendPlayback newPlaybackRoute() => BackendPlayback(server,
+          health: api.backendHealth,
+          backendRetries: backendRetries,
+          reliabilityOwner: activity.owner,
+          activityRoute:
+              activity.requiresScopedPlayback ? activity.restart() : null);
+      final route = newPlaybackRoute();
+      if (!route.matchesConnection(activity.primary)) return const <Video>[];
       final playability =
           MusicRecommendationPlayability.forProfile(owner, profile);
       final failureRevision = playability.routeFailureRevision;
@@ -68,6 +74,7 @@ extension on InvidiousMusicCatalogService {
           api.sessionRevision == session &&
           !NetworkProxy.instance.isChanging &&
           NetworkProxy.instance.revision == proxy &&
+          PlaybackInstanceFallback.backendRetries(owner) == backendRetries &&
           playability.routeFailureRevision == failureRevision &&
           api.musicSpeculationCooldown(server) == null;
       Future<void> check() async {
@@ -143,13 +150,16 @@ extension on InvidiousMusicCatalogService {
           }
           final prepared = prepareAlternateMusicRenditions(detail, server);
           if (prepared == null) continue;
+          // The candidate inherits the active Music preferences with its own
+          // playback budget. Its speculative lookup stays on this instance.
+          final playbackRoute = newPlaybackRoute();
           final upload = prepared.copyWith(
               isListed: true,
               musicMetadata: detail.resolveMusicMetadata(
                   detail.musicMetadata ?? track.musicMetadata),
-              playbackConnection: route);
+              playbackConnection: playbackRoute);
           final playable = await playability.prepareDecodedOpening(
-              upload, route,
+              upload, playbackRoute,
               isCurrent: () => current() && musicVideoAllowed(upload));
           if (playable != null) {
             await check();

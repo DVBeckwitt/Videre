@@ -42,6 +42,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/music_startup_budget.dart';
 import 'package:clipious/player/models/music_startup_priority.dart';
 import 'package:clipious/player/models/music_playback_trace.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/playlists/models/playlist.dart';
 import 'package:clipious/playlists/models/playlist_reference.dart';
 import 'package:clipious/search/models/search_type.dart';

@@ -30,6 +30,7 @@ import 'package:clipious/player/models/backend_playback.dart';
 import 'package:clipious/player/models/media_command.dart';
 import 'package:clipious/player/models/media_event.dart';
 import 'package:clipious/player/models/music_selection_feedback.dart';
+import 'package:clipious/player/models/playback_instance_fallback.dart';
 import 'package:clipious/player/models/watch_audio_track.dart';
 import 'package:clipious/player/states/audio_player.dart';
 import 'package:clipious/player/states/player.dart';
@@ -2076,7 +2077,7 @@ void main() {
   }
 
   testWidgets(
-      'Music radio opens the decoded adaptive rendition without refetching',
+      'Music radio keeps the decoded rendition with custom backend retries',
       (tester) async {
     final origin = (await tester
         .runAsync(() => HttpServer.bind(InternetAddress.loopbackIPv4, 0)))!;
@@ -2170,12 +2171,14 @@ void main() {
                 }));
         final realCatalog =
             InvidiousMusicCatalogService(api: api, similarity: provider);
+        await PlaybackInstanceFallback.saveBackendRetries(db, 0);
         await MusicSimilarRadioPreferences.setEnabled(db, true);
         final seed = _playableVideo('radioSeed01', server, music: true)
             .copyWith(
                 title: 'Original recording',
                 musicMetadata: const MusicMetadata(
                     title: 'Original recording', artist: 'Seed artist'),
+                playbackConnection: BackendPlayback(server, backendRetries: 0),
                 isListed: true);
         final catalog = _RadioCatalog();
         await player.playMusicSongRadio(seed,
@@ -2197,7 +2200,8 @@ void main() {
         await _waitForRadio(
             () => catalog.suggestions.isNotEmpty, 'Similar songs requested.');
         final lookup = catalog.suggestions.first;
-        final matches = await realCatalog.findSimilarRadioSongs(seed,
+        final matches = await realCatalog.findSimilarRadioSongs(
+            seed.copyWith(playbackConnection: null),
             known: player.state.videos,
             excludeVideoIds: lookup.excluded,
             isCurrent: lookup.current);
