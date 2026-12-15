@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import '../../../l10n/generated/app_localizations.dart';
@@ -46,7 +47,12 @@ class _WatchOutputPicker extends StatefulWidget {
 
 class _WatchOutputPickerState extends State<_WatchOutputPicker> {
   final _address = TextEditingController();
-  List<WatchCastReceiver> _receivers = const [];
+  final _receivers =
+      <(WatchCastKind, String, String?, int?), WatchCastReceiver>{};
+  Set<(WatchCastKind, String, String?, int?)> _availableReceivers = const {};
+
+  bool get _discoverSupported =>
+      !kIsWeb && defaultTargetPlatform == TargetPlatform.android;
   Timer? _refresh;
   bool _loading = false;
   bool _showAddress = false;
@@ -60,7 +66,7 @@ class _WatchOutputPickerState extends State<_WatchOutputPicker> {
   void initState() {
     super.initState();
     _videreConnected = widget.videreConnected;
-    if (Platform.isAndroid) unawaited(_discover());
+    if (_discoverSupported) unawaited(_discover());
   }
 
   Future<void> _discover() async {
@@ -84,7 +90,22 @@ class _WatchOutputPickerState extends State<_WatchOutputPicker> {
     _loading = true;
     try {
       final next = await discoverWatchCastReceivers();
-      if (mounted) setState(() => _receivers = next);
+      if (mounted) {
+        setState(() {
+          _availableReceivers = {
+            for (final receiver in next)
+              (receiver.kind, receiver.id, receiver.address, receiver.port),
+          };
+          for (final receiver in next) {
+            _receivers[(
+              receiver.kind,
+              receiver.id,
+              receiver.address,
+              receiver.port
+            )] = receiver;
+          }
+        });
+      }
     } catch (_) {
       if (mounted) setState(() => _discoveryFailed = true);
     } finally {
@@ -132,7 +153,7 @@ class _WatchOutputPickerState extends State<_WatchOutputPicker> {
   @override
   void dispose() {
     _refresh?.cancel();
-    if (Platform.isAndroid) {
+    if (_discoverSupported) {
       unawaited(stopWatchCastDiscovery().catchError((_) {}));
     }
     _address.dispose();
@@ -164,6 +185,7 @@ class _WatchOutputPickerState extends State<_WatchOutputPicker> {
           title: Text(locals.watchOutputPicker),
           content: SizedBox(
             width: 420,
+            height: (MediaQuery.sizeOf(context).height * .56).clamp(0, 490),
             child: SingleChildScrollView(
               child: Column(
                 mainAxisSize: MainAxisSize.min,
@@ -238,27 +260,8 @@ class _WatchOutputPickerState extends State<_WatchOutputPicker> {
                         setState(() => _dragPosition = null);
                       },
                     ),
-                  if (Platform.isAndroid && receiver == null) ...[
+                  if (_discoverSupported && receiver == null) ...[
                     const Divider(),
-                    for (final device in _receivers)
-                      ListTile(
-                        leading: const Icon(Icons.cast),
-                        title: Text(device.name),
-                        subtitle: Text(device.kind == WatchCastKind.fcast
-                            ? 'FCast'
-                            : 'Chromecast'),
-                        onTap: available ? () => _choose(device) : null,
-                      ),
-                    if (_receivers.isEmpty && !_discoveryFailed)
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(locals.watchCastLooking),
-                      ),
-                    if (_discoveryFailed)
-                      Padding(
-                        padding: const EdgeInsets.all(12),
-                        child: Text(locals.watchCastDiscoveryUnavailable),
-                      ),
                     if (_showAddress)
                       TextField(
                         controller: _address,
@@ -272,16 +275,29 @@ class _WatchOutputPickerState extends State<_WatchOutputPicker> {
                         onSubmitted:
                             available ? (_) => _connectAddress() : null,
                       ),
-                    TextButton(
-                      onPressed: available
-                          ? _showAddress
-                              ? _connectAddress
-                              : () => setState(() => _showAddress = true)
-                          : null,
-                      child: Text(_showAddress
-                          ? locals.remoteConnect
-                          : locals.watchCastFcastAddress),
-                    ),
+                    for (final entry in _receivers.entries)
+                      ListTile(
+                        key: ValueKey(entry.key),
+                        leading: const Icon(Icons.cast),
+                        title: Text(entry.value.name),
+                        subtitle: Text(entry.value.kind == WatchCastKind.fcast
+                            ? 'FCast'
+                            : 'Chromecast'),
+                        onTap:
+                            available && _availableReceivers.contains(entry.key)
+                                ? () => _choose(entry.value)
+                                : null,
+                      ),
+                    if (_availableReceivers.isEmpty && !_discoveryFailed)
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(locals.watchCastLooking),
+                      ),
+                    if (_discoveryFailed)
+                      Padding(
+                        padding: const EdgeInsets.all(12),
+                        child: Text(locals.watchCastDiscoveryUnavailable),
+                      ),
                   ],
                   if (message != null)
                     Padding(
@@ -293,6 +309,18 @@ class _WatchOutputPickerState extends State<_WatchOutputPicker> {
             ),
           ),
           actions: [
+            if (_discoverSupported && receiver == null)
+              TextButton(
+                key: const ValueKey('watch-fcast-manual'),
+                onPressed: available
+                    ? _showAddress
+                        ? _connectAddress
+                        : () => setState(() => _showAddress = true)
+                    : null,
+                child: Text(_showAddress
+                    ? locals.remoteConnect
+                    : locals.watchCastFcastAddress),
+              ),
             TextButton(
               onPressed: () => Navigator.of(context).pop(),
               child: Text(locals.remoteClose),
