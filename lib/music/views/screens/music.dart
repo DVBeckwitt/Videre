@@ -1102,8 +1102,10 @@ class MusicScreen extends StatefulWidget {
             keepMountedSeed: inPlayer,
             queueTitle: locals.musicSeededMixTitle(seed.musicMetadata!.title),
             catalog: musicCatalogService,
-            loadCandidates: (isCurrent) => musicCatalogService
-                .getRelatedToSong(seed, isCurrent: isCurrent),
+            loadCandidates: (isCurrent) => musicCatalogService.getRelatedToSong(
+                seed,
+                includePlaybackWindow: true,
+                isCurrent: isCurrent),
             isCurrent: current));
   }
 

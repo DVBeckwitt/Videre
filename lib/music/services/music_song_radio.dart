@@ -104,7 +104,9 @@ Future<List<Video>> loadMusicSongRadioCandidates(
 
   Future<List<Video>> admit(Iterable<MusicTrack> tracks) async {
     await playability.filter(eligibleSongs(tracks),
-        toVideo: (song) => song, isCurrent: current);
+        toVideo: (song) => song,
+        isCurrent: current,
+        preferEquivalentVersions: true);
     return current() ? known(tracks) : const [];
   }
 
